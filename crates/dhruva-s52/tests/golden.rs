@@ -201,6 +201,7 @@ fn s57_only_draw_list_unchanged() {
                     },
                     px_per_mm: LOGICAL_PX_PER_MM,
                     clip_out: Vec::new(),
+                    cell_scales: Vec::new(),
                 };
                 let list = build_draw_list(&[cell], &req, lib);
                 check(

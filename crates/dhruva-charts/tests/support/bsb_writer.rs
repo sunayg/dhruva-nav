@@ -70,9 +70,51 @@ pub fn write_bsb(
     refs: &[Ref],
     scale: u32,
 ) {
-    let mut s = Spec::new(w, h, depth, palette, pixels, refs);
+    // The reader takes a chart's scale from its picture when the header is
+    // more than ten times off. A one-colour chart is given enough pixels for
+    // its header to stand, so a few pixels can still be a harbour chart.
+    let flat = pixels
+        .first()
+        .copied()
+        .filter(|v| pixels.iter().all(|p| p == v));
+    let k = flat.map_or(1, |_| enlarge(w, h, refs, scale));
+    let big: Vec<Ref> = refs
+        .iter()
+        .map(|r| (r.0 * f64::from(k), r.1 * f64::from(k), r.2, r.3))
+        .collect();
+    let mut s = Spec::new(w * k, h * k, depth, palette, pixels, &big);
     s.scale = scale;
+    if k > 1 {
+        s.uniform = flat;
+    }
     write_bsb_spec(path, &s);
+}
+
+/// How many times larger each side must be for a picture of `w` x `h` pixels
+/// over `refs` to agree with 1:`scale` (1 if it already does).
+fn enlarge(w: u32, h: u32, refs: &[Ref], scale: u32) -> u32 {
+    const M_PER_DEG: f64 = 111_120.0;
+    let span = |f: fn(&Ref) -> f64| {
+        let v = refs.iter().map(f);
+        v.clone().fold(f64::MIN, f64::max) - v.fold(f64::MAX, f64::min)
+    };
+    if refs.is_empty() || scale == 0 {
+        return 1;
+    }
+    let mid = refs.iter().map(|r| r.2).sum::<f64>() / refs.len() as f64;
+    let mut lon = span(|r| r.3);
+    if lon > 180.0 {
+        lon = 360.0 - lon; // across 180 degrees
+    }
+    let east = lon * M_PER_DEG * mid.to_radians().cos() / f64::from(w);
+    let north = span(|r| r.2) * M_PER_DEG / f64::from(h);
+    // Metres a dot of 0.2 mm covers at this scale.
+    let dot = f64::from(scale) * 0.0002;
+    let off = east.max(north) / dot;
+    if !off.is_finite() || off <= 8.0 {
+        return 1;
+    }
+    ((off / 5.0).ceil() as u32).min(65_536 / w.max(h).max(1))
 }
 
 /// Bytes of a KAP file.

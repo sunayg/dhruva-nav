@@ -27,6 +27,7 @@ use tempfile::TempDir;
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const WHITE: [u8; 4] = [255, 255, 255, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
 
 fn png(c: [u8; 4]) -> Vec<u8> {
     let img = RgbaImage::from_pixel(256, 256, Rgba(c));
@@ -886,4 +887,95 @@ fn kap_in_same_folder_as_enc_is_clipped() {
     let (img, col) = kap_vs_enc(0, 0);
     assert_eq!(at(&img, col - 4, 128)[3], 0);
     assert_eq!(at(&img, col + 4, 128), BLUE);
+}
+
+#[test]
+fn a_too_rough_kap_goes_under_a_base_pack_and_shows_in_its_hole() {
+    let d = TempDir::new().unwrap();
+    let clear = [0, 0, 0, 0];
+    // Zoom 13 tiles: one full, the one east of it empty.
+    let base = pack(&d, "base", None, &[(13, 0, 0, GREEN), (13, 1, 0, clear)]);
+    // 1:1 000 000 is more than 4 times stretched from zoom 12.
+    let mut rough = Kap {
+        info: kap(BLUE).info().clone(),
+        colour: BLUE,
+        west_half: false,
+    };
+    rough.info.scale = 1_000_000;
+    rough.info.bounds.north = 89.0;
+    let r = renderer(vec![base, Arc::new(rough)]);
+    let shown = |z: u8, x: u32| {
+        let tile = TileId { z, x, y: 0 };
+        at(
+            &decode(&r.render_png(tile, ColourMode::Day).unwrap()),
+            128,
+            128,
+        )
+    };
+    assert_eq!(shown(13, 0), GREEN, "the pack is finer");
+    assert_eq!(shown(13, 1), BLUE, "the KAP in the pack's hole");
+}
+
+/// A real 1:100,000 KAP (red) round the middle of zoom-16 tile
+/// (32768, 32768), and a pack over the same ground with z16 tiles (blue) in
+/// one "harbour" (under that tile's east neighbour) and only a z8 tile
+/// (green) elsewhere.
+fn kap_and_patchy_pack(d: &TempDir) -> TileRenderer {
+    let path = d.path().join("coast.kap");
+    let refs = [
+        (0.0, 0.0, 0.05, -0.05),
+        (4.0, 0.0, 0.05, 0.05),
+        (4.0, 4.0, -0.05, 0.05),
+        (0.0, 4.0, -0.05, -0.05),
+    ];
+    let pal = [[0, 0, 0], [255, 0, 0]];
+    bsb_writer::write_bsb(&path, 4, 4, 1, &pal, &[1; 16], &refs, 100_000);
+    let kap = Arc::new(dhruva_charts::BsbChart::open(&path).unwrap());
+    let mut tiles = vec![(8, 128, 128, GREEN)];
+    tiles.push((16, HARBOUR.x, HARBOUR.y, BLUE));
+    renderer(vec![kap, pack(d, "patchy", None, &tiles)])
+}
+
+const HARBOUR: TileId = TileId {
+    z: 16,
+    x: 32769,
+    y: 32768,
+};
+
+#[test]
+fn a_pack_magnified_far_goes_under_the_kap() {
+    let d = TempDir::new().unwrap();
+    let r = kap_and_patchy_pack(&d);
+    for t in [
+        TileId {
+            z: 15,
+            x: 16385,
+            y: 16384,
+        },
+        TileId {
+            z: 16,
+            x: 32771,
+            y: 32768,
+        },
+    ] {
+        let img = decode(&r.render_png(t, ColourMode::Day).unwrap());
+        assert_eq!(at(&img, 128, 128), RED, "zoom {}", t.z);
+        // The folder bands draw in the same order.
+        let both = [d.path().join("coast.kap"), d.path().join("patchy.mbtiles")];
+        let banded = r
+            .render_band_png(
+                t,
+                ColourMode::Day,
+                t.z.into(),
+                &band(
+                    &[both[0].to_str().unwrap(), both[1].to_str().unwrap()],
+                    false,
+                ),
+            )
+            .unwrap();
+        assert_eq!(at(&decode(&banded.unwrap()), 128, 128), RED, "band");
+    }
+    // Where the pack has its own z16 tile it is on top.
+    let img = decode(&r.render_png(HARBOUR, ColourMode::Day).unwrap());
+    assert_eq!(at(&img, 128, 128), BLUE);
 }

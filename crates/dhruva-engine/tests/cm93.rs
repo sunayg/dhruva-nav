@@ -3,6 +3,8 @@
 //! The engine and CM93 sets: drawing, picking, bad cells and offsets.
 //! Sets are written by the test writer from made-up data.
 
+#[path = "../../dhruva-charts/tests/support/bsb_writer.rs"]
+mod bsb_writer;
 #[path = "../../dhruva-cm93/tests/support/cm93_writer.rs"]
 mod cm93_writer;
 #[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
@@ -750,4 +752,207 @@ fn a_bad_cell_stays_listed_after_a_rescan_until_replaced() {
     std::fs::write(&bad, cell_bytes(idx, false)).unwrap();
     e.set_chart_dirs(dirs);
     assert!(cm93_errors(&e).is_empty(), "{:?}", cm93_errors(&e));
+}
+
+// Charts far too rough for the zoom (more than 4 times their own scale) go
+// under finer CM93 cells. The CM93 set here has only E cells, 1:50 000.
+
+/// Where the blue KAP is, in degrees round the CM93 buoy. It reaches well
+/// past the CM93 cell.
+const KAP_HALF_DEG: f64 = 0.6;
+const KAP_BLUE: [u8; 4] = [0, 0, 255, 255];
+
+/// A one-colour KAP of 1:`scale` round the home cell's buoy.
+fn add_kap(f: &Fx, scale: u32) {
+    let at = buoy_at(home_index());
+    let (s, n) = (at.lat - KAP_HALF_DEG, at.lat + KAP_HALF_DEG);
+    let (w, e) = (at.lon - KAP_HALF_DEG, at.lon + KAP_HALF_DEG);
+    bsb_writer::write_bsb(
+        &f.charts.join("rough.kap"),
+        4,
+        4,
+        1,
+        &[[0, 0, 0], [0, 0, 255]],
+        &[1u8; 16],
+        &[
+            (0.0, 0.0, n, w),
+            (4.0, 0.0, n, e),
+            (4.0, 4.0, s, e),
+            (0.0, 4.0, s, w),
+        ],
+        scale,
+    );
+}
+
+/// Whether tapping the CM93 buoy at tile zoom `z` finds it: CM93 is what is
+/// drawn there.
+fn cm93_shows_at(e: &Engine, z: u8) -> bool {
+    let o = e
+        .objects_at(buoy_at(home_index()), f64::from(z), 16.0, LOGICAL_PX_PER_MM)
+        .unwrap();
+    o.objects.iter().any(|o| o.class == "BOYLAT")
+}
+
+/// The raster tile is the KAP from edge to edge.
+fn all_kap(e: &Engine, t: (u8, u32, u32)) -> bool {
+    let png = e.render_tile(t.0, t.1, t.2, ColourMode::Day).unwrap();
+    let img = image::load_from_memory(&png).unwrap().to_rgba8();
+    img.pixels().all(|p| p.0 == KAP_BLUE)
+}
+
+#[test]
+fn a_kap_goes_under_cm93_once_it_is_too_rough() {
+    let f = home_fixture(false);
+    add_kap(&f, 100_000);
+    let e = open(&f);
+    let at = buoy_at(home_index());
+    // Zoom 14: stretched less than 4 times, the KAP lies over CM93.
+    assert!(!cm93_shows_at(&e, 14));
+    // Zoom 15: past it, CM93 shows.
+    assert!(cm93_shows_at(&e, 15));
+    // The KAP is still drawn underneath, whole.
+    assert!(all_kap(&e, tile_at(at, 15)));
+    // Outside the CM93 cells nothing is drawn over it.
+    let beside = LatLon {
+        lat: at.lat,
+        lon: at.lon + 0.5,
+    };
+    assert!(tile(&e, tile_at(beside, 15)).is_none());
+    assert!(all_kap(&e, tile_at(beside, 15)));
+}
+
+#[test]
+fn a_rough_kap_stays_over_a_coarser_cm93_cell() {
+    let f = home_fixture(false);
+    add_kap(&f, 20_000);
+    let e = open(&f);
+    // Zoom 18: too rough, but CM93 has only 1:50 000 here.
+    assert!(!cm93_shows_at(&e, 18));
+    assert!(all_kap(&e, tile_at(buoy_at(home_index()), 18)));
+}
+
+/// A pack with one z8 tile round the CM93 buoy and one z16 tile at
+/// `harbour`.
+fn add_patchy_pack(f: &Fx, harbour: LatLon) {
+    let db = rusqlite::Connection::open(f.charts.join("patchy.mbtiles")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE metadata (name TEXT, value TEXT);
+         CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);",
+    )
+    .unwrap();
+    let at = buoy_at(home_index());
+    let bounds = format!(
+        "{},{},{},{}",
+        at.lon - KAP_HALF_DEG,
+        at.lat - KAP_HALF_DEG,
+        at.lon + KAP_HALF_DEG,
+        at.lat + KAP_HALF_DEG
+    );
+    db.execute("INSERT INTO metadata VALUES ('bounds', ?1)", [bounds])
+        .unwrap();
+    let img = image::RgbaImage::from_pixel(256, 256, image::Rgba(KAP_BLUE));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for (z, x, y) in [tile_at(buoy_at(home_index()), 8), tile_at(harbour, 16)] {
+        db.execute(
+            "INSERT INTO tiles VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![z, x, (1u32 << z) - 1 - y, png.get_ref()],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_pack_magnified_far_leaves_a_finer_cm93_cell_on_top() {
+    let buoy = buoy_at(home_index());
+    let elsewhere = LatLon {
+        lat: buoy.lat,
+        lon: buoy.lon + 0.05,
+    };
+    let f = home_fixture(false);
+    add_patchy_pack(&f, elsewhere);
+    let e = open(&f);
+    // Only the z8 tile here, enlarged far: CM93 is finer.
+    assert!(cm93_shows_at(&e, 15));
+    assert!(cm93_shows_at(&e, 16));
+    // The pack's own z16 tile still covers CM93.
+    let f = home_fixture(false);
+    add_patchy_pack(&f, buoy);
+    let e = open(&f);
+    assert!(!cm93_shows_at(&e, 16));
+}
+
+/// Whether the ENC test cell is the chart asked at its buoy at tile zoom
+/// `z`.
+fn enc_asked_at(e: &Engine, z: u8) -> bool {
+    let at = LatLon {
+        lat: BUOY.0,
+        lon: BUOY.1,
+    };
+    let o = e
+        .objects_at(at, f64::from(z), 16.0, LOGICAL_PX_PER_MM)
+        .unwrap();
+    // Under a CM93 cell the ENC's buoy is not drawn: the tap finds the
+    // CM93 cell, or nothing of it.
+    o.cell.is_some_and(|c| c.name == "DH5TEST1")
+}
+
+#[test]
+fn a_too_rough_enc_goes_under_a_finer_cm93_cell_and_over_a_coarser_one() {
+    for (scale, z, enc_on_top) in [
+        // Not too rough: above CM93 whatever CM93 has.
+        (1_000_000, 12, true),
+        // Too rough, and CM93 is finer.
+        (1_000_000, 15, false),
+        // Too rough, and CM93 is coarser.
+        (30_000, 18, true),
+    ] {
+        let f = home_fixture(false);
+        write_cell(
+            &f.charts.join("DH5TEST1.000"),
+            CellSpec {
+                compilation_scale: scale,
+                ..CellSpec::default()
+            },
+        );
+        let e = open(&f);
+        assert_eq!(enc_asked_at(&e, z), enc_on_top, "1:{scale} at zoom {z}");
+    }
+}
+
+/// A route's safety check reads its own data: a raster chart and the new
+/// order change nothing in it.
+#[test]
+fn a_route_check_answers_the_same_with_a_rough_kap() {
+    let check = |kap: bool| {
+        let f = home_fixture(true);
+        if kap {
+            add_kap(&f, 100_000);
+        }
+        let e = open(&f);
+        let q = e.chart_query_for_tests().expect("the chart-query service");
+        let at = buoy_at(home_index());
+        let leg = |from: (f64, f64), to: (f64, f64)| dhruva_plugin_protocol::ChartSegment {
+            from: dhruva_plugin_protocol::LatLon {
+                lat_deg: from.0,
+                lon_deg: from.1,
+            },
+            to: dhruva_plugin_protocol::LatLon {
+                lat_deg: to.0,
+                lon_deg: to.1,
+            },
+        };
+        let o = dhruva_plugin_protocol::ChartOptions {
+            min_depth_m: 5.0,
+            clearance_m: 0.0,
+        };
+        let legs = [
+            // In CM93, in the ENC, and outside both.
+            leg((at.lat - 0.002, at.lon), (at.lat + 0.002, at.lon)),
+            leg((BUOY.0, BUOY.1 - 0.01), (BUOY.0, BUOY.1 + 0.01)),
+            leg((at.lat, at.lon + 0.4), (at.lat, at.lon + 0.5)),
+        ];
+        format!("{:?}", q.check_segments(&legs, &o).expect("checked"))
+    };
+    assert_eq!(check(true), check(false));
 }

@@ -318,6 +318,35 @@ void main() {
   });
 
   group('painter', () {
+    // A chart too rough for the zoom lies under CM93 cells: the engine then
+    // starts the clips again between two cells.
+    test('a_reset_between_areas_ends_the_clips_before_it', () async {
+      final whole = f([-9000, -9000, 13000, -9000, 2000, 13000]);
+      final square = f([0, 0, 4096, 0, 4096, 4096, 0, 4096]);
+      final cam = camera();
+      Future<Uint8List> draw(List<DrawItem> items) => pixels(
+        VectorPainter(
+          camera: cam,
+          tiles: viewsAt(cam, PreparedTile(DrawList(items))),
+          style: styleFor(ColourModeDto.day),
+        ),
+        1,
+      );
+      final area = TrianglesItem(2, 255, whole);
+      final plain = await draw([area]);
+      final clipped = await draw([
+        ClipOutItem([square]),
+        area,
+      ]);
+      final reset = await draw([
+        ClipOutItem([square]),
+        const ClipResetItem(),
+        area,
+      ]);
+      expect(clipped, isNot(plain));
+      expect(reset, plain);
+    });
+
     for (final mode in ColourModeDto.values) {
       for (final dpr in [1.0, 4 / 3, 1.5, 2.0, 2.625]) {
         test('cached_tiles_match_live_drawing_${mode.name}_at_$dpr', () async {

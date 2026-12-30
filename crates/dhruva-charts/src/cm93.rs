@@ -49,6 +49,8 @@ pub struct Cm93Tile {
     /// Cells to draw, coarse to fine; within a level the base cell first,
     /// then its subcells in letter order.
     pub cells: Vec<(PathBuf, Arc<PreparedCell>)>,
+    /// The scale of each cell's level (a CM93 cell has none of its own).
+    pub scales: Vec<u32>,
     /// Cells that failed to load in this call, with the reason. Each bad
     /// cell appears once, in the first call that met it.
     pub newly_bad: Vec<(PathBuf, String)>,
@@ -401,6 +403,10 @@ impl Cm93Set {
             .collect();
         (
             Cm93Tile {
+                scales: ids
+                    .iter()
+                    .map(|&i| Level::ALL[usize::from(i)].scale())
+                    .collect(),
                 cells: levels.into_iter().rev().flatten().collect(),
                 newly_bad,
                 capped,

@@ -4,15 +4,18 @@
 //!
 //! # What goes in, in what order
 //!
-//! `cells` run coarse to fine (by compilation scale) within one chart
+//! `cells` run coarse to fine (by scale, `cell_scales`) within one chart
 //! folder, and folder by folder (top folder last, as the engine passes
 //! them): the cells of one folder stay together. The list is built finest
 //! first (rulings R15, R16, R20). With `cell_ranks` (see
 //! [`build_draw_list_ranked`]) a raster clip cuts only the cells of its own
 //! folder or of folders below it; without them every raster may cut:
 //! 1. For each cell, finest first: one `ClipOut` per ring of each raster in
-//!    `req.clip_out` that is more detailed than this cell (smaller scale)
-//!    and was not cut before a finer cell; then the cell's geometry, in
+//!    `req.clip_out` that wins over this cell (a smaller scale; a too rough
+//!    one must also be finer than a CM93 cell's level) and is not cut
+//!    already; if one that is cut does not win over this cell, a
+//!    `ClipReset` comes first and the clips are made again. Then the cell's
+//!    geometry, in
 //!    S-52 display-priority order (within a priority: area fills, pattern
 //!    symbols, lines, complex-line repeats); then one `ClipOut` with all
 //!    the rings of its coverage (read even-odd, so a hole in it is not
@@ -23,7 +26,7 @@
 //!    wholly inside one finer cell's coverage (no ring of its holes in the
 //!    tile) or one ring of a finer raster already drawn.
 //! 2. If any `ClipOut` came before: a `ClipReset`. No raster `ClipOut`
-//!    comes again.
+//!    comes after it.
 //! 3. Every label (point symbols and text) of every cell, in priority
 //!    order, after all geometry, so no coarse area paints over a finer
 //!    cell's label that sticks out past its coverage. A cell's label whose
@@ -98,7 +101,7 @@ use crate::{
 use dhruva_core::{
     Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat, wrap_offsets,
 };
-use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell};
+use dhruva_s57::{CellSource, Feature, Geometry, PACK_OVER_CM93_RANK, PreparedCell};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::PI;
 
@@ -179,6 +182,10 @@ pub struct VectorRequest {
     /// Where raster charts win, each with its scale: nothing of a cell
     /// strictly coarser than a raster shows inside its rings (ruling R20).
     pub clip_out: Vec<RasterClip>,
+    /// The scale of each cell (parallel to the cells), for a too rough
+    /// raster: a CM93 cell's is its level's. A missing one is the cell's
+    /// own rank.
+    pub cell_scales: Vec<u32>,
 }
 
 /// The scale denominator a tile is seen at: ground metres per pixel at the
@@ -772,15 +779,99 @@ struct Label {
     items: Vec<DrawItem>,
 }
 
-/// One cell's items, with the coverage drawn after them.
+/// One cell's items, and what is cut from them.
 #[derive(Default)]
 struct Section {
-    /// Raster rings (indices) whose `ClipOut` comes just before the items:
-    /// those of rasters finer than this cell and no finer cell.
-    rasters_before: Vec<usize>,
+    /// Raster rings (indices) that win over this cell.
+    rasters: Vec<usize>,
+    /// How many of the finer cells cut this cell.
+    finer: usize,
+    /// An ENC cell: a pack never cuts it, nor does a finer CM93 cell where
+    /// a pack hides that one (see [`Finer`]).
+    enc: bool,
     items: Vec<(u8, u8, u64, DrawItem)>,
-    /// The cell's coverage rings (tile-relative), read even-odd.
-    coverage: Cover,
+}
+
+/// What a cell already drawn cuts from the cells under it.
+struct Finer {
+    /// Its coverage.
+    all: Cover,
+    /// For an ENC cell under it: the coverage less the tile packs that hide
+    /// this cell, in pieces; `None` when no pack does. Without it an ENC
+    /// would show nowhere the pack's outline reaches, tiles or none.
+    less_packs: Option<Vec<Cover>>,
+}
+
+impl Finer {
+    /// The covers that cut an ENC cell (`enc`) or another one.
+    fn covers(&self, enc: bool) -> &[Cover] {
+        match &self.less_packs {
+            Some(pieces) if enc => pieces,
+            _ => std::slice::from_ref(&self.all),
+        }
+    }
+}
+
+/// `cover` less the box of `ring` (a tile pack's coverage is a lat/lon box,
+/// so it is a box in the tile too), as pieces that only touch.
+fn less_box(cover: &[Vec<P>], ring: &[P]) -> Vec<Cover> {
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for p in ring {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    // Left and right of the box, then above and below it between them.
+    let sides: [&[(usize, f64, bool)]; 4] = [
+        &[(0, lo[0], true)],
+        &[(0, hi[0], false)],
+        &[(0, lo[0], false), (0, hi[0], true), (1, lo[1], true)],
+        &[(0, lo[0], false), (0, hi[0], true), (1, hi[1], false)],
+    ];
+    sides
+        .iter()
+        .map(|cuts| {
+            cover
+                .iter()
+                .map(|r| {
+                    cuts.iter().fold(r.clone(), |r, &(axis, at, below)| {
+                        half_plane(&r, axis, at, below)
+                    })
+                })
+                .filter(|r| r.len() >= 3 && tessellate::area(r) > 0.0)
+                .collect::<Cover>()
+        })
+        .filter(|c| !c.is_empty())
+        .collect()
+}
+
+/// The part of `ring` whose `axis` value is below `at` (`below`) or above.
+fn half_plane(ring: &[P], axis: usize, at: f64, below: bool) -> Vec<P> {
+    let inside = |p: P| {
+        if below { p[axis] <= at } else { p[axis] >= at }
+    };
+    let cross = |a: P, b: P| {
+        let t = (at - a[axis]) / (b[axis] - a[axis]);
+        let mut p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        p[axis] = at;
+        p
+    };
+    let Some(&last) = ring.last() else {
+        return Vec::new();
+    };
+    let mut prev = last;
+    let mut out = Vec::new();
+    for &p in ring {
+        if inside(p) != inside(prev) {
+            out.push(cross(prev, p));
+        }
+        if inside(p) {
+            out.push(p);
+        }
+        prev = p;
+    }
+    out
 }
 
 /// Rings (tile-relative) read even-odd: one cell's coverage, or one ring
@@ -911,56 +1002,39 @@ pub fn build_draw_list_ranked(
         major_lights: HashSet::new(),
         towered: HashSet::new(),
     };
-    // One entry per raster ring: its chart's scale and rank, and the ring.
-    let raster: Vec<(u32, u32, Vec<P>)> = req
+    // One entry per raster ring: its chart's clip and the ring.
+    let raster: Vec<(&RasterClip, Vec<P>)> = req
         .clip_out
         .iter()
-        .flat_map(|c| c.rings.iter().map(move |r| (c.scale, c.rank, r)))
-        .flat_map(|(scale, rank, r)| {
+        .flat_map(|c| c.rings.iter().map(move |r| (c, r)))
+        .flat_map(|(clip, r)| {
             // Each ring alone, once per world copy that reaches the tile.
             let fr = &b.fr;
             fr.world_paths(std::slice::from_ref(r), CLIP_MARGIN)
                 .into_iter()
-                .map(|w| {
-                    (
-                        scale,
-                        rank,
-                        tessellate::clip_ring(&fr.local_ring(&w), CLIP_SQUARE),
-                    )
-                })
+                .map(|w| (clip, tessellate::clip_ring(&fr.local_ring(&w), CLIP_SQUARE)))
                 .collect::<Vec<_>>()
         })
-        .filter(|(_, _, r)| !r.is_empty())
+        .filter(|(_, r)| !r.is_empty())
         .collect();
-    let mut emitted = vec![false; raster.len()];
-    // Coverage of the finer cells drawn so far, one entry per cell.
-    let mut finer: Vec<Cover> = Vec::new();
+    // The finer cells drawn so far, one entry per cell.
+    let mut finer: Vec<Finer> = Vec::new();
     for (cell_at, cell) in cells.iter().enumerate().rev() {
         // Scale 0 (not given) ranks as S57Cell::NO_SCALE, as in the quilt.
         // A CM93 cell ranks under every other chart (`CM93_RANK`).
         let scale = cell.cell.rank_scale();
         // Rasters more detailed than this cell win over it.
         let cell_rank = cell_ranks.get(cell_at).copied().unwrap_or(u32::MAX);
-        let wins = |s: u32, rank: u32| s < scale && rank <= cell_rank;
-        let mut covered = finer.clone();
+        let cell_scale = req.cell_scales.get(cell_at).copied().unwrap_or(scale);
+        let wins = |c: &RasterClip| wins(c, scale, cell_scale, cell_rank);
+        let enc = cell.cell.source == CellSource::S57;
+        let mut covered: Vec<Cover> = finer.iter().flat_map(|f| f.covers(enc)).cloned().collect();
         covered.extend(
             raster
                 .iter()
-                .filter(|(s, k, _)| wins(*s, *k))
-                .map(|(_, _, r)| vec![r.clone()]),
+                .filter(|(c, _)| wins(c))
+                .map(|(_, r)| vec![r.clone()]),
         );
-        if tile_covered(&covered) {
-            continue;
-        }
-        let section = b.sections.len();
-        b.sections.push(Section::default());
-        for (k, (s, rank, _)) in raster.iter().enumerate() {
-            if wins(*s, *rank) && !emitted[k] {
-                emitted[k] = true;
-                b.sections[section].rasters_before.push(k);
-            }
-        }
-        b.cell(cell, section, &covered);
         // All rings in one phase, once per world copy that reaches the tile.
         let coverage: Cover =
             b.fr.world_paths(&cell.cell.coverage, CLIP_MARGIN)
@@ -968,26 +1042,66 @@ pub fn build_draw_list_ranked(
                 .map(|r| tessellate::clip_ring(&b.fr.local_ring(r), CLIP_SQUARE))
                 .filter(|r| !r.is_empty())
                 .collect();
-        if !coverage.is_empty() {
-            finer.push(coverage.clone());
+        // A cell hidden whole still cuts the coarser ones: a raster that
+        // hides it need not cut those (a pack over CM93 above an ENC).
+        let hidden = tile_covered(&covered);
+        if !hidden {
+            let section = b.sections.len();
+            b.sections.push(Section {
+                finer: finer.len(),
+                enc,
+                rasters: (0..raster.len()).filter(|&k| wins(raster[k].0)).collect(),
+                ..Section::default()
+            });
+            b.cell(cell, section, &covered);
         }
-        b.sections[section].coverage = coverage;
+        if !coverage.is_empty() {
+            let packs: Vec<&Vec<P>> = raster
+                .iter()
+                .filter(|(c, _)| c.scale == PACK_OVER_CM93_RANK && wins(c))
+                .map(|(_, r)| r)
+                .collect();
+            let less_packs = (!packs.is_empty()).then(|| {
+                packs.iter().fold(vec![coverage.clone()], |pieces, ring| {
+                    pieces.iter().flat_map(|c| less_box(c, ring)).collect()
+                })
+            });
+            finer.push(Finer {
+                all: coverage,
+                less_packs,
+            });
+        }
     }
     let mut labels = b.place_labels();
 
     let mut items: Vec<DrawItem> = Vec::new();
-    let n = b.sections.len();
-    for (i, mut sec) in b.sections.into_iter().enumerate() {
-        items.extend(
-            sec.rasters_before
-                .iter()
-                .map(|&k| clip_out(std::slice::from_ref(&raster[k].2))),
-        );
+    // What the canvas has cut now: these coverages and these rasters.
+    let mut cut: Vec<&Cover> = Vec::new();
+    let mut cut_rasters: HashSet<usize> = HashSet::new();
+    for mut sec in b.sections {
+        let want: Vec<&Cover> = finer[..sec.finer]
+            .iter()
+            .flat_map(|f| f.covers(sec.enc))
+            .collect();
+        // Something cut for a cell above that must not cut this one: start
+        // the clips again.
+        let kept = cut.len() <= want.len()
+            && cut.iter().zip(&want).all(|(a, b)| std::ptr::eq(*a, *b))
+            && cut_rasters.iter().all(|k| sec.rasters.contains(k));
+        if !kept {
+            items.push(DrawItem::ClipReset);
+            cut.clear();
+            cut_rasters.clear();
+        }
+        items.extend(want[cut.len()..].iter().map(|c| clip_out(c)));
+        cut = want;
+        for &k in &sec.rasters {
+            if cut_rasters.insert(k) {
+                items.push(clip_out(std::slice::from_ref(&raster[k].1)));
+            }
+        }
         sec.items.sort_by_key(|(p, r, seq, _)| (*p, *r, *seq));
         items.extend(sec.items.into_iter().map(|(_, _, _, item)| item));
-        if i + 1 < n && !sec.coverage.is_empty() {
-            items.push(clip_out(&sec.coverage));
-        }
     }
     if items.iter().any(|i| matches!(i, DrawItem::ClipOut { .. })) {
         items.push(DrawItem::ClipReset);
@@ -1025,6 +1139,16 @@ fn tile_covered(covered: &[Cover]) -> bool {
             _ => false,
         }
     })
+}
+
+/// Whether raster clip `c` cuts a cell ranked by `scale`, whose level or own
+/// scale is `cell_scale`, in folder rank `cell_rank`: it is more detailed and
+/// its folder is not below the cell's. One too rough for the zoom must also
+/// be finer than the cell's level, unless its folder is above the cell's.
+pub(crate) fn wins(c: &RasterClip, scale: u32, cell_scale: u32, cell_rank: u32) -> bool {
+    c.scale < scale
+        && c.rank <= cell_rank
+        && (!c.rough || c.rank < cell_rank || c.chart_scale < cell_scale)
 }
 
 /// Joins neighbouring Triangles items of one colour and opacity.

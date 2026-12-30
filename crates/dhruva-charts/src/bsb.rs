@@ -7,7 +7,8 @@ use crate::error::ChartError;
 use crate::handles::{BSB_FILES, HandlePool, lock, next_chart_id};
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{
-    Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px, tile_bounds, world_px_to_lonlat,
+    Bounds, ColourMode, LatLon, M_PER_NM, TileId, lonlat_to_world_px, norm_lon, tile_bounds,
+    world_px_to_lonlat,
 };
 use lru::LruCache;
 use std::fs::File;
@@ -27,6 +28,68 @@ const MAX_HEADER: usize = 4 << 20;
 /// Sanity limit on either image dimension (real charts are under 20 000
 /// pixels). Keeps a single row at most 128 KiB.
 const MAX_DIM: u32 = 1 << 17;
+/// Size of one dot of a printed chart, metres (an old scan has 0.0001, a
+/// screen-made chart about 0.00026).
+const DOT_M: f64 = 0.0002;
+/// A header scale more than this many times off the picture's is wrong.
+const SCALE_OFF: f64 = 10.0;
+/// The scale of a chart that says nothing usable (OpenCPN's for SC=0).
+const NO_SCALE: u32 = 100_000_000;
+
+/// The scale of a chart whose header says `header` (0: nothing) and whose
+/// picture covers `metres_per_dot`: the header's, unless it is missing or
+/// more than [`SCALE_OFF`] times off the picture. A dot size that cannot be
+/// right keeps the header.
+fn scale_or_picture(header: u32, metres_per_dot: f64) -> u32 {
+    if !(metres_per_dot.is_finite() && metres_per_dot > 0.0) {
+        return if header == 0 { NO_SCALE } else { header };
+    }
+    let picture = (metres_per_dot / DOT_M).clamp(1.0, f64::from(NO_SCALE));
+    let h = f64::from(header);
+    if header == 0 || h > picture * SCALE_OFF || h * SCALE_OFF < picture {
+        picture.round() as u32
+    } else {
+        header
+    }
+}
+
+/// Ground metres of one dot (the larger of one east and one south) at
+/// `at`, from how the geo-reference moves there. NaN when it cannot be
+/// worked out.
+fn metres_per_dot(georef: &Georef, wrap: bool, at: LatLon) -> f64 {
+    const STEP_DEG: f64 = 1e-4;
+    const M_PER_DEG: f64 = 60.0 * M_PER_NM;
+    // Stepping towards the middle of the world never crosses 180 degrees.
+    let dlon = if at.lon > 0.0 { -STEP_DEG } else { STEP_DEG };
+    let (x0, y0) = georef.forward(at, wrap);
+    let (xe, ye) = georef.forward(
+        LatLon {
+            lon: at.lon + dlon,
+            ..at
+        },
+        wrap,
+    );
+    let (xn, yn) = georef.forward(
+        LatLon {
+            lat: at.lat + STEP_DEG,
+            ..at
+        },
+        wrap,
+    );
+    let east_m = dlon * M_PER_DEG * at.lat.to_radians().cos();
+    let north_m = STEP_DEG * M_PER_DEG;
+    // Pixels per metre east (a, c) and north (b, d).
+    let (a, c) = ((xe - x0) / east_m, (ye - y0) / east_m);
+    let (b, d) = ((xn - x0) / north_m, (yn - y0) / north_m);
+    let det = a * d - b * c;
+    if !det.is_finite() || det == 0.0 {
+        return f64::NAN;
+    }
+    // Metres of one pixel along x, and along y.
+    let along_x = d.hypot(c) / det.abs();
+    let along_y = b.hypot(a) / det.abs();
+    along_x.max(along_y)
+}
 
 /// Decoded rows of every chart, least recently used dropped first.
 struct RowCache {
@@ -327,10 +390,11 @@ fn parse_header(text: &[u8]) -> Result<Header, ChartError> {
                     match k.as_str() {
                         "SC" => {
                             let s = v[0].parse::<f64>().unwrap_or(0.0);
+                            // 0: nothing usable (see `scale_or_picture`).
                             h.scale = if s >= 1.0 && s < f64::from(u32::MAX) {
                                 s as u32
                             } else {
-                                100_000_000 // as OpenCPN for SC=0
+                                0
                             };
                         }
                         "PR" => h.projection = v[0].to_ascii_uppercase(),
@@ -598,6 +662,15 @@ impl BsbChart {
             Vec::new()
         };
         let bounds = geo_bounds(&geo_pts, wrap);
+        let mut east = bounds.east;
+        if bounds.west > east {
+            east += 360.0;
+        }
+        let mid = LatLon {
+            lat: (bounds.south + bounds.north) / 2.0,
+            lon: norm_lon((bounds.west + east) / 2.0),
+        };
+        let scale = scale_or_picture(hd.scale, metres_per_dot(&georef, wrap, mid));
 
         // Palettes.
         let base = if !hd.rgb.is_empty() {
@@ -635,7 +708,7 @@ impl BsbChart {
                 name,
                 kind: ChartKind::Bsb,
                 bounds,
-                scale: if hd.scale == 0 { 100_000_000 } else { hd.scale },
+                scale,
             },
             width: hd.width,
             height: hd.height,
@@ -879,5 +952,30 @@ impl ChartSource for BsbChart {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dot_size_that_cannot_be_right_keeps_the_header() {
+        for dot in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(scale_or_picture(25_000, dot), 25_000, "{dot}");
+            assert_eq!(scale_or_picture(0, dot), 100_000_000, "{dot}");
+        }
+    }
+
+    #[test]
+    fn the_picture_replaces_a_scale_more_than_ten_times_off() {
+        // 5 m a dot is 1:25,000.
+        assert_eq!(scale_or_picture(250_000, 5.0), 250_000);
+        assert_eq!(scale_or_picture(250_001, 5.0), 25_000);
+        assert_eq!(scale_or_picture(2_500, 5.0), 2_500);
+        assert_eq!(scale_or_picture(2_499, 5.0), 25_000);
+        // A wild picture stays a real scale, below the ranks above it.
+        assert_eq!(scale_or_picture(0, 1e30), 100_000_000);
+        assert_eq!(scale_or_picture(0, 1e-30), 1);
     }
 }
