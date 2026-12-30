@@ -674,3 +674,234 @@ fn select_picks_same_charts_whatever_rank() {
         assert_eq!(a, b, "z{z}");
     }
 }
+
+// Charts that only touch, or barely overlap, do not take over from each
+// other (#297).
+
+fn area(south: f64, west: f64, north: f64, east: f64) -> Bounds {
+    Bounds {
+        south,
+        west,
+        north,
+        east,
+    }
+}
+
+fn chart(name: &str, kind: ChartKind, scale: u32, bounds: Bounds) -> Arc<dyn ChartSource> {
+    Arc::new(Fake(info(name, kind, scale, bounds)))
+}
+
+fn catalog(all: &[Arc<dyn ChartSource>]) -> Catalog {
+    let mut cat = Catalog::default();
+    all.iter().for_each(|c| cat.add(c.clone()));
+    cat
+}
+
+/// Names of the charts the tile at `(lat, lon)` draws at `z`.
+fn names_at(cat: &Catalog, q: &Quilt, lat: f64, lon: f64, z: u8) -> Vec<String> {
+    cat.charts_for(tile_at(lat, lon, z), q)
+        .iter()
+        .map(|c| c.info().name.clone())
+        .collect()
+}
+
+#[test]
+fn detailed_charts_edge_to_edge_all_reach_far_out() {
+    // Like a lake in seven charts: three north, four south, exact shared
+    // edges, a hair apart in scale with latitude.
+    let lat = [47.4, 47.6, 47.8];
+    let mut boxes = Vec::new();
+    for (row, cols, scales) in [
+        (0, 4, [4567, 4565, 4563, 4561]),
+        (1, 3, [4550, 4548, 4546, 0]),
+    ] {
+        let w = 0.84 / f64::from(cols);
+        for c in 0..cols {
+            let west = 9.0 + w * f64::from(c);
+            let east = 9.0 + w * f64::from(c + 1);
+            boxes.push((area(lat[row], west, lat[row + 1], east), scales[c as usize]));
+        }
+    }
+    let all: Vec<_> = boxes
+        .iter()
+        .enumerate()
+        .map(|(i, &(b, s))| chart(&format!("{i}"), ChartKind::Bsb, s, b))
+        .collect();
+    let cat = catalog(&all);
+    let q = cat.quilt(QuiltSettings::default());
+    for (i, (b, s)) in boxes.iter().enumerate() {
+        let (la, lo) = ((b.south + b.north) / 2.0, (b.west + b.east) / 2.0);
+        for z in 13..=17u8 {
+            assert!(
+                names_at(&cat, &q, la, lo, z).contains(&format!("{i}")),
+                "1:{s} at z{z}"
+            );
+        }
+        assert!(names_at(&cat, &q, la, lo, 12).is_empty(), "1:{s} at z12");
+    }
+}
+
+#[test]
+fn a_shared_edge_or_a_sliver_keeps_the_far_reach() {
+    // 1:80k from lon 1; the 1:20k ends at it, or 1 % inside it.
+    for east in [1.0, 1.01] {
+        let all = [
+            chart("fine", ChartKind::Bsb, 20_000, area(0.0, 0.0, 1.0, east)),
+            chart("coarse", ChartKind::Bsb, 80_000, area(0.0, 1.0, 1.0, 2.0)),
+        ];
+        let cat = catalog(&all);
+        let q = cat.quilt(QuiltSettings::default());
+        // x24: 480k, so from z11 (view 273k).
+        assert_eq!(names_at(&cat, &q, 0.5, 0.5, 11), ["fine"], "east {east}");
+        assert!(names_at(&cat, &q, 0.5, 0.5, 10).is_empty(), "east {east}");
+    }
+}
+
+#[test]
+fn near_equal_twins_wait_together_for_a_coarser_chart() {
+    let inside = area(0.2, 0.2, 0.8, 0.8);
+    let all = [
+        chart("a", ChartKind::Bsb, 20_000, inside),
+        chart("b", ChartKind::Bsb, 20_100, inside),
+        chart("big", ChartKind::Bsb, 350_000, area(0.0, 0.0, 1.0, 1.0)),
+    ];
+    let cat = catalog(&all);
+    let q = cat.quilt(QuiltSettings::default());
+    assert_eq!(names_at(&cat, &q, 0.5, 0.5, 13), ["big"]);
+    // Both stretch towards the 1:350k (reach about 40k), not each other.
+    assert_eq!(names_at(&cat, &q, 0.5, 0.5, 14), ["big", "b", "a"]);
+}
+
+#[test]
+fn pack_that_only_touches_a_kap_keeps_its_far_reach() {
+    let pack = FakePack {
+        info: info("p", ChartKind::MbTiles, 8_530, area(0.0, 0.0, 1.0, 1.0)),
+        min_zoom: 0,
+        tiles: Some(100),
+        coarsest: 8_530,
+    };
+    let all: [Arc<dyn ChartSource>; 2] = [
+        Arc::new(pack),
+        chart("kap", ChartKind::Bsb, 350_000, area(0.0, 1.0, 1.0, 2.0)),
+    ];
+    let cat = catalog(&all);
+    let q = cat.quilt(QuiltSettings::default());
+    assert_eq!(names_at(&cat, &q, 0.5, 0.5, 12), ["p"]);
+}
+
+#[test]
+fn small_kap_inside_a_large_pack_still_takes_the_far_reach_from_it() {
+    // The KAP covers little of the pack, but the pack covers all the KAP.
+    let all = [
+        pack(8_530, 0, 100),
+        chart("kap", ChartKind::Bsb, 350_000, area(0.0, 0.0, 1.0, 1.0)),
+    ];
+    let cat = catalog(&all);
+    let q = cat.quilt(QuiltSettings::default());
+    assert_eq!(names_at(&cat, &q, 0.5, 0.5, 12), ["kap"]);
+}
+
+#[test]
+fn coarser_chart_beside_does_not_drop_a_detailed_one_zoomed_in() {
+    // B has a finer chart over another part of it; C, beside B, has none.
+    // Zoomed in where B and C share a tile, B must still be drawn.
+    let all = [
+        chart("f", ChartKind::Bsb, 20_000, area(0.0, 0.0, 0.3, 0.3)),
+        chart("b", ChartKind::Bsb, 160_000, area(0.0, 0.0, 1.0, 1.0)),
+        chart("c", ChartKind::Bsb, 320_000, area(0.0, 1.001, 1.0, 2.0)),
+    ];
+    let cat = catalog(&all);
+    let q = cat.quilt(QuiltSettings::default());
+    for z in 14..=18u8 {
+        assert!(
+            names_at(&cat, &q, 0.5, 0.9999, z).contains(&"b".into()),
+            "z{z}"
+        );
+    }
+    assert_eq!(names_at(&cat, &q, 0.5, 1.0005, 14), ["c", "b"]);
+}
+
+#[test]
+fn far_reaching_chart_does_not_drag_in_one_past_its_reach() {
+    // At z11 A (x24) draws; F, coarser, is past its reach and lies over E.
+    // F shrunk that far would hide E.
+    let all = [
+        chart("a", ChartKind::Bsb, 50_000, area(0.0, 0.0, 1.0, 1.0)),
+        chart("f", ChartKind::Bsb, 80_000, area(0.0, 1.001, 1.0, 2.0)),
+        chart("e", ChartKind::Bsb, 1_500_000, area(-5.0, 1.02, 5.0, 10.0)),
+    ];
+    let cat = catalog(&all);
+    let q = cat.quilt(QuiltSettings::default());
+    assert_eq!(names_at(&cat, &q, 0.5, 1.0005, 11), ["e", "a"]);
+}
+
+#[test]
+fn bands_of_cells_never_hide_detail_or_leave_holes() {
+    // Cells as NOAA ENCs lie: side by side within a band, bands stacked.
+    // Each with its reach (1:N): the 1:700k x24; the others stretched to
+    // the band under them, at most doubled.
+    let cells = [
+        (12_000, 20_001.0, area(41.2, -72.6, 41.4, -72.4)),
+        (10_000, 20_000.0, area(41.2, -72.4, 41.4, -72.2)),
+        (80_000, 160_000.0, area(41.0, -73.0, 42.0, -72.0)),
+        (90_000, 175_001.0, area(41.0, -72.0, 42.0, -71.0)),
+        (700_000, 16_800_000.0, area(40.0, -74.0, 44.0, -70.0)),
+    ];
+    let (enc, bsb) = (ChartKind::Enc, ChartKind::Bsb);
+    for kinds in [[enc; 5], [enc, bsb, enc, bsb, enc], [bsb; 5]] {
+        let all: Vec<_> = cells
+            .iter()
+            .zip(kinds)
+            .map(|(&(s, _, b), k)| chart(&s.to_string(), k, s, b))
+            .collect();
+        let cat = catalog(&all);
+        let q = cat.quilt(QuiltSettings::default());
+        // A grid of points, and points just either side of shared edges.
+        let lats = [40.5, 41.1, 41.25, 41.3999, 41.4001, 41.9, 43.0];
+        let lons = [
+            -73.5, -72.9, -72.5, -72.4001, -72.3999, -72.3, -72.0001, -71.9999, -71.5, -70.5,
+        ];
+        for z in 6..=18u8 {
+            for lat in lats {
+                for lon in lons {
+                    let got = names_at(&cat, &q, lat, lon, z);
+                    let at = LatLon { lat, lon };
+                    // The most detailed chart here that reaches this far.
+                    let finest = cells
+                        .iter()
+                        .filter(|(_, reach, b)| b.contains(at) && view_scale(z) < reach * 1.05)
+                        .map(|c| c.0)
+                        .min();
+                    let at = format!("{kinds:?} z{z} at {lat}, {lon}: {got:?}");
+                    assert!(!got.is_empty(), "hole: {at}");
+                    if let Some(s) = finest {
+                        assert!(got.contains(&s.to_string()), "1:{s} missing: {at}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn first_zoom_is_where_a_chart_starts_to_reach() {
+    let all = [bsb(4_550), bsb(350_000)];
+    let q = quilt(&all, 0);
+    // Stretched to 1:9100 only (there is a coarser chart over it).
+    assert_eq!(q.first_zoom(Path::new("/charts/4550.kap")), Some(16));
+    assert_eq!(q.first_zoom(Path::new("/charts/350000.kap")), Some(6));
+    assert_eq!(q.first_zoom(Path::new("/charts/none.kap")), None);
+    let alone = quilt(&[bsb(4_550)], 0);
+    assert_eq!(alone.first_zoom(Path::new("/charts/4550.kap")), Some(13));
+    // Past the last zoom.
+    let tiny = quilt(&[bsb(1)], 0);
+    assert_eq!(tiny.first_zoom(Path::new("/charts/1.kap")), None);
+}
+
+#[test]
+fn first_zoom_of_a_cm93_set_is_zero() {
+    let d = tempfile::tempdir().unwrap();
+    let set = cm93(&d, "set");
+    let q = quilt(std::slice::from_ref(&set), 0);
+    assert_eq!(q.first_zoom(&set.info().path), Some(0));
+}

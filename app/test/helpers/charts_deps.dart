@@ -51,7 +51,7 @@ class ChartsFixture {
       platform: platform,
       tidePrefs: TidePrefsController(),
       chartImport: android ? controller : null,
-      onShowOnChart: show ? shownAreas.add : null,
+      onShowOnChart: show ? (area, _) => shownAreas.add(area) : null,
     );
   }
 

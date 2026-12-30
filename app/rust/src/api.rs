@@ -1889,6 +1889,14 @@ pub struct ChartFolderDto {
     pub name: String,
 }
 
+/// Where to look to see a pack's charts: see `pack_view`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PackViewDto {
+    pub lat: f64,
+    pub lon: f64,
+    pub zoom: u8,
+}
+
 #[derive(Debug, Clone)]
 pub struct ViewCoverageDto {
     pub kind: ViewCoverageKind,
@@ -3069,6 +3077,24 @@ impl DhruvaEngine {
     /// active group.
     pub fn view_coverage(&self, lat: f64, lon: f64, z: u8) -> ViewCoverageDto {
         self.engine.view_coverage(LatLon { lat, lon }, z).into()
+    }
+
+    /// Where to look instead when none of `folder`'s charts would draw in
+    /// `area` at tile zoom `z`; `None` to stay.
+    pub fn pack_view(&self, folder: String, area: PackBoxDto, z: u8) -> Option<PackViewDto> {
+        let area = dhruva_core::Bounds {
+            south: area.south_deg,
+            west: area.west_deg,
+            north: area.north_deg,
+            east: area.east_deg,
+        };
+        self.engine
+            .pack_view(std::path::Path::new(&folder), area, z)
+            .map(|(at, zoom)| PackViewDto {
+                lat: at.lat,
+                lon: at.lon,
+                zoom,
+            })
     }
 
     /// See [`Engine::chart_card`].

@@ -3073,6 +3073,121 @@ mod vectors {
         image::load_from_memory(png).unwrap().to_rgba8()
     }
 
+    // Where "Show" of a pack goes when its area would draw nothing (#297).
+
+    fn square(south: f64, west: f64, deg: f64) -> Bounds {
+        Bounds {
+            south,
+            west,
+            north: south + deg,
+            east: west + deg,
+        }
+    }
+
+    /// An engine whose chart folder holds these KAPs.
+    fn pack_fixture(kaps: &[(&str, Bounds, u32)]) -> (Fx, Engine) {
+        let f = fixture((0.0, 5.0));
+        std::fs::remove_file(f.charts.join("DH5TEST1.000")).unwrap();
+        for &(name, b, scale) in kaps {
+            let path = f.charts.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            solid_kap(&path, b, scale);
+        }
+        let e = open_fx(&f);
+        (f, e)
+    }
+
+    /// Two detailed charts with a gap between them, and the box of both.
+    const GAP: [f64; 2] = [10.0, 10.4];
+
+    fn detailed() -> ([(&'static str, Bounds, u32); 2], Bounds) {
+        let [a, b] = GAP;
+        let area = Bounds {
+            south: 50.0,
+            west: a,
+            north: 50.1,
+            east: b + 0.1,
+        };
+        let kaps = [
+            ("set/a.kap", square(50.0, a, 0.1), 4_550),
+            ("set/b.kap", square(50.0, b, 0.1), 4_560),
+        ];
+        (kaps, area)
+    }
+
+    #[test]
+    fn pack_view_zooms_in_to_detailed_charts() {
+        let (kaps, _) = detailed();
+        let (f, e) = pack_fixture(&kaps);
+        // Over the first chart: the middle of the area stays.
+        let area = square(50.02, 10.02, 0.04);
+        let (at, z) = e.pack_view(&f.charts.join("set"), area, 10).unwrap();
+        assert_eq!(z, 13);
+        assert!((at.lat - 50.04).abs() < 1e-9 && (at.lon - 10.04).abs() < 1e-9);
+        // Near enough already, or closer: stay.
+        for z in [13, 16] {
+            assert_eq!(e.pack_view(&f.charts.join("set"), area, z), None);
+        }
+        // No chart of the folder in the area.
+        let away = square(40.0, 10.0, 1.0);
+        assert_eq!(e.pack_view(&f.charts.join("set"), away, 10), None);
+    }
+
+    #[test]
+    fn pack_view_goes_to_the_nearest_chart_from_a_gap() {
+        let (kaps, area) = detailed();
+        let (f, e) = pack_fixture(&kaps);
+        // The middle (10.25) is in no chart; make the second one nearer.
+        let area = Bounds {
+            west: 10.02,
+            ..area
+        };
+        let (at, z) = e.pack_view(&f.charts.join("set"), area, 10).unwrap();
+        assert_eq!(z, 13);
+        assert!((at.lat - 50.05).abs() < 1e-3 && (at.lon - 10.45).abs() < 1e-3);
+    }
+
+    #[test]
+    fn pack_view_leaves_a_pack_with_an_overview_chart() {
+        let (kaps, area) = detailed();
+        let over = ("set/over.kap", square(49.0, 9.0, 3.0), 700_000);
+        let (f, e) = pack_fixture(&[kaps[0], kaps[1], over]);
+        assert_eq!(e.pack_view(&f.charts.join("set"), area, 10), None);
+    }
+
+    #[test]
+    fn pack_view_ignores_a_folder_switched_off_and_other_folders() {
+        let (kaps, area) = detailed();
+        // Another folder's chart draws over the area at any zoom here.
+        let other = ("other/o.kap", square(49.0, 9.0, 3.0), 700_000);
+        let (f, e) = pack_fixture(&[kaps[0], kaps[1], other]);
+        let set = f.charts.join("set");
+        // The other chart takes the far reach from these two.
+        let (_, z) = e.pack_view(&set, area, 10).unwrap();
+        assert_eq!(z, 16);
+        let centre = LatLon {
+            lat: 50.05,
+            lon: 10.05,
+        };
+        e.set_folder_on(&set, false, centre).unwrap();
+        assert_eq!(e.pack_view(&set, area, 10), None);
+    }
+
+    #[test]
+    fn pack_view_handles_a_box_across_180() {
+        let (f, e) = pack_fixture(&[("set/w.kap", square(10.0, 179.8, 0.1), 4_550)]);
+        let area = Bounds {
+            south: 10.0,
+            west: 179.7,
+            north: 10.1,
+            east: -179.7,
+        };
+        // The middle of the box (180) is beside the chart, not at 0.
+        let (at, z) = e.pack_view(&f.charts.join("set"), area, 9).unwrap();
+        assert_eq!(z, 13);
+        assert!((at.lon - 179.85).abs() < 1e-3, "{at:?}");
+    }
+
     /// One-colour KAP over `b`.
     fn solid_kap(path: &Path, b: Bounds, scale: u32) {
         let refs = [
