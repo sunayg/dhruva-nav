@@ -68,6 +68,9 @@ the user as slower); the drawing and arrow from engine state alone (chosen).
   that it is not kept); buttons "Go back" and "Clear".
 - **Large windows** (at least 700 wide and 600 high): arrow left, figures
   right, both large. Short windows keep their two columns. Phones: one column.
+- **Chart** centres the chart on the target: its mark, else its last known
+  place, else the boat. It zooms in to 12 if further out, never out. While a
+  mark is being placed, the chart is not moved.
 
 ## MOB strip
 

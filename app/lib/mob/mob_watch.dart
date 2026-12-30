@@ -112,6 +112,10 @@ class MobWatch extends ChangeNotifier {
   /// unacknowledged cause; [showChart] shrinks it to the strip.
   bool showFullScreen = false;
 
+  /// Counts [showChart] calls, so the chart can show the target each time
+  /// the MOB screen gives way to it.
+  int chartAsked = 0;
+
   /// Stopping the sound failed: it may still be on.
   bool soundMayBeOn = false;
 
@@ -519,6 +523,7 @@ class MobWatch extends ChangeNotifier {
   /// The MOB screen shrinks to the strip.
   void showChart() {
     showFullScreen = false;
+    chartAsked++;
     _syncLockScreen();
     _notify();
   }
