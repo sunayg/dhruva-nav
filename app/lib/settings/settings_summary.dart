@@ -62,3 +62,19 @@ String vectorSummary(S52SettingsDto s) {
   };
   return 'Safety depth $depth m · $category';
 }
+
+/// A depth in metres as the engine has it: "3", "2.75".
+String depthText(double m) {
+  final t = '$m';
+  return t.endsWith('.0') ? t.substring(0, t.length - 2) : t;
+}
+
+/// The grey line under Depths: "Safety depth 3 m".
+String depthsLine(S52SettingsDto s) => 'Safety depth ${depthText(s.safetyM)} m';
+
+/// The grey line under Detail.
+String detailLine(DisplayCategoryDto c) => switch (c) {
+  DisplayCategoryDto.base => 'Least. Buoys and lights are hidden.',
+  DisplayCategoryDto.standard => 'Standard',
+  DisplayCategoryDto.other => 'All',
+};
