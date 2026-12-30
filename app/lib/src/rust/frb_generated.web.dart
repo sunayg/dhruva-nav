@@ -279,6 +279,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartObjectDto dco_decode_chart_object_dto(dynamic raw);
 
   @protected
+  ChartProblemDto dco_decode_chart_problem_dto(dynamic raw);
+
+  @protected
   ChartTimeDto dco_decode_chart_time_dto(dynamic raw);
 
   @protected
@@ -1359,6 +1362,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartObjectDto sse_decode_chart_object_dto(SseDeserializer deserializer);
+
+  @protected
+  ChartProblemDto sse_decode_chart_problem_dto(SseDeserializer deserializer);
 
   @protected
   ChartTimeDto sse_decode_chart_time_dto(SseDeserializer deserializer);
@@ -2741,6 +2747,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_chart_object_dto(
     ChartObjectDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_chart_problem_dto(
+    ChartProblemDto self,
     SseSerializer serializer,
   );
 

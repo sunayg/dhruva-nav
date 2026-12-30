@@ -974,3 +974,149 @@ fn an_import_into_a_card_folder_given_later_is_accepted() {
     assert!(e.set_library_dirs(vec![f.lib.clone(), card_lib.clone()], false));
     e.import_plan(&card_lib, "A", SRC, entries).unwrap();
 }
+
+// ---- The Charts folder's own automatic group ----
+
+fn auto_ids(e: &Engine) -> Vec<String> {
+    e.list_auto_chart_groups()
+        .into_iter()
+        .map(|g| g.id)
+        .collect()
+}
+
+fn auto_id(p: &Path) -> String {
+    dhruva_charts::auto_groups::auto_group_id(p)
+}
+
+/// A chart in the library itself, one in a set below it, and one in a
+/// folder of the user's outside it.
+fn library_and_outside(f: &Fx) -> PathBuf {
+    let out = f.dir.path().join("mine");
+    fs::create_dir_all(f.lib.join("Set")).unwrap();
+    fs::create_dir_all(&out).unwrap();
+    kap(&f.lib.join("a.kap"), 70.0);
+    kap(&f.lib.join("Set/b.kap"), 72.0);
+    kap(&out.join("c.kap"), 74.0);
+    out
+}
+
+#[test]
+fn the_charts_folder_has_no_group_of_its_own_when_it_is_all_charts() {
+    let f = fx();
+    fs::create_dir_all(f.lib.join("Set")).unwrap();
+    kap(&f.lib.join("a.kap"), 70.0);
+    kap(&f.lib.join("Set/b.kap"), 72.0);
+    let e = open(f.cfg());
+    assert_eq!(auto_ids(&e), [auto_id(&f.lib.join("Set"))]);
+    assert!(
+        e.set_active_chart_group(Some(&auto_id(&f.lib))).is_err(),
+        "a group that is not listed cannot be picked"
+    );
+}
+
+#[test]
+fn the_charts_folder_keeps_its_group_when_other_charts_exist() {
+    let f = fx();
+    let out = library_and_outside(&f);
+    let e = open(f.cfg());
+    e.set_chart_dirs(vec![out.clone()]);
+    assert!(
+        auto_ids(&e).contains(&auto_id(&f.lib)),
+        "{:?}",
+        auto_ids(&e)
+    );
+    assert!(auto_ids(&e).contains(&auto_id(&out)));
+}
+
+#[test]
+fn an_active_charts_folder_group_that_becomes_all_charts_is_dropped_quietly() {
+    let f = fx();
+    let out = library_and_outside(&f);
+    let e = open(f.cfg());
+    e.set_chart_dirs(vec![out.clone()]);
+    e.set_active_chart_group(Some(&auto_id(&f.lib))).unwrap();
+    e.set_chart_dirs(vec![]);
+    assert_eq!(e.active_chart_group(), None);
+    assert_eq!(e.take_group_notice(), None);
+    assert!(!auto_ids(&e).contains(&auto_id(&f.lib)));
+    // Saved as all charts: more charts later do not bring the group back.
+    e.set_chart_dirs(vec![out]);
+    assert_eq!(e.active_chart_group(), None);
+    drop(e);
+    assert_eq!(open(f.cfg()).active_chart_group(), None);
+}
+
+#[test]
+fn a_saved_charts_folder_group_that_is_all_charts_is_dropped_at_start() {
+    let f = fx();
+    let out = library_and_outside(&f);
+    {
+        let e = open(f.cfg());
+        e.set_chart_dirs(vec![out.clone()]);
+        e.set_active_chart_group(Some(&auto_id(&f.lib))).unwrap();
+    }
+    fs::remove_file(out.join("c.kap")).unwrap();
+    let e = open(f.cfg());
+    assert_eq!(e.active_chart_group(), None);
+    assert_eq!(e.take_group_notice(), None);
+}
+
+#[test]
+fn a_charts_folder_group_stays_while_another_folder_cannot_be_read() {
+    let f = fx();
+    let out = library_and_outside(&f);
+    let e = open(f.cfg());
+    e.set_chart_dirs(vec![out.clone()]);
+    let id = auto_id(&f.lib);
+    e.set_active_chart_group(Some(&id)).unwrap();
+    // The other folder's drive is unplugged for a moment.
+    let away = f.dir.path().join("away");
+    fs::rename(&out, &away).unwrap();
+    e.set_chart_dirs(vec![out.clone()]);
+    assert_eq!(e.active_chart_group(), Some(id.clone()));
+    // Nor is it dropped by a start while the folder is away.
+    drop(e);
+    let e = open(f.cfg());
+    fs::rename(&away, &out).unwrap();
+    e.set_chart_dirs(vec![out]);
+    assert_eq!(e.active_chart_group(), Some(id));
+}
+
+#[test]
+fn a_listed_folder_that_is_not_there_is_missing() {
+    let f = fx();
+    let gone = f.dir.path().join("usb/charts");
+    let e = open(f.cfg());
+    let errs = e.set_chart_dirs(vec![gone.clone()]);
+    let msg = error_for(&errs, &gone).unwrap_or_else(|| panic!("{errs:?}"));
+    assert_eq!(
+        dhruva_engine::chart_problem(msg),
+        dhruva_engine::ChartProblem::Missing,
+        "{msg}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_may_not_be_read_has_no_access() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx();
+    let locked = f.dir.path().join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    let mode = |m| fs::set_permissions(&locked, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    // Root reads it anyway: the kinds are tested in dhruva-charts.
+    if fs::read_dir(&locked).is_ok() {
+        mode(0o755);
+        return;
+    }
+    let e = open(f.cfg());
+    let errs = e.set_chart_dirs(vec![locked.clone()]);
+    mode(0o755);
+    let msg = error_for(&errs, &locked).unwrap_or_else(|| panic!("{errs:?}"));
+    assert_eq!(
+        dhruva_engine::chart_problem(msg),
+        dhruva_engine::ChartProblem::NoAccess,
+        "{msg}"
+    );
+}

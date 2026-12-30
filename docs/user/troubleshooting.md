@@ -62,8 +62,8 @@ on the device, so they survive a restart. If it can't read them back:
 - **Vector chart depths**: "Check your safety depth. It is back to 3 m."
   The saved depths could not be read, and 3 m may be shallower than your
   boat needs. Tap **Depths** to open the depth settings (**Settings →
-  Charts → Vector charts**), check Shallow, Safety and Deep; each saves when
-  you leave its box. The strip stays until they are saved.
+  Charts → Depths**), check Shallow, Safety and Deep; each saves on
+  its own. The strip stays until they are saved.
 
 If the safety file itself was damaged, Dhruva keeps a copy of it and
 names where in the reason.
@@ -108,8 +108,10 @@ you to check them.
 ## A chart file failed
 
 A chart file that can't be read is skipped: every other chart still
-loads. **Menu → Settings → Charts** shows `1 file failed` (or how
-many), and lists each failed file by its path with the reason.
+loads. **Menu → Settings → Charts** shows `1 problem file` (or how many).
+Tap it: **Problem files** groups them by what is wrong and says what to do,
+and **Details** has each path and message. **Try again** reads every chart
+again.
 
 A common reason is a file cut short by a broken download. Encrypted
 charts (oeSENC) are not read at all, so they are not listed here either.
@@ -121,7 +123,9 @@ Other chart messages:
   button.
 - `Group … is gone: showing all charts`: the folder behind an automatic
   group was removed.
-- A missing or unreadable chart folder is listed in **Settings → Charts** too.
+- A missing or unreadable chart folder is listed there too. On Android a
+  folder Dhruva may no longer read shows as **No access to** on the Charts
+  page.
 
 ## Alarm sound
 

@@ -12,7 +12,7 @@ import 'package:dhruva/settings/display_settings_page.dart';
 import 'package:dhruva/settings/gps_settings_page.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
-import 'package:dhruva/settings/vector_settings_section.dart';
+import 'package:dhruva/settings/s52_settings_store.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/dhruva_page.dart';
 import 'package:flutter/foundation.dart';
@@ -223,16 +223,15 @@ void main() {
             tester.getSize(strip).height,
             greaterThanOrEqualTo(sizes.bannerMin),
           );
-          // A tap opens Charts > Vector charts, where the depths are fixed.
+          // A tap opens Charts > Depths, where the depths are fixed.
           await tester.tap(strip);
           await tester.pumpAndSettle();
-          expect(find.byKey(const Key('vectorChartsPage')), findsOneWidget);
+          expect(find.byKey(const Key('depthsPage')), findsOneWidget);
           // Saving the depths clears it; back on the chart the strip is gone.
           api.saveS52Depths(api.s52);
           await tester.pump(const Duration(milliseconds: 100));
-          Navigator.of(
-            tester.element(find.byKey(const Key('vectorChartsPage'))),
-          ).pop();
+          Navigator.of(tester.element(find.byKey(const Key('depthsPage'))))
+              .pop();
           await tester.pumpAndSettle();
           expect(find.byKey(const Key('s52RestoreStrip')), findsNothing);
         },

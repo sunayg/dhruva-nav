@@ -250,14 +250,8 @@ void main() {
           expect(tester.getSize(button).width, greaterThanOrEqualTo(floor));
           await tester.tap(find.text('Depths'));
           await tester.pumpAndSettle();
-          expect(find.byKey(const Key('vectorSafetyField')), findsOneWidget);
-          expect(
-            find.text(
-              'Check Shallow, Safety and Deep. They are back to the '
-              'defaults.',
-            ),
-            findsOneWidget,
-          );
+          expect(find.byKey(const Key('depthsPage')), findsOneWidget);
+          expect(find.byKey(const Key('s52RestoreNotice')), findsOneWidget);
           expect(tester.takeException(), isNull);
           debugDefaultTargetPlatformOverride = null;
         });

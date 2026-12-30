@@ -9,10 +9,11 @@ import '../layout/places.dart';
 import '../theme.dart';
 import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart';
+import '../widgets/quiet_row.dart' show MainButton;
 import 'chart_group_edit_screen.dart';
 
-/// "All charts", then the chart groups with Rename and Delete, and
-/// "New group". Tapping a group opens it in the editor.
+/// The chart groups with Rename and Delete, "New group" and the folder
+/// groups. Tapping a group opens it in the editor.
 class ChartGroupsScreen extends StatefulWidget {
   const ChartGroupsScreen({super.key, required this.api});
 
@@ -78,6 +79,8 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
       context,
       title: 'New group',
       initial: '',
+      okLabel: 'Create',
+      hint: 'Name, like Summer trip',
       save: (name) => _save(
         (n) => ChartGroupDto(id: id, name: n, elements: const []),
         name,
@@ -160,14 +163,23 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
     final sizes = DhruvaSizes.of(context);
     return DhruvaPage(
       api: _api,
-      title: 'Chart groups',
+      title: 'Groups',
       child: ListView(
         padding: const EdgeInsets.all(12),
         children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Text(
+              'A group shows only some of your charts, for one trip or area.',
+              style: text.bodyLarge,
+            ),
+          ),
+          SizedBox(height: sizes.gap),
           SizedBox(
             height: sizes.button,
-            child: FilledButton.icon(
+            child: MainButton(
               key: const Key('newGroupButton'),
+              minimumSize: Size(sizes.buttonMinWidth, sizes.button),
               onPressed: _new,
               icon: const Icon(Icons.add),
               label: const Text('New group'),
@@ -179,22 +191,6 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
               child: Text(_error!, style: text.titleMedium),
             ),
           const SizedBox(height: 8),
-          ConstrainedBox(
-            constraints: BoxConstraints(minHeight: sizes.tile),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('All charts', style: sizes.rowTitle(text)),
-                  Text(
-                    'Every chart in the chart folders. Not editable.',
-                    style: sizes.rowDetail(text),
-                  ),
-                ],
-              ),
-            ),
-          ),
           for (final g in _groups) ...[
             const Divider(height: 1),
             InkWell(
@@ -247,9 +243,21 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
                   child: Row(
                     children: [
                       Expanded(
-                        child: Text(
-                          'Make a group for each chart folder',
-                          style: sizes.rowTitle(text),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 8),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Folder groups',
+                                style: sizes.rowTitle(text),
+                              ),
+                              Text(
+                                'Also make a group for each folder',
+                                style: sizes.rowDetail(text),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                       const SizedBox(width: 16),
@@ -290,7 +298,7 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
                           minimumSize: Size(sizes.buttonMinWidth, sizes.button),
                         ),
                         onPressed: () => _copy(g),
-                        child: const Text('Copy to my groups'),
+                        child: const Text('Copy'),
                       ),
                     ],
                   ),
@@ -312,11 +320,18 @@ Future<bool> askGroupName(
   required String title,
   required String initial,
   required Future<String?> Function(String name) save,
+  String okLabel = 'OK',
+  String? hint,
 }) async =>
     await showClearDialog<bool>(
       context: context,
-      builder: (_) =>
-          _GroupNameDialog(title: title, initial: initial, save: save),
+      builder: (_) => _GroupNameDialog(
+        title: title,
+        initial: initial,
+        save: save,
+        okLabel: okLabel,
+        hint: hint,
+      ),
     ) ??
     false;
 
@@ -326,11 +341,15 @@ class _GroupNameDialog extends StatefulWidget {
     required this.title,
     required this.initial,
     required this.save,
+    required this.okLabel,
+    this.hint,
   });
 
   final String title;
   final String initial;
   final Future<String?> Function(String name) save;
+  final String okLabel;
+  final String? hint;
 
   @override
   State<_GroupNameDialog> createState() => _GroupNameDialogState();
@@ -370,7 +389,11 @@ class _GroupNameDialogState extends State<_GroupNameDialog> {
       controller: _controller,
       autofocus: true,
       style: Theme.of(context).textTheme.titleLarge,
-      decoration: InputDecoration(labelText: 'Name', errorText: _error),
+      decoration: InputDecoration(
+        labelText: 'Name',
+        hintText: widget.hint,
+        errorText: _error,
+      ),
       onSubmitted: (_) => _ok(),
     ),
     actions: [
@@ -388,7 +411,7 @@ class _GroupNameDialogState extends State<_GroupNameDialog> {
           minimumSize: DhruvaSizes.of(context).dialogButton,
         ),
         onPressed: _ok,
-        child: const Text('OK'),
+        child: Text(widget.okLabel),
       ),
     ],
   );

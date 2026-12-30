@@ -1,10 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::path::Path;
+
+/// How [`ChartError::Missing`] starts.
+pub const MISSING_PREFIX: &str = "Cannot find ";
+/// How [`ChartError::NoAccess`] starts.
+pub const NO_ACCESS_PREFIX: &str = "No access to ";
+
 /// Errors from reading a chart file.
 #[derive(Debug, thiserror::Error)]
 pub enum ChartError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    /// A file or folder that is not there. Starts with [`MISSING_PREFIX`].
+    #[error("Cannot find {0}. If it is on a memory card, put the card back in.")]
+    Missing(String),
+    /// A file or folder the app may not read. Starts with
+    /// [`NO_ACCESS_PREFIX`].
+    #[error("No access to {0}")]
+    NoAccess(String),
     /// The file is damaged or not a chart of the expected format.
     #[error("corrupt chart: {0}")]
     Corrupt(String),
@@ -49,7 +63,28 @@ impl ChartError {
             // Kept by a scan only when it was lasting.
             | ChartError::Saved(_) => true,
             ChartError::PartlyDamaged(e) => e.is_lasting(),
-            ChartError::Io(_) | ChartError::Panicked(_) => false,
+            ChartError::Io(_)
+            | ChartError::Missing(_)
+            | ChartError::NoAccess(_)
+            | ChartError::Panicked(_) => false,
+        }
+    }
+
+    /// `self`, a failure to read `path`, said as [`ChartError::Missing`]
+    /// or [`ChartError::NoAccess`] when that is what it was. Decided by
+    /// the kind of the I/O error, never by the system's words.
+    pub(crate) fn at(self, path: &Path) -> ChartError {
+        use std::io::ErrorKind;
+        let kind = match &self {
+            ChartError::Io(e) => Some(e.kind()),
+            // A reader that hides the I/O error (a database): ask the file.
+            _ if path.is_file() => std::fs::File::open(path).err().map(|e| e.kind()),
+            _ => None,
+        };
+        match kind {
+            Some(ErrorKind::NotFound) => ChartError::Missing(path.display().to_string()),
+            Some(ErrorKind::PermissionDenied) => ChartError::NoAccess(path.display().to_string()),
+            _ => self,
         }
     }
 }
@@ -67,5 +102,24 @@ pub(crate) fn catch_panic<T>(f: impl FnOnce() -> Result<T, ChartError>) -> Resul
                 .unwrap_or_else(|| "panic".into());
             Err(ChartError::Panicked(msg))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Error, ErrorKind};
+
+    fn at(kind: ErrorKind) -> String {
+        ChartError::Io(Error::new(kind, "os words"))
+            .at(Path::new("/x/y"))
+            .to_string()
+    }
+
+    #[test]
+    fn a_read_failure_says_missing_or_no_access() {
+        assert!(at(ErrorKind::NotFound).starts_with("Cannot find /x/y"));
+        assert_eq!(at(ErrorKind::PermissionDenied), "No access to /x/y");
+        assert_eq!(at(ErrorKind::Other), "I/O error: os words");
     }
 }

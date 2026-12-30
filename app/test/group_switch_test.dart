@@ -48,6 +48,8 @@ void main() {
   setUp(() {
     api = _Api();
     api.groups.addAll([group('g1', 'West coast'), group('g2', 'Islands')]);
+    // A chart in view: with none, the sheet offers Get charts, not groups.
+    api.chartList = [chartAround('/c/home.kap', 18.92, 72.83)];
   });
   tearDown(() => api.close());
 
@@ -63,10 +65,19 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// The groups are one tap down, behind the Showing row.
+  Future<void> openChoice(WidgetTester tester) async {
+    await tester.ensureVisible(find.byKey(const Key('showingRow')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('showingRow')));
+    await tester.pumpAndSettle();
+  }
+
   /// The chart shows no group name: open the sheet and see which row is
   /// marked as current, then close it.
   Future<void> expectCurrent(WidgetTester tester, String id) async {
     await openSheet(tester);
+    await openChoice(tester);
     expect(find.byKey(Key('groupCurrent_$id')), findsOneWidget);
     await tester.tapAt(const Offset(10, 10));
     await tester.pumpAndSettle();
@@ -94,11 +105,11 @@ void main() {
     await pumpApp(tester);
     await openSheet(tester);
     expect(find.text('All charts'), findsWidgets);
+    await openChoice(tester);
     expect(find.byKey(const Key('groupChoice_all')), findsOneWidget);
     expect(find.byKey(const Key('groupCurrent_all')), findsOneWidget);
 
-    // With no chart here, "All charts" also shows a "Get charts" button, so
-    // the rows below it start off the 800 x 600 test screen: scroll first,
+    // The rows may start off the 800 x 600 test screen: scroll first,
     // as a person would.
     await tester.ensureVisible(find.byKey(const Key('groupChoice_g2')));
     await tester.pumpAndSettle();
@@ -110,6 +121,7 @@ void main() {
 
     // The group already active: nothing is sent.
     await openSheet(tester);
+    await openChoice(tester);
     expect(find.byKey(const Key('groupCurrent_g2')), findsOneWidget);
     await tester.tap(find.byKey(const Key('groupChoice_g2')));
     await tester.pumpAndSettle();
@@ -135,11 +147,13 @@ void main() {
     await pumpApp(tester);
 
     await openSheet(tester);
+    await openChoice(tester);
     await tester.tap(find.byKey(const Key('groupChoice_g1')));
     await tester.pumpAndSettle();
     expect(find.textContaining('No charts in'), findsNothing);
 
     await openSheet(tester);
+    await openChoice(tester);
     await tester.tap(find.byKey(const Key('groupChoice_g2')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
@@ -295,6 +309,7 @@ void main() {
   ) async {
     await pumpApp(tester);
     await openSheet(tester);
+    await openChoice(tester);
     // The group is deleted behind the sheet's back.
     api.groups.removeWhere((g) => g.id == 'g2');
     await tester.tap(find.byKey(const Key('groupChoice_g2')));
@@ -302,6 +317,7 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(api.activeGroup, isNull);
     await openSheet(tester);
+    await openChoice(tester);
     expect(find.byKey(const Key('groupChoice_g2')), findsNothing);
   });
 
@@ -371,7 +387,19 @@ void main() {
         findsNothing,
       );
       await openSheet(tester);
-      // The sheet is at most half the screen: scroll to the current row.
+      // The sheet is at most half the screen: scroll to Showing, then to
+      // the current row.
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('showingRow')),
+        50,
+        scrollable: find
+            .descendant(
+              of: find.byKey(const Key('groupSheet')),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await openChoice(tester);
       await tester.scrollUntilVisible(
         find.byKey(const Key('groupCurrent_g2')),
         50,

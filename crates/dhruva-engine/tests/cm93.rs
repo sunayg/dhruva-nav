@@ -718,3 +718,36 @@ fn cm93_pick_says_nothing_it_is_not_told() {
     assert!(main.light_lines.is_empty());
     assert_eq!(o.depth, None);
 }
+
+#[test]
+fn a_bad_cell_stays_listed_after_a_rescan_until_replaced() {
+    let idx = home_index();
+    let f = fixture(
+        &[
+            (rel(idx, '0'), cell_bytes(idx, true)),
+            (rel(idx, 'A'), b"not a cell at all".to_vec()),
+        ],
+        false,
+    );
+    let e = open(&f);
+    let t = tile_at(buoy_at(idx), Z);
+    assert!(tile(&e, t).is_some());
+    let errs = cm93_errors(&e);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    let bad = errs[0].0.clone();
+
+    let dirs = e.chart_dirs();
+    let again = e.set_chart_dirs(dirs.clone());
+    assert!(again.iter().any(|(p, _)| *p == bad), "{again:?}");
+    assert_eq!(cm93_errors(&e), errs);
+    // Drawing meets it again: no second line.
+    assert!(tile(&e, t).is_some());
+    assert_eq!(cm93_errors(&e), errs);
+    e.rebuild_chart_list();
+    assert_eq!(cm93_errors(&e), errs);
+
+    // Replaced: dropped.
+    std::fs::write(&bad, cell_bytes(idx, false)).unwrap();
+    e.set_chart_dirs(dirs);
+    assert!(cm93_errors(&e).is_empty(), "{:?}", cm93_errors(&e));
+}

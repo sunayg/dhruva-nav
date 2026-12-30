@@ -173,7 +173,7 @@ pub struct DownloadJob {
     pub id: String,
     pub source_id: String,
     pub pack_id: String,
-    /// The pack's folder name, e.g. "OpenSeaMap Baltic".
+    /// The pack's title or name, e.g. "Baltic".
     pub name: String,
     pub phase: JobPhase,
     pub done_bytes: u64,
@@ -357,7 +357,7 @@ impl Job {
                 id: self.id.clone(),
                 source_id: f.record.source_id.clone(),
                 pack_id: f.record.pack_id.clone(),
-                name: f.dest_name.clone(),
+                name: f.pack.shown_name().to_string(),
                 phase: f.phase.clone(),
                 done_bytes: f.record.done_bytes,
                 total_bytes: f.record.length,
@@ -2370,6 +2370,10 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
             }
         }
     };
+    // Named before the rescan, so the charts show under the name at once.
+    if let Err(e) = inner.name_new_folder(&dest, f.pack.shown_name()) {
+        eprintln!("dhruva: could not save chart folder names: {e}");
+    }
     // The catalog moves to the new files before the old ones are deleted.
     inner.rescan_library();
     // `charts` is taken and let go before `state`: never both at once.

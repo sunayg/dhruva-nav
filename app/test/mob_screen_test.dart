@@ -220,6 +220,8 @@ void main() {
     // The two-decimal default is unchanged.
     expect(formatLat(18.92), '18°55.20′ N');
     expect(formatLon(72.83), '072°49.80′ E');
+    expect(formatLat(60, decimals: 0), '60°00′ N');
+    expect(formatLon(-72.83, decimals: 0), '072°50′ W');
   });
 
   test('arrow_is_null_without_guidance', () {

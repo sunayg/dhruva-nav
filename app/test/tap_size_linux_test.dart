@@ -155,10 +155,25 @@ void main() {
         ('display', null, 'Display'),
         ('tides', null, 'Tides'),
         ('about', null, 'About'),
-        ('charts', 'chartGroupsButton', 'Chart groups'),
-        ('charts', 'chartListButton', 'Show or hide charts'),
+        ('charts', 'chartGroupsButton', 'Groups'),
+        ('charts', 'depthsRow', 'Depths'),
       ]) {
         testWidgets('settings_${row}_${key ?? 'page'}', (tester) async {
+          // The Groups row shows once there is a chart.
+          api
+            ..dirs = ['/c']
+            ..chartList = const [
+              ChartInfoDto(
+                path: '/c/one.kap',
+                name: 'one',
+                kind: ChartKindDto.bsb,
+                south: 18,
+                west: 72,
+                north: 19,
+                east: 73,
+                scale: 50000,
+              ),
+            ];
           final semantics = await pumpApp(tester);
           await openFromMenu(tester, 'Settings');
           await tester.tap(find.byKey(Key('settingsRow_$row')));

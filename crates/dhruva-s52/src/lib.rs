@@ -20,6 +20,7 @@ mod plugin_palette;
 mod portray;
 mod settings;
 mod tessellate;
+mod thin;
 
 pub use build::{
     LOGICAL_PX_PER_MM, VectorRequest, build_draw_list, build_draw_list_ranked, fill_alpha,

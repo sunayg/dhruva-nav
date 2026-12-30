@@ -19,6 +19,7 @@ import '../tides/tide_settings_screen.dart';
 import '../widgets/dhruva_page.dart';
 import 'about_page.dart';
 import 'chart_import_controller.dart';
+import 'chart_set.dart';
 import 'chart_settings_page.dart';
 import 'display_settings_page.dart';
 import 'gps_settings_page.dart';
@@ -104,7 +105,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final Future<String> _version = _platform.version();
   StreamSubscription<EngineEventDto>? _sub;
   int _groups = 0;
-  int _sets = 0;
+
+  /// The rows of the Charts page: sets and folders.
+  int _folders = 0;
   int _plugins = 0;
 
   late final SettingsDeps _deps = SettingsDeps(
@@ -163,8 +166,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       debugPrint('Dhruva: no chart group count: $e');
     }
     try {
-      final n = (await widget.api.librarySets()).length;
-      if (mounted && n != _sets) setState(() => _sets = n);
+      final sets = await widget.api.librarySets();
+      final n = chartSetsOf(widget.api, sets: sets, sources: const []).length;
+      if (mounted && n != _folders) setState(() => _folders = n);
     } catch (e) {
       debugPrint('Dhruva: no chart set count: $e');
     }
@@ -180,14 +184,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       openPlace<void>(context, (_) => page).then((_) {
         if (mounted) _refresh();
       });
-
-  int _folders() {
-    try {
-      return widget.api.chartDirs().length + _sets;
-    } catch (_) {
-      return 0;
-    }
-  }
 
   bool _boatGps() {
     try {
@@ -221,7 +217,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             'charts',
             'Charts',
             Text(
-              chartsSummary(folders: _folders(), groups: _groups),
+              chartsSummary(folders: _folders, groups: _groups),
               key: const Key('settingsRowLine_charts'),
             ),
             () => _open(ChartSettingsPage(deps: _deps)),

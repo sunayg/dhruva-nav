@@ -71,6 +71,7 @@ pub(super) fn tile(job: &Job, sink: &mut Sink) -> Result<(), Over> {
             id,
             at: tile_units(job.tile, wx, wy),
             rotation_deg,
+            size: 1.0,
         };
         if !sink.push(item) {
             break;

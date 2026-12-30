@@ -89,8 +89,17 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> openGroups(WidgetTester tester) =>
-      tapKey(tester, const Key('chartGroupsButton'));
+  /// The Groups row shows once there is a chart.
+  Future<void> openGroups(WidgetTester tester) async {
+    if (api.chartList.isEmpty) {
+      api
+        ..dirs = ['/c']
+        ..chartList = [chartAt('/c/A/a1.kap')];
+      api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
+      await tester.pumpAndSettle();
+    }
+    await tapKey(tester, const Key('chartGroupsButton'));
+  }
 
   Future<void> back(WidgetTester tester) =>
       tapKey(tester, const Key('backButton'));
@@ -108,9 +117,15 @@ void main() {
     ];
     await pumpSettings(tester);
     await openGroups(tester);
-    expect(find.text('All charts'), findsOneWidget);
+    expect(
+      find.text(
+        'A group shows only some of your charts, for one trip or area.',
+      ),
+      findsOneWidget,
+    );
 
     await tapKey(tester, const Key('newGroupButton'));
+    expect(find.text('Create'), findsOneWidget);
     await tester.enterText(find.byKey(const Key('nameField')), 'Coast');
     await tapKey(tester, const Key('okButton'));
 
@@ -197,7 +212,7 @@ void main() {
     await tester.ensureVisible(find.text('From chart folders'));
     expect(find.text('From chart folders'), findsOneWidget);
     expect(find.text('Coast'), findsOneWidget);
-    expect(find.text('Copy to my groups'), findsOneWidget);
+    expect(find.text('Copy'), findsOneWidget);
     expect(
       find.byKey(const Key('copyAutoGroup_auto:/c/Coast')),
       findsOneWidget,
@@ -214,7 +229,8 @@ void main() {
     await pumpSettings(tester);
     await openGroups(tester);
     final sw = find.byKey(const Key('autoGroupsSwitch'));
-    expect(find.text('Make a group for each chart folder'), findsOneWidget);
+    expect(find.text('Folder groups'), findsOneWidget);
+    expect(find.text('Also make a group for each folder'), findsOneWidget);
     expect(
       tester
           .widget<Switch>(
@@ -237,7 +253,7 @@ void main() {
     );
     expect(find.text('From chart folders'), findsNothing);
     expect(find.text('Coast'), findsNothing);
-    expect(find.text('Copy to my groups'), findsNothing);
+    expect(find.text('Copy'), findsNothing);
 
     await tapKey(tester, const Key('autoGroupsSwitch'));
     expect(api.autoOn, isTrue);
@@ -318,90 +334,6 @@ void main() {
     expect(find.text('North'), findsOneWidget);
   });
 
-  testWidgets('detail_slider_sets_engine', (tester) async {
-    api.detail = -2;
-    await pumpSettings(tester);
-    final slider = find.byKey(const Key('chartDetailSlider'));
-    await tester.ensureVisible(slider);
-    await tester.pumpAndSettle();
-    expect(tester.widget<Slider>(slider).value, -2);
-    expect(find.text('Less'), findsOneWidget);
-    expect(find.text('More'), findsOneWidget);
-
-    await tester.drag(slider, const Offset(2000, 0));
-    await tester.pumpAndSettle();
-    expect(api.detail, 5);
-    expect(tester.widget<Slider>(slider).value, 5);
-  });
-
-  testWidgets('chart_list_hide_switch', (tester) async {
-    api.dirs = ['/c'];
-    api.chartList = [
-      chartAt('/c/base.shp', kind: ChartKindDto.basemap),
-      chartAt('/c/A/harbour.kap', scale: 12000),
-      chartAt('/c/B/coast.mbtiles', kind: ChartKindDto.mbTiles),
-    ];
-    api.hidden.add('/c/B/coast.mbtiles');
-    await pumpSettings(tester);
-    await tapKey(tester, const Key('chartListButton'));
-
-    expect(find.text('harbour'), findsOneWidget);
-    expect(find.textContaining('1:12000'), findsOneWidget);
-    expect(find.textContaining('/c/A'), findsOneWidget);
-    expect(find.text('base'), findsNothing);
-    final show = find.byKey(const Key('show_/c/A/harbour.kap'));
-    expect(tester.widget<Switch>(show).value, isTrue);
-    expect(
-      tester
-          .widget<Switch>(find.byKey(const Key('show_/c/B/coast.mbtiles')))
-          .value,
-      isFalse,
-    );
-
-    await tapKey(tester, const Key('show_/c/A/harbour.kap'));
-    expect(api.hidden, contains('/c/A/harbour.kap'));
-    expect(tester.widget<Switch>(show).value, isFalse);
-
-    await tapKey(tester, const Key('show_/c/B/coast.mbtiles'));
-    expect(api.hidden, isNot(contains('/c/B/coast.mbtiles')));
-  });
-
-  testWidgets('chart_list_names_vector_charts', (tester) async {
-    api.dirs = ['/c'];
-    api.chartList = [
-      chartAt('/c/US5NY1DE.000', kind: ChartKindDto.enc, scale: 10000),
-      chartAt('/c/harbour.kap', scale: 12000),
-    ];
-    await pumpSettings(tester);
-    await tapKey(tester, const Key('chartListButton'));
-    expect(find.textContaining('S-57 vector · 1:10000'), findsOneWidget);
-    expect(find.textContaining('BSB raster · 1:12000'), findsOneWidget);
-  });
-
-  testWidgets('chart_list_search_filters', (tester) async {
-    api.dirs = ['/c'];
-    api.chartList = [
-      chartAt('/c/India/harbour.kap'),
-      chartAt('/c/India/coast.kap'),
-      chartAt('/c/Oman/muscat.kap'),
-    ];
-    await pumpSettings(tester);
-    await tapKey(tester, const Key('chartListButton'));
-    expect(find.text('muscat'), findsOneWidget);
-
-    await tester.enterText(find.byKey(const Key('chartSearch')), 'HARB');
-    await tester.pumpAndSettle();
-    expect(find.text('harbour'), findsOneWidget);
-    expect(find.text('coast'), findsNothing);
-    expect(find.text('muscat'), findsNothing);
-
-    // By folder too.
-    await tester.enterText(find.byKey(const Key('chartSearch')), 'oman');
-    await tester.pumpAndSettle();
-    expect(find.text('muscat'), findsOneWidget);
-    expect(find.text('harbour'), findsNothing);
-  });
-
   for (final density in UiDensity.values) {
     testWidgets('night_mode_pages_have_no_white_${density.name}', (
       tester,
@@ -457,10 +389,6 @@ void main() {
       await tapKey(tester, const Key('cancelButton'));
       await tapKey(tester, const Key('editGroup_g1'));
       check('editor');
-      await back(tester);
-      await back(tester);
-      await tapKey(tester, const Key('chartListButton'));
-      check('chart list');
     });
   }
 

@@ -142,8 +142,8 @@ void main() {
     ];
     platform.picked = '/home/a/More';
     await pumpSettings(tester);
-    expect(find.byKey(const Key('folderRow0')), findsOneWidget);
-    expect(find.byKey(const Key('folderRow1')), findsNothing);
+    expect(find.text('More'), findsNothing);
+    api.setChartDirsCalls.clear();
 
     await tapAddFolder(tester);
     await tester.pump(const Duration(milliseconds: 100));
@@ -151,119 +151,7 @@ void main() {
     expect(api.setChartDirsCalls, [
       ['/home/a/Charts', '/home/a/More'],
     ]);
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('folderRow1')),
-        matching: find.text('More'),
-      ),
-      findsOneWidget,
-    );
-    // The base map is not one of the user's charts.
-    expect(find.text('2 charts loaded'), findsOneWidget);
-  });
-
-  testWidgets('chart_count_follows_the_background_scan', (tester) async {
-    // The engine opens with no charts and scans in the background.
-    await pumpSettings(tester);
-    expect(find.text('0 charts loaded'), findsOneWidget);
-
-    api.chartList = [
-      chart('base', ChartKindDto.basemap),
-      chart('one', ChartKindDto.bsb),
-    ];
-    api.chartErrorList = [
-      const ChartErrorDto(
-        path: '/c/bad.kap',
-        message: 'bad header',
-        noAccess: false,
-      ),
-    ];
-    api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
-    await tester.pump(const Duration(milliseconds: 100));
-
-    expect(find.text('1 chart loaded'), findsOneWidget);
-    expect(find.text('/c/bad.kap'), findsOneWidget);
-  });
-
-  testWidgets('chart_errors_are_listed_by_file', (tester) async {
-    api.chartList = [chart('one', ChartKindDto.bsb)];
-    api.chartErrorList = [
-      const ChartErrorDto(
-        path: '/c/bad.kap',
-        message: 'bad header',
-        noAccess: false,
-      ),
-      const ChartErrorDto(
-        path: '/c/odd.mbtiles',
-        message: 'not a database',
-        noAccess: false,
-      ),
-    ];
-    platform.picked = '/c';
-    await pumpSettings(tester);
-    await tapAddFolder(tester);
-    await tester.pump(const Duration(milliseconds: 100));
-
-    expect(find.text('1 chart loaded'), findsOneWidget);
-    expect(find.text('2 files failed'), findsOneWidget);
-    expect(find.text('/c/bad.kap'), findsOneWidget);
-    expect(find.text('bad header'), findsOneWidget);
-    expect(find.text('/c/odd.mbtiles'), findsOneWidget);
-    expect(find.text('not a database'), findsOneWidget);
-  });
-
-  for (final density in [UiDensity.compact, UiDensity.comfortable]) {
-    testWidgets('rebuild_chart_list_asks_then_rebuilds_${density.name}', (
-      tester,
-    ) async {
-      api.dirs = ['/a'];
-      api.chartErrorList = [
-        const ChartErrorDto(
-          path: '/a/bad.kap',
-          message: 'bad header',
-          noAccess: false,
-        ),
-      ];
-      await pumpSettings(tester, density: density);
-      final button = find.byKey(const Key('rebuildChartListButton'));
-      await tester.ensureVisible(button);
-      final floor = density == UiDensity.compact ? 40.0 : 48.0;
-      expect(tester.getSize(button).height, greaterThanOrEqualTo(floor));
-
-      await tester.tap(button);
-      await tester.pumpAndSettle();
-      expect(find.text('Rebuild chart list?'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('confirmCancel')));
-      await tester.pumpAndSettle();
-      expect(api.rebuildChartListCalls, 0, reason: 'cancelled');
-
-      await tester.tap(button);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('rebuildChartListOk')));
-      await tester.pumpAndSettle();
-      expect(api.rebuildChartListCalls, 1);
-      expect(api.setChartDirsCalls, isEmpty, reason: 'folders unchanged');
-      expect(find.text('/a/bad.kap'), findsOneWidget);
-    });
-  }
-
-  testWidgets('removing_folder_asks_then_calls_set_chart_dirs', (tester) async {
-    api.dirs = ['/a', '/b'];
-    await pumpSettings(tester);
-    await tapFolderMenu(tester, 'folderMenu0', 'removeFolder0');
-    await tester.pumpAndSettle();
-    expect(find.text('Remove chart folder?'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('cancelButton')));
-    await tester.pumpAndSettle();
-    expect(api.setChartDirsCalls, isEmpty, reason: 'cancelled');
-
-    await tapFolderMenu(tester, 'folderMenu0', 'removeFolder0');
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('confirmDeleteButton')));
-    await tester.pumpAndSettle();
-    expect(api.setChartDirsCalls, [
-      ['/b'],
-    ]);
+    expect(find.text('More'), findsOneWidget);
   });
 
   testWidgets('cancelled_picker_changes_nothing', (tester) async {
@@ -732,6 +620,8 @@ void main() {
     api.dirs = ['/a'];
     platform.picked = '/a';
     await pumpSettings(tester);
+    // The scan on opening.
+    api.setChartDirsCalls.clear();
     await tapAddFolder(tester);
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Already in the list'), findsOneWidget);
