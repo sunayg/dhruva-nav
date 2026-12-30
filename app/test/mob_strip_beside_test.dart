@@ -78,6 +78,7 @@ void main() {
               const DataStoreErrorDto(
                 message: 'Marks, routes and tracks could not be opened.',
                 canStartNew: true,
+                cause: DataStoreCauseDto.damaged,
               ),
             );
             final gps = ValueNotifier<String?>('Location is off');

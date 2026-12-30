@@ -1796,6 +1796,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _dataStoreError = DataStoreErrorDto(
         message: 'Marks, routes and tracks state unknown: ${errorText(e)}',
         canStartNew: false,
+        cause: DataStoreCauseDto.other,
       );
     }
   }

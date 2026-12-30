@@ -17,12 +17,12 @@ use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::import_job::{self, JobEnd};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
-    DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack, JobPhase, MarkItem, MarkView,
-    MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX,
-    ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route, RouteSummary,
-    SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage,
-    Waypoint,
+    DataStoreCause, DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError,
+    EngineEvent, FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack, JobPhase,
+    MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource,
+    NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route,
+    RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea,
+    ViewCoverage, Waypoint,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -1399,13 +1399,36 @@ impl From<dhruva_engine::GpsRequest> for GpsRequestDto {
     }
 }
 
+/// Which kind of thing keeps the main data file closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataStoreCauseDto {
+    /// The first try at opening it has not ended.
+    Opening,
+    Damaged,
+    InUse,
+    Other,
+}
+
+impl From<DataStoreCause> for DataStoreCauseDto {
+    fn from(c: DataStoreCause) -> Self {
+        match c {
+            DataStoreCause::Opening => DataStoreCauseDto::Opening,
+            DataStoreCause::Damaged => DataStoreCauseDto::Damaged,
+            DataStoreCause::InUse => DataStoreCauseDto::InUse,
+            DataStoreCause::Other => DataStoreCauseDto::Other,
+        }
+    }
+}
+
 /// Why the main data file (marks, routes, tracks) cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataStoreErrorDto {
-    /// Shown as it is.
+    /// The technical reason, for Details. The app picks its words by
+    /// `cause` and never reads this text.
     pub message: String,
-    /// Whether "Start a new data file" may be offered.
+    /// Whether "Start new" may be offered.
     pub can_start_new: bool,
+    pub cause: DataStoreCauseDto,
 }
 
 impl From<DataStoreError> for DataStoreErrorDto {
@@ -1413,6 +1436,7 @@ impl From<DataStoreError> for DataStoreErrorDto {
         DataStoreErrorDto {
             message: e.message,
             can_start_new: e.can_start_new,
+            cause: e.cause.into(),
         }
     }
 }
@@ -3847,6 +3871,45 @@ impl TidePredictionDto {
     }
 }
 
+/// A station at one moment, for its sheet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TideNowDto {
+    pub info: TideStationInfoDto,
+    pub at_ms: i64,
+    /// Metres for a tide, knots (+ flood) for a current.
+    pub value: f64,
+    pub rising: bool,
+    /// Currents: the way the water goes, degrees true.
+    pub direction_deg: Option<f64>,
+    pub slack: bool,
+    /// The next high or low water (tide) or slack (current), within 26 h.
+    pub next: Option<TideEventDto>,
+    /// From the last fix, if there is one and it is not old.
+    pub distance_nm: Option<f64>,
+    pub bearing_deg: Option<f64>,
+}
+
+impl TideNowDto {
+    fn from_engine(n: dhruva_tides::TideNow, away: Option<(f64, f64)>) -> Self {
+        TideNowDto {
+            at_ms: n.at_s.saturating_mul(1000),
+            value: n.value,
+            rising: n.rising,
+            direction_deg: n.direction_deg,
+            slack: n.slack,
+            next: n.next.map(|e| TideEventDto {
+                t_ms: e.t_s.saturating_mul(1000),
+                kind: e.kind.into(),
+                value: e.value,
+                station_offset_s: n.next_offset_s,
+            }),
+            distance_nm: away.map(|a| a.0),
+            bearing_deg: away.map(|a| a.1),
+            info: n.info.into(),
+        }
+    }
+}
+
 /// A calendar day of a station, as UTC times.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TideDayDto {
@@ -3925,6 +3988,13 @@ impl DhruvaEngine {
             self.engine
                 .tide_prediction(&id, from_ms(from_ms_utc)?, from_ms(to_ms_utc)?)?;
         Ok(TidePredictionDto::from_engine(p, away))
+    }
+
+    /// A station at `at_ms_utc` with its next turn. Async, like
+    /// `tide_prediction`; a station with no prediction is an error.
+    pub fn tide_now(&self, id: String, at_ms_utc: i64) -> Result<TideNowDto, BridgeError> {
+        let (n, away) = self.engine.tide_now(&id, from_ms(at_ms_utc)?)?;
+        Ok(TideNowDto::from_engine(n, away))
     }
 
     /// The UTC start and end of a calendar day in the station's zone.
@@ -7310,7 +7380,7 @@ mod tests {
             dhruva_engine::DataStoreError {
                 message: "broken".into(),
                 can_start_new: true,
-                cause: dhruva_engine::DataStoreCause::Damaged,
+                cause: DataStoreCause::Damaged,
             },
         )));
         assert_eq!(d.kind, EngineEventKind::DataStore);

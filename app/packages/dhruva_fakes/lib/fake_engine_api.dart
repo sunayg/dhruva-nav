@@ -2042,6 +2042,13 @@ class FakeEngineApi extends EngineApi {
   BridgeError? tidePredictionError;
   TideDayDto tideDay = const TideDayDto(startMs: 0, endMs: 86400000);
 
+  /// What `tideNow` gives; `notFound` when null.
+  TideNowDto? tideNowResult;
+  BridgeError? tideNowError;
+
+  /// `tideNow` arguments: (id, atMs).
+  final tideNowQueries = <(String, int)>[];
+
   /// Paths of each `addTideFiles` call.
   final addedTideFiles = <List<String>>[];
 
@@ -2098,6 +2105,15 @@ class FakeEngineApi extends EngineApi {
     final err = tidePredictionError;
     if (err != null) throw err;
     return tidePredictionResult ??
+        (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
+  }
+
+  @override
+  Future<TideNowDto> tideNow(String id, int atMs) async {
+    tideNowQueries.add((id, atMs));
+    final err = tideNowError;
+    if (err != null) throw err;
+    return tideNowResult ??
         (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
   }
 

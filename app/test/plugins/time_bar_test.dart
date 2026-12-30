@@ -537,6 +537,7 @@ void main() {
           const DataStoreErrorDto(
             message: 'Marks, routes and tracks could not be opened.',
             canStartNew: true,
+            cause: DataStoreCauseDto.damaged,
           ),
         );
         // A MOB: its screen first, then the chart with its strip.

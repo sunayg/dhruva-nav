@@ -515,6 +515,10 @@ abstract class EngineApi {
   /// the bridge's strict Int64List: read the times through `.inner`.
   Future<TidePredictionDto> tidePrediction(String id, int fromMs, int toMs);
 
+  /// The station at [atMs] with its next turn; throws when there is no
+  /// prediction then.
+  Future<TideNowDto> tideNow(String id, int atMs);
+
   /// The UTC start and end of a calendar day in the station's own zone.
   TideDayDto tideStationDay(String id, int year, int month, int day);
 
@@ -1344,6 +1348,10 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<TidePredictionDto> tidePrediction(String id, int fromMs, int toMs) =>
       _engine.tidePrediction(id: id, fromMsUtc: fromMs, toMsUtc: toMs);
+
+  @override
+  Future<TideNowDto> tideNow(String id, int atMs) =>
+      _engine.tideNow(id: id, atMsUtc: atMs);
 
   @override
   TideDayDto tideStationDay(String id, int year, int month, int day) {

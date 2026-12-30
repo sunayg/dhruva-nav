@@ -20,6 +20,7 @@ const _broken = DataStoreErrorDto(
       'Marks, routes and tracks could not be opened: file is not a database. '
       'The file has not been changed.',
   canStartNew: true,
+  cause: DataStoreCauseDto.damaged,
 );
 
 const _activeMob = MobStateDto(

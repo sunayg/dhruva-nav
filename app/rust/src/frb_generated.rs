@@ -40,7 +40,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 808221360;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -290028123;
 
 // Section: executor
 
@@ -9635,6 +9635,61 @@ fn wire__crate__api__DhruvaEngine_take_group_notice_impl(
         },
     )
 }
+fn wire__crate__api__DhruvaEngine_tide_now_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "DhruvaEngine_tide_now",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_that = <RustOpaqueMoi<
+                flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
+            >>::sse_decode(&mut deserializer);
+            let api_id = <String>::sse_decode(&mut deserializer);
+            let api_at_ms_utc = <i64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, crate::api::BridgeError>((move || {
+                    let mut api_that_guard = None;
+                    let decode_indices_ =
+                        flutter_rust_bridge::for_generated::lockable_compute_decode_order(vec![
+                            flutter_rust_bridge::for_generated::LockableOrderInfo::new(
+                                &api_that, 0, false,
+                            ),
+                        ]);
+                    for i in decode_indices_ {
+                        match i {
+                            0 => api_that_guard = Some(api_that.lockable_decode_sync_ref()),
+                            _ => unreachable!(),
+                        }
+                    }
+                    let api_that_guard = api_that_guard.unwrap();
+                    let output_ok = crate::api::DhruvaEngine::tide_now(
+                        &*api_that_guard,
+                        api_id,
+                        api_at_ms_utc,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__DhruvaEngine_tide_prediction_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -10600,14 +10655,30 @@ impl SseDecode for crate::api::ColourModeDto {
     }
 }
 
+impl SseDecode for crate::api::DataStoreCauseDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::DataStoreCauseDto::Opening,
+            1 => crate::api::DataStoreCauseDto::Damaged,
+            2 => crate::api::DataStoreCauseDto::InUse,
+            3 => crate::api::DataStoreCauseDto::Other,
+            _ => unreachable!("Invalid variant for DataStoreCauseDto: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::DataStoreErrorDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_message = <String>::sse_decode(deserializer);
         let mut var_canStartNew = <bool>::sse_decode(deserializer);
+        let mut var_cause = <crate::api::DataStoreCauseDto>::sse_decode(deserializer);
         return crate::api::DataStoreErrorDto {
             message: var_message,
             can_start_new: var_canStartNew,
+            cause: var_cause,
         };
     }
 }
@@ -12816,6 +12887,17 @@ impl SseDecode for Option<crate::api::TextStyleDto> {
     }
 }
 
+impl SseDecode for Option<crate::api::TideEventDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::TideEventDto>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::TileDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -13659,6 +13741,32 @@ impl SseDecode for crate::api::TideEventKindDto {
             3 => crate::api::TideEventKindDto::MaxFlood,
             4 => crate::api::TideEventKindDto::MaxEbb,
             _ => unreachable!("Invalid variant for TideEventKindDto: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::TideNowDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_info = <crate::api::TideStationInfoDto>::sse_decode(deserializer);
+        let mut var_atMs = <i64>::sse_decode(deserializer);
+        let mut var_value = <f64>::sse_decode(deserializer);
+        let mut var_rising = <bool>::sse_decode(deserializer);
+        let mut var_directionDeg = <Option<f64>>::sse_decode(deserializer);
+        let mut var_slack = <bool>::sse_decode(deserializer);
+        let mut var_next = <Option<crate::api::TideEventDto>>::sse_decode(deserializer);
+        let mut var_distanceNm = <Option<f64>>::sse_decode(deserializer);
+        let mut var_bearingDeg = <Option<f64>>::sse_decode(deserializer);
+        return crate::api::TideNowDto {
+            info: var_info,
+            at_ms: var_atMs,
+            value: var_value,
+            rising: var_rising,
+            direction_deg: var_directionDeg,
+            slack: var_slack,
+            next: var_next,
+            distance_nm: var_distanceNm,
+            bearing_deg: var_bearingDeg,
         };
     }
 }
@@ -14582,19 +14690,20 @@ fn pde_ffi_dispatcher_primary_impl(
             data_len,
         ),
         184 => wire__crate__api__DhruvaEngine_start_track_impl(port, ptr, rust_vec_len, data_len),
-        188 => {
+        188 => wire__crate__api__DhruvaEngine_tide_now_impl(port, ptr, rust_vec_len, data_len),
+        189 => {
             wire__crate__api__DhruvaEngine_tide_prediction_impl(port, ptr, rust_vec_len, data_len)
         }
-        191 => {
+        192 => {
             wire__crate__api__DhruvaEngine_tide_stations_in_impl(port, ptr, rust_vec_len, data_len)
         }
-        193 => {
+        194 => {
             wire__crate__api__DhruvaEngine_vector_band_tile_impl(port, ptr, rust_vec_len, data_len)
         }
-        194 => wire__crate__api__DhruvaEngine_vector_tile_impl(port, ptr, rust_vec_len, data_len),
-        195 => wire__crate__api__DhruvaEngine_view_coverage_impl(port, ptr, rust_vec_len, data_len),
-        196 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
-        197 => wire__crate__api__motion_dto_default_impl(port, ptr, rust_vec_len, data_len),
+        195 => wire__crate__api__DhruvaEngine_vector_tile_impl(port, ptr, rust_vec_len, data_len),
+        196 => wire__crate__api__DhruvaEngine_view_coverage_impl(port, ptr, rust_vec_len, data_len),
+        197 => wire__crate__api__init_app_impl(port, ptr, rust_vec_len, data_len),
+        198 => wire__crate__api__motion_dto_default_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -14705,10 +14814,10 @@ fn pde_ffi_dispatcher_sync_impl(
         185 => wire__crate__api__DhruvaEngine_stop_track_impl(ptr, rust_vec_len, data_len),
         186 => wire__crate__api__DhruvaEngine_take_data_notice_impl(ptr, rust_vec_len, data_len),
         187 => wire__crate__api__DhruvaEngine_take_group_notice_impl(ptr, rust_vec_len, data_len),
-        189 => wire__crate__api__DhruvaEngine_tide_sources_impl(ptr, rust_vec_len, data_len),
-        190 => wire__crate__api__DhruvaEngine_tide_station_day_impl(ptr, rust_vec_len, data_len),
-        192 => wire__crate__api__DhruvaEngine_variation_at_impl(ptr, rust_vec_len, data_len),
-        198 => wire__crate__api__new_chart_group_id_impl(ptr, rust_vec_len, data_len),
+        190 => wire__crate__api__DhruvaEngine_tide_sources_impl(ptr, rust_vec_len, data_len),
+        191 => wire__crate__api__DhruvaEngine_tide_station_day_impl(ptr, rust_vec_len, data_len),
+        193 => wire__crate__api__DhruvaEngine_variation_at_impl(ptr, rust_vec_len, data_len),
+        199 => wire__crate__api__new_chart_group_id_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -15140,11 +15249,32 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::ColourModeDto> for crate::api
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::DataStoreCauseDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Opening => 0.into_dart(),
+            Self::Damaged => 1.into_dart(),
+            Self::InUse => 2.into_dart(),
+            Self::Other => 3.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::DataStoreCauseDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::DataStoreCauseDto>
+    for crate::api::DataStoreCauseDto
+{
+    fn into_into_dart(self) -> crate::api::DataStoreCauseDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::DataStoreErrorDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.message.into_into_dart().into_dart(),
             self.can_start_new.into_into_dart().into_dart(),
+            self.cause.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -17070,6 +17200,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::TideEventKindDto>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::TideNowDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.info.into_into_dart().into_dart(),
+            self.at_ms.into_into_dart().into_dart(),
+            self.value.into_into_dart().into_dart(),
+            self.rising.into_into_dart().into_dart(),
+            self.direction_deg.into_into_dart().into_dart(),
+            self.slack.into_into_dart().into_dart(),
+            self.next.into_into_dart().into_dart(),
+            self.distance_nm.into_into_dart().into_dart(),
+            self.bearing_deg.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::TideNowDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::TideNowDto> for crate::api::TideNowDto {
+    fn into_into_dart(self) -> crate::api::TideNowDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::TidePredictionDto {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -18007,11 +18160,30 @@ impl SseEncode for crate::api::ColourModeDto {
     }
 }
 
+impl SseEncode for crate::api::DataStoreCauseDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::DataStoreCauseDto::Opening => 0,
+                crate::api::DataStoreCauseDto::Damaged => 1,
+                crate::api::DataStoreCauseDto::InUse => 2,
+                crate::api::DataStoreCauseDto::Other => 3,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::api::DataStoreErrorDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.message, serializer);
         <bool>::sse_encode(self.can_start_new, serializer);
+        <crate::api::DataStoreCauseDto>::sse_encode(self.cause, serializer);
     }
 }
 
@@ -19762,6 +19934,16 @@ impl SseEncode for Option<crate::api::TextStyleDto> {
     }
 }
 
+impl SseEncode for Option<crate::api::TideEventDto> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::TideEventDto>::sse_encode(value, serializer);
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::TileDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -20418,6 +20600,21 @@ impl SseEncode for crate::api::TideEventKindDto {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::TideNowDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::TideStationInfoDto>::sse_encode(self.info, serializer);
+        <i64>::sse_encode(self.at_ms, serializer);
+        <f64>::sse_encode(self.value, serializer);
+        <bool>::sse_encode(self.rising, serializer);
+        <Option<f64>>::sse_encode(self.direction_deg, serializer);
+        <bool>::sse_encode(self.slack, serializer);
+        <Option<crate::api::TideEventDto>>::sse_encode(self.next, serializer);
+        <Option<f64>>::sse_encode(self.distance_nm, serializer);
+        <Option<f64>>::sse_encode(self.bearing_deg, serializer);
     }
 }
 

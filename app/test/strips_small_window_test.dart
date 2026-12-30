@@ -23,6 +23,7 @@ const _broken = DataStoreErrorDto(
       'Marks, routes and tracks could not be opened: file is not a database. '
       'The file has not been changed.',
   canStartNew: true,
+  cause: DataStoreCauseDto.damaged,
 );
 
 /// [_activeMob] after Silence and Chart, still sounding: the strip's tallest.
