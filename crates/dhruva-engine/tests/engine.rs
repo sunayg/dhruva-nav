@@ -3289,7 +3289,7 @@ mod vectors {
             east: tb.east + 0.05,
         };
         solid_kap(&f.charts.join("coarse.kap"), around, 50_000);
-        solid_kap(&f.charts.join("hid.kap"), around, 100_000);
+        solid_kap(&f.charts.join("hid.kap"), around, 60_000);
         write_pack(
             &f.charts.join("sea.mbtiles"),
             enc_tile_z15(),
