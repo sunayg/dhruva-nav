@@ -519,6 +519,47 @@ impl Engine {
         best.map(|(_, pick)| pick)
     }
 
+    /// The places a person can drag on the chart: a place of a running
+    /// plugin's panel names a layer (hint `chart`), and that layer is drawn.
+    /// A greyed-out place is left out. A drag ends in the usual
+    /// `set-position`.
+    pub fn plugin_places(&self) -> Vec<super::PluginPlace> {
+        let Some(m) = self.plugin_manager() else {
+            return Vec::new();
+        };
+        let offered = self.plugin_panel_list();
+        let states = super::lock(&m.shared.states).clone();
+        m.shared
+            .panels
+            .chart_places()
+            .into_iter()
+            .filter(|p| {
+                states.get(&p.plugin) == Some(&PluginState::Running)
+                    && offered.iter().any(|o| o.0 == p.plugin && o.1 == p.panel)
+                    && !m.fields().is_hidden(&p.plugin)
+                    && m.shared.layers.stats(&p.plugin, &p.layer).is_some()
+                    && m.store()
+                        .map(|s| s.layer_pref(&p.plugin, &p.layer))
+                        .unwrap_or_default()
+                        .on
+                    && p.at.lat_deg.is_finite()
+                    && p.at.lon_deg.is_finite()
+                    && p.at.lat_deg.abs() <= 90.0
+                    && p.at.lon_deg.abs() <= 180.0
+            })
+            .map(|p| super::PluginPlace {
+                plugin: p.plugin,
+                panel: p.panel,
+                node: p.node,
+                label: p.label,
+                at: dhruva_core::LatLon {
+                    lat: p.at.lat_deg,
+                    lon: p.at.lon_deg,
+                },
+            })
+            .collect()
+    }
+
     /// The person picked a file for a plugin that asked (`PluginEvent::
     /// PickFile`, `req`), or cancelled (`path` is `None`). The engine opens
     /// that one file read-only (never through a link, only a plain file) and
@@ -929,7 +970,7 @@ impl Engine {
             return Ok(png);
         }
         let mut canvas = tiny_skia::Pixmap::decode_png(&png).map_err(|e| bad(e.to_string()))?;
-        let palette = dhruva_s52::plugin_palette(mode);
+        let palette = super::field_render::glyphs::palette(mode);
         let paint = |canvas: &mut tiny_skia::Pixmap, bytes: &[u8]| -> Result<()> {
             let list = dhruva_s52::DrawList::decode(bytes).map_err(bad)?;
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

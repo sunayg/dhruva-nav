@@ -108,6 +108,16 @@ impl Gate {
     }
 }
 
+/// A place that says (hint `chart`) which layer draws it.
+pub(super) struct ChartPlace {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    pub layer: String,
+    pub label: String,
+    pub at: LatLon,
+}
+
 /// A list of rows that says (hint `chart`) which layer draws its rows.
 pub(super) struct ChartList {
     pub plugin: String,
@@ -367,6 +377,41 @@ impl Panels {
                         node: n.id.clone(),
                         layer: layer.clone(),
                         rows: rows.iter().map(|r| r.id.clone()).collect(),
+                    });
+                }
+                todo.extend(n.children.iter().rev());
+            }
+        }
+        out
+    }
+
+    /// Every place with a `chart` hint and a position that can be changed:
+    /// not greyed out, and in nothing that is. By panel, in tree order.
+    pub(super) fn chart_places(&self) -> Vec<ChartPlace> {
+        let g = lock(&self.m);
+        let mut panels: Vec<_> = g.iter().collect();
+        panels.sort_by(|a, b| a.0.cmp(b.0));
+        let mut out = Vec::new();
+        for ((plugin, panel), e) in panels {
+            let mut todo = vec![&e.tree];
+            while let Some(n) = todo.pop() {
+                if n.off.is_some() {
+                    continue;
+                }
+                if let UiKind::Position {
+                    label,
+                    at: Some(at),
+                    ..
+                } = &n.kind
+                    && let Some((_, layer)) = n.hints.iter().find(|(k, _)| k == "chart")
+                {
+                    out.push(ChartPlace {
+                        plugin: plugin.clone(),
+                        panel: panel.clone(),
+                        node: n.id.clone(),
+                        layer: layer.clone(),
+                        label: label.clone(),
+                        at: *at,
                     });
                 }
                 todo.extend(n.children.iter().rev());
