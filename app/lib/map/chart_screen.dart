@@ -2145,6 +2145,16 @@ class _ChartScreenState extends State<ChartScreen> {
                   style: Theme.of(sheet).textTheme.titleMedium,
                 ),
               ),
+            // What the buttons are for, under the name above.
+            if (places.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Text(
+                  placePositionText(mark.pos),
+                  key: const Key('placePosition'),
+                  style: Theme.of(sheet).textTheme.titleMedium,
+                ),
+              ),
             if (places.isNotEmpty)
               PlaceButtons(
                 buttons: places,
@@ -2492,6 +2502,7 @@ class _ChartScreenState extends State<ChartScreen> {
       onCovers: (sheet) => _uncover(spot, sheet),
       fields: fields,
       places: places,
+      place: place,
       onPlace: (b) {
         if (place case final place?) unawaited(_pressPlace(b, place));
       },

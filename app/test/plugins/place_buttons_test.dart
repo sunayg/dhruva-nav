@@ -8,6 +8,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/position_text.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -180,6 +181,72 @@ void main() {
         expect(place, LatLonDto(lat: near.latitude, lon: near.longitude));
       });
 
+      const head = Key('placeHead');
+      const where = Key('placePosition');
+      String text(Key key) =>
+          (find.byKey(key).evaluate().single.widget as Text).data!;
+      String position(LatLonDto p) => '${formatLat(p.lat)} ${formatLon(p.lon)}';
+
+      both('the sheet with place buttons is headed by the mark\'s name, its '
+          'position under it', (tester) async {
+        api.objectsAtResult = const ObjectsAtDto(cell: _cell, objects: [_buoy]);
+        await start(tester, v);
+        final at = middle(tester);
+        final reach = DhruvaSizes.of(tester.element(find.byType(FlutterMap)))
+            .pickRadius;
+        final near = placeAt(tester, at + Offset(0, reach - 1));
+        api.waypoints.add(mark('Old Quay', near));
+        await tapAt(tester, at);
+        expect(text(head), 'Old Quay');
+        expect(
+          text(where),
+          position(LatLonDto(lat: near.latitude, lon: near.longitude)),
+        );
+        expect(
+          tester.getRect(find.byKey(head)).bottom,
+          lessThanOrEqualTo(tester.getRect(find.byKey(where)).top),
+        );
+        expect(
+          tester.getRect(find.byKey(where)).bottom,
+          lessThanOrEqualTo(tester.getRect(find.byKey(_go)).top),
+        );
+      });
+
+      both('with no mark, by the position', (tester) async {
+        await start(tester, v);
+        final at = middle(tester) + const Offset(30, -50);
+        final want = placeAt(tester, at);
+        await tapAt(tester, at);
+        expect(
+          text(head),
+          position(LatLonDto(lat: want.latitude, lon: want.longitude)),
+        );
+        expect(find.byKey(where), findsNothing);
+        expect(
+          tester.getRect(find.byKey(head)).bottom,
+          lessThanOrEqualTo(tester.getRect(find.byKey(_go)).top),
+        );
+      });
+
+      both('with no place button the sheet is as it was', (tester) async {
+        api.placeButtonList = [];
+        api.objectsAtResult = const ObjectsAtDto(cell: _cell, objects: [_buoy]);
+        await start(tester, v);
+        await tapAt(tester, middle(tester));
+        expect(find.byType(ChartObjectsSheet), findsOneWidget);
+        expect(find.byKey(head), findsNothing);
+      });
+
+      both('a mark\'s own sheet with a button says where it is', (
+        tester,
+      ) async {
+        api.waypoints.add(mark('Old Quay', const LatLng(18.92, 72.83)));
+        await start(tester, v);
+        await tester.tap(find.byKey(const Key('mark_m')));
+        await tester.pumpAndSettle();
+        expect(text(where), position(const LatLonDto(lat: 18.92, lon: 72.83)));
+      });
+
       both('tapped on a mark, its own sheet has the button', (tester) async {
         const at = LatLng(18.92, 72.83);
         api.waypoints.add(mark('Old Quay', at));
@@ -286,6 +353,10 @@ void main() {
                   context,
                   const ObjectsAtDto(objects: []),
                   places: const [_button, _second],
+                  place: (
+                    at: const LatLonDto(lat: -18.92, lon: -172.83),
+                    name: 'The old quay below the long white warehouse',
+                  ),
                   onPlace: (_) {},
                 ),
                 child: const Text('open'),
@@ -296,7 +367,24 @@ void main() {
         await tester.tap(find.text('open'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+        for (final key in const [Key('placeHead'), Key('placePosition')]) {
+          final r = tester.getRect(find.byKey(key));
+          expect(r.left, greaterThanOrEqualTo(0));
+          expect(r.right, lessThanOrEqualTo(360));
+        }
+        // With text this large the buttons may be a scroll away.
         for (final b in [_button, _second]) {
+          await tester.scrollUntilVisible(
+            find.widgetWithText(FilledButton, b.title),
+            100,
+            scrollable: find
+                .descendant(
+                  of: find.byType(ChartObjectsSheet),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+          await tester.pumpAndSettle();
           final button = tester.getRect(
             find.widgetWithText(FilledButton, b.title),
           );

@@ -4,8 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../plugins/field_format.dart';
+import '../plugins/place_pick.dart' show PickedPlaceResult;
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
+import '../widgets/position_text.dart';
 
 /// The sheet of what a tap on a vector chart found: the cell, a warning if
 /// the cell may be out of date, and one expandable row per object. It is
@@ -23,8 +25,9 @@ import '../widgets/dhruva_sheet.dart';
 /// [offers] is what plugins offer for a tap outside all they show, with its
 /// own room across.
 ///
-/// [places] are the buttons plugins have on a tapped place; they are first.
-/// A press closes the sheet and then calls [onPlace].
+/// [places] are the buttons plugins have on a tapped place; they are first,
+/// under what [place] says they are for: the mark's name and its position,
+/// or the position alone. A press closes the sheet and then calls [onPlace].
 Future<void> showChartObjectsSheet(
   BuildContext context,
   ObjectsAtDto found, {
@@ -32,6 +35,7 @@ Future<void> showChartObjectsSheet(
   List<(String, FieldBlock)> fields = const [],
   Widget Function(BuildContext sheet, double width)? offers,
   List<PlaceButtonDto> places = const [],
+  PickedPlaceResult? place,
   void Function(PlaceButtonDto button)? onPlace,
   void Function(Rect sheet)? onCovers,
 }) {
@@ -64,6 +68,7 @@ Future<void> showChartObjectsSheet(
         fields: fields,
         offers: offers,
         places: places,
+        place: place,
         onPlace: onPlace,
       ),
     ),
@@ -126,11 +131,13 @@ class ChartObjectsSheet extends StatelessWidget {
     this.fields = const [],
     this.offers,
     this.places = const [],
+    this.place,
     this.onPlace,
   });
 
   final Widget Function(BuildContext sheet, double width)? offers;
   final List<PlaceButtonDto> places;
+  final PickedPlaceResult? place;
   final void Function(PlaceButtonDto button)? onPlace;
 
   /// The chart cell under the tap; null when only the fields have
@@ -217,6 +224,8 @@ class ChartObjectsSheet extends StatelessWidget {
           : ListView(
               shrinkWrap: true,
               children: [
+                if (place case final place? when places.isNotEmpty)
+                  _PlaceHead(place: place),
                 if (places.isNotEmpty)
                   PlaceButtons(
                     buttons: places,
@@ -238,6 +247,48 @@ class ChartObjectsSheet extends StatelessWidget {
                 ...rows,
               ],
             ),
+    );
+  }
+}
+
+/// A position as the sheet of a place writes it.
+String placePositionText(LatLonDto p) =>
+    '${formatLat(p.lat)} ${formatLon(p.lon)}';
+
+/// Where the place buttons are for: the mark's name with its position under
+/// it, or the position alone.
+class _PlaceHead extends StatelessWidget {
+  const _PlaceHead({required this.place});
+
+  final PickedPlaceResult place;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final name = place.name;
+    final position = placePositionText(place.at);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            name ?? position,
+            key: const Key('placeHead'),
+            // A very long name must not push the buttons far away.
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.headlineSmall,
+          ),
+          if (name != null)
+            Text(
+              position,
+              key: const Key('placePosition'),
+              style: theme.textTheme.titleMedium,
+            ),
+        ],
+      ),
     );
   }
 }
