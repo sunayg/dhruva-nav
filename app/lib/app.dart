@@ -55,6 +55,7 @@ class DhruvaApp extends StatefulWidget {
     this.initialSize = UiSize.auto,
     this.initialInstrumentsFolded = false,
     this.initialSidebarFolded = false,
+    this.initialHoldHintSeen = false,
     this.initialBearings = BearingMode.trueOnly,
     this.initialChartView,
     this.uiPrefsStore,
@@ -100,6 +101,9 @@ class DhruvaApp extends StatefulWidget {
 
   /// Whether the sidebar (wide windows) starts folded.
   final bool initialSidebarFolded;
+
+  /// "Hold for more" was said on this device before.
+  final bool initialHoldHintSeen;
   final BearingMode initialBearings;
 
   /// Where the chart was looking last time; the whole world when null.
@@ -266,6 +270,13 @@ class _DhruvaAppState extends State<DhruvaApp> {
     );
   }
 
+  late var _holdHintSeen = widget.initialHoldHintSeen;
+
+  void _holdHintShown() {
+    _holdHintSeen = true;
+    _save(widget.uiPrefsStore?.saveHoldHintSeen(), 'Hold hint');
+  }
+
   void _setSidebarFolded(bool folded) {
     _sidebarFoldedNotifier.value = folded;
     _save(widget.uiPrefsStore?.saveSidebarFolded(folded), 'Sidebar fold');
@@ -296,6 +307,15 @@ class _DhruvaAppState extends State<DhruvaApp> {
     }
     _navKey.currentState?.popUntil((r) => r.isFirst);
     _mob.startPlacing(id);
+    _mob.showChart();
+  }
+
+  /// Chart on the MOB screen: close the pages and sheets that hide the chart
+  /// (never a dialog, which may hold a decision), then show it.
+  void _showChart() {
+    if (!_routes.hasDialog) {
+      _navKey.currentState?.popUntil((r) => r.isFirst);
+    }
     _mob.showChart();
   }
 
@@ -484,6 +504,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
                             bearings: _bearingsNotifier,
                             gpsOff: widget.gpsOff,
                             onPlaceByHand: _placeByHand,
+                            onChart: _showChart,
                           ),
                         ),
                       ],
@@ -514,6 +535,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
         onSetFolded: _setFolded,
         sidebarFoldedListenable: _sidebarFoldedNotifier,
         onSetSidebarFolded: _setSidebarFolded,
+        holdHintSeen: _holdHintSeen,
+        onHoldHintShown: _holdHintShown,
         mapController: widget.mapController,
         initialView: widget.initialChartView,
         onViewChanged: _setChartView,

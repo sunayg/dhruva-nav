@@ -161,6 +161,23 @@ void main() {
       expect(find.byKey(const Key('mark_late')), findsOneWidget);
     });
 
+    testWidgets('the_kept_mark_shows_after_clear_mob', (tester) async {
+      api.fix = const PositionFixDto(
+        pos: LatLonDto(lat: 18.92, lon: 72.83),
+        timeMs: 0,
+        source: FixSourceDto.device,
+      );
+      await pumpApp(tester);
+      await settle(tester);
+      api.markMob();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('mark_mob-mark-1')), findsNothing);
+      await api.clearMob(0);
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump();
+      expect(find.byKey(const Key('mark_mob-mark-1')), findsOneWidget);
+    });
+
     testWidgets('a_stale_reply_is_dropped', (tester) async {
       api.waypoints.addAll([
         _wp('here', 18.92, 72.83),

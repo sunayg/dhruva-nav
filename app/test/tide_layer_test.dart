@@ -5,6 +5,7 @@
 // (debounce, stale replies dropped, no overlapping fetches).
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -23,6 +24,8 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
+
+import 'plugins/weather_support.dart' as w;
 
 TideStationStateDto station(
   String id,
@@ -315,6 +318,181 @@ void main() {
     });
   });
 
+  group('the chosen time', () {
+    const t1 = 1800000000000, t2 = 1800003600000, t3 = 1800007200000;
+    late SlowApi api;
+    late TidePrefsController prefs;
+    late ValueNotifier<int?> at;
+    late DateTime clock;
+
+    setUp(() {
+      api = SlowApi();
+      prefs = TidePrefsController();
+      at = ValueNotifier(null);
+      clock = DateTime.utc(2026, 12, 21, 12);
+    });
+    tearDown(() => api.close());
+
+    List<int> asked() => [for (final q in api.tideStationQueries) q.$5];
+    String? shown(TideStationsController c) =>
+        c.stations.isEmpty ? null : c.stations.single.info.id;
+
+    /// Markers read and shown for the time [at] has now.
+    Future<TideStationsController> started(WidgetTester tester) async {
+      final c = TideStationsController(
+        api: api,
+        prefs: prefs,
+        now: () => clock,
+        at: at,
+      );
+      addTearDown(c.dispose);
+      c.viewChanged(_view);
+      await tester.pump(const Duration(milliseconds: 300));
+      api.pending.last.complete([station('first', 15, 75)]);
+      await tester.pump();
+      expect(shown(c), 'first');
+      return c;
+    }
+
+    Future<void> reply(WidgetTester tester, int i, String id) async {
+      api.pending[i].complete([station(id, 15, 75)]);
+      await tester.pump();
+    }
+
+    Future<void> fail(WidgetTester tester, int i) async {
+      api.pending[i].completeError(StateError('boom'));
+      await tester.pump();
+    }
+
+    testWidgets('is asked for at once, and now again after', (tester) async {
+      final c = await started(tester);
+      expect(asked(), [clock.millisecondsSinceEpoch]);
+      at.value = t1;
+      expect(asked().last, t1);
+      await reply(tester, 1, 'later');
+      expect(shown(c), 'later');
+      at.value = null;
+      expect(asked().last, clock.millisecondsSinceEpoch);
+    });
+
+    testWidgets('play: a slow reply is still shown, then the newest is read', (
+      tester,
+    ) async {
+      final c = await started(tester);
+      at.value = t1;
+      at.value = t2;
+      expect(api.pending, hasLength(2), reason: 'one fetch at a time');
+      await reply(tester, 1, 'one');
+      expect(shown(c), 'one', reason: 'a slow device must still update');
+      expect(asked().last, t2);
+      at.value = t3;
+      await reply(tester, 2, 'two');
+      expect(shown(c), 'two');
+      expect(asked().last, t3);
+    });
+
+    testWidgets('a reply for an older view is still dropped', (tester) async {
+      final c = await started(tester);
+      at.value = t1;
+      c.viewChanged(
+        const TideView(south: 30, west: 0, north: 40, east: 10, zoom: 9),
+      );
+      await reply(tester, 1, 'old view');
+      expect(shown(c), 'first');
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    // Another time's current arrow must never stay.
+    for (final (name, from, to) in [
+      ('now to a chosen time', null, t1),
+      ('one chosen time to another', t1, t2),
+      ('a chosen time back to now', t1, null),
+    ]) {
+      testWidgets('a failed read clears the markers: $name', (tester) async {
+        at.value = from;
+        final c = await started(tester);
+        at.value = to;
+        await fail(tester, 1);
+        expect(c.stations, isEmpty);
+      });
+    }
+
+    testWidgets('a slow reply, then a failure: the older markers go', (
+      tester,
+    ) async {
+      final c = await started(tester);
+      at.value = t1;
+      at.value = t2;
+      await reply(tester, 1, 'one');
+      await fail(tester, 2);
+      expect(c.stations, isEmpty);
+    });
+
+    testWidgets('a failure for an older view clears another time too', (
+      tester,
+    ) async {
+      final c = await started(tester);
+      at.value = t1;
+      c.viewChanged(_view);
+      await fail(tester, 1);
+      expect(c.stations, isEmpty);
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('a failure for the same chosen time keeps them 5 minutes', (
+      tester,
+    ) async {
+      at.value = t1;
+      final c = await started(tester);
+      clock = clock.add(const Duration(minutes: 4));
+      c.refreshNow();
+      await fail(tester, 1);
+      expect(shown(c), 'first');
+      clock = clock.add(const Duration(minutes: 2));
+      c.refreshNow();
+      await fail(tester, 2);
+      expect(c.stations, isEmpty);
+    });
+
+    testWidgets('a reply for a chosen time is not shown at now', (
+      tester,
+    ) async {
+      final c = await started(tester);
+      at.value = t1;
+      at.value = null;
+      await reply(tester, 1, 'later');
+      expect(shown(c), 'first');
+      await reply(tester, 2, 'now');
+      expect(shown(c), 'now');
+    });
+
+    testWidgets('zoomed out, the markers of another time are forgotten', (
+      tester,
+    ) async {
+      final c = await started(tester);
+      c.viewChanged(
+        const TideView(south: 10, west: 70, north: 20, east: 80, zoom: 5),
+      );
+      at.value = t1;
+      expect(c.stations, isEmpty);
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('a disposed controller stops listening', (tester) async {
+      final c = TideStationsController(
+        api: api,
+        prefs: prefs,
+        now: () => clock,
+        at: at,
+      );
+      c.viewChanged(_view);
+      c.dispose();
+      at.value = t1;
+      await tester.pump(const Duration(seconds: 1));
+      expect(api.tideStationQueries, isEmpty);
+    });
+  });
+
   group('bad numbers', () {
     test('level_nan_is_zero_and_clamped', () {
       expect(TideMarkerPainter.safeLevel(double.nan), 0.0);
@@ -514,6 +692,54 @@ void main() {
           expect(size.width, sizes.tideMarker);
         });
 
+        // Zoomed out, markers get smaller and fewer; the tap box does not.
+        for (final (zoom, shrink, kept) in const [
+          (13.0, 1.0, 6),
+          (12.0, 1.0, 6),
+          (10.5, 0.775, 4),
+          (9.0, 0.55, 3),
+          (8.0, 0.55, 3),
+        ]) {
+          testWidgets('zoom_${zoom}_size_and_crowd_$name', (tester) async {
+            asLinux();
+            // Twelve stations in a row, 0.6 of a tap box apart on screen.
+            final perDegree = 256 * math.pow(2, zoom) / 360;
+            api.tideStates = [
+              for (var i = 0; i < 12; i++)
+                station(
+                  's$i',
+                  18.9,
+                  72.8 + (i - 5.5) * 0.6 * sizes.tideMarker / perDegree,
+                ),
+            ];
+            await pumpLayer(tester, density, zoom: zoom);
+            expect(
+              find.byWidgetPredicate(
+                (w) => w is CustomPaint && w.painter is TideMarkerPainter,
+              ),
+              findsNWidgets(kept),
+            );
+            final box = find.byKey(const Key('tide_s0'));
+            expect(tester.getSize(box), Size.square(sizes.tideMarker));
+            final paint = find.descendant(
+              of: box,
+              matching: find.byType(CustomPaint),
+            );
+            expect(
+              tester.getSize(paint).width,
+              closeTo(sizes.tideMarker * shrink, 0.01),
+            );
+            expect(
+              tester.getSize(paint).height,
+              closeTo(sizes.tideMarker * shrink, 0.01),
+            );
+            expect(tester.getCenter(paint), tester.getCenter(box));
+            await tester.tapAt(tester.getTopLeft(box) + const Offset(1, 1));
+            await tester.pump();
+            expect(tapped, ['s0']);
+          });
+        }
+
         testWidgets('tap_calls_on_tap_with_id_$name', (tester) async {
           asLinux();
           await pumpLayer(tester, density);
@@ -663,6 +889,27 @@ void main() {
       await tester.tapAt(const Offset(5, 100)); // close the sheet
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('tide_t1')), findsNothing);
+    });
+
+    testWidgets('the_time_bar_moves_the_markers', (tester) async {
+      final start = DateTime.now().millisecondsSinceEpoch;
+      api.pluginNowMs = start;
+      api.fieldLayerList = [w.windLayer(run: start - w.hourMs)];
+      await pumpApp(tester);
+      expect(api.tideStationQueries.last.$5, greaterThanOrEqualTo(start));
+      await tester.tap(find.byKey(const Key('timeBarNext')));
+      await tester.pump();
+      expect(api.chartTimeMs, isNotNull);
+      expect(api.tideStationQueries.last.$5, api.chartTimeMs);
+      await tester.tap(find.byKey(const Key('timeBarNow')));
+      await tester.pump();
+      expect(api.chartTimeMs, isNull);
+      expect(api.tideStationQueries.last.$5, greaterThanOrEqualTo(start));
+      expect(
+        api.tideStationQueries.last.$5,
+        lessThanOrEqualTo(DateTime.now().millisecondsSinceEpoch),
+      );
+      expect(find.byKey(const Key('tide_t1')), findsOneWidget);
     });
 
     testWidgets('tides_changed_refreshes', (tester) async {

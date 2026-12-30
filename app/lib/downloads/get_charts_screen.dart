@@ -2,13 +2,15 @@
 
 /// Get charts: the packs that cover the area in view (beside the chart, the
 /// chart's view; on a full page, its map's), smallest area first; "All
-/// areas" by source; or found by name. A row opens its Download page.
+/// areas" by source; or searched: packs by name, then those of a place the
+/// engine knows. A row opens its Download page.
 /// Narrow, a map sits over the list; wide (in the sidebar) the chart is the
 /// map and the page draws the pack outlines on it. Nothing here uses the
 /// network except "Refresh", and only when tapped.
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart' show LatLngBounds;
@@ -21,7 +23,6 @@ import '../layout/sidebar.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
-import '../widgets/position_text.dart';
 import 'download_screen.dart';
 import 'download_widgets.dart';
 import 'downloads_controller.dart';
@@ -32,9 +33,48 @@ import 'pack_map.dart';
 /// More small areas in view than this are listed nearest first.
 const _manyAreas = 12;
 
-const offlineLine =
-    'No internet. This is the saved list. Your charts and alarms work as '
-    'usual.';
+/// A town is a point, which the chart would zoom right in on: fit half a
+/// degree round it.
+const _pointHalfDeg = 0.25;
+
+PackBoxDto _fitBox(PackBoxDto b) {
+  if (b.westDeg != b.eastDeg || b.southDeg != b.northDeg) return b;
+  double turned(double lon) => (lon + 180) % 360 - 180;
+  return PackBoxDto(
+    westDeg: turned(b.westDeg - _pointHalfDeg),
+    southDeg: math.max(b.southDeg - _pointHalfDeg, -85),
+    eastDeg: turned(b.eastDeg + _pointHalfDeg),
+    northDeg: math.min(b.northDeg + _pointHalfDeg, 85),
+  );
+}
+
+/// The "All areas" sections: each heading and the sources under it. An
+/// official source is "NOAA, official"; sources that share a publisher go
+/// under its name; any other keeps its own.
+Map<String, Set<String>> _sourceSections(List<SourceDto> sources) {
+  final sections = <String, Set<String>>{};
+  for (final s in sources) {
+    final shared = sources.where((o) => o.publisher == s.publisher).length > 1;
+    final title = s.official
+        ? '${shortPublisher(s.publisher)}, official'
+        : shared
+        ? s.publisher
+        : s.name;
+    (sections[title] ??= {}).add(s.id);
+  }
+  return sections;
+}
+
+/// What a search lists: the packs with that name, then the chosen place and
+/// its packs not already listed. [covered]: some pack covers the place.
+typedef _Found = ({
+  List<ChartRegion> byName,
+  PlaceDto? place,
+  List<ChartRegion> there,
+  bool covered,
+});
+
+const offlineLine = 'No internet. Your charts and alarms still work.';
 
 /// A pack's box on the chart while Get charts is open beside it: dashed
 /// when nothing of it is downloaded, solid when it is.
@@ -64,15 +104,21 @@ class PackOutline {
   );
 }
 
-/// What Get charts and the chart tell each other when the page is beside
-/// the chart: the chart's view (once it has been still), the outlines to
-/// draw, and "fit the chart to this box".
+/// What Get charts and the chart tell each other: that the page is there,
+/// and, when it is beside the chart, the chart's view (once it has been
+/// still), the outlines to draw, and "fit the chart to this box".
 class ChartLink {
   const ChartLink({
     required this.view,
     required this.onOutlines,
     required this.onFit,
+    required this.onOpen,
   });
+
+  /// A Get charts page came (true) or went (false): once each, per page. It
+  /// is called while the tree is built or taken down, so not the place for a
+  /// setState.
+  final ValueChanged<bool> onOpen;
 
   final ValueListenable<LatLngBounds> view;
   final ValueChanged<List<PackOutline>> onOutlines;
@@ -91,18 +137,54 @@ Future<void> openGetCharts(
   ChartLink? chart,
 }) => openPlace<void>(
   context,
-  (_) => GetChartsScreen(
-    api: api,
-    controller: downloads,
-    network: network,
-    mode: mode,
-    centre: centre,
-    onShowOnChart: onShowOnChart,
-    view: chart?.view,
-    onOutlines: chart?.onOutlines,
-    onFit: chart?.onFit,
+  (_) => _Announced(
+    onOpen: chart?.onOpen,
+    child: GetChartsScreen(
+      api: api,
+      controller: downloads,
+      network: network,
+      mode: mode,
+      centre: centre,
+      onShowOnChart: onShowOnChart,
+      view: chart?.view,
+      onOutlines: chart?.onOutlines,
+      onFit: chart?.onFit,
+    ),
   ),
 );
+
+/// Says when the page it wraps is there and when it is gone. Not the future
+/// of the route: that never completes when the sidebar goes away, and the
+/// page opens again on the other side.
+class _Announced extends StatefulWidget {
+  const _Announced({required this.onOpen, required this.child});
+
+  final ValueChanged<bool>? onOpen;
+  final Widget child;
+
+  @override
+  State<_Announced> createState() => _AnnouncedState();
+}
+
+class _AnnouncedState extends State<_Announced> {
+  /// The one told that the page came, to be told that it went.
+  late final ValueChanged<bool>? _onOpen = widget.onOpen;
+
+  @override
+  void initState() {
+    super.initState();
+    _onOpen?.call(true);
+  }
+
+  @override
+  void dispose() {
+    _onOpen?.call(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
 
 class GetChartsScreen extends StatefulWidget {
   const GetChartsScreen({
@@ -163,11 +245,21 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   ValueListenable<ColourModeDto> get _mode => widget.mode ?? _ownMode!;
   List<SourceDto> _sources = const [];
   List<ChartRegion> _regions = const [];
-  List<SourceDto> _unavailable = const [];
 
   /// Installed packs (source/pack).
   final _installed = <String>{};
   final _search = TextEditingController();
+  final _scroll = ScrollController();
+
+  /// The text the places were last asked for.
+  String _asked = '';
+
+  /// The places of [_answered]: kept until the answer for a newer text.
+  List<PlaceDto> _places = const [];
+  String? _answered;
+
+  /// The place shown, by its index in [_places].
+  int _chosen = 0;
 
   /// The chart's view when the page opened.
   late final LatLngBounds? _openedOn = widget.view?.value;
@@ -231,6 +323,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     unawaited(_events?.cancel());
     _ownMode?.dispose();
     _search.dispose();
+    _scroll.dispose();
     if (_counted) {
       _live--;
       final report = widget.onOutlines;
@@ -278,8 +371,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       final r = regionsOf(sources);
       setState(() {
         _sources = sources;
-        _regions = r.regions;
-        _unavailable = r.unavailable;
+        _regions = r;
         _installed
           ..clear()
           ..addAll([for (final p in installed) '${p.sourceId}/${p.packId}']);
@@ -299,7 +391,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       final newer = await widget.api.refreshChartSources();
       if (!mounted) return;
       _offline = false;
-      _refreshNote = newer ? 'The list is up to date now.' : 'No newer list.';
+      _refreshNote = newer ? 'List updated.' : 'Already up to date.';
       await _loadLocal();
     } on BridgeError catch (e) {
       if (!mounted) return;
@@ -307,7 +399,11 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
         if (e.kind == BridgeErrorKind.noInternet) {
           _offline = true;
         } else {
-          _actionError = errorText(e);
+          _actionError = serverErrorText(
+            e,
+            'the chart list',
+            answered: "Can't refresh the list. Try again later.",
+          );
         }
       });
     } finally {
@@ -330,7 +426,59 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     if (mounted) await _loadLocal();
   }
 
-  /// A row: beside the chart, one found by name or in "All areas" also fits
+  /// Ask the engine for the places of the search text. The newest text
+  /// wins; an engine error means no places.
+  Future<void> _askPlaces() async {
+    final query = _search.text.trim();
+    if (query == _asked) return;
+    _asked = query;
+    if (query.isEmpty) {
+      _places = const [];
+      _answered = null;
+      _chosen = 0;
+      return;
+    }
+    var places = const <PlaceDto>[];
+    try {
+      places = await widget.api.searchPlaces(query);
+    } catch (e) {
+      // The packs by name still show.
+      debugPrint('Could not search the places: $e');
+    }
+    if (!mounted || query != _asked) return;
+    setState(() {
+      _places = places;
+      _answered = query;
+      _chosen = 0;
+    });
+  }
+
+  /// Another place is the one shown: the list goes back to its top, where
+  /// it is, and the chart beside it moves there.
+  void _choose(int i) {
+    setState(() => _chosen = i);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    if (_side) widget.onFit?.call(_fitBox(_places[i].area));
+  }
+
+  _Found _find(String query) {
+    final byName = searchRegions(_regions, query);
+    final place = _places.elementAtOrNull(_chosen);
+    final covering = place == null
+        ? const <ChartRegion>[]
+        : regionsFor(_regions, place.area);
+    return (
+      byName: byName,
+      place: place,
+      there: [
+        for (final r in covering)
+          if (!byName.contains(r)) r,
+      ],
+      covered: covering.isNotEmpty,
+    );
+  }
+
+  /// A row: beside the chart, one found by a search or in "All areas" also fits
   /// the chart to its pack. One of this area is in view already: the chart,
   /// and so the list to come back to, stays where it is.
   void _tapRow(ChartRegion region) {
@@ -375,8 +523,8 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   @override
   Widget build(BuildContext context) {
     final query = _search.text.trim();
-    final found = query.isEmpty ? null : searchRegions(_regions, query);
-    _reportOutlines(found);
+    final found = query.isEmpty ? null : _find(query);
+    _reportOutlines(found == null ? null : [...found.byName, ...found.there]);
 
     final mapHeight = [
       DhruvaSizes.of(context).mapPreviewHeight,
@@ -411,7 +559,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   Widget _body(
     BuildContext context,
     LatLngBounds view,
-    List<ChartRegion>? found,
+    _Found? found,
     double mapHeight,
   ) {
     final sizes = DhruvaSizes.of(context);
@@ -453,30 +601,30 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     ];
 
     /// The title of the mode, a quiet line under it and the other mode.
-    Widget header(String title, Key lineKey, String line, Widget other) =>
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            sizes.pagePad,
-            sizes.gap,
-            sizes.pagePad,
-            0,
+    Widget header(
+      String title,
+      Key? lineKey,
+      String? line,
+      Widget other,
+    ) => Padding(
+      padding: EdgeInsets.fromLTRB(sizes.pagePad, sizes.gap, sizes.pagePad, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: bold),
+                if (line != null)
+                  Text(line, key: lineKey, style: theme.textTheme.bodyMedium),
+              ],
+            ),
           ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: bold),
-                    Text(line, key: lineKey, style: theme.textTheme.bodyMedium),
-                  ],
-                ),
-              ),
-              SizedBox(width: sizes.gapSmall),
-              other,
-            ],
-          ),
-        );
+          SizedBox(width: sizes.gapSmall),
+          other,
+        ],
+      ),
+    );
     Widget modeButton(Key key, String text, {required bool all}) => TextButton(
       key: key,
       style: TextButton.styleFrom(
@@ -490,19 +638,46 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     var rows = <ChartRegion>[];
     final listed = <Widget>[];
     if (found != null) {
-      rows = found;
-      if (found.isEmpty) {
+      final (:byName, :place, :there, :covered) = found;
+      rows = [...byName, ...there];
+      listed.addAll(
+        section(
+          '${byName.length} ${byName.length == 1 ? 'area' : 'areas'}',
+          byName,
+        ),
+      );
+      if (place != null) {
+        final name = place.within.isEmpty
+            ? place.name
+            : '${place.name}, ${place.within}';
+        listed.addAll(section(name, there));
+        if (!covered && byName.isEmpty) {
+          listed.addAll([
+            heading(name),
+            words(
+              const Key('noPacksForPlace'),
+              'No charts to download for ${place.name}.',
+            ),
+          ]);
+        }
+        if (_places.length > 1) {
+          listed.addAll([
+            heading('Other places'),
+            for (var i = 0; i < _places.length; i++)
+              if (i != _chosen)
+                _PlaceRow(
+                  key: Key('place_$i'),
+                  place: _places[i],
+                  onTap: () => _choose(i),
+                ),
+          ]);
+        }
+      } else if (byName.isEmpty && _answered == query) {
+        // Never before the answer for this text is in.
         listed.add(
           words(
             const Key('nothingFound'),
-            'Nothing named “$query”. Try a sea, a coast or a state.',
-          ),
-        );
-      } else {
-        listed.addAll(
-          section(
-            '${found.length} ${found.length == 1 ? 'area' : 'areas'}',
-            found,
+            'Nothing found. Try a town, a sea or a country.',
           ),
         );
       }
@@ -516,12 +691,14 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           modeButton(const Key('thisAreaButton'), 'This area', all: false),
         ),
       );
-      for (final s in _sources) {
+      for (final MapEntry(key: title, value: ids) in _sourceSections(
+        _sources,
+      ).entries) {
         final theirs = [
           for (final r in _regions)
-            if (r.source.id == s.id) r,
+            if (ids.contains(r.source.id)) r,
         ]..sort((a, b) => a.title.compareTo(b.title));
-        listed.addAll(section(s.name, theirs));
+        listed.addAll(section(title, theirs));
       }
     } else {
       final inView = regionsIn(_regions, view);
@@ -545,37 +722,30 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       if (many) local = nearestFirst(local, view);
       final covering = [...local, ...bigger];
       rows = [...covering, ...world, ...unknown];
-      final lat = formatLat((view.north + view.south) / 2, decimals: 0);
-      final lon = formatLon(view.longitudeCenter, decimals: 0);
       listed.addAll([
         header(
-          'In this area',
-          const Key('areaLine'),
-          '$lat, $lon',
+          'This area',
+          null,
+          null,
           modeButton(const Key('allAreasButton'), 'All areas', all: true),
         ),
         // Nothing is said about an area before the list has been read.
         if (_regions.isNotEmpty && covering.isEmpty)
           words(
             const Key('noPacksHere'),
-            'No charts to download for this area. Move the '
-            '${_side ? 'chart' : 'map'}, or use Add files for charts you '
-            'have.',
+            'No charts to download here. Move the '
+            '${_side ? 'chart' : 'map'} or add your own files.',
           )
         else if (covering.isNotEmpty &&
             !covering.any((r) => r.forms.any((f) => f.source.official)))
-          words(
-            const Key('noOfficialHere'),
-            'No official charts to download for this area.',
-          ),
+          words(const Key('noOfficialHere'), 'No official charts to download.'),
         if (many)
           words(
             const Key('manyHere'),
             '${local.length} areas. Zoom in to see fewer.',
           ),
         for (final r in local) row(r),
-        ...section('Bigger areas', bigger),
-        ...section('Whole world', world),
+        ...section('Bigger areas', [...bigger, ...world]),
         ...section('Area not known', unknown),
       ]);
     }
@@ -622,7 +792,6 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
             style: theme.textTheme.bodyMedium,
           ),
         ),
-      ..._unavailableRows(context),
     ];
 
     final top = Column(
@@ -638,7 +807,10 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           child: TextField(
             key: const Key('searchPlace'),
             controller: _search,
-            onChanged: (_) => setState(() {}),
+            onChanged: (_) {
+              unawaited(_askPlaces());
+              setState(() {});
+            },
             textInputAction: TextInputAction.search,
             decoration: InputDecoration(
               hintText: 'Search a place',
@@ -671,6 +843,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
 
     return TopThenList(
       key: const Key('regionList'),
+      controller: _scroll,
       top: top,
       itemCount: items.length,
       itemBuilder: (_, i) => items[i],
@@ -694,7 +867,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
             child: date == null
                 ? const SizedBox.shrink()
                 : Text(
-                    'List from ${formatEdition(date)}',
+                    'Updated ${formatEdition(date)}',
                     key: const Key('listDate'),
                     style: theme.textTheme.bodyMedium,
                   ),
@@ -711,54 +884,50 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       ),
     );
   }
+}
 
-  /// Sources that need a newer Dhruva, last.
-  List<Widget> _unavailableRows(BuildContext context) {
+/// One other place a search found: a tap shows it.
+class _PlaceRow extends StatelessWidget {
+  const _PlaceRow({super.key, required this.place, required this.onTap});
+
+  final PlaceDto place;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
-    return [
-      for (final s in _unavailable)
-        Padding(
-          key: Key('unavailable_${s.id}'),
+    return InkWell(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: sizes.tile),
+        child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: sizes.pagePad,
-            vertical: sizes.gapSmall,
+            vertical: sizes.rowPadV,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Text(
-                s.name,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  color: theme.disabledColor,
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(place.name, style: theme.textTheme.titleMedium),
+                    if (place.within.isNotEmpty)
+                      Text(place.within, style: theme.textTheme.bodyMedium),
+                  ],
                 ),
               ),
-              Text(
-                'Needs a newer Dhruva',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  color: theme.disabledColor,
-                ),
-              ),
-              Text(
-                '${_formatName(s.format)} · ${s.licence}',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.disabledColor,
-                ),
-              ),
+              SizedBox(width: sizes.gap),
+              Icon(Icons.chevron_right, size: sizes.icon),
             ],
           ),
         ),
-    ];
+      ),
+    );
   }
 }
-
-String _formatName(SourceFormatDto f) => switch (f) {
-  SourceFormatDto.kap => 'KAP',
-  SourceFormatDto.mbtiles => 'MBTiles',
-  SourceFormatDto.s57 => 'S-57',
-  SourceFormatDto.shapefile => 'Shapefile',
-  SourceFormatDto.pmtiles => 'PMTiles',
-};
 
 /// One pack of the list: its name and who makes it, then its size, that it
 /// is on the device, or what its download is doing. A tap opens its page.
@@ -813,7 +982,9 @@ class _RegionTile extends StatelessWidget {
                     children: [
                       Text(region.title, style: theme.textTheme.titleMedium),
                       Text(
-                        sourceLine(source),
+                        source.planningOnly
+                            ? 'Planning only'
+                            : sourceLine(source),
                         style: theme.textTheme.bodyMedium,
                       ),
                     ],

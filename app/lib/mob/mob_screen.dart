@@ -15,7 +15,7 @@ import '../gps/gps_off.dart';
 import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
-import '../widgets/dhruva_page.dart' show confirmDelete, errorText;
+import '../widgets/dhruva_page.dart' show confirmDelete, failedText;
 import '../widgets/simulator_banner.dart';
 import 'hold_detector.dart';
 import 'mob_button.dart';
@@ -31,6 +31,7 @@ class MobOverlay extends StatefulWidget {
     required this.mob,
     this.bearings,
     this.onPlaceByHand,
+    this.onChart,
     this.gpsOff,
   });
 
@@ -42,6 +43,10 @@ class MobOverlay extends StatefulWidget {
 
   /// Start placing mark [id] by hand: shrink the screen and pick on the chart.
   final void Function(String id)? onPlaceByHand;
+
+  /// The Chart button: bring the chart into view; [MobWatch.showChart] when
+  /// null.
+  final VoidCallback? onChart;
 
   @override
   State<MobOverlay> createState() => _MobOverlayState();
@@ -67,6 +72,7 @@ class _MobOverlayState extends State<MobOverlay> {
                 mob: widget.mob,
                 bearings: widget.bearings,
                 onPlaceByHand: widget.onPlaceByHand,
+                onChart: widget.onChart,
                 gpsOff: widget.gpsOff,
                 onCleared: (r) => setState(() => _report = r),
               ),
@@ -119,7 +125,7 @@ class _Look {
   TextStyle get number => figure.copyWith(fontSize: sizes.mobNumeral);
   TextStyle get word => blockTitle;
 
-  /// Silence: filled, so it is the one thing that stands out.
+  /// Silence and Resume: filled, so it is the one thing that stands out.
   ButtonStyle get silenceButton => FilledButton.styleFrom(
     backgroundColor: colors.alarmSilenceBackground,
     foregroundColor: colors.alarmSilenceText,
@@ -131,7 +137,7 @@ class _Look {
     textStyle: text.titleLarge!.copyWith(fontWeight: FontWeight.w900),
   );
 
-  /// Chart: outlined, in the screen's own colours.
+  /// Chart and Not now: outlined, in the screen's own colours.
   ButtonStyle get chartButton => FilledButton.styleFrom(
     backgroundColor: bg,
     foregroundColor: fg,
@@ -326,6 +332,7 @@ class MobScreen extends StatefulWidget {
     required this.mob,
     this.bearings,
     this.onPlaceByHand,
+    this.onChart,
     this.gpsOff,
     required this.onCleared,
   });
@@ -334,6 +341,7 @@ class MobScreen extends StatefulWidget {
   final ValueListenable<BearingMode>? bearings;
   final ValueListenable<GpsOff?>? gpsOff;
   final void Function(String id)? onPlaceByHand;
+  final VoidCallback? onChart;
 
   /// Told the result of a clear that worked.
   final void Function(MobClearReportDto report) onCleared;
@@ -438,7 +446,7 @@ class _MobScreenState extends State<MobScreen> {
           const Key('mobChartButton'),
           'Chart',
           look.chartButton,
-          widget.mob.showChart,
+          widget.onChart ?? widget.mob.showChart,
         ),
       ],
     );
@@ -496,7 +504,7 @@ class _MobScreenState extends State<MobScreen> {
     final gpsOff = mob.api.simulating.value && !s.simulatorNote
         ? null
         : widget.gpsOff?.value;
-    final repeated = mobCauseNotice(cause);
+    final repeated = mobCauseNotice(cause, s);
     Widget note(String text, {Key? key}) => Padding(
       padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
       child: Text(text, key: key, style: look.notice),
@@ -531,7 +539,10 @@ class _MobScreenState extends State<MobScreen> {
         SizedBox(height: look.sizes.gap),
       ],
       if (toPlace != null) ...[
-        note(mobNoPositionReason(gpsOff, mobMarkAgeS(s, toPlace))),
+        // With GPS lost and no old position, the notice (or the block) has
+        // said it. Why the GPS is off is still told.
+        if (gpsOff != null || !mobGpsLostWithNoPosition(s))
+          note(mobNoPositionReason(gpsOff, mobMarkAgeS(s, toPlace))),
         Padding(
           padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
           child: Text(
@@ -875,7 +886,7 @@ class _ClearedPanelState extends State<_ClearedPanel> {
     try {
       call();
     } catch (e) {
-      setState(() => _error = 'Could not $what: ${errorText(e)}');
+      setState(() => _error = failedText('Could not $what', e));
       return;
     }
     widget.onDone();
@@ -887,13 +898,18 @@ class _ClearedPanelState extends State<_ClearedPanel> {
     final api = widget.mob.api;
     final route = widget.report.resumeRouteName;
     final skipped = widget.report.skipped;
-    Widget button(Key key, String label, VoidCallback onPressed) => Padding(
+    Widget button(
+      Key key,
+      String label,
+      VoidCallback onPressed, {
+      ButtonStyle? style,
+    }) => Padding(
       padding: EdgeInsets.only(top: look.sizes.gapLarge),
       child: SizedBox(
         height: look.sizes.alarmButton,
         child: FilledButton(
           key: key,
-          style: look.button(look.sizes.alarmButton),
+          style: style ?? look.button(look.sizes.alarmButton),
           onPressed: onPressed,
           child: Text(label),
         ),
@@ -915,7 +931,7 @@ class _ClearedPanelState extends State<_ClearedPanel> {
         if (route != null) ...[
           Padding(
             padding: EdgeInsets.only(top: look.sizes.gapLarge),
-            child: Text('Resume route $route?', style: look.title),
+            child: Text('Resume $route?', style: look.title),
           ),
           if (_error != null)
             Padding(
@@ -926,11 +942,14 @@ class _ClearedPanelState extends State<_ClearedPanel> {
             const Key('resumeRouteButton'),
             'Resume',
             () => _answer(api.resumeSuspendedRoute, 'resume the route'),
+            // Filled at night too, to stand apart from Not now.
+            style: look.silenceButton,
           ),
           button(
             const Key('notNowButton'),
             'Not now',
             () => _answer(api.discardSuspendedRoute, 'drop the route'),
+            style: look.chartButton,
           ),
         ] else
           button(const Key('mobClearedOk'), 'OK', widget.onDone),

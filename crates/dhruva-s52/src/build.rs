@@ -88,9 +88,9 @@ use crate::csp;
 use crate::drawlist::{self, DrawItem, DrawList};
 use crate::hpgl::HpglDrawing;
 use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
-use crate::labels::{Placer, Rect};
+use crate::labels::{GivesWay, Placer, Rect};
 use crate::tessellate::{self, P, Square};
-use crate::thin::{symbol_size, thin};
+use crate::thin::{Lighthouse, is_lighthouse_part, is_major_light, symbol_size, thin};
 use crate::{
     CellContext, Library, Lookup, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray,
     portray_lookup, scamin_exempt, select_lookup,
@@ -760,7 +760,9 @@ struct Label {
     section: usize,
     priority: u8,
     rank: u8,
-    force: bool,
+    gives_way: GivesWay,
+    /// The symbol of a wreck, rock or obstruction.
+    danger: bool,
     /// Text of an S-52 group under 20: placed before other text.
     important: bool,
     seq: u64,
@@ -792,6 +794,15 @@ const DANGER_CLASSES: [&str; 3] = ["OBSTRN", "UWTROC", "WRECKS"];
 /// chart. Round a symbol it is the symbol's own box.
 const CLEAR_LINE_MM: f64 = 1.5;
 
+/// The position of a point feature, to compare: S-57 and CM93 put a light
+/// on the same point as its tower.
+fn place(f: &Feature) -> Option<(u64, u64)> {
+    match f.geometry {
+        Geometry::Point(p) => Some((p.lat.to_bits(), p.lon.to_bits())),
+        _ => None,
+    }
+}
+
 struct Builder<'a> {
     /// The [`DrawItem::Clear`] items, which end the list.
     clears: Vec<DrawItem>,
@@ -816,6 +827,10 @@ struct Builder<'a> {
     /// For each shared edge of the cell being built (its VE id), the
     /// highest display priority at which a drawn feature strokes it.
     edge_top: HashMap<u32, u8>,
+    /// Positions of the major lights of the cell being built.
+    major_lights: HashSet<(u64, u64)>,
+    /// Those of them with a tower or other structure to mark the place.
+    towered: HashSet<(u64, u64)>,
 }
 
 /// The classes `cm93.cpp` 2300-2316 marks as aids to navigation besides
@@ -893,6 +908,8 @@ pub fn build_draw_list_ranked(
         source: CellSource::S57,
         lc_reach: lc_reach_mm(lib) * units_per_mm,
         edge_top: HashMap::new(),
+        major_lights: HashSet::new(),
+        towered: HashSet::new(),
     };
     // One entry per raster ring: its chart's scale and rank, and the ring.
     let raster: Vec<(u32, u32, Vec<P>)> = req
@@ -1094,11 +1111,32 @@ impl Builder<'_> {
             .max(BUFFER);
         let wide = self.fr.bounds(reach);
         let cell_key = (section as u64) << 32;
+        self.major_lights = cell
+            .features_in(&wide)
+            .filter(|f| is_major_light(f))
+            .filter_map(place)
+            .collect();
+        self.towered = cell
+            .features_in(&wide)
+            .filter(|f| f.class != "LIGHTS" && self.major(f))
+            .filter(|f| shown(f, self.lib, self.s, &ctx, self.scale).is_some())
+            .filter_map(place)
+            .collect();
         let drawn: Vec<(&Feature, Shown)> = cell
             .features_in(&wide)
             .filter_map(|f| {
                 let shown = shown(f, self.lib, self.s, &ctx, self.scale)?;
-                Some((f, thin(shown, f, self.source, self.s, self.scale)?))
+                Some((
+                    f,
+                    thin(
+                        shown,
+                        f,
+                        self.source,
+                        self.s,
+                        self.scale,
+                        self.light_rank(f),
+                    )?,
+                ))
             })
             .collect();
         // Shared edges (OpenCPN `s57chart::SetLinePriorities`,
@@ -1121,19 +1159,30 @@ impl Builder<'_> {
             let owner = cell_key | (index & 0xffff_ffff);
             let drawn_from = (self.sections[section].items.len(), self.labels.len());
             self.feature(f, shown, &ctx, section, owner, covered, &near);
-            let islet = f.class == "LNDARE" && matches!(f.geometry, Geometry::Point(_));
-            if islet || DANGER_CLASSES.contains(&f.class.as_str()) {
-                self.keep_clear(section, drawn_from);
+            let point = matches!(f.geometry, Geometry::Point(_));
+            if (f.class == "LNDARE" && point) || DANGER_CLASSES.contains(&f.class.as_str()) {
+                let line_px = (CLEAR_LINE_MM * self.fr.px_per_mm) as f32;
+                self.keep_clear(section, drawn_from, |_| line_px);
+            } else if aton(f, self.source).is_some()
+                || (point && matches!(f.class.as_str(), "TOPMAR" | "DAYMAR"))
+            {
+                // A band no wider than the line: a light's arcs and legs.
+                self.keep_clear(section, drawn_from, |width_px| width_px / 2.0 + 0.5);
             }
         }
     }
 
-    /// Marks what a danger just drew (its items and labels from
-    /// `drawn_from` on) as not to be tinted or covered: a disc round each
-    /// symbol's sprite, a band along each line.
-    fn keep_clear(&mut self, section: usize, (item, label): (usize, usize)) {
+    /// Marks what a danger or an aid to navigation just drew (its items and
+    /// labels from `drawn_from` on) as not to be tinted or covered: a disc
+    /// round each symbol's sprite, a band along each line, `band_px` of its
+    /// width to each side.
+    fn keep_clear(
+        &mut self,
+        section: usize,
+        (item, label): (usize, usize),
+        band_px: impl Fn(f32) -> f32,
+    ) {
         let units_per_px = self.fr.units_per_mm / self.fr.px_per_mm;
-        let line_px = (CLEAR_LINE_MM * self.fr.px_per_mm) as f32;
         let clears: Vec<DrawItem> = self.sections[section].items[item..]
             .iter()
             .map(|(_, _, _, i)| i)
@@ -1154,8 +1203,10 @@ impl Builder<'_> {
                     })
                 }
                 None => match i {
-                    DrawItem::Line { points, .. } => Some(DrawItem::Clear {
-                        radius_px: line_px,
+                    DrawItem::Line {
+                        width_px, points, ..
+                    } => Some(DrawItem::Clear {
+                        radius_px: band_px(*width_px),
                         points: points.clone(),
                     }),
                     _ => None,
@@ -1409,6 +1460,7 @@ impl Builder<'_> {
                     if !self.text_shown(aton(f, self.source)) {
                         continue;
                     }
+                    let before = self.labels.len();
                     self.text(
                         a,
                         text,
@@ -1423,6 +1475,14 @@ impl Builder<'_> {
                         owner,
                         covered,
                     );
+                    // The text of a major light is not dropped for the marks
+                    // and depths round it, only for a danger, a safety text
+                    // or another major light's. It is placed before names.
+                    if f.class == "LIGHTS" && self.major(f) {
+                        for l in &mut self.labels[before..] {
+                            l.gives_way = GivesWay::ToDangers;
+                        }
+                    }
                 }
                 Instruction::Arc {
                     radius_mm,
@@ -1439,8 +1499,17 @@ impl Builder<'_> {
                         // (CM93 has none), so they stay small on the ground.
                         let shrink = self.source == CellSource::Cm93 && f.scamin.is_none();
                         self.arc(
-                            c, radius_mm, from_deg, to_deg, colour, width, leg_mm, priority,
-                            section, shrink,
+                            c,
+                            radius_mm,
+                            from_deg,
+                            to_deg,
+                            colour,
+                            width,
+                            leg_mm,
+                            priority,
+                            section,
+                            shrink,
+                            self.major(f),
                         );
                     }
                 }
@@ -1450,8 +1519,14 @@ impl Builder<'_> {
             && let Some(a) = anchor
         {
             let largest_mm = self.largest_symbol_mm(&group);
-            let size = symbol_size(&f.class, largest_mm, has_depth, self.scale);
+            let size = symbol_size(&f.class, largest_mm, has_depth, self.major(f), self.scale);
+            let before = self.labels.len();
             self.symbol_label(a, &group, size, group_priority, section, owner, covered);
+            if DANGER_CLASSES.contains(&f.class.as_str()) {
+                for l in &mut self.labels[before..] {
+                    l.danger = true;
+                }
+            }
         }
         if by_quapos {
             self.lines_by_quapos(
@@ -1648,6 +1723,19 @@ impl Builder<'_> {
         !covered.iter().any(|c| tessellate::inside(c, l))
     }
 
+    /// Whether `f` is a major light, or the tower one stands on.
+    fn major(&self, f: &Feature) -> bool {
+        is_lighthouse_part(&f.class) && place(f).is_some_and(|p| self.major_lights.contains(&p))
+    }
+
+    fn light_rank(&self, f: &Feature) -> Lighthouse {
+        match (self.major(f), place(f)) {
+            (true, Some(p)) if self.towered.contains(&p) => Lighthouse::Towered,
+            (true, _) => Lighthouse::Bare,
+            _ => Lighthouse::No,
+        }
+    }
+
     /// The longest side, in millimetres at full size, of the largest symbol
     /// of `group`.
     fn largest_symbol_mm(&self, group: &[(u16, f32)]) -> f64 {
@@ -1712,7 +1800,8 @@ impl Builder<'_> {
             priority,
             rank: RANK_SYMBOL,
             // Ruling R17: a symbol is never dropped by placement.
-            force: true,
+            gives_way: GivesWay::Never,
+            danger: false,
             important: false,
             seq,
             owned: self.fr.owns(w),
@@ -1777,7 +1866,8 @@ impl Builder<'_> {
             section,
             priority,
             rank: RANK_TEXT,
-            force: false,
+            gives_way: GivesWay::ToAll,
+            danger: false,
             important: group < IMPORTANT_TEXT_GROUP,
             seq,
             owned: self.fr.owns(w),
@@ -2264,6 +2354,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         shrink: bool,
+        keep_width: bool,
     ) {
         let Some((start, sweep)) = sector(from_deg, to_deg) else {
             log::debug!("light sector {from_deg}..{to_deg} not drawn");
@@ -2278,10 +2369,15 @@ impl Builder<'_> {
                 let x = x as f32;
                 radius_mm *= x;
                 leg_mm *= x;
-                width_px *= x;
+                if !keep_width {
+                    width_px *= x;
+                }
                 // The width in pixels against the radius in pixels.
                 let radius_px = f64::from(radius_mm) * self.fr.px_per_mm;
-                width_px = width_px.min((radius_px / 10.0) as f32);
+                // A major light's lines are capped later, so that its
+                // outline stays wider than its colour.
+                let part = if keep_width { 5.0 } else { 10.0 };
+                width_px = width_px.min((radius_px / part) as f32);
             }
         }
         let r = f64::from(radius_mm) * self.fr.units_per_mm;
@@ -2324,8 +2420,9 @@ impl Builder<'_> {
         let mut labels = std::mem::take(&mut self.labels);
         labels.sort_by_key(|l| {
             (
-                !l.force,
+                l.gives_way != GivesWay::Never,
                 !l.important,
+                l.gives_way,
                 std::cmp::Reverse(l.priority),
                 l.rank,
                 l.section,
@@ -2335,7 +2432,7 @@ impl Builder<'_> {
         let mut placer = Placer::default();
         let mut out = Vec::new();
         for l in labels {
-            if placer.place(&l.boxes, l.owner, l.force) && l.owned {
+            if placer.place(&l.boxes, l.owner, l.gives_way, l.danger) && l.owned {
                 for item in l.items {
                     out.push((l.priority, l.rank, l.seq, item));
                 }
@@ -2670,6 +2767,8 @@ mod tests {
             source: CellSource::S57,
             lc_reach: 0.0,
             edge_top: HashMap::new(),
+            major_lights: HashSet::new(),
+            towered: HashSet::new(),
         };
         b.sections.push(Section::default());
         b

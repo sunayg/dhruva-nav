@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../downloads/pack_credit.dart';
+import '../map/place_menu.dart';
 import '../mob/mob_button.dart';
 import '../theme.dart';
 import '../widgets/side_strips.dart';
@@ -341,7 +342,7 @@ double sidebarFloor(DhruvaSizes sizes) =>
   if (noFix) return ('No position', Icons.location_disabled);
   if (old) return ('Last position', Icons.gps_off);
   return following
-      ? ('Following boat', Icons.my_location)
+      ? ('Centred on boat', Icons.my_location)
       : ('Centre on boat', Icons.location_searching);
 }
 
@@ -356,6 +357,7 @@ class Sidebar extends StatefulWidget {
     required this.menu,
     required this.folded,
     required this.onFolded,
+    this.escapeTaken,
     this.credit,
     this.editing,
   });
@@ -378,6 +380,9 @@ class Sidebar extends StatefulWidget {
   final Widget menu;
   final bool folded;
   final ValueChanged<bool> onFolded;
+
+  /// Whether the chart has used this Esc already.
+  final bool Function(KeyEvent e)? escapeTaken;
 
   /// The charts' credit line, bottom of the sidebar; none when null.
   final String? credit;
@@ -431,6 +436,8 @@ class _SidebarState extends State<Sidebar> {
       return false;
     }
     if (!mounted || widget.folded || widget.editing != null) return false;
+    // It closed something on the chart: that is all it did.
+    if (widget.escapeTaken?.call(e) ?? false) return false;
     final focus = FocusManager.instance.primaryFocus;
     if (focus?.context?.findAncestorWidgetOfExactType<EditableText>() != null) {
       return false;
@@ -478,7 +485,7 @@ class _SidebarState extends State<Sidebar> {
     Widget foldButton(bool iconOnly) => iconOnly
         ? IconButton(
             key: const Key('sidebarFold'),
-            tooltip: 'Fold the sidebar',
+            tooltip: 'Hide',
             onPressed: widget.editing == null
                 ? () => widget.onFolded(true)
                 : null,
@@ -495,7 +502,7 @@ class _SidebarState extends State<Sidebar> {
               minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
             ),
             icon: const Icon(Icons.keyboard_double_arrow_right),
-            label: const Text('Fold the sidebar'),
+            label: const Text('Hide'),
           );
 
     final (centreLabel, centreIcon) = centreLook(
@@ -561,18 +568,21 @@ class _SidebarState extends State<Sidebar> {
                           child: Column(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              IconButton(
-                                key: const Key('centreButton'),
-                                tooltip: centreLabel,
-                                constraints: BoxConstraints.tightFor(
-                                  width: sizes.tapFloor,
-                                  height: sizes.tapFloor,
+                              TapRegion(
+                                groupId: PlaceMenuPopup.group,
+                                child: IconButton(
+                                  key: const Key('centreButton'),
+                                  tooltip: centreLabel,
+                                  constraints: BoxConstraints.tightFor(
+                                    width: sizes.tapFloor,
+                                    height: sizes.tapFloor,
+                                  ),
+                                  padding: EdgeInsets.zero,
+                                  onPressed: widget.noFix
+                                      ? null
+                                      : widget.onCentre,
+                                  icon: Icon(centreIcon),
                                 ),
-                                padding: EdgeInsets.zero,
-                                onPressed: widget.noFix
-                                    ? null
-                                    : widget.onCentre,
-                                icon: Icon(centreIcon),
                               ),
                               IconButton(
                                 key: const Key('sidebarOpen'),
@@ -615,16 +625,19 @@ class _SidebarState extends State<Sidebar> {
                     mob(),
                     SizedBox(width: sizes.gapSmall),
                     Expanded(
-                      child: OutlinedButton.icon(
-                        key: const Key('centreButton'),
-                        onPressed: widget.noFix ? null : widget.onCentre,
-                        style: OutlinedButton.styleFrom(
-                          minimumSize: Size(sizes.tapFloor, sizes.bigButton),
-                        ),
-                        icon: Icon(centreIcon),
-                        label: FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(centreLabel, maxLines: 1),
+                      child: TapRegion(
+                        groupId: PlaceMenuPopup.group,
+                        child: OutlinedButton.icon(
+                          key: const Key('centreButton'),
+                          onPressed: widget.noFix ? null : widget.onCentre,
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: Size(sizes.tapFloor, sizes.bigButton),
+                          ),
+                          icon: Icon(centreIcon),
+                          label: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(centreLabel, maxLines: 1),
+                          ),
                         ),
                       ),
                     ),

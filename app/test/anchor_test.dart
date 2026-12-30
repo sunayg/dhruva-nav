@@ -41,6 +41,9 @@ const watching0 = AnchorStateDto(
   bearingDeg: 0,
 );
 
+/// Armed with no good fix since: the engine sends no distance.
+const waiting = AnchorStateDto(kind: AnchorStateKind.watching, isAlarm: false);
+
 AnchorStateDto watchingAt(double m, double deg) => AnchorStateDto(
   kind: AnchorStateKind.watching,
   isAlarm: false,
@@ -190,6 +193,70 @@ void main() {
     expect(find.text(anchorNotHereText), findsOneWidget);
   });
 
+  // #312: the chart's circle follows the watch with no GPS fix to redraw it.
+  group('chart circle', () {
+    final circle = find.byKey(const Key('anchorCircle'));
+    final marker = find.byKey(const Key('anchorMarker'));
+
+    double border(WidgetTester tester) =>
+        tester.widget<CircleLayer>(circle).circles.single.borderStrokeWidth;
+
+    Future<void> change(WidgetTester tester, void Function() act) async {
+      act();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    /// The app started on a watch already armed: the circle is drawn from
+    /// the first build, so what follows shows whether it is redrawn.
+    Future<void> restored(WidgetTester tester) async {
+      api.config = const AnchorConfigDto(
+        anchor: LatLonDto(lat: 15, lon: 73.8),
+        radiusM: 40,
+      );
+      api.anchor = watching0;
+      await pumpApp(tester);
+      expect(circle, findsOneWidget);
+      expect(marker, findsOneWidget);
+    }
+
+    testWidgets('arming_with_no_later_fix_shows_it', (tester) async {
+      await armed(tester);
+      // The Anchor page covers the chart on this window.
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+      expect(circle, findsOneWidget);
+      expect(marker, findsOneWidget);
+    });
+
+    testWidgets('disarm_with_no_fix_removes_it', (tester) async {
+      await restored(tester);
+      await change(tester, api.disarmAnchor);
+      expect(circle, findsNothing);
+      expect(marker, findsNothing);
+    });
+
+    testWidgets('alarm_thickens_it_at_once', (tester) async {
+      await restored(tester);
+      expect(border(tester), 3);
+      await change(tester, () => api.emitAnchor(gpsLost));
+      expect(border(tester), 6);
+    });
+
+    testWidgets('gps_lost_stop_alarm_leave_off_removes_it', (tester) async {
+      await restored(tester);
+      await change(tester, () => api.emitAnchor(gpsLost));
+      await tester.tap(find.byKey(const Key('stopAlarmButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Leave off'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('alarmScreen')), findsNothing);
+      expect(api.config, isNull);
+      expect(circle, findsNothing);
+      expect(marker, findsNothing);
+    });
+  });
+
   testWidgets('arming_starts_foreground_service', (tester) async {
     await armed(tester);
     expect(api.arms, hasLength(1));
@@ -275,7 +342,7 @@ void main() {
   testWidgets('restored_watch_waits_for_gps', (tester) async {
     api.boat = true;
     api.fix = fixAt(15, 73.8); // from before the restart
-    api.anchor = watching0;
+    api.anchor = waiting;
     api.config = const AnchorConfigDto(
       anchor: LatLonDto(lat: 15, lon: 73.8),
       radiusM: 40,
@@ -283,6 +350,46 @@ void main() {
     await pumpApp(tester);
     await openAnchor(tester);
     expect(find.text('Waiting for GPS…'), findsWidgets);
+  });
+
+  // The engine says whether there is a fix: a distance, also 0 m.
+  testWidgets('simulator_at_rest_on_the_anchor_is_watching', (tester) async {
+    await armed(tester);
+    api.emitFix(
+      const PositionFixDto(
+        pos: LatLonDto(lat: 15, lon: 73.8),
+        sogKn: 0,
+        accuracyM: 5,
+        timeMs: 1766000000000,
+        source: FixSourceDto.simulator,
+      ),
+    );
+    api.emitAnchor(watching0);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      find.textContaining('Watching — boat 0 m from anchor'),
+      findsWidgets,
+    );
+    expect(find.text('Waiting for GPS…'), findsNothing);
+  });
+
+  testWidgets('a_fix_the_engine_did_not_take_is_not_a_position', (
+    tester,
+  ) async {
+    await armed(tester);
+    api.emitFix(fixAt(15, 73.8));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Waiting for GPS…'), findsWidgets);
+    expect(find.textContaining('from anchor'), findsNothing);
+  });
+
+  testWidgets('gps_lost_before_any_fix_still_alarms', (tester) async {
+    await armed(tester);
+    api.emitAnchor(gpsLost);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(player.plays, 1);
+    expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+    expect(find.text('Waiting for GPS…'), findsNothing);
   });
 
   // Amendment 3: a restore failure is unmissable and stays.
@@ -465,6 +572,29 @@ void main() {
     expect(service.stops, 0, reason: 'still armed: keep the service');
   });
 
+  testWidgets('failed_disarm_with_no_words_says_the_watch_is_on', (
+    tester,
+  ) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    api.failDisarm = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: '',
+    );
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Could not turn the anchor watch off. It is still on. '
+        'Something went wrong. Try again.',
+      ),
+      findsWidgets,
+    );
+    expect(find.textContaining('engine error'), findsNothing);
+    expect(service.stops, 0, reason: 'still armed: keep the service');
+  });
+
   testWidgets('service_start_failure_is_shown', (tester) async {
     service.startError = 'Location permission refused';
     await armed(tester);
@@ -625,7 +755,7 @@ void main() {
     player.failPlay = StateError('no audio');
     player.interrupt();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SOUND FAILED'), findsOneWidget);
+    expect(find.text('NO ALARM SOUND. Stay on watch.'), findsOneWidget);
     expect(find.byKey(const Key('stopAlarmButton')), findsOneWidget);
   });
 
@@ -773,12 +903,12 @@ void main() {
     player.failPlay = StateError('stuck');
     player.interrupt();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SOUND FAILED'), findsOneWidget);
+    expect(find.text('NO ALARM SOUND. Stay on watch.'), findsOneWidget);
 
     player.failPlay = null;
     player.interrupt();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SOUND FAILED'), findsNothing);
+    expect(find.text('NO ALARM SOUND. Stay on watch.'), findsNothing);
   });
 
   testWidgets('sound_error_clears_when_player_recovers', (tester) async {
@@ -788,10 +918,10 @@ void main() {
     player.failPlay = StateError('stuck');
     player.interrupt();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SOUND FAILED'), findsOneWidget);
+    expect(find.text('NO ALARM SOUND. Stay on watch.'), findsOneWidget);
     player.recover();
     await tester.pump(const Duration(milliseconds: 100));
-    expect(find.textContaining('SOUND FAILED'), findsNothing);
+    expect(find.text('NO ALARM SOUND. Stay on watch.'), findsNothing);
   });
 
   // Fix round 3.
@@ -803,7 +933,10 @@ void main() {
     await tester.tap(find.byKey(const Key('stopAlarmButton')));
     await tester.pump(const Duration(seconds: 11));
     expect(api.disarms, 1);
-    expect(find.textContaining('could not be stopped'), findsOneWidget);
+    expect(
+      find.text('Sound may still be on — tap Stop again.'),
+      findsOneWidget,
+    );
   });
 
   // Fix round 4.
@@ -1041,7 +1174,11 @@ void main() {
       api.failDisarm = PanicException('engine panicked');
       await tester.tap(find.byKey(const Key('stopAlarmButton')));
       await tester.pumpAndSettle();
-      expect(find.textContaining('engine panicked'), findsWidgets);
+      expect(
+        find.text('Could not turn the anchor watch off. It is still on.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('engine panicked'), findsNothing);
       expect(service.stops, 0);
       await tester.pump(const Duration(seconds: 121));
       expect(player.plays, 2, reason: 'sounds again after 2 minutes');
@@ -1053,6 +1190,37 @@ void main() {
       await pumpApp(tester);
       expect(tester.takeException(), isNull);
       expect(find.byKey(const Key('restoreErrorBanner')), findsOneWidget);
+      expect(find.textContaining('panicked'), findsNothing);
+      expect(
+        find.textContaining('Could not read the anchor watch'),
+        findsWidgets,
+      );
+    });
+
+    testWidgets('a_wordless_error_reading_the_watch_is_a_plain_sentence', (
+      tester,
+    ) async {
+      const silent = BridgeError(kind: BridgeErrorKind.store, message: '');
+      api.failRestoreError = silent;
+      api.failAnchorState = silent;
+      await pumpApp(tester);
+      expect(find.byKey(const Key('restoreErrorBanner')), findsOneWidget);
+      expect(find.textContaining('engine error'), findsNothing);
+      expect(
+        find.textContaining(
+          'Could not read the anchor watch. Something went wrong. Try again.',
+        ),
+        findsWidgets,
+      );
+    });
+
+    testWidgets('a_panic_on_drop_anchor_shows_no_raw_text', (tester) async {
+      api.failArm = PanicException('arm panicked');
+      await pumpApp(tester);
+      await openAnchor(tester);
+      await dropAnchor(tester);
+      expect(find.text('Could not set the anchor alarm.'), findsOneWidget);
+      expect(find.textContaining('arm panicked'), findsNothing);
     });
 
     testWidgets('events_that_end_at_once_sound_when_armed', (tester) async {
@@ -1353,7 +1521,14 @@ void main() {
     testWidgets('service_start_that_throws_sets_service_error', (tester) async {
       service.failStart = StateError('platform gone');
       await armed(tester);
-      expect(find.textContaining('platform gone'), findsWidgets);
+      expect(
+        find.textContaining(
+          'The alarm service could not start. '
+          'Keep Dhruva open with the screen on.',
+        ),
+        findsWidgets,
+      );
+      expect(find.textContaining('platform gone'), findsNothing);
     });
 
     testWidgets('unanswered_permission_request_does_not_block_start', (

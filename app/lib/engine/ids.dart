@@ -14,15 +14,3 @@ String newId() {
           .join();
   return '${h(0, 4)}-${h(4, 6)}-${h(6, 8)}-${h(8, 10)}-${h(10, 16)}';
 }
-
-/// `2026-12-20`, for default names.
-String dateStamp(DateTime t) =>
-    '${t.year.toString().padLeft(4, '0')}-'
-    '${t.month.toString().padLeft(2, '0')}-'
-    '${t.day.toString().padLeft(2, '0')}';
-
-/// `2026-12-20 14:05`, for lists.
-String dateTimeStamp(DateTime t) =>
-    '${dateStamp(t)} '
-    '${t.hour.toString().padLeft(2, '0')}:'
-    '${t.minute.toString().padLeft(2, '0')}';

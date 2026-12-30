@@ -551,7 +551,11 @@ void main() {
           await s.setWatching({AlarmKind.mob}, recording: true);
           failUpdate = true;
           holdStartService!.complete();
-          expect(await starting, contains('could not change its settings'));
+          expect(
+            await starting,
+            'The alarm service could not change its settings. '
+            'Keep Dhruva open with the screen on.',
+          );
           await s.stop();
         });
 
@@ -634,7 +638,11 @@ void main() {
       test('failed_start_leaves_the_resume_alarm_up', () async {
         startFails = true;
         final s = AndroidAlarmService();
-        expect(await s.start(), isNotNull);
+        expect(
+          await s.start(),
+          'The alarm service could not start. '
+          'Keep Dhruva open with the screen on.',
+        );
         expect(cancelled4102(), isFalse);
         await s.stop(); // timers
       });

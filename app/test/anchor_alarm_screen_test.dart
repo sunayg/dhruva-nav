@@ -562,7 +562,11 @@ void main() {
       await alone(tester, const Size(640, 360));
       await alarm(tester, _dragging);
       await tester.pumpAndSettle();
-      expect(has('THE ALARM SOUND FAILED').hitTestable(), findsOneWidget);
+      expect(
+        has('NO ALARM SOUND. Stay on watch.').hitTestable(),
+        findsOneWidget,
+      );
+      expect(find.textContaining('no sound device'), findsNothing);
     });
   });
 

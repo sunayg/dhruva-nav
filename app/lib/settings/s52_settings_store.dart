@@ -5,7 +5,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../engine/engine_api.dart';
-import '../widgets/dhruva_page.dart' show actionErrorText, errorText;
+import '../widgets/dhruva_page.dart'
+    show actionErrorText, errorText, failedText;
 import 'settings_summary.dart' show depthText;
 
 /// The chart's strip while the saved depths are lost or could not be read.
@@ -52,7 +53,7 @@ class S52SettingsStore extends ChangeNotifier {
     try {
       _saved = api.s52Settings();
     } catch (e) {
-      _error = 'Could not read the settings: ${errorText(e)}';
+      _error = failedText('Could not read the settings', e);
     }
     _restoreError = _readRestoreError();
   }
@@ -167,6 +168,9 @@ class S52SettingsStore extends ChangeNotifier {
   Future<void> setCategory(DisplayCategoryDto c) =>
       _change((s) => _with(s, category: c));
 
+  Future<void> setShowSoundings(bool on) =>
+      _change((s) => _with(s, showSoundings: on));
+
   Future<void> setText(bool on) => _change((s) => _with(s, text: on));
 
   Future<void> setShowNames(bool on) => _change((s) => _with(s, showNames: on));
@@ -201,6 +205,7 @@ class S52SettingsStore extends ChangeNotifier {
     bool? text,
     bool? showNames,
     bool? showLightDescriptions,
+    bool? showSoundings,
   }) => S52SettingsDto(
     shallowM: shallowM ?? s.shallowM,
     safetyM: safetyM ?? s.safetyM,
@@ -209,5 +214,6 @@ class S52SettingsStore extends ChangeNotifier {
     text: text ?? s.text,
     showNames: showNames ?? s.showNames,
     showLightDescriptions: showLightDescriptions ?? s.showLightDescriptions,
+    showSoundings: showSoundings ?? s.showSoundings,
   );
 }

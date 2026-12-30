@@ -243,6 +243,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.chartCardMinWidth,
     required this.chartCardRadius,
     required this.chartCardBorder,
+    required this.placeMenuWidth,
     required this.chartButtonWidth,
     required this.chartButtonsFloor,
     required this.offsetLabelWidth,
@@ -253,6 +254,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.gapLarge,
     required this.noteBorder,
     required this.mobButton,
+    required this.dialogRadius,
     required this.dialogMaxWidth,
     required this.dialogComfortWidth,
     required this.dialogLeastWidth,
@@ -302,6 +304,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.instrumentFloor,
     required this.followLineWidth,
     required this.panelWidth,
+    required this.messageMaxWidth,
     required this.jobChipWidth,
     required this.draftStripMin,
     required this.noticeMin,
@@ -334,6 +337,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.anchorPickBeside,
     required this.anchorText,
     required this.anchorSmallText,
+    required this.soundStripMin,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -371,6 +375,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     chartCardMinWidth: 160,
     chartCardRadius: 14,
     chartCardBorder: 2,
+    placeMenuWidth: 264,
     chartButtonWidth: 176,
     chartButtonsFloor: 420,
     offsetLabelWidth: 72,
@@ -381,6 +386,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 16,
     noteBorder: 3,
     mobButton: 64,
+    dialogRadius: 28,
     dialogMaxWidth: 560,
     dialogComfortWidth: 400,
     dialogLeastWidth: 240,
@@ -430,6 +436,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     instrumentFloor: 80,
     followLineWidth: 360,
     panelWidth: 420,
+    messageMaxWidth: 560,
     jobChipWidth: 340,
     draftStripMin: 56,
     noticeMin: 48,
@@ -462,6 +469,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorPickBeside: 300,
     anchorText: 20,
     anchorSmallText: 16,
+    soundStripMin: 72,
   );
 
   static const compact = DhruvaSizes._(
@@ -499,6 +507,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     chartCardMinWidth: 140,
     chartCardRadius: 10,
     chartCardBorder: 2,
+    placeMenuWidth: 232,
     chartButtonWidth: 148,
     chartButtonsFloor: 360,
     offsetLabelWidth: 64,
@@ -509,6 +518,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 12,
     noteBorder: 2,
     mobButton: 48,
+    dialogRadius: 28,
     dialogMaxWidth: 560,
     dialogComfortWidth: 400,
     dialogLeastWidth: 240,
@@ -558,6 +568,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     instrumentFloor: 72,
     followLineWidth: 300,
     panelWidth: 360,
+    messageMaxWidth: 480,
     jobChipWidth: 300,
     draftStripMin: 40,
     noticeMin: 40,
@@ -590,6 +601,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorPickBeside: 300,
     anchorText: 18,
     anchorSmallText: 14,
+    soundStripMin: 72,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -687,6 +699,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double chartCardRadius;
   final double chartCardBorder;
 
+  /// The menu at the pointer on the chart.
+  final double placeMenuWidth;
+
   /// A button on the chart is this wide.
   final double chartButtonWidth;
 
@@ -709,6 +724,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The man-overboard button: round, and its whole area is the hold target.
   final double mobButton;
+
+  /// A dialog's corner, as Flutter's own.
+  final double dialogRadius;
 
   /// Dialogs (see `showClearDialog`): the widest one; the room beside the
   /// MOB button that is comfortable for one; and the least width and height
@@ -836,6 +854,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// Plugins: the width of a plugin panel beside the chart, the least
   /// height of the drafts strip and of a plugin notice.
   final double panelWidth;
+
+  /// A message on a wide window is as wide as its words need, up to this.
+  final double messageMaxWidth;
   final double draftStripMin;
   final double noticeMin;
 
@@ -902,6 +923,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double anchorDrawingMin;
   final double anchorColumnsMin;
   final double anchorPickBeside;
+
+  /// The least height of the "sound may still be on" strip: its Stop is
+  /// full size in every size.
+  final double soundStripMin;
 
   /// That screen's lines and buttons, and its smaller words.
   final double anchorText;
@@ -1170,6 +1195,15 @@ abstract final class DhruvaTheme {
       dialogTheme: DialogThemeData(
         backgroundColor: background,
         surfaceTintColor: const Color(0x00000000),
+        // At Dusk and Night the barrier cannot set a dialog apart from the
+        // page it covers, whose ground it shares: a thin edge does. The
+        // corners are Flutter's own.
+        shape: brightness == Brightness.dark
+            ? RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(sizes.dialogRadius),
+                side: BorderSide(color: accent, width: sizes.noteBorder),
+              )
+            : null,
         titleTextStyle: textTheme.titleLarge,
         contentTextStyle: textTheme.bodyLarge,
         barrierColor: _black.withAlpha(0x99),

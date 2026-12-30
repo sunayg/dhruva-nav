@@ -41,7 +41,7 @@ void main() {
     api = FakeEngineApi();
     controller = DownloadsController(api: api);
     network = FakeNetworkState();
-    baltic = regionsOf(fixtureSources()).regions
+    baltic = regionsOf(fixtureSources())
         .firstWhere((r) => r.key == 'OpenSeaMap|baltic');
     api.nextCheck = check();
   });
@@ -235,12 +235,15 @@ void main() {
             await pump(tester, density: density, linux: linux);
             await details(tester);
             expect(find.byKey(const Key('checking')), findsOneWidget);
+            expect(find.text('Checking size…'), findsOneWidget);
             expect(find.byKey(const Key('savedTo')), findsNothing);
           });
 
           testWidgets('open_pack_checks_size_once_$where', (tester) async {
             await pump(tester, density: density, linux: linux);
             expect(checks(), ['checkPack osm-kap baltic-kap']);
+            expect(find.textContaining('Size checked'), findsNothing);
+            expect(find.textContaining('unpacked after'), findsNothing);
             // Redraws and a network change do not ask again.
             network.set(false);
             await tester.pump();
@@ -270,10 +273,7 @@ void main() {
             ]);
             expect(text(tester, 'downloadSize'), '1.8 GB');
             expect(text(tester, 'unpackedSize'), '1.8 GB');
-            expect(
-              find.text('It is unpacked after the download.'),
-              findsNothing,
-            );
+            expect(find.textContaining('unpacked after'), findsNothing);
             // Back to the first form: its answer is kept, nobody is asked.
             await tester.tap(find.byKey(const Key('form0')));
             await tester.pump();
@@ -300,10 +300,9 @@ void main() {
             );
             await pump(tester, density: density, linux: linux);
             expect(
-              find.textContaining('Free up 1.6 GB on this device first.'),
+              find.text('Not enough space. Free up 1.6 GB first.'),
               findsOneWidget,
             );
-            expect(find.textContaining('plus a safety margin'), findsOneWidget);
             expect(enabled(tester, 'downloadButton'), isFalse);
             await tester.tap(
               find.byKey(const Key('downloadButton')),
@@ -329,10 +328,7 @@ void main() {
             network = FakeNetworkState(true);
             await pump(tester, density: density, linux: linux);
             expect(
-              find.text(
-                "You're on mobile data. This uses 815 MB. Wait keeps it here "
-                'for Wi-Fi.',
-              ),
+              find.text('815 MB on mobile data. Wait for Wi-Fi?'),
               findsOneWidget,
             );
             expect(find.byKey(const Key('downloadButton')), findsNothing);
@@ -368,7 +364,12 @@ void main() {
             api.nextCheck = check(fits: false, need: 99999, free: 5100);
             await pump(tester, density: density, linux: linux);
             expect(enabled(tester, 'useMobileDataButton'), isFalse);
-            expect(find.textContaining('Not enough space.'), findsOneWidget);
+            expect(
+              find.textContaining(
+                RegExp(r'^Not enough space\. Free up \d[\d.]* [MG]B first\.$'),
+              ),
+              findsOneWidget,
+            );
           });
 
           testWidgets('network_turns_metered_while_open_$where', (
@@ -421,14 +422,139 @@ void main() {
             expect(find.byKey(const Key('tryAgainButton')), findsOneWidget);
           });
 
-          testWidgets('server_error_is_shown_as_it_is_$where', (tester) async {
+          testWidgets('a_server_that_fails_is_said_in_plain_words_$where', (
+            tester,
+          ) async {
+            for (final (kind, shown) in [
+              (
+                BridgeErrorKind.serverError,
+                'OpenSeaMap answered with an error. Try again later.',
+              ),
+              (
+                BridgeErrorKind.unreachable,
+                "Can't reach OpenSeaMap. Check the internet and try again.",
+              ),
+              (
+                BridgeErrorKind.badArchive,
+                "This download can't be used. Try again later.",
+              ),
+            ]) {
+              api.downloadErrors['checkPack'] = BridgeError(
+                kind: kind,
+                message: 'proxy answered 403 for ${kind.name}',
+              );
+              await tester.pumpWidget(const SizedBox());
+              await pump(tester, density: density, linux: linux);
+              expect(find.text(shown), findsOneWidget);
+              expect(find.textContaining('403'), findsNothing);
+              expect(enabled(tester, 'downloadButton'), isFalse);
+              await details(tester);
+              expect(find.text('Reason'), findsOneWidget);
+              expect(
+                text(tester, 'failReason'),
+                'proxy answered 403 for ${kind.name}',
+              );
+            }
+          });
+
+          testWidgets('a_failed_start_gives_its_reason_$where', (tester) async {
+            api.downloadErrors['downloadPack'] = const BridgeError(
+              kind: BridgeErrorKind.unreachable,
+              message: 'CONNECT proxy failed: 403',
+            );
+            await pump(tester, density: density, linux: linux);
+            await details(tester);
+            expect(find.byKey(const Key('failReason')), findsNothing);
+            await tester.tap(find.byKey(const Key('downloadButton')));
+            await tester.pump();
+            await tester.pump();
+            expect(
+              find.text(
+                "Can't reach OpenSeaMap. Check the internet and try again.",
+              ),
+              findsOneWidget,
+            );
+            expect(text(tester, 'failReason'), 'CONNECT proxy failed: 403');
+          });
+
+          testWidgets('the_publisher_is_named_short_$where', (tester) async {
             api.downloadErrors['checkPack'] = const BridgeError(
               kind: BridgeErrorKind.serverError,
               message: 'The server answered 503.',
             );
-            await pump(tester, density: density, linux: linux);
-            expect(find.text('The server answered 503.'), findsOneWidget);
-            expect(enabled(tester, 'downloadButton'), isFalse);
+            final noaa = regionsOf([
+              source(
+                'noaa-enc',
+                'NOAA ENC',
+                SourceFormatDto.s57,
+                [pack('ri', 'Rhode Island', size: 9)],
+                publisher: 'NOAA Office of Coast Survey',
+                official: true,
+                planningOnly: false,
+              ),
+            ]).single;
+            await pump(tester, density: density, linux: linux, region: noaa);
+            expect(
+              find.text('NOAA answered with an error. Try again later.'),
+              findsOneWidget,
+            );
+          });
+
+          testWidgets('no_reason_when_the_text_says_it_all_$where', (
+            tester,
+          ) async {
+            for (final kind in [
+              BridgeErrorKind.busy,
+              BridgeErrorKind.noInternet,
+            ]) {
+              api.downloadErrors['checkPack'] = BridgeError(
+                kind: kind,
+                message: 'No internet.',
+              );
+              await tester.pumpWidget(const SizedBox());
+              await pump(tester, density: density, linux: linux);
+              await details(tester);
+              expect(find.byKey(const Key('failReason')), findsNothing);
+              expect(find.text('Reason'), findsNothing);
+            }
+          });
+
+          testWidgets('a_long_reason_wraps_at_large_text_$where', (
+            tester,
+          ) async {
+            api.downloadErrors['checkPack'] = BridgeError(
+              kind: BridgeErrorKind.unreachable,
+              message: 'CONNECT proxy failed: ${'x' * 120} and more words',
+            );
+            tester.platformDispatcher.textScaleFactorTestValue = 2;
+            addTearDown(
+              tester.platformDispatcher.clearTextScaleFactorTestValue,
+            );
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              size: const Size(360, 1400),
+            );
+            Future<void> scrollTo(String key) => tester.scrollUntilVisible(
+              find.byKey(Key(key)),
+              100,
+              scrollable: find.byType(Scrollable).first,
+            );
+            await scrollTo('detailsButton');
+            await tester.pump();
+            await details(tester);
+            await scrollTo('failReason');
+            expect(tester.takeException(), isNull, reason: 'no overflow');
+            final reason = find.byKey(const Key('failReason'));
+            expect(tester.getSize(reason).width, lessThanOrEqualTo(360));
+            // Under its label, not beside it.
+            expect(
+              tester.getTopLeft(reason).dy,
+              greaterThanOrEqualTo(
+                tester.getBottomLeft(find.text('Reason')).dy,
+              ),
+            );
           });
 
           testWidgets('download_error_stays_on_screen_$where', (tester) async {
@@ -511,7 +637,7 @@ void main() {
           });
 
           testWidgets('one_form_has_no_choice_$where', (tester) async {
-            final noaa = regionsOf(fixtureSources()).regions
+            final noaa = regionsOf(fixtureSources())
                 .firstWhere((r) => r.title == 'California');
             api.nextCheck = check(
               download: 50,

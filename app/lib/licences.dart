@@ -15,6 +15,7 @@ final _separator = RegExp(r'^={80}$', multiLine: true);
 void registerLicences() {
   LicenseRegistry.addLicense(_fontLicence);
   LicenseRegistry.addLicense(_rustLicences);
+  LicenseRegistry.addLicense(_placeNamesLicence);
 }
 
 /// The chart font's licence (Bitstream Vera, DejaVu changes public
@@ -22,6 +23,17 @@ void registerLicences() {
 Stream<LicenseEntry> _fontLicence() async* {
   final text = await rootBundle.loadString(_fontAsset);
   yield LicenseEntryWithLineBreaks(const ['DejaVu Sans'], text);
+}
+
+/// The built-in list of places ("Search a place").
+Stream<LicenseEntry> _placeNamesLicence() async* {
+  yield const LicenseEntryWithLineBreaks(
+    ['GeoNames'],
+    'Place names from GeoNames (https://www.geonames.org/), licensed under '
+    'Creative Commons Attribution 4.0 '
+    '(https://creativecommons.org/licenses/by/4.0/). '
+    'Dhruva uses a selection of them.',
+  );
 }
 
 Stream<LicenseEntry> _rustLicences() async* {

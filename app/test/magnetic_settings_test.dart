@@ -12,6 +12,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'helpers/segment_chosen.dart';
+
 import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:dhruva_fakes/fake_settings_platform.dart';
@@ -190,14 +192,8 @@ void main() {
           for (final k in ['trueOnly', 'magnetic', 'both']) {
             expect(find.byKey(Key('bearings_$k')), findsOneWidget);
           }
-          expect(
-            tester.widget(find.byKey(const Key('bearings_trueOnly'))),
-            isA<FilledButton>(),
-          );
-          expect(
-            tester.widget(find.byKey(const Key('bearings_both'))),
-            isA<OutlinedButton>(),
-          );
+          expect(segmentChosen(tester, 'bearings_trueOnly'), isTrue);
+          expect(segmentChosen(tester, 'bearings_both'), isFalse);
           // True bearings: no Variation yet.
           expect(find.byKey(const Key('variation_manual')), findsNothing);
           expect(find.byKey(const Key('loadModelFile')), findsNothing);
@@ -207,8 +203,24 @@ void main() {
           expect(find.text('Variation'), findsOneWidget);
           expect(find.byKey(const Key('modelLine')), findsOneWidget);
           expect(find.byKey(const Key('variation_manual')), findsOneWidget);
-          expect(find.text('WMM-2025, valid to 31 Dec 2029'), findsOneWidget);
+          expect(
+            find.text('Magnetic model, valid to 31 Dec 2029'),
+            findsOneWidget,
+          );
           expect(find.byKey(const Key('removeModelFile')), findsNothing);
+          expect(find.text('Automatic'), findsOneWidget);
+          expect(find.textContaining('(WMM)'), findsNothing);
+          expect(find.text('Update'), findsOneWidget);
+          // The model line is beside the button, or just above it.
+          final line = tester.getRect(find.byKey(const Key('modelLine')));
+          final update = tester.getRect(find.byKey(const Key('loadModelFile')));
+          final beside =
+              line.right <= update.left &&
+              line.center.dy > update.top &&
+              line.center.dy < update.bottom;
+          final above =
+              line.bottom <= update.top && update.top - line.bottom < 24;
+          expect(beside || above, isTrue, reason: '$line $update');
           final min = density == UiDensity.comfortable ? 48.0 : 40.0;
           for (final k in [
             'bearings_trueOnly',
@@ -255,10 +267,7 @@ void main() {
       await tester.tap(both);
       await tester.pump();
       expect(bearingsSet, [BearingMode.both]);
-      expect(
-        tester.widget(find.byKey(const Key('bearings_both'))),
-        isA<FilledButton>(),
-      );
+      expect(segmentChosen(tester, 'bearings_both'), isTrue);
     });
 
     testWidgets('shows_a_saved_manual_value', (tester) async {
@@ -455,7 +464,7 @@ void main() {
       await tester.tap(load);
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('/x/bad.COF: not a WMM file'), findsOneWidget);
-      expect(find.text('WMM-2025, valid to 31 Dec 2029'), findsOneWidget);
+      expect(find.text('Magnetic model, valid to 31 Dec 2029'), findsOneWidget);
     });
 
     testWidgets('remove_file_only_when_a_file_is_in_use', (tester) async {

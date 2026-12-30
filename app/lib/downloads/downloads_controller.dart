@@ -336,30 +336,29 @@ ChartRegion? regionOfJob(List<ChartRegion> all, DownloadJobDto j) => all
     )
     .firstOrNull;
 
+/// A publisher's short name, as the engine cuts it too: "NOAA Office of
+/// Coast Survey" is "NOAA".
+String shortPublisher(String publisher) {
+  final first = publisher.split(' ').first;
+  return first == first.toUpperCase() ? first : publisher;
+}
+
 /// Who a source's charts are from, as the lists say it: "Official, NOAA"
 /// or "OpenSeaMap". Charts not to sail by say so.
 String sourceLine(SourceDto s) {
   if (s.planningOnly) return '${s.publisher} · for planning only';
   if (!s.official) return s.publisher;
-  final first = s.publisher.split(' ').first;
-  final short = first == first.toUpperCase() ? first : s.publisher;
-  return 'Official, $short';
+  return 'Official, ${shortPublisher(s.publisher)}';
 }
 
 /// The source list as rows. A region with more than one form (KAP and
-/// MBTiles) is one row, in the first source that has it. [unavailable]
-/// are sources whose charts need a reader this Dhruva lacks.
-({List<ChartRegion> regions, List<SourceDto> unavailable}) regionsOf(
-  List<SourceDto> sources,
-) {
+/// MBTiles) is one row, in the first source that has it. A source whose
+/// charts need a reader this Dhruva lacks has no rows.
+List<ChartRegion> regionsOf(List<SourceDto> sources) {
   final order = <String>[];
   final byKey = <String, List<ChartForm>>{};
-  final unavailable = <SourceDto>[];
   for (final s in sources) {
-    if (s.needsReader) {
-      unavailable.add(s);
-      continue;
-    }
+    if (s.needsReader) continue;
     for (final p in s.packs) {
       final key = p.region != null
           ? '${s.publisher}|${p.region}'
@@ -385,7 +384,7 @@ String sourceLine(SourceDto s) {
       ChartRegion(key: key, title: forms.first.pack.name, forms: forms),
     );
   }
-  return (regions: regions, unavailable: unavailable);
+  return regions;
 }
 
 /// True when [p] is inside [box]. A box with west > east crosses 180°.
@@ -417,6 +416,27 @@ bool boxIntersects(PackBoxDto box, LatLngBounds view) {
   }
   return false;
 }
+
+/// Whether [a] and [b] share ground: an edge in common is not enough. A box
+/// with west > east crosses 180°; a box without size is a point.
+bool boxesOverlap(PackBoxDto a, PackBoxDto b) {
+  if (a.southDeg >= b.northDeg || b.southDeg >= a.northDeg) return false;
+  double east(PackBoxDto x) =>
+      x.eastDeg < x.westDeg ? x.eastDeg + 360 : x.eastDeg;
+  // One turn each way, so longitudes across 180° meet.
+  return const [
+    -360.0,
+    0.0,
+    360.0,
+  ].any((turn) => a.westDeg < east(b) + turn && b.westDeg + turn < east(a));
+}
+
+/// The regions for a place's area [at], smallest first. A pack of the whole
+/// world is for no place in particular.
+List<ChartRegion> regionsFor(List<ChartRegion> all, PackBoxDto at) => [
+  for (final r in all)
+    if (r.bbox != null && !r.isWorld && boxesOverlap(r.bbox!, at)) r,
+]..sort(_byArea);
 
 /// The regions that cover [p], smallest area first.
 List<ChartRegion> regionsAt(List<ChartRegion> all, LatLng p) {

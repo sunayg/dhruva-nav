@@ -14,6 +14,7 @@ import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -67,6 +68,8 @@ ObjectsAtDto answer(
   ),
   objects: objects,
   main: _mainOf(objects),
+  // As the engine says it: a depth area is not something drawn.
+  onObject: _mainOf(objects) != null,
   depthMinM: objects.any((o) => o.classAcronym == 'DEPARE') ? 5 : null,
   depthMaxM: objects.any((o) => o.classAcronym == 'DEPARE') ? 10 : null,
 );
@@ -122,6 +125,26 @@ void main() {
 
   Future<void> tapChart(WidgetTester tester, [Offset by = Offset.zero]) async {
     await tester.tapAt(tester.getCenter(find.byType(FlutterMap)) + by);
+    await tester.pump(const Duration(milliseconds: 500));
+  }
+
+  /// The sheet of a place with nothing drawn: right click, then Info.
+  Future<void> info(WidgetTester tester) async {
+    await tester.ensureVisible(find.byKey(const Key('placeInfo')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('placeInfo')));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> rightClick(
+    WidgetTester tester, [
+    Offset by = Offset.zero,
+  ]) async {
+    await tester.tapAt(
+      tester.getCenter(find.byType(FlutterMap)) + by,
+      buttons: kSecondaryButton,
+      kind: PointerDeviceKind.mouse,
+    );
     await tester.pump(const Duration(milliseconds: 500));
   }
 
@@ -194,14 +217,14 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.byTooltip('Following boat'), findsOneWidget);
+        expect(find.byTooltip('Centred on boat'), findsOneWidget);
         final chart = tester.getRect(find.byType(FlutterMap));
         await tester.tapAt(Offset(chart.center.dx - 40, chart.bottom - 200));
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pumpAndSettle();
         await tester.tapAt(const Offset(10, 100));
         await tester.pumpAndSettle();
-        expect(find.byTooltip('Following boat'), findsOneWidget);
+        expect(find.byTooltip('Centred on boat'), findsOneWidget);
       });
 
       testWidgets('each stacked sheet keeps its own marker_$name', (
@@ -291,11 +314,120 @@ void main() {
         expect(tester.takeException(), isNull);
       });
 
+      // A danger says its own depth first, then the depth around it.
+      for (final (what, danger, above) in const [
+        (
+          'known',
+          ChartObjectDto(
+            classAcronym: 'UWTROC',
+            className: 'Underwater rock',
+            prim: 'point',
+            attributes: [],
+            soundingM: 2,
+            waterLevel: 'Always under water',
+          ),
+          ['2 m', 'Depth over it', 'Always under water'],
+        ),
+        (
+          'not_known',
+          ChartObjectDto(
+            classAcronym: 'WRECKS',
+            className: 'Wreck',
+            prim: 'point',
+            attributes: [],
+            depthUnknown: true,
+          ),
+          ['Not known', 'Depth over it'],
+        ),
+        (
+          'level_only',
+          ChartObjectDto(
+            classAcronym: 'OBSTRN',
+            className: 'Obstruction',
+            prim: 'point',
+            attributes: [],
+            waterLevel: 'Covers and uncovers',
+          ),
+          ['Covers and uncovers'],
+        ),
+      ]) {
+        testWidgets('danger_depth_${what}_$name', (tester) async {
+          asLinux();
+          api.objectsAtResult = answer([danger, _depth]);
+          await pumpApp(tester, density);
+          await tapChart(tester);
+          await tester.pumpAndSettle();
+          final order = [...above, '5 to 10 m', 'Depth around it'];
+          var last = double.negativeInfinity;
+          for (final words in order) {
+            expect(find.text(words), findsOneWidget, reason: words);
+            final y = tester.getTopLeft(find.text(words)).dy;
+            expect(y, greaterThan(last), reason: words);
+            last = y;
+          }
+          expect(find.text('Depth here'), findsNothing);
+          if (what == 'level_only') {
+            expect(find.text('Depth over it'), findsNothing);
+          }
+          // In the same large style as a depth, with no caption of its own.
+          if (danger.waterLevel case final level?) {
+            expect(
+              tester.widget<Text>(find.text(level)).style,
+              tester.widget<Text>(find.text('5 to 10 m')).style,
+            );
+          }
+        });
+      }
+
+      testWidgets('other_objects_keep_depth_here_$name', (tester) async {
+        asLinux();
+        api.objectsAtResult = answer([_buoy, _depth]);
+        await pumpApp(tester, density);
+        await tapChart(tester);
+        expect(find.text('Depth here'), findsOneWidget);
+        expect(find.text('Depth around it'), findsNothing);
+        expect(find.text('Not known'), findsNothing);
+      });
+
+      testWidgets('also_here_says_what_a_danger_lacks_$name', (tester) async {
+        asLinux();
+        api.objectsAtResult = answer([
+          _buoy,
+          const ChartObjectDto(
+            classAcronym: 'UWTROC',
+            className: 'Underwater rock',
+            prim: 'point',
+            attributes: [],
+            notice: true,
+            depthUnknown: true,
+          ),
+          const ChartObjectDto(
+            classAcronym: 'WRECKS',
+            className: 'Wreck',
+            prim: 'point',
+            attributes: [],
+            notice: true,
+            soundingM: 3,
+            waterLevel: 'Covers and uncovers',
+          ),
+        ]);
+        await pumpApp(tester, density);
+        await tapChart(tester);
+        expect(
+          find.text(
+            'Also here: Underwater rock, depth not known; '
+            'Wreck, 3 m, covers and uncovers',
+          ),
+          findsOneWidget,
+        );
+      });
+
       testWidgets('unknown_scale_shown_as_unknown_$name', (tester) async {
         asLinux();
         api.objectsAtResult = answer([_depth], scale: null);
         await pumpApp(tester, density);
-        await tapChart(tester);
+        await rightClick(tester);
+        await info(tester);
         await unfold(tester);
 
         expect(
@@ -331,8 +463,9 @@ void main() {
             screen: screen,
             gpsOff: ValueNotifier(GpsOff.locationOff),
           );
-          await tapChart(tester);
+          await rightClick(tester);
           await tester.pumpAndSettle();
+          await info(tester);
 
           await unfold(tester);
           final sheet = find.byType(BottomSheet);
@@ -420,12 +553,14 @@ void main() {
         api.onObjectsAt = (_, _) => pending.removeAt(0).future;
         await pumpApp(tester, density);
         await tapChart(tester, const Offset(-100, 0));
-        await tapChart(tester, const Offset(100, 0));
+        // Open water: only the menu's Info shows it.
+        await rightClick(tester, const Offset(100, 0));
         expect(api.objectsAtRequests, hasLength(2));
 
         // The second answer arrives first, the first one last.
         second.complete(answer([_depth]));
         await tester.pumpAndSettle();
+        await info(tester);
         expect(find.text('5 to 10 m'), findsOneWidget);
         first.complete(answer([_buoy]));
         await tester.pumpAndSettle();
@@ -441,7 +576,8 @@ void main() {
         api.onObjectsAt = (_, _) => pending.removeAt(0).future;
         await pumpApp(tester, density);
         await tapChart(tester, const Offset(-100, 0));
-        await tapChart(tester, const Offset(100, 0));
+        // Open water: only the menu's Info shows it.
+        await rightClick(tester, const Offset(100, 0));
 
         // The first answer arrives while the second is still out.
         first.complete(answer([_buoy]));
@@ -449,6 +585,7 @@ void main() {
         expect(find.byType(ChartObjectsSheet), findsNothing);
         second.complete(answer([_depth]));
         await tester.pumpAndSettle();
+        await info(tester);
         expect(find.text('5 to 10 m'), findsOneWidget);
         expect(find.text('Gong 4'), findsNothing);
       });
@@ -480,7 +617,8 @@ void main() {
           _depth,
         ], warning: 'US5NY1BE.002 failed: may be out of date');
         await pumpApp(tester, density);
-        await tapChart(tester);
+        await rightClick(tester);
+        await info(tester);
 
         final warning = find.text('US5NY1BE.002 failed: may be out of date');
         expect(warning, findsOneWidget);

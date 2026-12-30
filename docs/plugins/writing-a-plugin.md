@@ -279,11 +279,13 @@ sent. The app knows these:
 | `area` = `view` | an `Area` | The chart's view chooses the box. Your fields are not drawn and the time bar steps aside while the panel is open |
 | `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
 | `look` = `quiet` | a normal `Button` | Draws it as plain text, for a lesser action |
+| `saves` = `route` | a panel `Button` whose label's first word is "Save" | A route you propose while you hear of the press is saved at once, with Undo (see "Proposing a trip") |
 | `opens` = `more` | a `Rows` | Ends each row with an arrow, for a list that opens something; the picked row has no tick |
 | `look` = `big` | a `Rows` | Puts the rows side by side as figures: small title, large value |
 | `columns` = `1`, `2` or `3` | a `Rows` | Lines up that many first detail cells in columns, the value last; the rest go on a second line |
 | `heads` = words split by `\|` | a `Rows` with `columns` | Heads the columns |
 | `chart` = a layer's id | a `Rows` | A tap on a feature of that layer with a row's id picks the row, and opens the panel if it is closed |
+| `chart` = a layer's id | a `Position` | While that layer shows, the place can be dragged on the chart |
 | `look` = `row` | a `Position` or `DateTime` | Draws it as a list row; the whole row picks |
 | `look` = `time` | a `DateTime` | Asks only the time; the day stays |
 | `look` = `when` | a `DateTime` | Draws the whole choice of a time: a day, a time, any date |
@@ -316,6 +318,15 @@ point across it wins. A layer that is off or not shown at the chart time takes
 no tap, nor does a greyed-out list, nor any tap during a route edit, a pick, an
 alarm or man overboard.
 
+**Dragging a place on the chart.** Give a `Position` that has its `at` set the
+hint `chart` = the id of one of your layers, and draw the place in that layer
+(a `Flag` stands on its place). While the layer shows, the person can drag the
+place, also with the panel closed. On release you get
+`UiAction::SetPosition(PickedPlace { at, name })` with no `name`, as for a
+pick: draw the layer again and send the control back with the new `at`. A
+greyed-out control cannot be dragged, and no place can be dragged during a
+route or area edit, a pick, an alarm or man overboard.
+
 A panel has one title: its own, or your plugin's name if it has none. A
 `Choice` of 2 to 5 short options is a row of buttons, else a drop-down.
 
@@ -344,7 +355,13 @@ ui::set_chart_buttons(&[ChartButton {
   press it may start a job. So no panel of yours may be named
   `chart-buttons`.
 - `outside_only` shows the button only when the middle of the chart is
-  outside every field you show.
+  outside every field you show. It is also in the menu of a held or right
+  clicked place that is outside them.
+- If you draw on the chart (features in your layers, or fields you show), your
+  buttons are hidden while none of it touches the chart in view. A feature
+  counts by the box round it, at any chart time and also while the person has
+  its layer off. A plugin that draws nothing keeps its buttons. A `warning`
+  button always stays, and an `outside_only` button follows its own rule only.
 - The app decides where the buttons sit, and hides them while an alarm, man
   overboard, a pick or a route edit has the screen.
 - When there is no room for every button, the app puts some under "More".
@@ -383,9 +400,10 @@ The sample `plugins/chart-buttons/` uses all of this.
 
 ### A button on a tapped place
 
-A tap on the chart opens a sheet about that place. A command with
-`takes_position` that is not a job is a button at the top of it, named by its
-`title`. There is nothing else to set up:
+Holding a place on the chart, or a right click, opens a menu for it, and a tap
+on a drawn object or a saved mark opens its sheet. A command with
+`takes_position` that is not a job is a button in that menu and at the top of
+those sheets, named by its `title`. There is nothing else to set up:
 
 ```rust
 CommandInfo {
@@ -500,7 +518,7 @@ RoutePoint {
 
 - It is a draft like any other: it waits in the engine's queue (20 for each
   plugin, 24 hours), the engine writes the summary the person reads, and
-  nothing is saved until a person taps Approve. Then the route is saved with
+  nothing is saved until a person taps Save. Then the route is saved with
   new ids; the names, notes and times are kept.
 - At least 2 points, at most 10,000. A trip over several days needs far
   fewer: one point for each course change of more than 10 degrees, or every
@@ -516,6 +534,28 @@ RoutePoint {
   a position that is not on the globe, makes the host return `invalid-input`
   and send nothing; it is not a strike, and your next call works.
 - `drafts::propose` with a route is unchanged and still works.
+
+**A route saved with one press.** When the person's press was on a button that
+says it saves a route, they are not asked a second time. Give the panel
+`Button` the hint `saves` = `route` (`Node::hint("saves", "route")`) and a
+label that is "Save" or starts with "Save ", such as "Save as route". A route
+you propose in that `on-ui` call is then saved at once, and the app says
+"Route saved" with Undo.
+
+- The engine checks the button as it is when the person presses it: it must be
+  a `Button` in your panel, with the hint, showing the label the person saw.
+  If not, the press is an ordinary one and your draft waits for Save. The
+  hint does nothing on any other node, a chart button or a place button.
+- One press saves one route, proposed before `on-ui` returns. A second route,
+  marks and tracks wait for Save, and so does anything proposed from a job,
+  an event or after `on-ui` returned. A press your job takes with `jobs.wait`
+  never saves.
+- You get `DraftResult` with `approved` true when it is saved. A later
+  `DraftResult` for the same draft with `approved` false means the person
+  undid it and the route is gone: offer Save again.
+- If saving fails, the draft waits for Save like any other.
+- `kit.warnings()` names the hint on anything but such a button. The test kit
+  does not save anything itself.
 
 **Fields.** `fields` is built: a plugin publishes gridded data such as wind
 and waves, the engine draws on the chart those the plugin asks it to, and
@@ -756,7 +796,7 @@ when you need it. An update never gets more than the user agreed to without
 asking: a **new permission, a new network host, a
 higher `memory_mib` or a higher `storage_mib`** makes the user press Install
 again, and the install screen lists only what is new, each item in plain
-words ("Memory: 64 MiB → 256 MiB"). Asking for the same or less is no
+words ("Memory: 67 MB → 268 MB"). Asking for the same or less is no
 change: such an update installs as before. Nothing else in the manifest
 widens what a plugin may do (name, description, author, licence, `source`
 and the API version grant nothing). If a different key signs the update, the

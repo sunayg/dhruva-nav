@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 
 import '../alarm/alarm_hub.dart';
 import '../engine/engine_api.dart';
+import '../widgets/wrong_text.dart';
 import 'mob_text.dart';
 
 /// How long the MOB button is held before it marks.
@@ -48,11 +49,21 @@ const _inactive = MobStateDto(
   simulatorNote: false,
 );
 
-String _errorText(Object e) => switch (e) {
-  BridgeError(message: '') => 'engine error: ${e.kind.name}',
-  BridgeError() => e.message,
-  _ => '$e',
-};
+/// ": why" after what failed, only in the engine's own words. Any other
+/// exception (a panic, a platform error) goes to the log, never on screen.
+String _why(Object e) {
+  debugPrint('MOB watch: ${e is BridgeError ? '${e.kind.name}: ' : ''}$e');
+  return switch (e) {
+    BridgeError(message: '') => '',
+    BridgeError() => ': ${e.message}',
+    _ => '',
+  };
+}
+
+/// The whole line when the MOB state could not be read.
+String _unread(Object e) =>
+    'Could not read the MOB state${_why(e)}'
+    '${isWordlessError(e) ? '.' : ''}${wrongTail(e)}';
 
 /// The alarm's words for the lock screen and the notification, as
 /// "title\nbody". The cause is the engine's; this only picks the words.
@@ -70,7 +81,13 @@ class MobWatch extends ChangeNotifier {
     required this.hub,
     this.anchorAlarmUp,
     this.onPressed,
+    this.utcOffset = _deviceUtcOffset,
   });
+
+  /// The device's offset from UTC now, for the saved marks' names.
+  final Duration Function() utcOffset;
+
+  static Duration _deviceUtcOffset() => DateTime.now().timeZoneOffset;
 
   /// Called after every press, once the mark is made (or failed).
   final VoidCallback? onPressed;
@@ -109,8 +126,13 @@ class MobWatch extends ChangeNotifier {
   String? soundError;
 
   /// The MOB screen is up. True on a new press, a restored MOB, or a new
-  /// unacknowledged cause; [showChart] shrinks it to the strip.
+  /// unacknowledged cause (but not while a mark is being placed);
+  /// [showChart] shrinks it to the strip.
   bool showFullScreen = false;
+
+  /// Counts [showChart] calls, so the chart can show the target each time
+  /// the MOB screen gives way to it.
+  int chartAsked = 0;
 
   /// Stopping the sound failed: it may still be on.
   bool soundMayBeOn = false;
@@ -225,15 +247,15 @@ class MobWatch extends ChangeNotifier {
     try {
       restoreError = _engineRestoreError = api.mobRestoreError();
     } catch (e) {
-      restoreError = _errorText(e);
+      restoreError = _unread(e);
     }
     try {
       _apply(api.mobState(), heard: true);
       stateRead = true;
     } catch (e) {
       // The MOB may be active but unseen: say so where the crew will see it.
-      debugPrint('MOB watch: could not read the state: $e');
-      restoreError ??= 'Could not read the MOB state: ${_errorText(e)}';
+      final why = _unread(e);
+      restoreError ??= why;
       _notify();
     }
   }
@@ -328,7 +350,11 @@ class MobWatch extends ChangeNotifier {
       showFullScreen = false;
     } else if (!before.active) {
       showFullScreen = true;
-    } else if (_newUnacknowledged(before, s)) {
+    } else if (_newUnacknowledged(before, s) &&
+        // Not away from the chart while a mark is being placed: the strip
+        // has the cause and Silence. The anchor's screen hides the chart
+        // anyway (#314).
+        (placingId == null || (anchorAlarmUp?.call() ?? false))) {
       showFullScreen = true;
     }
     try {
@@ -421,8 +447,9 @@ class MobWatch extends ChangeNotifier {
         _notify();
       }
     } catch (e) {
+      debugPrint('MOB watch: the alarm sound did not start: $e');
       if (!_soundOn) return;
-      soundError = 'THE MOB ALARM SOUND FAILED ($e). Stay on watch.';
+      soundError = noAlarmSoundText;
       _notify();
     }
   }
@@ -433,11 +460,10 @@ class MobWatch extends ChangeNotifier {
       soundMayBeOn = false;
       if (!_soundOn) soundError = null;
     } catch (e) {
+      debugPrint('MOB watch: the alarm sound did not stop: $e');
       if (_soundOn) return; // sounding again: the next stop retries
       soundMayBeOn = true;
-      soundError =
-          'The alarm sound could not be stopped ($e). '
-          '$mobSoundMayBeOnText';
+      soundError = mobSoundMayBeOnText;
     }
     _notify();
   }
@@ -470,7 +496,7 @@ class MobWatch extends ChangeNotifier {
       _apply(s, heard: true);
     } catch (e, st) {
       debugPrint('MOB watch: markMob failed: $e\n$st');
-      error = 'MOB could not be marked: ${_errorText(e)}. Press again.';
+      error = 'MOB could not be marked${_why(e)}. Press again.';
       _notify();
     }
   }
@@ -481,7 +507,7 @@ class MobWatch extends ChangeNotifier {
       api.silenceMob();
       error = null;
     } catch (e) {
-      error = 'Could not silence MOB: ${_errorText(e)}.';
+      error = 'Could not silence MOB${_why(e)}.${wrongTail(e)}';
     }
     // Read back first: the engine may have been sounding when the monitor
     // was lost, and this silence just ended that.
@@ -519,6 +545,7 @@ class MobWatch extends ChangeNotifier {
   /// The MOB screen shrinks to the strip.
   void showChart() {
     showFullScreen = false;
+    chartAsked++;
     _syncLockScreen();
     _notify();
   }
@@ -543,14 +570,14 @@ class MobWatch extends ChangeNotifier {
     clearing = true;
     _notify();
     try {
-      final report = await api.clearMob();
+      final report = await api.clearMob(utcOffset().inMinutes);
       error = null;
       clearing = false;
       _readBack();
       _notify();
       return report;
     } catch (e) {
-      error = 'Could not clear MOB: ${_errorText(e)}. It is still on.';
+      error = 'Could not clear MOB${_why(e)}. It is still on.${wrongTail(e)}';
       clearing = false;
       _notify();
       return null;
@@ -562,7 +589,7 @@ class MobWatch extends ChangeNotifier {
       api.setMobTarget(id);
       error = null;
     } catch (e) {
-      error = 'Could not change the MOB target: ${_errorText(e)}.';
+      error = 'Could not change the MOB target${_why(e)}.${wrongTail(e)}';
     }
     _readBack();
     _notify();
@@ -573,7 +600,7 @@ class MobWatch extends ChangeNotifier {
     try {
       api.moveMobMark(id, to);
     } catch (e) {
-      return 'Could not move the mark: ${_errorText(e)}.';
+      return 'Could not move the mark${_why(e)}.${wrongTail(e)}';
     }
     _readBack();
     return null;
@@ -585,7 +612,7 @@ class MobWatch extends ChangeNotifier {
     try {
       api.undoMobMove(id);
     } catch (e) {
-      return 'Could not undo: ${_errorText(e)}.';
+      return 'Could not undo${_why(e)}.${wrongTail(e)}';
     }
     _readBack();
     return null;

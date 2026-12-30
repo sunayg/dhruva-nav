@@ -22,8 +22,17 @@ String permissionWords(PermissionDto p) => switch (p) {
   PermissionDto.chartQuery => 'Check your chart for land and shallow water',
 };
 
-/// MiB with no decimals, for "64 MiB".
-String mib(int bytes) => '${(bytes / (1024 * 1024)).ceil()} MiB';
+/// Bytes as a number of real megabytes (1 MB = 1,000,000 bytes), to the
+/// nearest one. Some use, but under 1 MB, is "<1".
+String _mbNumber(int bytes) =>
+    bytes > 0 && bytes < 1000000 ? '<1' : '${(bytes / 1e6).round()}';
+
+/// "67 MB".
+String megabytes(int bytes) => '${_mbNumber(bytes)} MB';
+
+/// "Storage: 1 of 67 MB": the unit once.
+String storageLine(int usedBytes, int limitBytes) =>
+    'Storage: ${_mbNumber(usedBytes)} of ${megabytes(limitBytes)}';
 
 /// A heading inside a plugin page.
 class PluginHeading extends StatelessWidget {
@@ -188,7 +197,7 @@ String stateWords(PluginStateDto state, String? reason) {
       reason == null || reason.isEmpty ? 'Stopped' : 'Stopped: $reason',
     PluginStateDto.turnedOff =>
       reason == null || reason.isEmpty
-          ? 'Turned off. Turn on again?'
+          ? 'Off after a fault. Turn on?'
           : 'Turned off: '
                 '${reason.startsWith('it ') ? reason.substring(3) : reason}. '
                 'Turn on again?',

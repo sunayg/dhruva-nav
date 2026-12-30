@@ -12,6 +12,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../engine/engine_api.dart';
 import '../alarm/alarm_hub.dart';
+import '../widgets/wrong_text.dart';
 
 export '../alarm/alarm_hub.dart'
     show playerCallTimeout, serviceCallTimeout, serviceStartTimeoutText;
@@ -138,13 +139,29 @@ String armErrorText(BridgeError e) => switch (e.kind) {
         '${e.message.isEmpty ? ' (${e.kind.name})' : ': ${e.message}'}.',
 };
 
-/// A failed engine call in words. Not only [BridgeError]: a Rust panic
-/// arrives as flutter_rust_bridge's PanicException.
-String _errorText(Object e) => switch (e) {
-  BridgeError(message: '') => 'engine error: ${e.kind.name}',
-  BridgeError() => e.message,
-  _ => '$e',
+/// A failed engine call in the engine's own words, or null. Not only
+/// [BridgeError] can be thrown (a Rust panic arrives as
+/// flutter_rust_bridge's PanicException): any other exception goes to the
+/// log, never on screen.
+String? _errorText(Object e) {
+  debugPrint('Anchor watch: ${e is BridgeError ? '${e.kind.name}: ' : ''}$e');
+  return switch (e) {
+    BridgeError(message: '') => null,
+    BridgeError() => e.message,
+    _ => null,
+  };
+}
+
+/// ": why" after what failed, or nothing (see [_errorText]).
+String _why(Object e) => switch (_errorText(e)) {
+  null => '',
+  final why => ': $why',
 };
+
+/// The whole line when the anchor watch could not be read.
+String _unread(Object e) =>
+    'Could not read the anchor watch${_why(e)}'
+    '${isWordlessError(e) ? '.' : ''}${wrongTail(e)}';
 
 class AnchorWatch extends ChangeNotifier {
   AnchorWatch({required this.api, required this.hub});
@@ -174,10 +191,6 @@ class AnchorWatch extends ChangeNotifier {
   /// or clear it after start-up; it is read again on every Anchor event,
   /// and a change replaces [restoreError] (even one the crew dismissed).
   String? _engineRestoreError;
-
-  /// A fix has reached the watch since it was armed. Until then the
-  /// engine's distance is a placeholder 0 m.
-  bool hasFix = false;
 
   /// After an arm, fixes are ignored until the arm's own Anchor event: any
   /// fix before it in the (ordered) event stream predates the arm.
@@ -318,12 +331,13 @@ class AnchorWatch extends ChangeNotifier {
       alarmReason(s, outsideM: s == state ? outsideM : null);
 
   /// One line for the sheet and the chart: never "OK" in an alarm state and
-  /// never a placeholder distance before a fix.
+  /// no distance until the engine has had a good fix since arming (it then
+  /// sends one, also 0 m).
   String get statusText {
     if (state.isAlarm) return _reason(state);
     return switch (state.kind) {
       AnchorStateKind.disarmed => 'Anchor watch off',
-      _ when !hasFix => 'Waiting for GPS…',
+      _ when state.distanceM == null => 'Waiting for GPS…',
       _ =>
         'Watching — boat ${_metres(state.distanceM)} from anchor'
             '${_bearing(state.bearingDeg)}',
@@ -363,13 +377,13 @@ class AnchorWatch extends ChangeNotifier {
     try {
       restoreError = _engineRestoreError = api.anchorRestoreError();
     } catch (e) {
-      restoreError = _errorText(e);
+      restoreError = _errorText(e) ?? _unread(e);
     }
     try {
       _apply(api.anchorState());
       stateRead = true;
     } catch (e) {
-      final why = 'Could not read the anchor watch: ${_errorText(e)}';
+      final why = _unread(e);
       hub.serviceError = why;
       // Shown on the chart until dismissed: the watch may be armed.
       restoreError ??= why;
@@ -442,8 +456,9 @@ class AnchorWatch extends ChangeNotifier {
         notifyListeners();
       }
     } catch (e) {
+      debugPrint('Anchor watch: the alarm sound did not start: $e');
       if (!sounding) return;
-      soundError = 'THE ALARM SOUND FAILED ($e). Stay on watch.';
+      soundError = noAlarmSoundText;
       notifyListeners();
     }
   }
@@ -460,25 +475,22 @@ class AnchorWatch extends ChangeNotifier {
         if (showAlarmScreen) notifyListeners();
         if (f == null || !armed || _awaitArmEvent) return;
         // Simulator fixes stop reaching the watch once a device fix has
-        // (engine latch); they count only through a Watching distance.
+        // (engine latch): one cannot say where the boat is.
         if (f.source == FixSourceDto.simulator) return;
         // Display only; mirrors the engine's "good fix" rule.
         final r = config?.radiusM;
         final acc = f.accuracyM;
         if (acc != null && r != null && !(acc <= r / 2)) return;
-        var changed = !hasFix;
-        hasFix = true;
         if (_heldOutside(f) case final m when m != outsideM) {
           final nowOutside = outsideM == null && m != null;
           outsideM = m;
-          changed = true;
           // The notification says the same as the screen; updated once,
           // not on every fix (each update would alert again).
           if (nowOutside && sounding && alarm == state) {
             hub.updateAlarm(AlarmKind.anchor, alarmText);
           }
+          notifyListeners();
         }
-        if (changed) notifyListeners();
       case EngineEventKind.follow:
       case EngineEventKind.chartsChanged:
       case EngineEventKind.dataChanged:
@@ -524,7 +536,6 @@ class AnchorWatch extends ChangeNotifier {
     }
     state = s;
     if (s.kind == AnchorStateKind.disarmed) {
-      hasFix = false;
       _awaitArmEvent = false;
       config = null;
     } else {
@@ -535,11 +546,6 @@ class AnchorWatch extends ChangeNotifier {
         } catch (_) {
           config = null;
         }
-      }
-      // A distance or bearing other than the placeholder means a good fix.
-      if (s.kind == AnchorStateKind.watching &&
-          ((s.distanceM ?? 0) != 0 || (s.bearingDeg ?? 0) != 0)) {
-        hasFix = true;
       }
     }
     hub.setActive(AlarmKind.anchor, armed);
@@ -587,10 +593,9 @@ class AnchorWatch extends ChangeNotifier {
     } on BridgeError catch (e) {
       return armErrorText(e);
     } catch (e) {
-      return 'Could not set the anchor alarm: $e.';
+      return 'Could not set the anchor alarm${_why(e)}.';
     }
     restoreError = null;
-    hasFix = false;
     _awaitArmEvent = true;
     _clearAck();
     offerRearm = false;
@@ -610,8 +615,8 @@ class AnchorWatch extends ChangeNotifier {
       api.disarmAnchor();
       return null;
     } catch (e) {
-      return 'Could not turn the anchor watch off: ${_errorText(e)}. '
-          'It is still on.';
+      return 'Could not turn the anchor watch off${_why(e)}. '
+          'It is still on.${wrongTail(e)}';
     }
   }
 
@@ -671,8 +676,8 @@ class AnchorWatch extends ChangeNotifier {
       _resound?.cancel();
       _resound = Timer(resoundAfter, _resoundIfStillAlarm);
       alarmScreenError =
-          'Could not turn the anchor watch off: ${_errorText(e)}. '
-          'It is still on.';
+          'Could not turn the anchor watch off${_why(e)}. '
+          'It is still on.${wrongTail(e)}';
     }
     notifyListeners();
   }
@@ -694,11 +699,11 @@ class AnchorWatch extends ChangeNotifier {
         _setOverLockScreen(false);
       }
     } catch (e) {
+      debugPrint('Anchor watch: the alarm sound did not stop: $e');
       if (sounding) return; // a new alarm took over; its Stop will retry
       stopFailed = true;
       failedStops++;
-      soundError =
-          'The alarm sound could not be stopped ($e). $soundMayBeOnText';
+      soundError = soundMayBeOnText;
     }
   }
 

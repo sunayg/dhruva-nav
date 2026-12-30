@@ -35,42 +35,50 @@ alarm sounds: tap **Tap to resume the MOB watch** to open Dhruva again.
 
 ## The MOB screen
 
-The top line says `MAN OVERBOARD`, then "Marks where they went in — allow
-for drift". Under it:
+The top line says `MAN OVERBOARD`. While the alarm sounds, a block under it
+says why, and **Silence** is the one button at the bottom. Then:
 
-- a big arrow pointing to the mark. While the boat moves, the arrow is
-  relative to the boat's course (straight up means dead ahead). When the
-  boat is stopped or the course is unknown, it points from north and the
-  screen says `North up`;
+- a big arrow pointing to the mark, with the same in words, such as `Ahead`
+  or `Behind, to port`. While the boat moves, the top of the ring is
+  `Your course`: straight up means dead ahead. When the boat is stopped, it
+  is `North`, and the words say `To the north-east`. Within 10 m of the mark
+  there is no arrow; the screen says `You are at the mark`;
 - **Bearing** and **Distance** from the boat to the mark;
-- **Elapsed**: time since the press;
-- the mark's position.
+- **Time** since the press;
+- the mark's position, under `Where they went in`. Allow for drift.
 
 The buttons:
 
 - **Silence** stops the sound. It does not clear the MOB.
-- **Chart** shows the chart, with the mark, a ring round it and a line
-  from the boat. A MOB strip across the top of the chart keeps showing
-  bearing, distance and elapsed time. Tap the strip to get the MOB screen
-  back.
-- **Clear MOB** is small and away from Silence on purpose. Hold it for
-  1 second, then answer **Clear** to "Clear MOB?". The marks are kept as
-  waypoints.
+- **Chart** takes its place once the sound is off. It shows the chart at the
+  mark, with a red ring on it and a line from the boat. A MOB strip across
+  the top of the chart keeps showing bearing, distance and time. Tap the
+  strip to get the MOB screen back.
+- **Clear MOB** is small and at the end of the page on purpose. Hold it for
+  1 second, then answer **Clear** to "Clear MOB 1?", or **Go back**. The
+  place is kept in Marks.
 
 ## When the position is not known
 
-If there was no recent GPS position at the press, the mark is *pending*:
-Dhruva never shows an old position as the mark. It fills the mark from
-the next good position within 10 minutes of the press. Meanwhile the
-screen says `Position pending` or `Waiting for GPS`, and may show the
-"Last known position" with its age.
+If there was no recent GPS position at the press, the mark has no position
+yet. Dhruva never shows an old position as the mark. It fills the mark from
+the next good position within 10 minutes of the press. Meanwhile the screen
+says `No position yet. Looking for GPS.`, or why the GPS is off, and may show
+the last known position with its age.
 
 You can also put the mark where you see the person:
 
-- **Place mark by hand**: move the chart until the cross is on the spot,
-  then tap **Place here** and confirm.
-- To move an existing MOB mark, tap it on the chart and choose **Move
-  mark here**. The old position is kept in the mark's history.
+1. Tap **Place mark**, on the MOB screen once the sound is off or on the MOB
+   strip.
+2. Drag the chart until the cross is where they went in.
+3. Tap **Place**. The mark is down at once. **Undo** shows for 10 seconds,
+   in case the cross was wrong.
+
+To move a MOB mark that has a position, tap it on the chart and choose **Move
+mark here**. It works the same way. The old position is kept in the mark's
+history.
+
+The red button and **Silence** keep working while you place a mark.
 
 ## More than one person
 
@@ -81,12 +89,12 @@ screen says `Target: MOB 2`.
 
 ## Alarms during a MOB
 
-| Top line | Meaning |
+| Alarm notice | Meaning |
 |---|---|
 | `MAN OVERBOARD` | The press. |
-| `MAN OVERBOARD — GPS LOST` | No GPS position for 30 seconds. The numbers are from the last position: `GPS LOST — numbers are from the last fix`. |
-| `MAN OVERBOARD — POOR GPS ACCURACY` | Positions came in for 30 seconds, but none was better than 100 m: `POOR GPS ACCURACY — numbers may be wrong`. |
-| `MAN OVERBOARD — SAVED POSITION LOST` | Dhruva restarted and could not read the saved MOB. |
+| `MAN OVERBOARD — GPS LOST` | No GPS position for 30 seconds. The arrow and numbers are from the last position: `GPS LOST. Old position.` If there never was one: `NO GPS. No position yet.` |
+| `MAN OVERBOARD — GPS POOR` | Positions came in for 30 seconds, but none was better than 100 m: `POOR GPS ACCURACY — numbers may be wrong`. |
+| `MAN OVERBOARD — SAVED MOB LOST` | Dhruva restarted and could not read the saved MOB. |
 
 Other lines you may see:
 
@@ -104,8 +112,9 @@ Other lines you may see:
 
 While the marks are being saved the button shows `Clearing…` and can't be
 pressed again. After **Clear MOB**, Dhruva says `MOB cleared`. Each mark is saved as a
-waypoint named like `MOB 1 14:32Z` (the UTC time of the press). A mark
+waypoint named like `MOB 1 14:32`, with this device's local time of the
+press. A mark
 still pending is saved at its last known position, with a note. A mark
 with no position at all is named in a note and not saved. If a route
-was paused by the MOB, Dhruva asks `Resume route …?`: **Resume** or
+was paused by the MOB, Dhruva asks `Resume …?`, with the route's name: **Resume** or
 **Not now**. The track keeps recording until you stop it.

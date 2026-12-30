@@ -3,15 +3,19 @@
 /// The plugin chart layers: each layer that is on is a [VectorChartLayer]
 /// whose tiles come from the engine's plugin tile pool and whose colours are
 /// the plugin palette. Tiles are kept per plugin, layer and data version.
-/// The engine bakes the layer's opacity and the Night fill cap into the draw
-/// list, so a change of either asks for fresh tiles, and nothing is dimmed
-/// twice here. Drawn above the charts and packs and below the track.
+/// New data (a plugin may replace a layer once a second) keeps the tiles of
+/// the data before, each until its new tile arrives, so the layer does not
+/// blink. The engine bakes the layer's opacity and the Night fill cap into
+/// the draw list, so a change of opacity or colour mode keeps no tile, and
+/// nothing is dimmed twice here. Drawn above the charts and packs and below
+/// the track.
 ///
 /// A time-based layer is drawn the same way: the engine draws only the
 /// features whose time holds now, and says which set that is
 /// ([PluginLayerInfoDto.timeState]). The widget asks again once a minute,
 /// only while a layer that is on is time-based, and asks that layer's tiles
-/// again only when the set changed. Nothing runs for plain layers.
+/// again only when the set changed (the old set stays drawn meanwhile).
+/// Nothing runs for plain layers.
 ///
 /// With a [PluginLayers.chartTime] the layers follow the chart time (the
 /// time bar): when it moves, the layers are read again, and a time-based
@@ -27,6 +31,7 @@ import 'package:flutter/widgets.dart';
 import '../engine/engine_api.dart';
 import '../map/vector/danger_marks.dart';
 import '../map/vector/vector_layer.dart';
+import 'field_layer.dart' show fieldOutlineColour;
 
 class PluginLayers extends StatefulWidget {
   const PluginLayers({
@@ -258,23 +263,26 @@ class PluginLayer extends StatelessWidget {
     }
   }
 
-  /// The tiles' key: data version, the time-based set shown, opacity (in
-  /// whole percent) and colour mode, since the engine draws them in.
-  int get _generation =>
-      (version * 1000003 + timeState) * 1024 +
-      (opacity * 100).round().clamp(0, 100) * 4 +
-      mode.index;
+  /// The tiles' generation: data version and the time-based set shown. The
+  /// tiles of the one before stay drawn until the new ones arrive.
+  int get _generation => version * 1000003 + timeState;
 
   @override
   Widget build(BuildContext context) {
     return VectorChartLayer(
+      // The engine draws opacity and colour mode into a tile: a new one
+      // starts an empty layer, so no tile of the old one is left.
+      key: ValueKey(((opacity * 100).round(), mode)),
       api: api,
       mode: mode,
       generation: _generation,
       tileSource: _tile,
-      colourSource: (m) => api.pluginPalette(m),
+      // With the marks' outline, for places and names on any chart.
+      colourSource: (m) => api.fieldPalette(m),
+      textOutline: fieldOutlineColour,
       inFlight: 2,
       keepClear: keepClear,
+      keepStale: true,
     );
   }
 }

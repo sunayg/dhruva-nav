@@ -69,7 +69,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1245333304;
+  int get rustContentHash => -456901350;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -197,6 +197,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<MobClearReportDto> crateApiDhruvaEngineClearMob({
     required DhruvaEngine that,
+    required int utcOffsetMin,
   });
 
   Future<List<LatLonDto>?> crateApiDhruvaEngineCm93AreaOutline({
@@ -609,6 +610,15 @@ abstract class RustLibApi extends BaseApi {
     String? path,
   });
 
+  bool crateApiDhruvaEnginePluginInView({
+    required DhruvaEngine that,
+    required String plugin,
+    required double west,
+    required double south,
+    required double east,
+    required double north,
+  });
+
   Future<InstallOfferDto> crateApiDhruvaEnginePluginInspect({
     required DhruvaEngine that,
     required List<int> package,
@@ -671,6 +681,10 @@ abstract class RustLibApi extends BaseApi {
     required DhruvaEngine that,
   });
 
+  Future<List<PluginPlaceDto>> crateApiDhruvaEnginePluginPlaces({
+    required DhruvaEngine that,
+  });
+
   Future<void> crateApiDhruvaEnginePluginPressChartButton({
     required DhruvaEngine that,
     required String plugin,
@@ -683,6 +697,14 @@ abstract class RustLibApi extends BaseApi {
     required String command,
     required LatLonDto at,
     String? name,
+  });
+
+  Future<void> crateApiDhruvaEnginePluginPressSave({
+    required DhruvaEngine that,
+    required String plugin,
+    required String panel,
+    required String node,
+    required String label,
   });
 
   Future<void> crateApiDhruvaEnginePluginRemove({
@@ -783,10 +805,12 @@ abstract class RustLibApi extends BaseApi {
     required DhruvaEngine that,
   });
 
-  Future<List<LatLonDto>> crateApiDhruvaEngineRecordingPath({
+  Future<List<TrackPointDto>> crateApiDhruvaEngineRecordingPath({
     required DhruvaEngine that,
     required int max,
   });
+
+  bool crateApiDhruvaEngineRecordingPaused({required DhruvaEngine that});
 
   String? crateApiDhruvaEngineRecordingTrack({required DhruvaEngine that});
 
@@ -811,6 +835,18 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiDhruvaEngineRenameChartFolder({
     required DhruvaEngine that,
     required String folder,
+    required String name,
+  });
+
+  Future<void> crateApiDhruvaEngineRenameRoute({
+    required DhruvaEngine that,
+    required String id,
+    required String name,
+  });
+
+  Future<void> crateApiDhruvaEngineRenameTrack({
+    required DhruvaEngine that,
+    required String id,
     required String name,
   });
 
@@ -871,6 +907,10 @@ abstract class RustLibApi extends BaseApi {
 
   S52SettingsDto crateApiDhruvaEngineS52Settings({required DhruvaEngine that});
 
+  Uint16List crateApiDhruvaEngineS52ShallowColours({
+    required DhruvaEngine that,
+  });
+
   List<S52SymbolDto> crateApiDhruvaEngineS52Symbols({
     required DhruvaEngine that,
   });
@@ -878,6 +918,11 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiDhruvaEngineSaveChartGroup({
     required DhruvaEngine that,
     required ChartGroupDto g,
+  });
+
+  Future<void> crateApiDhruvaEngineSavePressedDraft({
+    required DhruvaEngine that,
+    required String id,
   });
 
   Future<void> crateApiDhruvaEngineSaveRoute({
@@ -893,6 +938,11 @@ abstract class RustLibApi extends BaseApi {
   Future<void> crateApiDhruvaEngineSaveWaypoint({
     required DhruvaEngine that,
     required WaypointDto w,
+  });
+
+  Future<List<PlaceDto>> crateApiDhruvaEngineSearchPlaces({
+    required DhruvaEngine that,
+    required String query,
   });
 
   Future<void> crateApiDhruvaEngineSetActiveChartGroup({
@@ -1043,6 +1093,13 @@ abstract class RustLibApi extends BaseApi {
 
   void crateApiDhruvaEngineStopTrack({required DhruvaEngine that});
 
+  Future<String> crateApiDhruvaEngineSuggestRouteName({
+    required DhruvaEngine that,
+    required LatLonDto from,
+    required LatLonDto to,
+    required String fallback,
+  });
+
   String? crateApiDhruvaEngineTakeDataNotice({required DhruvaEngine that});
 
   GroupNoticeDto? crateApiDhruvaEngineTakeGroupNotice({
@@ -1085,6 +1142,11 @@ abstract class RustLibApi extends BaseApi {
   });
 
   void crateApiDhruvaEngineUndoMobMove({
+    required DhruvaEngine that,
+    required String id,
+  });
+
+  Future<void> crateApiDhruvaEngineUndoSavedDraft({
     required DhruvaEngine that,
     required String id,
   });
@@ -2136,6 +2198,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   Future<MobClearReportDto> crateApiDhruvaEngineClearMob({
     required DhruvaEngine that,
+    required int utcOffsetMin,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -2145,6 +2208,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
+          sse_encode_i_32(utcOffsetMin, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -2157,7 +2221,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineClearMobConstMeta,
-        argValues: [that],
+        argValues: [that, utcOffsetMin],
         apiImpl: this,
       ),
     );
@@ -2166,7 +2230,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiDhruvaEngineClearMobConstMeta =>
       const TaskConstMeta(
         debugName: "DhruvaEngine_clear_mob",
-        argNames: ["that"],
+        argNames: ["that", "utcOffsetMin"],
       );
 
   @override
@@ -5157,6 +5221,51 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  bool crateApiDhruvaEnginePluginInView({
+    required DhruvaEngine that,
+    required String plugin,
+    required double west,
+    required double south,
+    required double east,
+    required double north,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          sse_encode_String(plugin, serializer);
+          sse_encode_f_64(west, serializer);
+          sse_encode_f_64(south, serializer);
+          sse_encode_f_64(east, serializer);
+          sse_encode_f_64(north, serializer);
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 112,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiDhruvaEnginePluginInViewConstMeta,
+        argValues: [that, plugin, west, south, east, north],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEnginePluginInViewConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_plugin_in_view",
+        argNames: ["that", "plugin", "west", "south", "east", "north"],
+      );
+
+  @override
   Future<InstallOfferDto> crateApiDhruvaEnginePluginInspect({
     required DhruvaEngine that,
     required List<int> package,
@@ -5173,7 +5282,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 112,
+            funcId: 113,
             port: port_,
           );
         },
@@ -5215,7 +5324,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 113,
+            funcId: 114,
             port: port_,
           );
         },
@@ -5251,7 +5360,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 114,
+            funcId: 115,
           )!;
         },
         codec: SseCodec(
@@ -5298,7 +5407,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 115,
+            funcId: 116,
             port: port_,
           );
         },
@@ -5334,7 +5443,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 116,
+            funcId: 117,
             port: port_,
           );
         },
@@ -5374,7 +5483,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 117,
+            funcId: 118,
             port: port_,
           );
         },
@@ -5412,7 +5521,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 118,
+            funcId: 119,
           )!;
         },
         codec: SseCodec(
@@ -5451,7 +5560,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 119,
+            funcId: 120,
           )!;
         },
         codec: SseCodec(
@@ -5486,7 +5595,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 120,
+            funcId: 121,
           )!;
         },
         codec: SseCodec(
@@ -5527,7 +5636,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 121,
+            funcId: 122,
             port: port_,
           );
         },
@@ -5563,7 +5672,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 122,
+            funcId: 123,
           )!;
         },
         codec: SseCodec(
@@ -5580,6 +5689,42 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiDhruvaEnginePluginPlaceButtonsConstMeta =>
       const TaskConstMeta(
         debugName: "DhruvaEngine_plugin_place_buttons",
+        argNames: ["that"],
+      );
+
+  @override
+  Future<List<PluginPlaceDto>> crateApiDhruvaEnginePluginPlaces({
+    required DhruvaEngine that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 124,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_plugin_place_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiDhruvaEnginePluginPlacesConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEnginePluginPlacesConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_plugin_places",
         argNames: ["that"],
       );
 
@@ -5602,7 +5747,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 123,
+            funcId: 125,
             port: port_,
           );
         },
@@ -5646,7 +5791,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 124,
+            funcId: 126,
             port: port_,
           );
         },
@@ -5668,6 +5813,50 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiDhruvaEnginePluginPressSave({
+    required DhruvaEngine that,
+    required String plugin,
+    required String panel,
+    required String node,
+    required String label,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          sse_encode_String(plugin, serializer);
+          sse_encode_String(panel, serializer);
+          sse_encode_String(node, serializer);
+          sse_encode_String(label, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 127,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiDhruvaEnginePluginPressSaveConstMeta,
+        argValues: [that, plugin, panel, node, label],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEnginePluginPressSaveConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_plugin_press_save",
+        argNames: ["that", "plugin", "panel", "node", "label"],
+      );
+
+  @override
   Future<void> crateApiDhruvaEnginePluginRemove({
     required DhruvaEngine that,
     required String id,
@@ -5684,7 +5873,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 125,
+            funcId: 128,
             port: port_,
           );
         },
@@ -5726,7 +5915,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 126,
+            funcId: 129,
             port: port_,
           );
         },
@@ -5764,7 +5953,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 127,
+            funcId: 130,
           )!;
         },
         codec: SseCodec(
@@ -5803,7 +5992,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 128,
+            funcId: 131,
             port: port_,
           );
         },
@@ -5843,7 +6032,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 129,
+            funcId: 132,
             port: port_,
           );
         },
@@ -5881,7 +6070,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 130,
+            funcId: 133,
             port: port_,
           );
         },
@@ -5919,7 +6108,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 131,
+            funcId: 134,
           )!;
         },
         codec: SseCodec(
@@ -5956,7 +6145,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 132,
+            funcId: 135,
           )!;
         },
         codec: SseCodec(
@@ -5993,7 +6182,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 133,
+            funcId: 136,
             port: port_,
           );
         },
@@ -6037,7 +6226,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 134,
+            funcId: 137,
             port: port_,
           );
         },
@@ -6073,7 +6262,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 135,
+            funcId: 138,
             port: port_,
           );
         },
@@ -6109,7 +6298,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 136,
+            funcId: 139,
             port: port_,
           );
         },
@@ -6145,7 +6334,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 137,
+            funcId: 140,
             port: port_,
           );
         },
@@ -6179,7 +6368,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 138,
+            funcId: 141,
           )!;
         },
         codec: SseCodec(
@@ -6216,7 +6405,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 139,
+            funcId: 142,
             port: port_,
           );
         },
@@ -6254,7 +6443,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 140,
+            funcId: 143,
             port: port_,
           );
         },
@@ -6288,7 +6477,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 141,
+            funcId: 144,
           )!;
         },
         codec: SseCodec(
@@ -6325,7 +6514,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 142,
+            funcId: 145,
           )!;
         },
         codec: SseCodec(
@@ -6364,7 +6553,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 143,
+            funcId: 146,
           )!;
         },
         codec: SseCodec(
@@ -6399,7 +6588,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 144,
+            funcId: 147,
             port: port_,
           );
         },
@@ -6421,7 +6610,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<List<LatLonDto>> crateApiDhruvaEngineRecordingPath({
+  Future<List<TrackPointDto>> crateApiDhruvaEngineRecordingPath({
     required DhruvaEngine that,
     required int max,
   }) {
@@ -6437,12 +6626,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 145,
+            funcId: 148,
             port: port_,
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_list_lat_lon_dto,
+          decodeSuccessData: sse_decode_list_track_point_dto,
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineRecordingPathConstMeta,
@@ -6459,6 +6648,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  bool crateApiDhruvaEngineRecordingPaused({required DhruvaEngine that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 149,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiDhruvaEngineRecordingPausedConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEngineRecordingPausedConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_recording_paused",
+        argNames: ["that"],
+      );
+
+  @override
   String? crateApiDhruvaEngineRecordingTrack({required DhruvaEngine that}) {
     return handler.executeSync(
       SyncTask(
@@ -6471,7 +6693,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 146,
+            funcId: 150,
           )!;
         },
         codec: SseCodec(
@@ -6506,7 +6728,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 147,
+            funcId: 151,
             port: port_,
           );
         },
@@ -6544,7 +6766,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 148,
+            funcId: 152,
             port: port_,
           );
         },
@@ -6580,7 +6802,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 149,
+            funcId: 153,
             port: port_,
           );
         },
@@ -6618,7 +6840,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 150,
+            funcId: 154,
           )!;
         },
         codec: SseCodec(
@@ -6657,7 +6879,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 151,
+            funcId: 155,
             port: port_,
           );
         },
@@ -6676,6 +6898,86 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(
         debugName: "DhruvaEngine_rename_chart_folder",
         argNames: ["that", "folder", "name"],
+      );
+
+  @override
+  Future<void> crateApiDhruvaEngineRenameRoute({
+    required DhruvaEngine that,
+    required String id,
+    required String name,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          sse_encode_String(id, serializer);
+          sse_encode_String(name, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 156,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiDhruvaEngineRenameRouteConstMeta,
+        argValues: [that, id, name],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEngineRenameRouteConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_rename_route",
+        argNames: ["that", "id", "name"],
+      );
+
+  @override
+  Future<void> crateApiDhruvaEngineRenameTrack({
+    required DhruvaEngine that,
+    required String id,
+    required String name,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          sse_encode_String(id, serializer);
+          sse_encode_String(name, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 157,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiDhruvaEngineRenameTrackConstMeta,
+        argValues: [that, id, name],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEngineRenameTrackConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_rename_track",
+        argNames: ["that", "id", "name"],
       );
 
   @override
@@ -6703,7 +7005,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 152,
+            funcId: 158,
             port: port_,
           );
         },
@@ -6747,7 +7049,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 153,
+            funcId: 159,
             port: port_,
           );
         },
@@ -6791,7 +7093,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 154,
+            funcId: 160,
             port: port_,
           );
         },
@@ -6837,7 +7139,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 155,
+            funcId: 161,
             port: port_,
           );
         },
@@ -6879,7 +7181,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 156,
+            funcId: 162,
             port: port_,
           );
         },
@@ -6913,7 +7215,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 157,
+            funcId: 163,
           )!;
         },
         codec: SseCodec(
@@ -6950,7 +7252,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 158,
+            funcId: 164,
           )!;
         },
         codec: SseCodec(
@@ -6987,7 +7289,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 159,
+            funcId: 165,
           )!;
         },
         codec: SseCodec(
@@ -7020,7 +7322,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 160,
+            funcId: 166,
           )!;
         },
         codec: SseCodec(
@@ -7053,7 +7355,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 161,
+            funcId: 167,
           )!;
         },
         codec: SseCodec(
@@ -7074,6 +7376,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Uint16List crateApiDhruvaEngineS52ShallowColours({
+    required DhruvaEngine that,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 168,
+          )!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_prim_u_16_strict,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiDhruvaEngineS52ShallowColoursConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEngineS52ShallowColoursConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_s52_shallow_colours",
+        argNames: ["that"],
+      );
+
+  @override
   List<S52SymbolDto> crateApiDhruvaEngineS52Symbols({
     required DhruvaEngine that,
   }) {
@@ -7088,7 +7425,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 162,
+            funcId: 169,
           )!;
         },
         codec: SseCodec(
@@ -7125,7 +7462,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 163,
+            funcId: 170,
             port: port_,
           );
         },
@@ -7147,6 +7484,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiDhruvaEngineSavePressedDraft({
+    required DhruvaEngine that,
+    required String id,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          sse_encode_String(id, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 171,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiDhruvaEngineSavePressedDraftConstMeta,
+        argValues: [that, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEngineSavePressedDraftConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_save_pressed_draft",
+        argNames: ["that", "id"],
+      );
+
+  @override
   Future<void> crateApiDhruvaEngineSaveRoute({
     required DhruvaEngine that,
     required RouteDto r,
@@ -7163,7 +7538,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 164,
+            funcId: 172,
             port: port_,
           );
         },
@@ -7201,7 +7576,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 165,
+            funcId: 173,
             port: port_,
           );
         },
@@ -7239,7 +7614,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 166,
+            funcId: 174,
             port: port_,
           );
         },
@@ -7261,6 +7636,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<PlaceDto>> crateApiDhruvaEngineSearchPlaces({
+    required DhruvaEngine that,
+    required String query,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          sse_encode_String(query, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 175,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_place_dto,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiDhruvaEngineSearchPlacesConstMeta,
+        argValues: [that, query],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEngineSearchPlacesConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_search_places",
+        argNames: ["that", "query"],
+      );
+
+  @override
   Future<void> crateApiDhruvaEngineSetActiveChartGroup({
     required DhruvaEngine that,
     String? id,
@@ -7277,7 +7690,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 167,
+            funcId: 176,
             port: port_,
           );
         },
@@ -7315,7 +7728,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 168,
+            funcId: 177,
           )!;
         },
         codec: SseCodec(
@@ -7352,7 +7765,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 169,
+            funcId: 178,
             port: port_,
           );
         },
@@ -7390,7 +7803,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 170,
+            funcId: 179,
           )!;
         },
         codec: SseCodec(
@@ -7429,7 +7842,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 171,
+            funcId: 180,
           )!;
         },
         codec: SseCodec(
@@ -7466,7 +7879,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 172,
+            funcId: 181,
             port: port_,
           );
         },
@@ -7504,7 +7917,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 173,
+            funcId: 182,
             port: port_,
           );
         },
@@ -7542,7 +7955,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 174,
+            funcId: 183,
             port: port_,
           );
         },
@@ -7582,7 +7995,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 175,
+            funcId: 184,
             port: port_,
           );
         },
@@ -7626,7 +8039,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 176,
+            funcId: 185,
             port: port_,
           );
         },
@@ -7664,7 +8077,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 177,
+            funcId: 186,
           )!;
         },
         codec: SseCodec(
@@ -7705,7 +8118,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 178,
+            funcId: 187,
             port: port_,
           );
         },
@@ -7743,7 +8156,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 179,
+            funcId: 188,
           )!;
         },
         codec: SseCodec(
@@ -7786,7 +8199,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 180,
+            funcId: 189,
             port: port_,
           );
         },
@@ -7824,7 +8237,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 181,
+            funcId: 190,
           )!;
         },
         codec: SseCodec(
@@ -7863,7 +8276,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 182,
+            funcId: 191,
             port: port_,
           );
         },
@@ -7901,7 +8314,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 183,
+            funcId: 192,
             port: port_,
           );
         },
@@ -7939,7 +8352,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 184,
+            funcId: 193,
             port: port_,
           );
         },
@@ -7977,7 +8390,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 185,
+            funcId: 194,
           )!;
         },
         codec: SseCodec(
@@ -8020,7 +8433,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 186,
+            funcId: 195,
             port: port_,
           );
         },
@@ -8060,7 +8473,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 187,
+            funcId: 196,
             port: port_,
           );
         },
@@ -8098,7 +8511,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 188,
+            funcId: 197,
             port: port_,
           );
         },
@@ -8136,7 +8549,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 189,
+            funcId: 198,
           )!;
         },
         codec: SseCodec(
@@ -8173,7 +8586,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 190,
+            funcId: 199,
           )!;
         },
         codec: SseCodec(
@@ -8206,7 +8619,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 191,
+            funcId: 200,
           )!;
         },
         codec: SseCodec(
@@ -8241,7 +8654,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 192,
+            funcId: 201,
             port: port_,
           );
         },
@@ -8279,7 +8692,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 193,
+            funcId: 202,
             port: port_,
           );
         },
@@ -8313,7 +8726,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 194,
+            funcId: 203,
           )!;
         },
         codec: SseCodec(
@@ -8334,6 +8747,48 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<String> crateApiDhruvaEngineSuggestRouteName({
+    required DhruvaEngine that,
+    required LatLonDto from,
+    required LatLonDto to,
+    required String fallback,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          sse_encode_box_autoadd_lat_lon_dto(from, serializer);
+          sse_encode_box_autoadd_lat_lon_dto(to, serializer);
+          sse_encode_String(fallback, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 204,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiDhruvaEngineSuggestRouteNameConstMeta,
+        argValues: [that, from, to, fallback],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEngineSuggestRouteNameConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_suggest_route_name",
+        argNames: ["that", "from", "to", "fallback"],
+      );
+
+  @override
   String? crateApiDhruvaEngineTakeDataNotice({required DhruvaEngine that}) {
     return handler.executeSync(
       SyncTask(
@@ -8346,7 +8801,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 195,
+            funcId: 205,
           )!;
         },
         codec: SseCodec(
@@ -8381,7 +8836,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 196,
+            funcId: 206,
           )!;
         },
         codec: SseCodec(
@@ -8420,7 +8875,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 197,
+            funcId: 207,
             port: port_,
           );
         },
@@ -8462,7 +8917,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 198,
+            funcId: 208,
             port: port_,
           );
         },
@@ -8498,7 +8953,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 199,
+            funcId: 209,
           )!;
         },
         codec: SseCodec(
@@ -8541,7 +8996,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 200,
+            funcId: 210,
           )!;
         },
         codec: SseCodec(
@@ -8588,7 +9043,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 201,
+            funcId: 211,
             port: port_,
           );
         },
@@ -8626,7 +9081,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 202,
+            funcId: 212,
           )!;
         },
         codec: SseCodec(
@@ -8643,6 +9098,44 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiDhruvaEngineUndoMobMoveConstMeta =>
       const TaskConstMeta(
         debugName: "DhruvaEngine_undo_mob_move",
+        argNames: ["that", "id"],
+      );
+
+  @override
+  Future<void> crateApiDhruvaEngineUndoSavedDraft({
+    required DhruvaEngine that,
+    required String id,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
+            that,
+            serializer,
+          );
+          sse_encode_String(id, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 213,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_bridge_error,
+        ),
+        constMeta: kCrateApiDhruvaEngineUndoSavedDraftConstMeta,
+        argValues: [that, id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDhruvaEngineUndoSavedDraftConstMeta =>
+      const TaskConstMeta(
+        debugName: "DhruvaEngine_undo_saved_draft",
         argNames: ["that", "id"],
       );
 
@@ -8665,7 +9158,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 203,
+            funcId: 214,
           )!;
         },
         codec: SseCodec(
@@ -8710,7 +9203,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 204,
+            funcId: 215,
             port: port_,
           );
         },
@@ -8754,7 +9247,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 205,
+            funcId: 216,
             port: port_,
           );
         },
@@ -8796,7 +9289,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 206,
+            funcId: 217,
             port: port_,
           );
         },
@@ -8826,7 +9319,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 207,
+            funcId: 218,
             port: port_,
           );
         },
@@ -8853,7 +9346,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 208,
+            funcId: 219,
             port: port_,
           );
         },
@@ -8880,7 +9373,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 209,
+            funcId: 220,
           )!;
         },
         codec: SseCodec(
@@ -9504,8 +9997,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChartObjectDto dco_decode_chart_object_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 11)
-      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return ChartObjectDto(
       classAcronym: dco_decode_String(arr[0]),
       className: dco_decode_String(arr[1]),
@@ -9518,6 +10011,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       lightLines: dco_decode_list_String(arr[8]),
       soundingM: dco_decode_opt_box_autoadd_f_64(arr[9]),
       notice: dco_decode_bool(arr[10]),
+      depthUnknown: dco_decode_bool(arr[11]),
+      waterLevel: dco_decode_opt_String(arr[12]),
     );
   }
 
@@ -9607,8 +10102,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DownloadJobDto dco_decode_download_job_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15)
-      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return DownloadJobDto(
       id: dco_decode_String(arr[0]),
       sourceId: dco_decode_String(arr[1]),
@@ -9617,14 +10112,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       phase: dco_decode_job_phase_dto(arr[4]),
       pauseWhy: dco_decode_opt_box_autoadd_pause_why_dto(arr[5]),
       failedWhy: dco_decode_opt_String(arr[6]),
-      doneBytes: dco_decode_u_64(arr[7]),
-      totalBytes: dco_decode_u_64(arr[8]),
-      counts: dco_decode_opt_box_autoadd_done_counts_dto(arr[9]),
-      noRoom: dco_decode_opt_box_autoadd_no_room_dto(arr[10]),
-      isUpdate: dco_decode_bool(arr[11]),
-      onlyUnpackLeft: dco_decode_bool(arr[12]),
-      keptAfterCancel: dco_decode_bool(arr[13]),
-      waitingForScan: dco_decode_bool(arr[14]),
+      failedDetail: dco_decode_opt_String(arr[7]),
+      doneBytes: dco_decode_u_64(arr[8]),
+      totalBytes: dco_decode_u_64(arr[9]),
+      counts: dco_decode_opt_box_autoadd_done_counts_dto(arr[10]),
+      noRoom: dco_decode_opt_box_autoadd_no_room_dto(arr[11]),
+      isUpdate: dco_decode_bool(arr[12]),
+      onlyUnpackLeft: dco_decode_bool(arr[13]),
+      keptAfterCancel: dco_decode_bool(arr[14]),
+      waitingForScan: dco_decode_bool(arr[15]),
     );
   }
 
@@ -10349,6 +10845,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<PlaceDto> dco_decode_list_place_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_place_dto).toList();
+  }
+
+  @protected
   List<PluginInfoDto> dco_decode_list_plugin_info_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_plugin_info_dto).toList();
@@ -10385,6 +10887,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<PluginPlaceDto> dco_decode_list_plugin_place_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_plugin_place_dto).toList();
+  }
+
+  @protected
   List<PointValueDto> dco_decode_list_point_value_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_point_value_dto).toList();
@@ -10406,6 +10914,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Int64List dco_decode_list_prim_i_64_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dcoDecodeInt64List(raw);
+  }
+
+  @protected
+  Uint16List dco_decode_list_prim_u_16_strict(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as Uint16List;
   }
 
   @protected
@@ -10741,15 +11255,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ObjectsAtDto dco_decode_objects_at_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return ObjectsAtDto(
       cell: dco_decode_opt_box_autoadd_cell_summary_dto(arr[0]),
       objects: dco_decode_list_chart_object_dto(arr[1]),
       areas: dco_decode_list_cm_93_area_dto(arr[2]),
       main: dco_decode_opt_box_autoadd_u_32(arr[3]),
-      depthMinM: dco_decode_opt_box_autoadd_f_64(arr[4]),
-      depthMaxM: dco_decode_opt_box_autoadd_f_64(arr[5]),
+      onObject: dco_decode_bool(arr[4]),
+      depthMinM: dco_decode_opt_box_autoadd_f_64(arr[5]),
+      depthMaxM: dco_decode_opt_box_autoadd_f_64(arr[6]),
     );
   }
 
@@ -11200,6 +11715,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PlaceDto dco_decode_place_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return PlaceDto(
+      name: dco_decode_String(arr[0]),
+      within: dco_decode_String(arr[1]),
+      area: dco_decode_pack_box_dto(arr[2]),
+    );
+  }
+
+  @protected
   PluginEventDto dco_decode_plugin_event_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -11373,6 +11901,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PluginPlaceDto dco_decode_plugin_place_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return PluginPlaceDto(
+      plugin: dco_decode_String(arr[0]),
+      panel: dco_decode_String(arr[1]),
+      node: dco_decode_String(arr[2]),
+      label: dco_decode_String(arr[3]),
+      at: dco_decode_lat_lon_dto(arr[4]),
+    );
+  }
+
+  @protected
   PluginStateDto dco_decode_plugin_state_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return PluginStateDto.values[raw as int];
@@ -11501,8 +12044,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   S52SettingsDto dco_decode_s_52_settings_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
     return S52SettingsDto(
       shallowM: dco_decode_f_64(arr[0]),
       safetyM: dco_decode_f_64(arr[1]),
@@ -11511,6 +12054,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       text: dco_decode_bool(arr[4]),
       showNames: dco_decode_bool(arr[5]),
       showLightDescriptions: dco_decode_bool(arr[6]),
+      showSoundings: dco_decode_bool(arr[7]),
     );
   }
 
@@ -11757,11 +12301,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TrackPointDto dco_decode_track_point_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return TrackPointDto(
       pos: dco_decode_lat_lon_dto(arr[0]),
       timeMs: dco_decode_opt_box_autoadd_i_64(arr[1]),
+      segment: dco_decode_u_32(arr[2]),
     );
   }
 
@@ -12776,6 +13321,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_lightLines = sse_decode_list_String(deserializer);
     var var_soundingM = sse_decode_opt_box_autoadd_f_64(deserializer);
     var var_notice = sse_decode_bool(deserializer);
+    var var_depthUnknown = sse_decode_bool(deserializer);
+    var var_waterLevel = sse_decode_opt_String(deserializer);
     return ChartObjectDto(
       classAcronym: var_classAcronym,
       className: var_className,
@@ -12788,6 +13335,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       lightLines: var_lightLines,
       soundingM: var_soundingM,
       notice: var_notice,
+      depthUnknown: var_depthUnknown,
+      waterLevel: var_waterLevel,
     );
   }
 
@@ -12896,6 +13445,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_phase = sse_decode_job_phase_dto(deserializer);
     var var_pauseWhy = sse_decode_opt_box_autoadd_pause_why_dto(deserializer);
     var var_failedWhy = sse_decode_opt_String(deserializer);
+    var var_failedDetail = sse_decode_opt_String(deserializer);
     var var_doneBytes = sse_decode_u_64(deserializer);
     var var_totalBytes = sse_decode_u_64(deserializer);
     var var_counts = sse_decode_opt_box_autoadd_done_counts_dto(deserializer);
@@ -12912,6 +13462,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       phase: var_phase,
       pauseWhy: var_pauseWhy,
       failedWhy: var_failedWhy,
+      failedDetail: var_failedDetail,
       doneBytes: var_doneBytes,
       totalBytes: var_totalBytes,
       counts: var_counts,
@@ -13986,6 +14537,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<PlaceDto> sse_decode_list_place_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <PlaceDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_place_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<PluginInfoDto> sse_decode_list_plugin_info_dto(
     SseDeserializer deserializer,
   ) {
@@ -14056,6 +14619,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<PluginPlaceDto> sse_decode_list_plugin_place_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <PluginPlaceDto>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_plugin_place_dto(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<PointValueDto> sse_decode_list_point_value_dto(
     SseDeserializer deserializer,
   ) {
@@ -14095,6 +14672,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var len_ = sse_decode_i_32(deserializer);
     return deserializer.buffer.getInt64List(len_);
+  }
+
+  @protected
+  Uint16List sse_decode_list_prim_u_16_strict(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var len_ = sse_decode_i_32(deserializer);
+    return deserializer.buffer.getUint16List(len_);
   }
 
   @protected
@@ -14572,6 +15156,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_objects = sse_decode_list_chart_object_dto(deserializer);
     var var_areas = sse_decode_list_cm_93_area_dto(deserializer);
     var var_main = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_onObject = sse_decode_bool(deserializer);
     var var_depthMinM = sse_decode_opt_box_autoadd_f_64(deserializer);
     var var_depthMaxM = sse_decode_opt_box_autoadd_f_64(deserializer);
     return ObjectsAtDto(
@@ -14579,6 +15164,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       objects: var_objects,
       areas: var_areas,
       main: var_main,
+      onObject: var_onObject,
       depthMinM: var_depthMinM,
       depthMaxM: var_depthMaxM,
     );
@@ -15394,6 +15980,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PlaceDto sse_decode_place_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_name = sse_decode_String(deserializer);
+    var var_within = sse_decode_String(deserializer);
+    var var_area = sse_decode_pack_box_dto(deserializer);
+    return PlaceDto(name: var_name, within: var_within, area: var_area);
+  }
+
+  @protected
   PluginEventDto sse_decode_plugin_event_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_kind = sse_decode_plugin_event_kind(deserializer);
@@ -15626,6 +16221,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PluginPlaceDto sse_decode_plugin_place_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_plugin = sse_decode_String(deserializer);
+    var var_panel = sse_decode_String(deserializer);
+    var var_node = sse_decode_String(deserializer);
+    var var_label = sse_decode_String(deserializer);
+    var var_at = sse_decode_lat_lon_dto(deserializer);
+    return PluginPlaceDto(
+      plugin: var_plugin,
+      panel: var_panel,
+      node: var_node,
+      label: var_label,
+      at: var_at,
+    );
+  }
+
+  @protected
   PluginStateDto sse_decode_plugin_state_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
@@ -15764,6 +16376,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_text = sse_decode_bool(deserializer);
     var var_showNames = sse_decode_bool(deserializer);
     var var_showLightDescriptions = sse_decode_bool(deserializer);
+    var var_showSoundings = sse_decode_bool(deserializer);
     return S52SettingsDto(
       shallowM: var_shallowM,
       safetyM: var_safetyM,
@@ -15772,6 +16385,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       text: var_text,
       showNames: var_showNames,
       showLightDescriptions: var_showLightDescriptions,
+      showSoundings: var_showSoundings,
     );
   }
 
@@ -16065,7 +16679,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_pos = sse_decode_lat_lon_dto(deserializer);
     var var_timeMs = sse_decode_opt_box_autoadd_i_64(deserializer);
-    return TrackPointDto(pos: var_pos, timeMs: var_timeMs);
+    var var_segment = sse_decode_u_32(deserializer);
+    return TrackPointDto(
+      pos: var_pos,
+      timeMs: var_timeMs,
+      segment: var_segment,
+    );
   }
 
   @protected
@@ -17185,6 +17804,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_String(self.lightLines, serializer);
     sse_encode_opt_box_autoadd_f_64(self.soundingM, serializer);
     sse_encode_bool(self.notice, serializer);
+    sse_encode_bool(self.depthUnknown, serializer);
+    sse_encode_opt_String(self.waterLevel, serializer);
   }
 
   @protected
@@ -17280,6 +17901,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_job_phase_dto(self.phase, serializer);
     sse_encode_opt_box_autoadd_pause_why_dto(self.pauseWhy, serializer);
     sse_encode_opt_String(self.failedWhy, serializer);
+    sse_encode_opt_String(self.failedDetail, serializer);
     sse_encode_u_64(self.doneBytes, serializer);
     sse_encode_u_64(self.totalBytes, serializer);
     sse_encode_opt_box_autoadd_done_counts_dto(self.counts, serializer);
@@ -18136,6 +18758,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_place_dto(
+    List<PlaceDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_place_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_plugin_info_dto(
     List<PluginInfoDto> self,
     SseSerializer serializer,
@@ -18196,6 +18830,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_plugin_place_dto(
+    List<PluginPlaceDto> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_plugin_place_dto(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_point_value_dto(
     List<PointValueDto> self,
     SseSerializer serializer,
@@ -18237,6 +18883,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
     serializer.buffer.putInt64List(self);
+  }
+
+  @protected
+  void sse_encode_list_prim_u_16_strict(
+    Uint16List self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    serializer.buffer.putUint16List(self);
   }
 
   @protected
@@ -18637,6 +19293,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_chart_object_dto(self.objects, serializer);
     sse_encode_list_cm_93_area_dto(self.areas, serializer);
     sse_encode_opt_box_autoadd_u_32(self.main, serializer);
+    sse_encode_bool(self.onObject, serializer);
     sse_encode_opt_box_autoadd_f_64(self.depthMinM, serializer);
     sse_encode_opt_box_autoadd_f_64(self.depthMaxM, serializer);
   }
@@ -19416,6 +20073,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_place_dto(PlaceDto self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.within, serializer);
+    sse_encode_pack_box_dto(self.area, serializer);
+  }
+
+  @protected
   void sse_encode_plugin_event_dto(
     PluginEventDto self,
     SseSerializer serializer,
@@ -19582,6 +20247,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_plugin_place_dto(
+    PluginPlaceDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.plugin, serializer);
+    sse_encode_String(self.panel, serializer);
+    sse_encode_String(self.node, serializer);
+    sse_encode_String(self.label, serializer);
+    sse_encode_lat_lon_dto(self.at, serializer);
+  }
+
+  @protected
   void sse_encode_plugin_state_dto(
     PluginStateDto self,
     SseSerializer serializer,
@@ -19700,6 +20378,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.text, serializer);
     sse_encode_bool(self.showNames, serializer);
     sse_encode_bool(self.showLightDescriptions, serializer);
+    sse_encode_bool(self.showSoundings, serializer);
   }
 
   @protected
@@ -19908,6 +20587,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_lat_lon_dto(self.pos, serializer);
     sse_encode_opt_box_autoadd_i_64(self.timeMs, serializer);
+    sse_encode_u_32(self.segment, serializer);
   }
 
   @protected
@@ -20333,8 +21013,13 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   Future<List<PackUpdateDto>> checkUpdates() =>
       RustLib.instance.api.crateApiDhruvaEngineCheckUpdates(that: this);
 
-  Future<MobClearReportDto> clearMob() =>
-      RustLib.instance.api.crateApiDhruvaEngineClearMob(that: this);
+  /// Clear the MOB, keeping its marks. `utc_offset_min` is the device's
+  /// offset from UTC (east positive), for the saved marks' local-time
+  /// names.
+  Future<MobClearReportDto> clearMob({required int utcOffsetMin}) => RustLib
+      .instance
+      .api
+      .crateApiDhruvaEngineClearMob(that: this, utcOffsetMin: utcOffsetMin);
 
   /// The outline of the CM93 area `key` with the offset (`east_m`,
   /// `north_m`) applied; null when the area is not known. Async: it may
@@ -20925,6 +21610,24 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
         path: path,
       );
 
+  /// Whether anything `plugin` draws touches the view, or it draws
+  /// nothing. `west` to `east` run eastwards and may pass 180. A quick
+  /// read, for every move of the chart.
+  bool pluginInView({
+    required String plugin,
+    required double west,
+    required double south,
+    required double east,
+    required double north,
+  }) => RustLib.instance.api.crateApiDhruvaEnginePluginInView(
+    that: this,
+    plugin: plugin,
+    west: west,
+    south: south,
+    east: east,
+    north: north,
+  );
+
   /// Check a package (the bytes of a `.dhruvaplugin` file) and describe
   /// it for the install screen. The bytes wait in a file under the data
   /// folder until `plugin_install`, or until the offer runs out (10
@@ -21026,6 +21729,11 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   List<PlaceButtonDto> pluginPlaceButtons() =>
       RustLib.instance.api.crateApiDhruvaEnginePluginPlaceButtons(that: this);
 
+  /// The places of plugin panels that can be dragged on the chart: those
+  /// of a layer that is drawn. Reads the plugin database.
+  Future<List<PluginPlaceDto>> pluginPlaces() =>
+      RustLib.instance.api.crateApiDhruvaEnginePluginPlaces(that: this);
+
   /// A person pressed a button on the chart.
   Future<void> pluginPressChartButton({
     required String plugin,
@@ -21049,6 +21757,21 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
     command: command,
     at: at,
     name: name,
+  );
+
+  /// A person pressed a panel button with the hint `saves` = `route`;
+  /// `label` is what the app showed on it. Refused as `plugin_ui` is.
+  Future<void> pluginPressSave({
+    required String plugin,
+    required String panel,
+    required String node,
+    required String label,
+  }) => RustLib.instance.api.crateApiDhruvaEnginePluginPressSave(
+    that: this,
+    plugin: plugin,
+    panel: panel,
+    node: node,
+    label: label,
   );
 
   /// Delete a plugin, its settings, its files and its compiled code.
@@ -21178,10 +21901,15 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
 
   /// The newest `max` points of the track being recorded, oldest first;
   /// empty when none records. Not sync: it reads the main file.
-  Future<List<LatLonDto>> recordingPath({required int max}) => RustLib
+  Future<List<TrackPointDto>> recordingPath({required int max}) => RustLib
       .instance
       .api
       .crateApiDhruvaEngineRecordingPath(that: this, max: max);
+
+  /// A track records, but no fix it could record has come for 15 s, or
+  /// none at all.
+  bool recordingPaused() =>
+      RustLib.instance.api.crateApiDhruvaEngineRecordingPaused(that: this);
 
   String? recordingTrack() =>
       RustLib.instance.api.crateApiDhruvaEngineRecordingTrack(that: this);
@@ -21214,6 +21942,24 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
     folder: folder,
     name: name,
   );
+
+  /// Give a route a new name (trimmed; blank is refused). A followed
+  /// route keeps its place. Not sync: it writes to disk.
+  Future<void> renameRoute({required String id, required String name}) =>
+      RustLib.instance.api.crateApiDhruvaEngineRenameRoute(
+        that: this,
+        id: id,
+        name: name,
+      );
+
+  /// Give a track a new name (trimmed; blank is refused). Recording goes
+  /// on. Not sync: it writes to disk.
+  Future<void> renameTrack({required String id, required String name}) =>
+      RustLib.instance.api.crateApiDhruvaEngineRenameTrack(
+        that: this,
+        id: id,
+        name: name,
+      );
 
   /// PNG of one raster band for one tile, or null when it draws nothing
   /// there. Async, like `render_tile`. A band out of range is invalidInput.
@@ -21310,6 +22056,11 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   S52SettingsDto s52Settings() =>
       RustLib.instance.api.crateApiDhruvaEngineS52Settings(that: this);
 
+  /// The colour ids (indexes into [`Self::s52_colours`], in fours) of
+  /// water shallower than the safety depth.
+  Uint16List s52ShallowColours() =>
+      RustLib.instance.api.crateApiDhruvaEngineS52ShallowColours(that: this);
+
   /// Every S-52 symbol, indexed by id.
   List<S52SymbolDto> s52Symbols() =>
       RustLib.instance.api.crateApiDhruvaEngineS52Symbols(that: this);
@@ -21317,6 +22068,11 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   /// Insert or update by id. A blank or duplicate name is InvalidInput.
   Future<void> saveChartGroup({required ChartGroupDto g}) =>
       RustLib.instance.api.crateApiDhruvaEngineSaveChartGroup(that: this, g: g);
+
+  /// Save the route of a `draftToSave` event. If it fails the draft waits
+  /// in `drafts()` for the person's approval.
+  Future<void> savePressedDraft({required String id}) => RustLib.instance.api
+      .crateApiDhruvaEngineSavePressedDraft(that: this, id: id);
 
   Future<void> saveRoute({required RouteDto r}) =>
       RustLib.instance.api.crateApiDhruvaEngineSaveRoute(that: this, r: r);
@@ -21328,6 +22084,14 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
 
   Future<void> saveWaypoint({required WaypointDto w}) =>
       RustLib.instance.api.crateApiDhruvaEngineSaveWaypoint(that: this, w: w);
+
+  /// At most 6 places for what the user typed, best first, from the list
+  /// built into the engine. No network. Words after a comma narrow by
+  /// what the place is in ("newport, wales").
+  Future<List<PlaceDto>> searchPlaces({required String query}) => RustLib
+      .instance
+      .api
+      .crateApiDhruvaEngineSearchPlaces(that: this, query: query);
 
   /// `None` is all charts; an unknown id is InvalidInput.
   Future<void> setActiveChartGroup({String? id}) => RustLib.instance.api
@@ -21510,6 +22274,19 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   void stopTrack() =>
       RustLib.instance.api.crateApiDhruvaEngineStopTrack(that: this);
 
+  /// A name for a new route, after the marks at its ends, else
+  /// `fallback`; with a number if it is taken. Not sync.
+  Future<String> suggestRouteName({
+    required LatLonDto from,
+    required LatLonDto to,
+    required String fallback,
+  }) => RustLib.instance.api.crateApiDhruvaEngineSuggestRouteName(
+    that: this,
+    from: from,
+    to: to,
+    fallback: fallback,
+  );
+
   /// A one-off notice about the data file (a missing file was replaced).
   String? takeDataNotice() =>
       RustLib.instance.api.crateApiDhruvaEngineTakeDataNotice(that: this);
@@ -21583,6 +22360,11 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   /// goes back to pending.
   void undoMobMove({required String id}) =>
       RustLib.instance.api.crateApiDhruvaEngineUndoMobMove(that: this, id: id);
+
+  /// Take back the last route `save_pressed_draft` saved. Refused
+  /// (`invalidInput`) if it is followed or was changed.
+  Future<void> undoSavedDraft({required String id}) => RustLib.instance.api
+      .crateApiDhruvaEngineUndoSavedDraft(that: this, id: id);
 
   VariationDto variationAt({required double lat, required double lon}) =>
       RustLib.instance.api.crateApiDhruvaEngineVariationAt(

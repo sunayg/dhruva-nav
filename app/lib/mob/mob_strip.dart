@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /// The MOB strip: bearing, distance and time, or "No position" and Place
-/// mark, and every note about
-/// the MOB, across the top of the chart and above the anchor alarm screen.
+/// mark, every note about the MOB and, while the alarm sounds or may, its
+/// cause and Silence, across the top of the chart and above the anchor alarm screen.
 /// It joins the safety strips that never fold or hide. A tap brings the MOB
 /// screen back (Clear MOB is only there).
 library;
@@ -14,7 +14,8 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../gps/gps_off.dart';
-import '../anchor/alarm_service.dart' show alarmLimitation;
+import '../layout/wide.dart';
+import '../anchor/alarm_service.dart' show alarmLimitationShort;
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import 'mob_screen.dart' show mobNumberText;
@@ -55,7 +56,7 @@ class MobStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([mob, ?bearings]),
+    listenable: Listenable.merge([mob, mob.api.simulating, ?bearings]),
     builder: (context, _) {
       if (!mob.stripShown) return const SizedBox.shrink();
       return _build(context);
@@ -70,6 +71,12 @@ class MobStrip extends StatelessWidget {
     final s = mob.state;
     final target = mobTarget(s);
     final mode = bearings?.value ?? BearingMode.trueOnly;
+    final cause = mobAlarmCause(mob);
+    // The alarm sounds, or may: its cause and Silence are here, so a crew
+    // placing the mark is not taken off the chart for it (#314).
+    final words = cause != null || mob.soundMayBeOn
+        ? mobCauseText(cause, s)
+        : null;
     // A short screen: the numbers sit at their 40 px floor so they share a
     // row with the label.
     final squeezed = isShortScreen(context);
@@ -84,12 +91,25 @@ class MobStrip extends StatelessWidget {
     final notice =
         (squeezed ? theme.textTheme.bodySmall! : theme.textTheme.titleSmall!)
             .copyWith(color: fg, fontWeight: FontWeight.w900);
-    final urgent = mobUrgentNotices(mob);
-    final lines = [?alarmLimitation, ...mobOtherNotices(mob)];
+    final repeated = mobCauseNotice(cause, s);
+    final urgent = [
+      for (final l in mobUrgentNotices(mob))
+        if (l != repeated) l,
+    ];
+    final lines = [
+      ?alarmLimitationShort,
+      // While simulating, the SIMULATOR banner right under the strip says
+      // so: the mark's own word would only make the strip taller.
+      for (final l in mobOtherNotices(mob))
+        if (!(l == mobSimulatedText && mob.api.simulating.value)) l,
+    ];
     // Beside the pages the numbers are pinned in a short column, so they
     // keep their size (40-64 px, already large) whatever the text scale;
-    // everything else follows the text scale.
-    final numbersScaler = beside ? TextScaler.noScaling : null;
+    // everything else follows the text scale. So too on a short screen while
+    // Silence is here, so the strips below keep a button's room.
+    final numbersScaler = beside || (squeezed && words != null)
+        ? TextScaler.noScaling
+        : null;
     final label =
         (squeezed ? theme.textTheme.bodySmall! : theme.textTheme.titleSmall!)
             .copyWith(color: fg, fontWeight: FontWeight.w700, height: 1.1);
@@ -140,7 +160,10 @@ class MobStrip extends StatelessWidget {
             child: const Text('Place mark'),
           )
         : null;
-    final place = placeButton == null
+    // The alarm block takes the kept room: while it shows, the strip must
+    // not push the MOB button further than it has to.
+    final place =
+        placeButton == null || (words != null && mob.placingId != null)
         ? null
         : Visibility(
             visible: mob.placingId == null,
@@ -210,6 +233,69 @@ class MobStrip extends StatelessWidget {
         Icon(Icons.chevron_right, color: fg, size: sizes.icon),
       ],
     );
+    Widget? alarm;
+    if (words != null) {
+      final text = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            words.title,
+            style:
+                (squeezed
+                        ? theme.textTheme.titleSmall!
+                        : theme.textTheme.titleLarge!)
+                    .copyWith(color: fg, fontWeight: FontWeight.w900),
+          ),
+          Text(words.line, style: label),
+        ],
+      );
+      final silence = FilledButton(
+        key: const Key('mobStripSilenceButton'),
+        style: FilledButton.styleFrom(
+          backgroundColor: colors.alarmSilenceBackground,
+          foregroundColor: colors.alarmSilenceText,
+          // Only as wide as its word: the cause keeps the room.
+          minimumSize: Size(sizes.alarmButton, sizes.alarmButton),
+          padding: EdgeInsets.symmetric(horizontal: sizes.textButtonPadH),
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          // Linux's compact density must not shrink it.
+          visualDensity: VisualDensity.standard,
+          textStyle:
+              (squeezed
+                      ? theme.textTheme.titleMedium!
+                      : theme.textTheme.titleLarge!)
+                  .copyWith(fontWeight: FontWeight.w900),
+        ),
+        onPressed: mob.silence,
+        child: const Text('Silence'),
+      );
+      // The column beside the pages is too narrow for a row: the button
+      // goes under the words there, which is lower.
+      alarm = beside
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Align(alignment: Alignment.centerLeft, child: text),
+                silence,
+              ],
+            )
+          : Padding(
+              padding: EdgeInsets.only(
+                bottom: isWide(context)
+                    ? 0
+                    : (squeezed ? sizes.shortGap : sizes.gapSmall),
+              ),
+              child: Row(
+                children: [
+                  Expanded(child: text),
+                  SizedBox(width: sizes.gapSmall),
+                  silence,
+                ],
+              ),
+            );
+    }
     final urgentLines = <Widget>[
       if (error != null) MobErrorStrip(why: error!, compact: squeezed),
       for (final l in urgent)
@@ -231,6 +317,18 @@ class MobStrip extends StatelessWidget {
               children: [for (final l in lines) Text(l, style: notice)],
             ),
           );
+    // A wide window has room for the alarm beside the numbers: the strip
+    // does not grow, so the MOB button under it stays where it is.
+    final inRow = alarm != null && !beside && isWide(context);
+    final numbers = inRow
+        ? Row(
+            children: [
+              Expanded(child: figures),
+              SizedBox(width: sizes.gapLarge),
+              Expanded(child: alarm),
+            ],
+          )
+        : figures;
     return Material(
       key: const Key('mobStrip'),
       color: colors.alarmBackground,
@@ -258,6 +356,13 @@ class MobStrip extends StatelessWidget {
             children: beside
                 ? [
                     figures,
+                    // Pinned with the numbers: Silence never scrolls.
+                    if (alarm != null) ...[
+                      SizedBox(
+                        height: squeezed ? sizes.shortGap : sizes.gapSmall,
+                      ),
+                      alarm,
+                    ],
                     // Only beside the pages may urgent lines scroll: on a
                     // 640 x 360 phone with every urgent line, keeping them
                     // all in view would leave the chart too narrow for the
@@ -293,8 +398,9 @@ class MobStrip extends StatelessWidget {
                     // they do not fit under the cap, the strip grows (the
                     // floor wins). Beside the pages it is otherwise: see
                     // [beside].
+                    if (!inRow) ?alarm,
                     ...urgentLines,
-                    figures,
+                    numbers,
                     // Only the other notes scroll. On a short screen that part is
                     // small, so the safety lines above keep their room.
                     ConstrainedBox(

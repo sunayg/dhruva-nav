@@ -23,9 +23,36 @@ ChartRegion region(String name, PackBoxDto? at, {num size = 10}) => ChartRegion(
 );
 
 void main() {
+  test('boxes_overlap_across_180_and_not_at_an_edge', () {
+    PackBoxDto at(double lat, double lon) => box(lon, lat, lon, lat);
+    final sea = box(10, 53, 30, 66);
+    expect(boxesOverlap(sea, box(25, 60, 40, 70)), isTrue);
+    expect(boxesOverlap(sea, box(12, 55, 13, 56)), isTrue);
+    expect(boxesOverlap(box(12, 55, 13, 56), sea), isTrue);
+    // Sharing only an edge or a corner.
+    expect(boxesOverlap(sea, box(-5, 53, 10, 66)), isFalse);
+    expect(boxesOverlap(sea, box(10, 40, 30, 53)), isFalse);
+    expect(boxesOverlap(sea, box(30, 66, 40, 70)), isFalse);
+    expect(boxesOverlap(sea, box(31, 53, 40, 66)), isFalse);
+    // A town is a point.
+    expect(boxesOverlap(sea, at(60, 20)), isTrue);
+    expect(boxesOverlap(sea, at(60, 10)), isFalse);
+    expect(boxesOverlap(sea, at(70, 20)), isFalse);
+    // West of east: the box goes across 180°.
+    final fiji = box(170, -20, -170, -10);
+    for (final lon in [175.0, -175.0, 180.0, -180.0]) {
+      expect(boxesOverlap(fiji, at(-15, lon)), isTrue, reason: '$lon');
+    }
+    expect(boxesOverlap(fiji, at(-15, 0)), isFalse);
+    expect(boxesOverlap(fiji, box(160, -15, 171, -12)), isTrue);
+    expect(boxesOverlap(fiji, box(-171, -15, -160, -12)), isTrue);
+    expect(boxesOverlap(box(175, -18, -175, -12), fiji), isTrue);
+    expect(boxesOverlap(fiji, box(-170, -15, 170, -12)), isFalse);
+  });
+
   test('one row per region, KAP first', () {
     final r = regionsOf(fixtureSources());
-    expect(r.regions.map((e) => e.title), [
+    expect(r.map((e) => e.title), [
       'Baltic',
       'North Sea',
       'Europa1',
@@ -33,9 +60,8 @@ void main() {
       'Fiji',
       'California',
     ]);
-    expect(r.unavailable.single.id, 'open-waters');
-    expect(r.regions.first.forms.map((f) => f.label), ['KAP', 'MBTiles']);
-    expect(r.regions.first.bytes, mb(815));
+    expect(r.first.forms.map((f) => f.label), ['KAP', 'MBTiles']);
+    expect(r.first.bytes, mb(815));
   });
 
   test('the area is in square degrees, across 180 too', () {
@@ -151,7 +177,7 @@ void main() {
   });
 
   test('a job finds its region, or none', () {
-    final all = regionsOf(fixtureSources()).regions;
+    final all = regionsOf(fixtureSources());
     DownloadJobDto job(String packId) => DownloadJobDto(
       id: 'a',
       sourceId: 'osm-mbtiles',
