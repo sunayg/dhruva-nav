@@ -108,7 +108,7 @@ All in `crates/plugin/src/text.rs`, and `docs/ui-strings.md` made again.
 | Too big: larger step or area | Trip too long. Try a shorter one. |
 | Missed a via mark | Could not pass one of your stops |
 | Bad request / grids differ / times and grids differ / grid invalid | Could not find a route. Try again. The reason goes under Details |
-| No wind forecast here. Get one from a weather plugin, … | See "Open" |
+| No wind forecast here. Get one from a weather plugin, … | No wind forecast here. Get one from a weather plugin. |
 | Clear of land and shallow water. On the charts on this device. … | Clear of land and shallow water on your charts. Not for primary navigation. |
 
 "Bad area" is not in routing. It is in dhruva-weather (`download.rs`
@@ -138,8 +138,11 @@ Written from the app as it is then, not from this list.
   is lost.
 - #289 is closed by the PR.
 
-## Open
+## Different from the table (list these in the PR, for Sunay)
 
-"No wind forecast here. Get one in Weather." names another plugin. Sunay's rule
-is that no plugin relies on another by name, and without Weather installed the
-line would send people nowhere. Asked Sunay on 2026-12-30.
+1. No wind forecast: "Get one from a weather plugin.", not "in Weather". No
+   plugin relies on another by name. The coordinator's call, 2026-12-30, not
+   Sunay's.
+2. MOB names change to local time, not only lose the "Z".
+3. "Maker unknown." alone for an update signed by someone else.
+4. "Bad area" in dhruva-weather stays.
