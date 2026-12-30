@@ -190,6 +190,26 @@ void main() {
       expect(find.text(_locked.message), findsOneWidget);
     });
 
+    testWidgets('depth_strip_is_read_again_on_a_data_store_event', (
+      tester,
+    ) async {
+      await pumpApp(tester);
+      final depths = find.byKey(const Key('s52RestoreStrip'));
+      expect(depths, findsNothing);
+
+      // The data file fails after the screen was built.
+      api.s52RestoreErrorText = 'Saved depths could not be read.';
+      api.setDataStoreError(_locked);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(depths, findsOneWidget);
+
+      // It opens later, with the saved depths.
+      api.s52RestoreErrorText = null;
+      api.setDataStoreError(null);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(depths, findsNothing);
+    });
+
     testWidgets('a_failed_start_new_is_told', (tester) async {
       api.dataStoreErrorValue = _broken;
       api.startNewDataFileError = const BridgeError(
