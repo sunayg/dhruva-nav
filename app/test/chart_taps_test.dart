@@ -18,6 +18,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'fakes/test_view.dart';
+import 'ui_size_theme_test.dart' show FakeUiPrefsStore;
 
 const _cell = CellSummaryDto(
   name: 'US5NY1BE',
@@ -89,6 +90,15 @@ const _mobUp = MobStateDto(
   simulatorNote: false,
 );
 
+/// Tells [onHint] when the hint is kept; keeps nothing else.
+class _Store extends FakeUiPrefsStore {
+  _Store(this.onHint);
+  final VoidCallback onHint;
+
+  @override
+  Future<void> saveHoldHintSeen() async => onHint();
+}
+
 /// The instrument strip overflows a 360 px phone with text at 200 %, menu or
 /// not: that one is let pass here, and no other. Call the answer to restore.
 VoidCallback ignoreInstrumentOverflow() {
@@ -109,6 +119,8 @@ void main() {
     Size size = const Size(800, 1000),
     UiSize uiSize = UiSize.comfortable,
     ColourModeDto mode = ColourModeDto.day,
+    bool hintSeen = false,
+    VoidCallback? onHint,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -119,6 +131,8 @@ void main() {
         api: api,
         initialSize: uiSize,
         initialMode: mode,
+        uiPrefsStore: onHint == null ? null : _Store(onHint),
+        initialHoldHintSeen: hintSeen,
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
@@ -802,5 +816,72 @@ void main() {
         });
       }
     }
+  });
+
+  group('the first time', () {
+    final touch = find.text('Hold for more');
+    final mouse = find.text('Right click for more');
+
+    Future<void> tapWith(
+      WidgetTester tester,
+      PointerDeviceKind kind, [
+      Offset by = Offset.zero,
+    ]) async {
+      await tester.tapAt(middle(tester) + by, kind: kind);
+      await tester.pump(const Duration(milliseconds: 500));
+      await tester.pumpAndSettle();
+    }
+
+    for (final (kind, message) in [
+      (PointerDeviceKind.touch, 'Hold for more'),
+      (PointerDeviceKind.stylus, 'Hold for more'),
+      (PointerDeviceKind.mouse, 'Right click for more'),
+    ]) {
+      testWidgets('a ${kind.name} tap on open water says how', (tester) async {
+        var shown = 0;
+        await start(tester, onHint: () => shown++);
+        await tapWith(tester, kind);
+        expect(find.text(message), findsOneWidget);
+        expect(shown, 1);
+        await tester.pump(const Duration(seconds: 10));
+        await tester.pumpAndSettle();
+        await tapWith(tester, kind);
+        expect(find.text(message), findsNothing);
+        expect(shown, 1);
+      });
+    }
+
+    testWidgets('is not said again on a device that has been told', (
+      tester,
+    ) async {
+      await start(tester, hintSeen: true);
+      await tapWith(tester, PointerDeviceKind.touch);
+      expect(touch, findsNothing);
+    });
+
+    testWidgets('is not said by a tap on something drawn', (tester) async {
+      api.objectsAtResult = _onBuoy;
+      await start(tester);
+      await tapWith(tester, PointerDeviceKind.touch);
+      expect(touch, findsNothing);
+      expect(mouse, findsNothing);
+    });
+
+    testWidgets('is not said during a MOB, and waits for after', (
+      tester,
+    ) async {
+      var shown = 0;
+      await start(tester, onHint: () => shown++);
+      api.emitMob(_mobUp);
+      await tester.pumpAndSettle();
+      final toChart = find.byKey(const Key('mobChartButton'));
+      if (toChart.evaluate().isNotEmpty) {
+        await tester.tap(toChart);
+        await tester.pumpAndSettle();
+      }
+      await tapWith(tester, PointerDeviceKind.touch, const Offset(0, -100));
+      expect(touch, findsNothing);
+      expect(shown, 0);
+    });
   });
 }

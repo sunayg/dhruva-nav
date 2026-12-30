@@ -125,6 +125,8 @@ class ChartScreen extends StatefulWidget {
     required this.onSetFolded,
     this.sidebarFoldedListenable,
     this.onSetSidebarFolded,
+    this.holdHintSeen = false,
+    this.onHoldHintShown,
     this.mapController,
     this.initialView,
     this.onViewChanged,
@@ -212,6 +214,11 @@ class ChartScreen extends StatefulWidget {
   /// open it. The chart keeps its own when null (tests).
   final ValueListenable<bool>? sidebarFoldedListenable;
   final ValueChanged<bool>? onSetSidebarFolded;
+
+  /// The first tap on open water says how to get more; [onHoldHintShown]
+  /// keeps that it did.
+  final bool holdHintSeen;
+  final VoidCallback? onHoldHintShown;
   final MapController? mapController;
 
   /// The tide preferences (the app owns them); defaults if none.
@@ -3285,6 +3292,17 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The map itself, to find a spot on the screen.
   final _bodyMapKey = GlobalKey();
 
+  late var _holdHintSeen = widget.holdHintSeen;
+
+  /// Once per device, at the first tap on open water; never over an alarm or
+  /// MOB, where it waits for another day.
+  void _sayHoldHint() {
+    if (_holdHintSeen || _viewAreaBlocked) return;
+    _holdHintSeen = true;
+    widget.onHoldHintShown?.call();
+    _say(holdOpensMenu(_downKind) ? 'Hold for more' : 'Right click for more');
+  }
+
   /// The sheet of what is at [at]. From a tap, only for something drawn.
   /// From the menu of a place ([info]): whatever is there, without the
   /// plugins' buttons, which the menu has.
@@ -3315,7 +3333,10 @@ class _ChartScreenState extends State<ChartScreen> {
       }
       if (stale() || !mounted) return;
       // The rest is under Info (hold, or right click).
-      if (!found.onObject) return;
+      if (!found.onObject) {
+        _sayHoldHint();
+        return;
+      }
     }
     // What the shown fields say there, at the chart time. A failure leaves
     // them out; the objects are shown as ever.
