@@ -1558,4 +1558,31 @@ mod tests {
         );
         assert!(!cell.over());
     }
+
+    /// A plugin writes and removes files while its folder is measured. A
+    /// file that goes between the listing and the look at it is not an
+    /// unreadable one: that would stop the plugin as over its storage.
+    #[test]
+    fn a_file_removed_during_the_scan_does_not_spoil_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..500 {
+            std::fs::write(d.path().join(format!("f{i}")), b"x").unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    for i in 0..500 {
+                        let f = d.path().join(format!("f{i}"));
+                        std::fs::remove_file(&f).unwrap();
+                        std::fs::write(&f, b"x").unwrap();
+                    }
+                }
+            });
+            let whole = (0..300).all(|_| scan_folder(d.path(), 10_000, 8).complete);
+            stop.store(true, Ordering::Relaxed);
+            assert!(whole, "a removed file counted as unreadable");
+        });
+    }
 }

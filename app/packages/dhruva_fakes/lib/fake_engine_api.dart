@@ -898,11 +898,17 @@ class FakeEngineApi extends EngineApi {
       throw fail;
     }
     if (name.trim().isEmpty) {
-      folderNames.remove(folder);
+      folderNames.remove(_norm(folder));
     } else {
-      folderNames[folder] = name.trim();
+      folderNames[_norm(folder)] = name.trim();
     }
     _chartsChanged();
+  }
+
+  @override
+  String chartFolderName(String folder) {
+    final p = _norm(folder);
+    return folderNames[p] ?? p.substring(p.lastIndexOf('/') + 1);
   }
 
   @override
