@@ -1945,6 +1945,18 @@ class FakeEngineApi extends EngineApi {
         if (m.pos == null) m.number,
     ];
     final route = mob.suspendedRoute;
+    // Each mark with a position is kept as a mark, and the engine says so.
+    for (final m in mob.marks) {
+      if (m.pos case final pos?) {
+        waypoints.removeWhere((w) => w.id == m.id);
+        waypoints.add(
+          WaypointDto(id: m.id, name: 'MOB ${m.number}', pos: pos, sym: 'mob'),
+        );
+      }
+    }
+    if (saved > 0) {
+      emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
+    }
     emitMob(
       const MobStateDto(
         active: false,

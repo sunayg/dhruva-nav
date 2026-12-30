@@ -5653,6 +5653,19 @@ impl Engine {
     /// is offered in the report and kept until `resume_suspended_route` or
     /// `discard_suspended_route`.
     pub fn clear_mob(&self) -> Result<MobClearReport> {
+        let mut saved = false;
+        let result = self.clear_mob_saving(&mut saved);
+        // The kept marks are new marks: the app asks for them again. Also
+        // when the clear then failed, as they are saved all the same.
+        if saved {
+            let _core = lock_core(&self.inner.core);
+            self.inner.emit(EngineEvent::DataChanged);
+        }
+        result
+    }
+
+    /// [`Engine::clear_mob`]; sets `saved` once a mark is in main.
+    fn clear_mob_saving(&self, saved: &mut bool) -> Result<MobClearReport> {
         // The order (spec 4.2): copy the marks under `core`; save them in
         // main with `core` released (never wait for main under `core`);
         // then under `core` delete the MOB, unless it moved meanwhile.
@@ -5675,6 +5688,7 @@ impl Engine {
                     self.inner.pause_in_main();
                     data.store()
                         .and_then(|s| s.save_waypoints(&plan.waypoints))?;
+                    *saved = true;
                 }
                 let pause = lock(&self.inner.clear_pause).clone();
                 if let Some(f) = pause {

@@ -1093,6 +1093,51 @@ fn clear_sends_inactive_and_removes_the_setting() {
     assert_eq!(e.mob_state(), MobState::Inactive);
 }
 
+fn data_changes(rx: &std::sync::mpsc::Receiver<EngineEvent>) -> usize {
+    drain(rx)
+        .iter()
+        .filter(|ev| matches!(ev, EngineEvent::DataChanged))
+        .count()
+}
+
+#[test]
+fn clear_that_saves_marks_says_the_data_changed() {
+    let (_d, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    clock.advance(1);
+    e.push_fix(fix_at(dev2(), &clock));
+    e.mark_mob();
+    let rx = e.subscribe();
+    e.clear_mob().unwrap();
+    assert_eq!(data_changes(&rx), 1, "once, however many marks");
+}
+
+#[test]
+fn clear_that_saves_nothing_says_no_data_change() {
+    let (_d, _c, e) = setup();
+    e.mark_mob();
+    let rx = e.subscribe();
+    e.clear_mob().unwrap();
+    assert_eq!(data_changes(&rx), 0);
+}
+
+#[test]
+fn a_clear_that_fails_after_saving_says_the_data_changed() {
+    let (_d, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    let e = std::sync::Arc::new(e);
+    let inner = std::sync::Arc::downgrade(&e);
+    e.pause_clear_after_waypoints(Some(std::sync::Arc::new(move || {
+        inner.upgrade().unwrap().mark_mob();
+    })));
+    let rx = e.subscribe();
+    assert!(e.clear_mob().is_err(), "a newer press is never cleared");
+    assert_eq!(e.list_waypoints().unwrap().len(), 1, "the first mark stays");
+    assert_eq!(data_changes(&rx), 1);
+}
+
 #[test]
 fn clear_when_inactive_is_ok_and_writes_nothing() {
     let (dir, _c, e) = setup();
