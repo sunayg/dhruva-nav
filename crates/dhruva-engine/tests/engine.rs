@@ -5420,7 +5420,7 @@ fn mob_press_asks_1s_at_once_while_hidden() {
     let got = gps_requests(&rx);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].interval_ms, 1000);
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     let got = gps_requests(&rx);
     assert_eq!(got.last().map(|r| r.interval_ms), Some(5000), "{got:?}");
 }

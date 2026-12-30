@@ -52,7 +52,7 @@ DraftDto _trip({int extra = 0, int? lastEta}) => DraftDto(
     ),
   ],
   pointCount: 4 + extra,
-  summary: 'New route "Atlantic", 3 legs, 900.0 nm',
+  summary: 'New route from Routing: 3 legs, 900.0 nm',
   note: '2 days, 1 stop',
   createdMs: 1766000000000,
   hash: _hash(),

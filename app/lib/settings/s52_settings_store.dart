@@ -5,7 +5,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../engine/engine_api.dart';
-import '../widgets/dhruva_page.dart' show actionErrorText, errorText;
+import '../widgets/dhruva_page.dart'
+    show actionErrorText, errorText, failedText;
 import 'settings_summary.dart' show depthText;
 
 /// The chart's strip while the saved depths are lost or could not be read.
@@ -52,7 +53,7 @@ class S52SettingsStore extends ChangeNotifier {
     try {
       _saved = api.s52Settings();
     } catch (e) {
-      _error = 'Could not read the settings: ${errorText(e)}';
+      _error = failedText('Could not read the settings', e);
     }
     _restoreError = _readRestoreError();
   }

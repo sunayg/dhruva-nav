@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The drafts strip: "`Plugin name` proposes: `summary` · Show". It sits
-/// under every safety strip and the SIMULATOR banner. A draft is only a
-/// proposal; nothing happens until a person approves it in the sheet.
+/// The drafts strip: the engine's sentence about the newest draft and a
+/// chevron. It sits under every safety strip and the SIMULATOR banner. A draft is only a
+/// proposal; nothing happens until a person saves it in the sheet.
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -54,7 +54,7 @@ class DraftsStrip extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      '${draft.sourceName} proposes: ${draft.summary} · Show',
+                      draft.summary,
                       maxLines: 3,
                       overflow: TextOverflow.ellipsis,
                       style: theme.textTheme.titleMedium?.copyWith(
@@ -71,6 +71,12 @@ class DraftsStrip extends StatelessWidget {
                       ),
                   ],
                 ),
+              ),
+              SizedBox(width: sizes.gap),
+              Icon(
+                Icons.chevron_right,
+                size: sizes.icon,
+                color: scheme.primary,
               ),
             ],
           ),

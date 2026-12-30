@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart'
-    show errorText, isDataFileError, notAvailable;
+    show errorText, failedText, isDataFileError, notAvailable;
 import 'gpx_actions.dart';
 
 /// One row of the preview list: a heading, a problem or an item.
@@ -79,7 +79,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
     if (e is BridgeError && e.kind == BridgeErrorKind.badFile) {
       return errorText(e);
     }
-    return '$_name: ${what == null ? '' : '$what: '}${errorText(e)}';
+    return '$_name: ${what == null ? errorText(e) : failedText(what, e)}';
   }
 
   List<_Row> _buildRows(GpxPreviewDto p) {

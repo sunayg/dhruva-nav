@@ -135,7 +135,7 @@ class _MarksScreenState extends State<MarksScreen> {
       });
     } catch (e) {
       if (!mounted || generation != _generation) return;
-      setState(() => _error = 'Could not read the marks: ${errorText(e)}');
+      setState(() => _error = failedText('Could not read the marks', e));
     } finally {
       if (generation == _generation) _loading = false;
     }

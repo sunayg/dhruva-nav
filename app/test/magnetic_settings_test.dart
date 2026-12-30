@@ -203,8 +203,24 @@ void main() {
           expect(find.text('Variation'), findsOneWidget);
           expect(find.byKey(const Key('modelLine')), findsOneWidget);
           expect(find.byKey(const Key('variation_manual')), findsOneWidget);
-          expect(find.text('WMM-2025, valid to 31 Dec 2029'), findsOneWidget);
+          expect(
+            find.text('Magnetic model, valid to 31 Dec 2029'),
+            findsOneWidget,
+          );
           expect(find.byKey(const Key('removeModelFile')), findsNothing);
+          expect(find.text('Automatic'), findsOneWidget);
+          expect(find.textContaining('(WMM)'), findsNothing);
+          expect(find.text('Update'), findsOneWidget);
+          // The model line is beside the button, or just above it.
+          final line = tester.getRect(find.byKey(const Key('modelLine')));
+          final update = tester.getRect(find.byKey(const Key('loadModelFile')));
+          final beside =
+              line.right <= update.left &&
+              line.center.dy > update.top &&
+              line.center.dy < update.bottom;
+          final above =
+              line.bottom <= update.top && update.top - line.bottom < 24;
+          expect(beside || above, isTrue, reason: '$line $update');
           final min = density == UiDensity.comfortable ? 48.0 : 40.0;
           for (final k in [
             'bearings_trueOnly',
@@ -448,7 +464,7 @@ void main() {
       await tester.tap(load);
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.text('/x/bad.COF: not a WMM file'), findsOneWidget);
-      expect(find.text('WMM-2025, valid to 31 Dec 2029'), findsOneWidget);
+      expect(find.text('Magnetic model, valid to 31 Dec 2029'), findsOneWidget);
     });
 
     testWidgets('remove_file_only_when_a_file_is_in_use', (tester) async {

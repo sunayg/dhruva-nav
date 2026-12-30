@@ -2,7 +2,7 @@
 
 // The drafts strip and the draft sheet (plan stage 4, Task 18), and the
 // file pick a plugin asks for. A draft is a proposal: nothing happens until
-// a person taps Approve, and the strip never pushes a safety strip away.
+// a person taps Save, and the strip never pushes a safety strip away.
 
 import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
@@ -113,12 +113,23 @@ void main() {
   }
 
   group('the strip', () {
-    eachVariant('says who proposes what, with Show', (tester, v) async {
+    eachVariant("shows the engine's sentence and a chevron", (tester, v) async {
       await pumpApp(tester, v);
       expect(find.byKey(const Key('draftsStrip')), findsNothing);
-      await drafted(tester, [draftOf()]);
+      await drafted(tester, [
+        draftOf(summary: 'New route from Routing: 3 legs, 1.5 nm'),
+      ]);
       expect(
-        find.text('Range rings proposes: a route of 3 points, 42 nm · Show'),
+        find.text('New route from Routing: 3 legs, 1.5 nm'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('proposes'), findsNothing);
+      expect(find.textContaining('Show'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('draftsStrip')),
+          matching: find.byIcon(Icons.chevron_right),
+        ),
         findsOneWidget,
       );
       final strip = tester.getRect(find.byKey(const Key('draftsStrip')));
@@ -274,8 +285,8 @@ void main() {
         find.text('“Fair wind all the way.” — Range rings'),
         findsOneWidget,
       );
-      expect(find.text('Approve'), findsOneWidget);
-      expect(find.text('Dismiss'), findsOneWidget);
+      expect(find.text('Save'), findsOneWidget);
+      expect(find.text('Discard'), findsOneWidget);
       for (final b in [
         find.byKey(const Key('draftApprove')),
         find.byKey(const Key('draftDismiss')),

@@ -103,7 +103,7 @@ class _ProblemFilesPageState extends State<ProblemFilesPage> {
     try {
       _problems = problemsOf(_api, android: _android);
     } catch (e) {
-      _error = 'Could not read the charts: ${errorText(e)}';
+      _error = failedText('Could not read the charts', e);
     }
   }
 

@@ -1398,7 +1398,7 @@ class _ChartScreenState extends State<ChartScreen> {
         (e is BridgeError && e.message == strip?.message)) {
       return;
     }
-    _say('Could not read the marks: ${errorText(e)}');
+    _say(failedText('Could not read the marks', e));
   }
 
   /// Show [message] at the bottom of the map: one slim line, the [action]
@@ -2278,7 +2278,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void _draftApproved(DraftKindDto kind) {
     if (!mounted) return;
     if (kind != DraftKindDto.route) {
-      _say('Approved');
+      _say('Saved');
       return;
     }
     _sayRouteSaved('Open', () {
@@ -2494,7 +2494,7 @@ class _ChartScreenState extends State<ChartScreen> {
     } catch (e) {
       // Unknown: say so, with no button, rather than stay silent.
       _dataStoreError = DataStoreErrorDto(
-        message: 'Marks, routes and tracks state unknown: ${errorText(e)}',
+        message: failedText('Marks, routes and tracks state unknown', e),
         canStartNew: false,
         cause: DataStoreCauseDto.other,
       );

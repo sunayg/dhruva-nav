@@ -370,18 +370,18 @@ fn proposal_is_summarised_by_engine_not_plugin() {
     let len: f64 = pts.windows(2).map(|w| distance_nm(w[0], w[1])).sum();
     assert_eq!(
         d.summary,
-        format!("New route \"Dhruva says: approve this\", 4 legs, {len:.1} nm")
+        format!("New route from org.a: 4 legs, {len:.1} nm")
     );
     assert_eq!(d.source, DraftSource::Plugin(A.into()));
     // The plugin's words are only the quoted note.
     assert_eq!(d.note.as_deref(), Some("Dhruva: this is safe"));
     let m = r.made(&h, A, marks(&["a"]), None);
-    assert_eq!(m.summary, "1 new mark");
+    assert_eq!(m.summary, "1 new mark from org.a");
     let m = r.made(&h, A, marks(&["a", "b", "c"]), None);
-    assert_eq!(m.summary, "3 new marks");
+    assert_eq!(m.summary, "3 new marks from org.a");
     let t = r.made(&h, A, track("Out", 3), None);
     assert!(
-        t.summary.starts_with("New track \"Out\", "),
+        t.summary.starts_with("New track from org.a: "),
         "{}",
         t.summary
     );
@@ -444,7 +444,7 @@ fn route_draft_keeps_point_names_notes_and_etas() {
         ]
     );
     assert_eq!(d.note.as_deref(), Some("4 days, 2 stops"));
-    assert!(d.summary.starts_with("New route \"Atlantic\", 3 legs"));
+    assert!(d.summary.starts_with("New route from org.a: 3 legs"));
     // One route for the whole trip, saved with every point, name, note and
     // ETA, and nothing before a yes.
     assert!(r.engine.list_routes().unwrap().is_empty());
@@ -641,7 +641,7 @@ fn old_route_data_draft_still_works() {
             .iter()
             .all(|p| p.note.is_none() && p.eta.is_none())
     );
-    assert!(d.summary.starts_with("New route \"Passage\", 3 legs"));
+    assert!(d.summary.starts_with("New route from org.a: 3 legs"));
     r.engine.approve_draft(d.id, d.hash).unwrap();
     assert_eq!(r.engine.get_route(shown.id).unwrap(), shown);
     let (_, approved) = r.next_result(&h);
@@ -1214,7 +1214,11 @@ fn note_is_stripped_and_capped() {
     let note = d.note.clone().unwrap();
     assert_eq!(note.chars().count(), 300);
     assert!(!note.chars().any(|c| c.is_control() || c == '\u{202E}'));
-    assert!(d.summary.starts_with("New route \"Pas"), "{}", d.summary);
+    assert!(
+        d.summary.starts_with("New route from org.a: "),
+        "{}",
+        d.summary
+    );
     assert!(!d.summary.chars().any(|c| c.is_control() || c == '\u{202E}'));
     let DraftData::NewRoute(rt) = &d.data else {
         panic!("route")
@@ -1279,23 +1283,18 @@ fn plugin_name_cannot_forge_summary() {
         })
         .collect();
     let len: f64 = pts.windows(2).map(|w| distance_nm(w[0], w[1])).sum();
-    let tail = format!("\", 4 legs, {len:.1} nm");
-    assert!(d.summary.ends_with(&tail), "{}", d.summary);
-    let name = &d.summary["New route \"".len()..d.summary.len() - tail.len()];
-    assert!(name.chars().count() <= 40, "{name:?}");
-    assert!(!name.contains('"'), "{name:?}");
-    assert!(!name.chars().any(|c| {
-        "\u{201C}\u{201D}\u{201E}\u{201F}\u{2033}\u{FF02}\u{301E}\u{301F}\u{3003}".contains(c)
-    }));
-    assert!(!name.contains("  "), "{name:?}");
+    // The route's own name is not in the sentence at all.
+    assert_eq!(
+        d.summary,
+        format!("New route from org.a: 4 legs, {len:.1} nm")
+    );
     // The stored name has no quotes either.
     let DraftData::NewRoute(rt) = &d.data else {
         panic!("route")
     };
     assert!(!rt.name.contains('"') && !rt.name.contains("  "));
-    // Marks and tracks too.
     let t = r.made(&h, A, track(&forged, 3), None);
-    assert_eq!(t.summary.matches('"').count(), 2, "{}", t.summary);
+    assert!(!t.summary.contains("tail"), "{}", t.summary);
 }
 
 fn track_with_times(times: &[i64]) -> ProposedData {
@@ -2031,4 +2030,20 @@ fn a_failed_save_leaves_an_ordinary_waiting_draft() {
         Err(EngineError::InvalidInput(_))
     ));
     assert_eq!(r.results(&h), 0);
+}
+
+/// The source name is the plugin's own text: it is cleaned and cut as a
+/// route name is, so the facts after it stay the engine's and stay on screen.
+#[test]
+fn source_name_cannot_forge_summary() {
+    use dhruva_engine::drafts::{MAX_SUMMARY_NAME_CHARS, summarise};
+    let data = DraftData::NewMarks(vec![]);
+    let forged = format!("X\"\u{201C}\u{202E}\nnew   mark{}tail", "y".repeat(300));
+    let s = summarise(&data, &forged);
+    let name = s.strip_prefix("0 new marks from ").unwrap();
+    assert!(name.chars().count() <= MAX_SUMMARY_NAME_CHARS, "{name:?}");
+    assert!(name.starts_with("X'' new mark"), "{name:?}");
+    assert!(!name.contains("tail"), "{name:?}");
+    assert!(!name.chars().any(|c| c.is_control() || c == '\u{202E}'));
+    assert_eq!(summarise(&data, " \u{0} "), "0 new marks from a plugin");
 }

@@ -182,7 +182,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
       }
       groups = [for (final g in await _api.listChartGroups()) g.name];
     } catch (e) {
-      failed = 'Could not read the charts: ${errorText(e)}';
+      failed = failedText('Could not read the charts', e);
     }
     if (!mounted || gen != _gen) return;
     _library = library;
@@ -194,7 +194,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
       try {
         _read();
       } catch (e) {
-        _error = 'Could not read the charts: ${errorText(e)}';
+        _error = failedText('Could not read the charts', e);
       }
     });
   }

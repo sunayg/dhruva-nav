@@ -9,7 +9,7 @@ menu bar:
 
 - **Buttons on the right**: the red MOB button first, then the chart group
   button, **Menu**, the colour button (Day, Dusk, Night) and the centre
-  button (`Centre on boat` / `Following boat`).
+  button (`Centre on boat` / `Centred on boat`).
 - **Instruments along the bottom**: SOG (speed over ground, kn), COG
   (course over ground), POS (position). While you follow a route, DTW,
   BTW and XTE join them (see [Following a route](following.md)). Tap POS
