@@ -450,7 +450,8 @@ const WATERS: [&str; 4] = ["DEPDW", "DEPMD", "DEPMS", "DEPVS"];
 const DARK_MODES: [ColourMode; 2] = [ColourMode::Dusk, ColourMode::Night];
 
 /// Dhruva's own Night area colours, in place of the S-52 ones.
-const NIGHT_AREAS: [(&str, [u8; 3]); 8] = [
+const NIGHT_AREAS: [(&str, [u8; 3]); 9] = [
+    ("NODTA", [35, 36, 38]),
     ("DEPDW", [4, 5, 7]),
     ("DEPMD", [7, 16, 26]),
     ("DEPMS", [10, 27, 47]),
@@ -465,7 +466,9 @@ const NIGHT_AREAS: [(&str, [u8; 3]); 8] = [
 /// areas are lighter than the S-52 ones, drying areas and land too.
 fn grounds(mode: ColourMode) -> &'static [&'static str] {
     match mode {
-        ColourMode::Night => &["DEPDW", "DEPMD", "DEPMS", "DEPVS", "DEPIT", "LANDA"],
+        ColourMode::Night => &[
+            "DEPDW", "DEPMD", "DEPMS", "DEPVS", "DEPIT", "LANDA", "NODTA",
+        ],
         _ => &WATERS,
     }
 }
@@ -565,20 +568,43 @@ fn lab([r, g, b]: [u8; 3]) -> [f64; 3] {
 #[test]
 fn night_areas_can_be_told_apart() {
     let lib = Library::builtin();
-    let areas = ["DEPDW", "DEPMD", "DEPMS", "DEPVS", "DEPIT", "LANDA"];
+    let areas = [
+        "DEPDW", "DEPMD", "DEPMS", "DEPVS", "DEPIT", "LANDA", "NODTA",
+    ];
     let of = |t| rgb(lib.colour(t, ColourMode::Night));
+    // CIE76: the distance in Lab.
+    let dist = |a: [u8; 3], b: [u8; 3]| {
+        lab(a)
+            .iter()
+            .zip(lab(b))
+            .map(|(x, y)| (x - y).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
     for (i, a) in areas.iter().enumerate() {
         for b in &areas[i + 1..] {
-            // CIE76: the distance in Lab.
-            let d = lab(of(a))
-                .iter()
-                .zip(lab(of(b)))
-                .map(|(x, y)| (x - y).powi(2))
-                .sum::<f64>()
-                .sqrt();
+            let d = dist(of(a), of(b));
             assert!(d >= 7.0, "{a} and {b}: {d:.1}");
         }
     }
+    // Unknown depth must not look like any depth or like land. The Night
+    // wind wash lays red over both colours at 21 % opacity.
+    let wash = |c: [u8; 3], red: u8| {
+        let over = |c: u8, w: u8| (f64::from(c) * 0.79 + f64::from(w) * 0.21).round() as u8;
+        [over(c[0], red), over(c[1], 0), over(c[2], 0)]
+    };
+    let (mut least, mut least_washed) = (f64::MAX, f64::MAX);
+    for other in areas.iter().filter(|&&a| a != "NODTA") {
+        let d = dist(of("NODTA"), of(other));
+        assert!(d >= 10.0, "NODTA and {other}: {d:.1}");
+        least = least.min(d);
+        for red in [40, 75, 110, 150, 185, 220, 255] {
+            let d = dist(wash(of("NODTA"), red), wash(of(other), red));
+            assert!(d >= 7.0, "NODTA and {other} under red {red}: {d:.1}");
+            least_washed = least_washed.min(d);
+        }
+    }
+    println!("NODTA least distance {least:.2}, washed {least_washed:.2}");
     // The water gets lighter from deep to shallow.
     for pair in WATERS.windows(2) {
         assert!(lum(of(pair[0])) < lum(of(pair[1])), "{pair:?}");
