@@ -183,9 +183,35 @@ fn sector(
     }
 }
 
+/// The light of `f` as a paper chart writes it (`Fl R 4s 4M`): LITDSN01
+/// with `M` for miles. A sector light keeps its colour and range, which the
+/// chart shows by its arcs, and says which bearings it is seen on. `None`
+/// when nothing is known.
+pub fn light_description(f: &Feature) -> Option<String> {
+    // No chart text is drawn here, so nothing needs the TX-safe wording.
+    let mut text = describe_light(f, true);
+    if text.is_empty() {
+        return None;
+    }
+    if let (Some(from_deg), Some(to_deg)) = (num(f, "SECTR1"), num(f, "SECTR2"))
+        && valid_sector(from_deg)
+        && valid_sector(to_deg)
+        && from_deg != to_deg
+    {
+        text.push_str(&format!(", seen on {from_deg:03.0}°–{to_deg:03.0}°"));
+    }
+    Some(text)
+}
+
 /// LITDSN01: the light description as on a paper chart, e.g.
 /// `Fl(2) W 10s 12m 8Nm`. Empty when nothing is known.
 fn litdsn01(f: &Feature) -> String {
+    describe_light(f, false)
+}
+
+/// [`litdsn01`]; `paper` gives [`light_description`]'s wording: `M` for
+/// miles, and colour and range for a sector light too.
+fn describe_light(f: &Feature, paper: bool) -> String {
     let mut text = String::new();
     let mut post = "";
     let mut two_groups = false;
@@ -271,7 +297,7 @@ fn litdsn01(f: &Feature) -> String {
     }
 
     // Colours, except for sector lights (each sector is its own light).
-    let sectored = num(f, "SECTR1").is_some();
+    let sectored = !paper && num(f, "SECTR1").is_some();
     if !sectored {
         let colours = list(f, "COLOUR");
         if !colours.is_empty() {
@@ -301,8 +327,85 @@ fn litdsn01(f: &Feature) -> String {
     if let Some(valnmr_nm) = num(f, "VALNMR")
         && !sectored
     {
-        text.push_str(&format!(" {valnmr_nm:.0}Nm"));
+        let miles = if paper { "M" } else { "Nm" };
+        text.push_str(&format!(" {valnmr_nm:.0}{miles}"));
     }
     text.push_str(post);
     text.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dhruva_core::{Bounds, LatLon};
+    use dhruva_s57::{Geometry, Prim};
+
+    fn light(attrs: &[(&str, &str)]) -> Feature {
+        let p = LatLon { lat: 1.0, lon: 2.0 };
+        Feature {
+            class: "LIGHTS".into(),
+            prim: Prim::Point,
+            attrs: attrs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            geometry: Geometry::Point(p),
+            bounds: Bounds {
+                south: p.lat,
+                west: p.lon,
+                north: p.lat,
+                east: p.lon,
+            },
+            scamin: None,
+            strokes: None,
+            area: None,
+        }
+    }
+
+    #[test]
+    fn a_light_reads_as_on_a_paper_chart() {
+        let f = light(&[
+            ("LITCHR", "2"),
+            ("COLOUR", "3"),
+            ("SIGPER", "4"),
+            ("VALNMR", "4"),
+        ]);
+        assert_eq!(light_description(&f).as_deref(), Some("Fl R 4s 4M"));
+    }
+
+    #[test]
+    fn a_sector_light_keeps_colour_range_and_bearings() {
+        let f = light(&[
+            ("LITCHR", "2"),
+            ("COLOUR", "3"),
+            ("SIGPER", "4"),
+            ("VALNMR", "4"),
+            ("SECTR1", "45"),
+            ("SECTR2", "90"),
+        ]);
+        assert_eq!(
+            light_description(&f).as_deref(),
+            Some("Fl R 4s 4M, seen on 045°–090°")
+        );
+    }
+
+    #[test]
+    fn a_bad_sector_says_no_bearings() {
+        let f = light(&[
+            ("LITCHR", "2"),
+            ("COLOUR", "4"),
+            ("SECTR1", "900"),
+            ("SECTR2", "junk"),
+        ]);
+        assert_eq!(light_description(&f).as_deref(), Some("Fl G"));
+    }
+
+    #[test]
+    fn nothing_known_says_nothing() {
+        assert_eq!(light_description(&light(&[])), None);
+        assert_eq!(
+            light_description(&light(&[("SIGPER", "x"), ("COLOUR", "")])),
+            None
+        );
+    }
 }

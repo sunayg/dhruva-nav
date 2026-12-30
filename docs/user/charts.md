@@ -209,22 +209,31 @@ the most detailed one is drawn on top.
 
 ## What's on the chart
 
-Tap a vector chart to see the **Chart objects** under your finger: buoys,
-lights, depths, areas and their details. If that sheet would cover the spot
-you tapped, the chart moves so you can still see it. The same goes for a
-mark's sheet and a tide station's.
+Tap a vector chart to see what is under your finger. A buoy or beacon
+shows its name, its light as on a paper chart (`Fl R 4s 4M`) and the depth
+there. A sector light has one line for each sector, with the bearings it is
+seen on, taken from the sea. A wreck or rock shows the depth over it, if the
+chart gives one. In open water the depth is the title. What the chart does
+not say is left out.
+If the sheet would cover the spot you tapped, the chart moves so you can
+still see it. The same goes for a mark's sheet and a tide station's.
 
-A vector chart may carry a note:
+Tap **Details** for the rest: everything the chart says about the object,
+the other objects and areas there, and the chart's name and edition.
+
+A vector chart may carry a note, shown at the top:
 
 - "Some updates could not be applied; this chart may be out of date."
 - "This chart has been cancelled by its producer and should not be used."
+- "CM93 chart, not official."
 
 ### Adjusting a CM93 area
 
-CM93 charts can be offset from GPS positions. Tap the chart, then
-**Adjust position** in Chart objects. Set **East** and **North** in metres
+CM93 charts can be offset from GPS positions. Tap the chart, open
+**Details**, then **Adjust position**. Set **East** and **North** in metres
 until the chart lines up, then **Save**. **Reset to 0** removes the
-offset. The objects sheet then says `Position adjusted by you`.
+offset. The sheet of a tapped object then says `Position adjusted by you`
+at the top.
 
 ## Marks, routes and the boat
 

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Tapping a vector chart lists the objects under the finger: a sheet with
-// the cell and one expandable row per object, in both UI sizes, as Linux
-// and as Android, and in Night.
+// Tapping a vector chart says what is under the finger: a sheet with the
+// object's name and, under Details, the rest and one expandable row for
+// each other object, in both UI sizes, as Linux and as Android, and in
+// Night.
 
 import 'dart:async';
 
@@ -33,6 +34,7 @@ const _buoy = ChartObjectDto(
   classAcronym: 'BOYLAT',
   className: 'Lateral buoy',
   name: 'Gong 4',
+  kind: 'Red buoy',
   prim: 'point',
   attributes: [
     ObjectAttributeDto(acronym: 'COLOUR', name: 'Colour', value: 'red'),
@@ -64,7 +66,29 @@ ObjectsAtDto answer(
     warning: warning,
   ),
   objects: objects,
+  main: _mainOf(objects),
+  depthMinM: objects.any((o) => o.classAcronym == 'DEPARE') ? 5 : null,
+  depthMaxM: objects.any((o) => o.classAcronym == 'DEPARE') ? 10 : null,
 );
+
+/// As the engine picks it: none in open water.
+int? _mainOf(List<ChartObjectDto> objects) {
+  final i = objects.indexWhere((o) => o.classAcronym != 'DEPARE');
+  return i < 0 ? null : i;
+}
+
+/// Unfolds Details, unless it is open.
+Future<void> unfold(WidgetTester tester) async {
+  final folded = find.descendant(
+    of: find.byKey(const Key('chartDetails')),
+    matching: find.byIcon(Icons.expand_more),
+  );
+  if (folded.evaluate().isEmpty) return;
+  await tester.ensureVisible(folded.last);
+  await tester.pumpAndSettle();
+  await tester.tap(folded.last);
+  await tester.pumpAndSettle();
+}
 
 void main() {
   late FakeEngineApi api;
@@ -153,7 +177,7 @@ void main() {
           // A tap on the chart closes it, and the marker goes too.
           await tester.tapAt(const Offset(10, 300));
           await tester.pumpAndSettle();
-          expect(find.text('Chart objects'), findsNothing);
+          expect(find.text('Details'), findsNothing);
           expect(marker, findsNothing);
         });
       }
@@ -200,7 +224,7 @@ void main() {
         final back = find.byTooltip('Back');
         await tester.tap(back.last);
         await tester.pumpAndSettle();
-        expect(find.text('Chart objects'), findsOneWidget);
+        expect(find.text('Gong 4'), findsOneWidget);
         expect(tester.getCenter(marker).dx, closeTo(first.dx, 1));
         await tester.tap(back.last);
         await tester.pumpAndSettle();
@@ -226,6 +250,22 @@ void main() {
         expect(marker.center.dx, closeTo(at.dx, 1));
       });
 
+      testWidgets('unfolding Details keeps the spot in view_$name', (
+        tester,
+      ) async {
+        asLinux();
+        api.objectsAtResult = answer([_buoy, _depth, _buoy, _depth]);
+        await pumpApp(tester, density, screen: const Size(412, 800));
+        final at = tester.getCenter(find.byType(FlutterMap));
+        await tester.tapAt(at);
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        await unfold(tester);
+        final marker = tester.getRect(find.byKey(const Key('tapMarker')));
+        final sheet = tester.getRect(find.byType(BottomSheet));
+        expect(marker.bottom, lessThanOrEqualTo(sheet.top));
+      });
+
       testWidgets('tap_shows_objects_sheet_$name', (tester) async {
         asLinux();
         api.objectsAtResult = answer([_buoy, _depth]);
@@ -237,15 +277,17 @@ void main() {
         expect(zoom, 9.0);
         expect(radius, sizes.pickRadius);
         expect(pxPerMm, linux ? greaterThan(3) : closeTo(160 / 25.4, 1e-9));
-        expect(find.text('Chart objects'), findsOneWidget);
+        // The name first, what it is, and the depth there.
+        expect(find.text('Gong 4'), findsOneWidget);
+        expect(find.text('Red buoy'), findsOneWidget);
+        expect(find.text('5 to 10 m'), findsOneWidget);
+        await unfold(tester);
+        expect(find.text('Type: Lateral buoy'), findsOneWidget);
+        expect(find.text('Depth area'), findsOneWidget);
         expect(
           find.text('US5NY1BE · edition 3 · update 2 · 1:22000'),
           findsOneWidget,
         );
-        // Named object: name as title, class as subtitle. Unnamed: class.
-        expect(find.text('Gong 4'), findsOneWidget);
-        expect(find.text('Lateral buoy'), findsOneWidget);
-        expect(find.text('Depth area'), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
 
@@ -254,6 +296,7 @@ void main() {
         api.objectsAtResult = answer([_depth], scale: null);
         await pumpApp(tester, density);
         await tapChart(tester);
+        await unfold(tester);
 
         expect(
           find.text('US5NY1BE · edition 3 · update 2 · scale unknown'),
@@ -291,10 +334,8 @@ void main() {
           await tapChart(tester);
           await tester.pumpAndSettle();
 
-          final sheet = find.ancestor(
-            of: find.text('Chart objects'),
-            matching: find.byType(BottomSheet),
-          );
+          await unfold(tester);
+          final sheet = find.byType(BottomSheet);
           expect(sheet, findsOneWidget);
           final top = tester.getTopLeft(sheet).dy;
           final strips = [
@@ -324,7 +365,7 @@ void main() {
           expect(find.text('Depth area 49'), findsOneWidget);
           expect(tester.takeException(), isNull);
           // Close the sheet for the next screen size.
-          Navigator.of(tester.element(find.text('Chart objects'))).pop();
+          Navigator.of(tester.element(find.byType(ChartObjectsSheet))).pop();
           await tester.pumpAndSettle();
         }
       });
@@ -344,7 +385,7 @@ void main() {
         await tapChart(tester, const Offset(100, 100));
 
         expect(api.objectsAtRequests, isEmpty);
-        expect(find.text('Chart objects'), findsNothing);
+        expect(find.byType(ChartObjectsSheet), findsNothing);
         await tester.tap(find.byKey(const Key('doneButton')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('doneButton')), findsNothing);
@@ -357,7 +398,7 @@ void main() {
         await tapChart(tester);
 
         expect(api.objectsAtRequests, hasLength(1));
-        expect(find.text('Chart objects'), findsNothing);
+        expect(find.byType(ChartObjectsSheet), findsNothing);
       });
 
       testWidgets('objects_error_shows_nothing_$name', (tester) async {
@@ -367,7 +408,7 @@ void main() {
         await tapChart(tester);
 
         expect(api.objectsAtRequests, hasLength(1));
-        expect(find.text('Chart objects'), findsNothing);
+        expect(find.byType(ChartObjectsSheet), findsNothing);
         expect(tester.takeException(), isNull);
       });
 
@@ -385,11 +426,11 @@ void main() {
         // The second answer arrives first, the first one last.
         second.complete(answer([_depth]));
         await tester.pumpAndSettle();
-        expect(find.text('Depth area'), findsOneWidget);
+        expect(find.text('5 to 10 m'), findsOneWidget);
         first.complete(answer([_buoy]));
         await tester.pumpAndSettle();
         expect(find.text('Gong 4'), findsNothing);
-        expect(find.text('Depth area'), findsOneWidget);
+        expect(find.text('5 to 10 m'), findsOneWidget);
       });
 
       testWidgets('first_answer_late_is_dropped_$name', (tester) async {
@@ -405,26 +446,32 @@ void main() {
         // The first answer arrives while the second is still out.
         first.complete(answer([_buoy]));
         await tester.pumpAndSettle();
-        expect(find.text('Chart objects'), findsNothing);
+        expect(find.byType(ChartObjectsSheet), findsNothing);
         second.complete(answer([_depth]));
         await tester.pumpAndSettle();
-        expect(find.text('Depth area'), findsOneWidget);
+        expect(find.text('5 to 10 m'), findsOneWidget);
         expect(find.text('Gong 4'), findsNothing);
       });
 
       testWidgets('expanding_shows_attributes_and_text_$name', (tester) async {
         asLinux();
-        api.objectsAtResult = answer([_buoy]);
+        api.objectsAtResult = answer([_buoy, _depth]);
         await pumpApp(tester, density);
         await tapChart(tester);
 
         await tester.pumpAndSettle();
         expect(find.text('Colour: red'), findsNothing);
-        await tester.tap(find.text('Gong 4'));
-        await tester.pumpAndSettle();
+        await unfold(tester);
         expect(find.text('Colour: red'), findsOneWidget);
         expect(find.text('Buoy shape: pillar'), findsOneWidget);
         expect(find.text('Fl R 4s'), findsOneWidget);
+        // Another object opens on its own row.
+        expect(find.text('Depth range 1: 5'), findsNothing);
+        await tester.ensureVisible(find.text('Depth area'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Depth area'));
+        await tester.pumpAndSettle();
+        expect(find.text('Depth range 1: 5'), findsOneWidget);
       });
 
       testWidgets('warning_shown_for_out_of_date_cell_$name', (tester) async {
@@ -448,9 +495,9 @@ void main() {
         await pumpApp(tester, density);
         await tapChart(tester);
 
-        await tester.pumpAndSettle();
+        await unfold(tester);
         final min = density == UiDensity.compact ? 40.0 : 48.0;
-        for (final title in ['Gong 4', 'Depth area']) {
+        for (final title in ['Details', 'Depth area']) {
           final row = find.ancestor(
             of: find.text(title),
             matching: find.byType(ListTile),
@@ -469,14 +516,9 @@ void main() {
         ], warning: 'US5NY1BE.002 failed: may be out of date');
         await pumpApp(tester, density, mode: ColourModeDto.night);
         await tapChart(tester);
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Gong 4'));
-        await tester.pumpAndSettle();
+        await unfold(tester);
 
-        final sheet = find.ancestor(
-          of: find.text('Chart objects'),
-          matching: find.byType(BottomSheet),
-        );
+        final sheet = find.byType(BottomSheet);
         final texts = find.descendant(
           of: sheet,
           matching: find.byType(RichText),
@@ -574,6 +616,7 @@ void main() {
             ),
           );
           await tester.pump(const Duration(milliseconds: 100));
+          await unfold(tester);
         }
 
         testWidgets('cm93_objects_grouped_by_area_$name', (tester) async {
@@ -687,11 +730,17 @@ void main() {
           ];
           await pumpSheet(tester, objs, [a, b, c, zero]);
           expect(
-            find.text('Position adjusted by you: 30 m E, 20 m S'),
+            find.text('Position adjusted by you: 30 m E, 20 m S (area D 1)'),
             findsOneWidget,
           );
-          expect(find.text('Position adjusted by you: 5 m N'), findsOneWidget);
-          expect(find.text('Position adjusted by you: 7 m W'), findsOneWidget);
+          expect(
+            find.text('Position adjusted by you: 5 m N (area E 2)'),
+            findsOneWidget,
+          );
+          expect(
+            find.text('Position adjusted by you: 7 m W (area F 3)'),
+            findsOneWidget,
+          );
           expect(find.textContaining('Position adjusted'), findsNWidgets(3));
         });
 
@@ -730,7 +779,10 @@ void main() {
             ),
           ];
           await pumpSheet(tester, objs, [up, none]);
-          expect(find.text('Position adjusted by you: 1 m N'), findsOneWidget);
+          expect(
+            find.text('Position adjusted by you: 1 m N (area D 1)'),
+            findsOneWidget,
+          );
           expect(find.textContaining('Position adjusted'), findsOneWidget);
         });
 
@@ -738,7 +790,7 @@ void main() {
           asLinux();
           await pumpSheet(tester, [wreck, rock], [area1, area2]);
           expect(
-            find.text("Chart's own WGS 84 shift: 4 m E, 5 m S"),
+            find.text("Chart's own WGS 84 shift: 4 m E, 5 m S (area D 1)"),
             findsOneWidget,
           );
           expect(find.textContaining('WGS 84 shift'), findsOneWidget);

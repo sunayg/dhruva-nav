@@ -4155,6 +4155,46 @@ mod vectors {
     }
 
     #[test]
+    fn objects_at_joins_a_buoys_light_and_depth() {
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert!(buoy_of(&o).light_lines.is_empty(), "unlit: {o:?}");
+        assert_eq!(buoy_of(&o).kind, "Red buoy");
+        // LIGHTS (object class 75) on a node of its own at the buoy's place:
+        // LITCHR, COLOUR, SIGPER, VALNMR.
+        write_update(
+            &f.charts.join("DH5TEST1.001"),
+            &UpdateSpec {
+                name: "DH5TEST1".into(),
+                edition: 7,
+                update: 1,
+                records: vec![UpdateRecord::InsertPoint {
+                    rcid: 100,
+                    objl: 75,
+                    attrs: vec![
+                        (107, "2".into()),
+                        (75, "3".into()),
+                        (142, "4".into()),
+                        (178, "4".into()),
+                    ],
+                    at: BUOY,
+                }],
+            },
+        );
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(buoy_of(&o).light_lines, ["Fl R 4s 4M"], "{o:?}");
+        let main = &o.objects[o.main.expect("a main object")];
+        assert_eq!(main.class, "BOYLAT");
+        let area = o.objects.iter().find(|o| o.class == "DEPARE").unwrap();
+        assert!(area.depth_min_m.is_some());
+        let depth = o.depth.expect("a depth");
+        assert_eq!(Some(depth.min_m), area.depth_min_m);
+        assert_eq!(depth.max_m, area.depth_max_m);
+    }
+
+    #[test]
     fn objects_at_normalises_longitude() {
         let dir = TempDir::new().unwrap();
         let clock = FakeClock::new();
@@ -4238,6 +4278,8 @@ mod vectors {
             cell: None,
             objects: Vec::new(),
             areas: Vec::new(),
+            main: None,
+            depth: None,
         };
         assert_eq!(objects(&e, BUOY.0, BUOY.1, 17.0), empty);
         // Away from the cell, also with one.
@@ -4465,6 +4507,7 @@ mod vectors {
             .expect("VALSOU listed");
         assert_eq!(valsou.name, "Value of sounding");
         assert_eq!(valsou.value, "7.5 m");
+        assert_eq!(sounding.sounding_m, Some(7.5));
     }
 
     #[test]

@@ -154,8 +154,8 @@ class SheetTitle extends StatelessWidget {
   );
 }
 
-/// Says, once laid out, what part of the screen the bottom sheet around
-/// [child] will cover when it has slid in. Says nothing outside one.
+/// Says, once laid out and again when [child] changes size, what part of
+/// the screen the bottom sheet around it covers when it has slid in. Says nothing outside one.
 class SheetCovers extends StatefulWidget {
   const SheetCovers({super.key, required this.onCovers, required this.child});
 
@@ -170,6 +170,10 @@ class _SheetCoversState extends State<SheetCovers> {
   @override
   void initState() {
     super.initState();
+    _measure();
+  }
+
+  void _measure() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final sheet = context.findAncestorStateOfType<State<BottomSheet>>();
@@ -189,7 +193,14 @@ class _SheetCoversState extends State<SheetCovers> {
   }
 
   @override
-  Widget build(BuildContext context) => widget.child;
+  Widget build(BuildContext context) =>
+      NotificationListener<SizeChangedLayoutNotification>(
+        onNotification: (_) {
+          _measure();
+          return true;
+        },
+        child: SizeChangedLayoutNotifier(child: widget.child),
+      );
 }
 
 /// [showModalBottomSheet], but clear of the chart page's strip column when

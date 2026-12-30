@@ -193,8 +193,10 @@ use crate::safety_store::{
     META_LOST, SAFETY_FILE, SafetyOpenError, SafetySlot, SafetyStore,
 };
 use crate::store::Store;
+use crate::tapped::{is_notice, kind, light_lines, main_and_depth, metres, same_place};
 use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
 use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
+use dhruva_s57::Geometry;
 
 type Result<T> = std::result::Result<T, EngineError>;
 
@@ -236,6 +238,29 @@ pub struct ChartObject {
     /// For a CM93 object: the index in [`ObjectsAt::areas`] of the data
     /// area it lies in; `None` for any other object.
     pub area: Option<usize>,
+    /// What a person calls it: `Red buoy`, or else [`Self::class_name`].
+    pub kind: String,
+    /// The lights at a point object's place, each as on a paper chart
+    /// (`Fl R 4s 4M`); empty when unlit.
+    pub light_lines: Vec<String>,
+    /// The depth range of a depth or dredged area (DRVAL1, DRVAL2), metres.
+    pub depth_min_m: Option<f64>,
+    pub depth_max_m: Option<f64>,
+    /// VALSOU, metres: a sounding's depth, or the depth over a wreck, rock
+    /// or obstruction.
+    pub sounding_m: Option<f64>,
+    /// A danger or a rule about the place (wreck, rock, obstruction,
+    /// caution or restricted area): told even when the tap was for
+    /// something else.
+    pub notice: bool,
+}
+
+/// The depth at a tapped point, metres. `max_m` equals `min_m` for one
+/// sounding and is `None` when the chart gives only the least depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthRange {
+    pub min_m: f64,
+    pub max_m: Option<f64>,
 }
 
 /// The cell the objects come from.
@@ -285,6 +310,11 @@ pub struct ObjectsAt {
     pub objects: Vec<ChartObject>,
     /// The CM93 areas the objects refer to (by [`ChartObject::area`]).
     pub areas: Vec<Cm93AreaInfo>,
+    /// The index in `objects` of the one the tap was for; `None` in open
+    /// water, where the depth says it.
+    pub main: Option<usize>,
+    /// The depth at the point; `None` when the chart does not say.
+    pub depth: Option<DepthRange>,
 }
 
 /// Shown with a cell some of whose updates could not be applied.
@@ -2199,6 +2229,14 @@ fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> Cha
             .collect(),
         text,
         area: None,
+        kind: kind(f, object_class_name(&f.class).unwrap_or(&f.class)),
+        light_lines: Vec::new(),
+        depth_min_m: metres(f, "DRVAL1"),
+        depth_max_m: metres(f, "DRVAL2"),
+        sounding_m: depth_m
+            .filter(|d| d.is_finite())
+            .or_else(|| metres(f, "VALSOU")),
+        notice: is_notice(&f.class),
     }
 }
 
@@ -3238,6 +3276,8 @@ impl Engine {
             cell: None,
             objects: Vec::new(),
             areas: Vec::new(),
+            main: None,
+            depth: None,
         };
         if !(at.lat.is_finite() && at.lon.is_finite() && zoom.is_finite()) {
             return Ok(nothing);
@@ -3299,6 +3339,11 @@ impl Engine {
                             continue;
                         };
                         let mut o = chart_object(f, p.depth_m, folder);
+                        if let Geometry::Point(at) = f.geometry
+                            && let Some(c) = cells.get(p.cell)
+                        {
+                            o.light_lines = light_lines(f, c.1.features_in(&same_place(at)));
+                        }
                         if let Some(a) = f.area
                             && let Some(ca) = cell.cell.areas.get(usize::from(a))
                         {
@@ -3317,10 +3362,13 @@ impl Engine {
                         }
                         objects.push(o);
                     }
+                    let (main, depth) = main_and_depth(&objects);
                     ObjectsAt {
                         cell: Some(cell_summary(&cell.meta)),
                         objects,
                         areas,
+                        main,
+                        depth,
                     }
                 }
             }

@@ -9141,8 +9141,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChartObjectDto dco_decode_chart_object_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 7)
-      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return ChartObjectDto(
       classAcronym: dco_decode_String(arr[0]),
       className: dco_decode_String(arr[1]),
@@ -9151,6 +9151,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       attributes: dco_decode_list_object_attribute_dto(arr[4]),
       text: dco_decode_opt_String(arr[5]),
       areaIndex: dco_decode_opt_box_autoadd_u_32(arr[6]),
+      kind: dco_decode_opt_String(arr[7]),
+      lightLines: dco_decode_list_String(arr[8]),
+      soundingM: dco_decode_opt_box_autoadd_f_64(arr[9]),
     );
   }
 
@@ -10362,12 +10365,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ObjectsAtDto dco_decode_objects_at_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return ObjectsAtDto(
       cell: dco_decode_opt_box_autoadd_cell_summary_dto(arr[0]),
       objects: dco_decode_list_chart_object_dto(arr[1]),
       areas: dco_decode_list_cm_93_area_dto(arr[2]),
+      main: dco_decode_opt_box_autoadd_u_32(arr[3]),
+      depthMinM: dco_decode_opt_box_autoadd_f_64(arr[4]),
+      depthMaxM: dco_decode_opt_box_autoadd_f_64(arr[5]),
     );
   }
 
@@ -12319,6 +12325,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_attributes = sse_decode_list_object_attribute_dto(deserializer);
     var var_text = sse_decode_opt_String(deserializer);
     var var_areaIndex = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_kind = sse_decode_opt_String(deserializer);
+    var var_lightLines = sse_decode_list_String(deserializer);
+    var var_soundingM = sse_decode_opt_box_autoadd_f_64(deserializer);
     return ChartObjectDto(
       classAcronym: var_classAcronym,
       className: var_className,
@@ -12327,6 +12336,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       attributes: var_attributes,
       text: var_text,
       areaIndex: var_areaIndex,
+      kind: var_kind,
+      lightLines: var_lightLines,
+      soundingM: var_soundingM,
     );
   }
 
@@ -14089,7 +14101,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_cell = sse_decode_opt_box_autoadd_cell_summary_dto(deserializer);
     var var_objects = sse_decode_list_chart_object_dto(deserializer);
     var var_areas = sse_decode_list_cm_93_area_dto(deserializer);
-    return ObjectsAtDto(cell: var_cell, objects: var_objects, areas: var_areas);
+    var var_main = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_depthMinM = sse_decode_opt_box_autoadd_f_64(deserializer);
+    var var_depthMaxM = sse_decode_opt_box_autoadd_f_64(deserializer);
+    return ObjectsAtDto(
+      cell: var_cell,
+      objects: var_objects,
+      areas: var_areas,
+      main: var_main,
+      depthMinM: var_depthMinM,
+      depthMaxM: var_depthMaxM,
+    );
   }
 
   @protected
@@ -16605,6 +16627,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_object_attribute_dto(self.attributes, serializer);
     sse_encode_opt_String(self.text, serializer);
     sse_encode_opt_box_autoadd_u_32(self.areaIndex, serializer);
+    sse_encode_opt_String(self.kind, serializer);
+    sse_encode_list_String(self.lightLines, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.soundingM, serializer);
   }
 
   @protected
@@ -18035,6 +18060,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_cell_summary_dto(self.cell, serializer);
     sse_encode_list_chart_object_dto(self.objects, serializer);
     sse_encode_list_cm_93_area_dto(self.areas, serializer);
+    sse_encode_opt_box_autoadd_u_32(self.main, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.depthMinM, serializer);
+    sse_encode_opt_box_autoadd_f_64(self.depthMaxM, serializer);
   }
 
   @protected

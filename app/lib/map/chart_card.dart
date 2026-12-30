@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
+import '../widgets/quiet_row.dart' show MainButton;
 
 /// "No charts yet" / "No chart here", with "Get charts" and a close button.
 /// Not a safety strip: the chart screen puts it away whenever something
@@ -79,14 +80,11 @@ class NoChartCard extends StatelessWidget {
     );
     final get = onGet == null
         ? null
-        : FilledButton(
+        : MainButton(
             key: const Key('chartCardGet'),
-            style: FilledButton.styleFrom(
-              minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-              padding: EdgeInsets.symmetric(horizontal: sizes.gap),
-            ),
+            minimumSize: Size(sizes.buttonMinWidth, sizes.button),
             onPressed: onGet,
-            child: const Text('Get charts'),
+            label: const Text('Get charts'),
           );
     final close = IconButton(
       key: const Key('chartCardClose'),

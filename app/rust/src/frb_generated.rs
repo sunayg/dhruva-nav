@@ -10710,6 +10710,9 @@ impl SseDecode for crate::api::ChartObjectDto {
         let mut var_attributes = <Vec<crate::api::ObjectAttributeDto>>::sse_decode(deserializer);
         let mut var_text = <Option<String>>::sse_decode(deserializer);
         let mut var_areaIndex = <Option<u32>>::sse_decode(deserializer);
+        let mut var_kind = <Option<String>>::sse_decode(deserializer);
+        let mut var_lightLines = <Vec<String>>::sse_decode(deserializer);
+        let mut var_soundingM = <Option<f64>>::sse_decode(deserializer);
         return crate::api::ChartObjectDto {
             class_acronym: var_classAcronym,
             class_name: var_className,
@@ -10718,6 +10721,9 @@ impl SseDecode for crate::api::ChartObjectDto {
             attributes: var_attributes,
             text: var_text,
             area_index: var_areaIndex,
+            kind: var_kind,
+            light_lines: var_lightLines,
+            sounding_m: var_soundingM,
         };
     }
 }
@@ -12555,10 +12561,16 @@ impl SseDecode for crate::api::ObjectsAtDto {
         let mut var_cell = <Option<crate::api::CellSummaryDto>>::sse_decode(deserializer);
         let mut var_objects = <Vec<crate::api::ChartObjectDto>>::sse_decode(deserializer);
         let mut var_areas = <Vec<crate::api::Cm93AreaDto>>::sse_decode(deserializer);
+        let mut var_main = <Option<u32>>::sse_decode(deserializer);
+        let mut var_depthMinM = <Option<f64>>::sse_decode(deserializer);
+        let mut var_depthMaxM = <Option<f64>>::sse_decode(deserializer);
         return crate::api::ObjectsAtDto {
             cell: var_cell,
             objects: var_objects,
             areas: var_areas,
+            main: var_main,
+            depth_min_m: var_depthMinM,
+            depth_max_m: var_depthMaxM,
         };
     }
 }
@@ -15328,6 +15340,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChartObjectDto {
             self.attributes.into_into_dart().into_dart(),
             self.text.into_into_dart().into_dart(),
             self.area_index.into_into_dart().into_dart(),
+            self.kind.into_into_dart().into_dart(),
+            self.light_lines.into_into_dart().into_dart(),
+            self.sounding_m.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -16528,6 +16543,9 @@ impl flutter_rust_bridge::IntoDart for crate::api::ObjectsAtDto {
             self.cell.into_into_dart().into_dart(),
             self.objects.into_into_dart().into_dart(),
             self.areas.into_into_dart().into_dart(),
+            self.main.into_into_dart().into_dart(),
+            self.depth_min_m.into_into_dart().into_dart(),
+            self.depth_max_m.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -18279,6 +18297,9 @@ impl SseEncode for crate::api::ChartObjectDto {
         <Vec<crate::api::ObjectAttributeDto>>::sse_encode(self.attributes, serializer);
         <Option<String>>::sse_encode(self.text, serializer);
         <Option<u32>>::sse_encode(self.area_index, serializer);
+        <Option<String>>::sse_encode(self.kind, serializer);
+        <Vec<String>>::sse_encode(self.light_lines, serializer);
+        <Option<f64>>::sse_encode(self.sounding_m, serializer);
     }
 }
 
@@ -19692,6 +19713,9 @@ impl SseEncode for crate::api::ObjectsAtDto {
         <Option<crate::api::CellSummaryDto>>::sse_encode(self.cell, serializer);
         <Vec<crate::api::ChartObjectDto>>::sse_encode(self.objects, serializer);
         <Vec<crate::api::Cm93AreaDto>>::sse_encode(self.areas, serializer);
+        <Option<u32>>::sse_encode(self.main, serializer);
+        <Option<f64>>::sse_encode(self.depth_min_m, serializer);
+        <Option<f64>>::sse_encode(self.depth_max_m, serializer);
     }
 }
 
