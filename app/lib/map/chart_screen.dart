@@ -32,7 +32,7 @@ import '../settings/settings_platform.dart';
 import '../settings/settings_screen.dart';
 import '../settings/ui_prefs.dart';
 import '../settings/vector_charts_page.dart';
-import '../settings/vector_settings_section.dart' show s52RestoreNotice;
+import '../settings/vector_settings_section.dart' show s52StripText;
 import '../theme.dart';
 import '../tides/tide_layer.dart';
 import '../tides/tide_panel.dart';
@@ -371,6 +371,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The engine could not read the saved depth settings on start and uses
   /// the defaults: told on the chart until the user saves new ones.
   String? _s52RestoreError;
+
+  /// The safety depth now in use, to name it on that strip; null when the
+  /// engine could not be asked, so the strip claims nothing about it.
+  double? _s52SafetyM;
   DataStoreErrorDto? _dataStoreError;
 
   /// The route being followed, drawn thick: the engine's own copy, so the
@@ -839,7 +843,7 @@ class _ChartScreenState extends State<ChartScreen> {
       if (!mounted) return false;
       // E.g. the group was deleted meanwhile: show what the engine has.
       setState(_readGroups);
-      _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
+      _sayFailed(e);
       return false;
     }
     if (!mounted) return false;
@@ -942,8 +946,10 @@ class _ChartScreenState extends State<ChartScreen> {
     } on BridgeError catch (e) {
       if (!mounted) return;
       _say(
-        'Could not switch the charts on: '
-        '${e.message.isEmpty ? e.kind.name : e.message}',
+        isDataFileError(widget.api, e)
+            ? notAvailable
+            : 'Could not switch the charts on: '
+                  '${e.message.isEmpty ? e.kind.name : e.message}',
       );
     }
   }
@@ -1011,6 +1017,18 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The marks may have changed: the marks layer asks the engine again.
   void _reloadMarks() => setState(() => _marksVersion++);
 
+  /// The chart's own read of the marks failed. While the data file is down
+  /// the strip says so already. (The strip's copy of the error covers a
+  /// reply that arrives just as the file opens.)
+  void _marksFailed(Object e) {
+    final strip = _dataStoreError;
+    if (isDataFileError(widget.api, e) ||
+        (e is BridgeError && e.message == strip?.message)) {
+      return;
+    }
+    _say('Could not read the marks: ${errorText(e)}');
+  }
+
   /// Show [message] at the bottom of the map. An [action] is a button
   /// under the text, right-aligned; a long label is cut short with "…"
   /// rather than pushed off the screen (a SnackBarAction never wraps).
@@ -1063,13 +1081,23 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  /// Tell why an action failed. While the data file is down the strip says
+  /// why, so only that the action is not available.
+  void _sayFailed(BridgeError e) => _say(
+    isDataFileError(widget.api, e)
+        ? notAvailable
+        : e.message.isEmpty
+        ? 'Engine error: ${e.kind.name}'
+        : e.message,
+  );
+
   /// Run an engine call; a bridge error is told to the user, not thrown.
   bool _try(void Function() action) {
     try {
       action();
       return true;
     } on BridgeError catch (e) {
-      _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
+      _sayFailed(e);
       return false;
     }
   }
@@ -1081,9 +1109,7 @@ class _ChartScreenState extends State<ChartScreen> {
       await action();
       return mounted;
     } on BridgeError catch (e) {
-      if (mounted) {
-        _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
-      }
+      if (mounted) _sayFailed(e);
       return false;
     }
   }
@@ -1850,11 +1876,19 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _readS52RestoreError() {
+    _s52SafetyM = null;
     try {
       _s52RestoreError = widget.api.s52RestoreError();
     } catch (e) {
       // Unknown: say so rather than stay silent.
       _s52RestoreError = errorText(e);
+      return;
+    }
+    if (_s52RestoreError == null) return;
+    try {
+      _s52SafetyM = widget.api.s52Settings().safetyM;
+    } catch (e) {
+      debugPrint('Could not read the depth settings: $e');
     }
   }
 
@@ -3537,7 +3571,8 @@ class _ChartScreenState extends State<ChartScreen> {
       GpsOffBanner.lastAt(formatFixTime(_fix!.timeMs)),
     if (widget.watch.restoreError != null)
       RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
-    if (_s52RestoreError != null) S52RestoreStrip(onOpen: _openVectorCharts),
+    if (_s52RestoreError != null)
+      S52RestoreStrip(safetyM: _s52SafetyM, onOpen: _openVectorCharts),
     if (widget.watch.monitorLost) const MonitorLostStrip(),
     if (widget.watch.armed)
       AnchorStrip(watch: widget.watch, onTap: _openAnchor),
@@ -3552,12 +3587,17 @@ class _ChartScreenState extends State<ChartScreen> {
   ];
 
   /// The chart-only strips' state the app was last told of.
-  (String?, DataStoreErrorDto?, int?)? _toldStrips;
+  (String?, double?, DataStoreErrorDto?, int?)? _toldStrips;
 
   /// Tells the app when a strip only the chart knows of came or went, so
   /// the copy above a page follows.
   void _tellStrips() {
-    final now = (_s52RestoreError, _dataStoreError, _old ? _fix!.timeMs : null);
+    final now = (
+      _s52RestoreError,
+      _s52SafetyM,
+      _dataStoreError,
+      _old ? _fix!.timeMs : null,
+    );
     if (_toldStrips == now) return;
     _toldStrips = now;
     widget.strips?.changed();
@@ -3818,9 +3858,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                     api: widget.api,
                                     version: _marksVersion,
                                     onTap: _openMark,
-                                    onError: (e) => _say(
-                                      'Could not read the marks: ${errorText(e)}',
-                                    ),
+                                    onError: _marksFailed,
                                   ),
                                 ),
                                 // The followed route is above the marks and their
@@ -4512,43 +4550,76 @@ class MonitorLostStrip extends StatelessWidget {
 
 /// The saved depth settings (shallow, safety, deep) could not be read, so
 /// the charts use the defaults, which may be shallower than the boat
-/// needs. Tapping it opens Settings > Charts > Vector charts; a save there
-/// clears it.
+/// needs. It can't be closed. "Depths" (or a tap on it) opens Settings >
+/// Charts > Vector charts; a save there clears it.
 class S52RestoreStrip extends StatelessWidget {
-  const S52RestoreStrip({super.key, required this.onOpen});
+  const S52RestoreStrip({
+    super.key,
+    required this.safetyM,
+    required this.onOpen,
+  });
 
+  /// The safety depth in use now; null when not known.
+  final double? safetyM;
   final VoidCallback onOpen;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final sizes = DhruvaSizes.of(context);
+    final short = isShortScreen(context);
+    final beside = stripsBeside(context);
+    final style = short
+        ? theme.textTheme.bodyMedium
+        : theme.textTheme.titleMedium;
+    final words = Text(
+      s52StripText(safetyM),
+      style: style?.copyWith(
+        color: scheme.primary,
+        fontWeight: FontWeight.w800,
+      ),
+    );
+    final button = OutlinedButton(
+      key: const Key('s52RestoreDepths'),
+      style: OutlinedButton.styleFrom(
+        minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+      ),
+      onPressed: onOpen,
+      child: const Text('Depths'),
+    );
     return Material(
       key: const Key('s52RestoreStrip'),
       color: scheme.surface,
       child: InkWell(
         onTap: onOpen,
         child: Container(
-          constraints: BoxConstraints(
-            minHeight: DhruvaSizes.of(context).bannerMin,
+          constraints: BoxConstraints(minHeight: sizes.bannerMin),
+          padding: EdgeInsets.symmetric(
+            horizontal: sizes.gapLarge,
+            vertical: short ? 2 : sizes.gapSmall,
           ),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
           decoration: BoxDecoration(
             border: Border(bottom: BorderSide(color: scheme.primary, width: 3)),
           ),
           child: Row(
             children: [
               Icon(Icons.warning_amber, color: scheme.primary),
-              const SizedBox(width: 12),
+              SizedBox(width: sizes.gap),
               Expanded(
-                child: Text(
-                  s52RestoreNotice,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: scheme.primary,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
+                child: beside
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          words,
+                          SizedBox(height: sizes.gapSmall),
+                          button,
+                        ],
+                      )
+                    : words,
               ),
+              if (!beside) ...[SizedBox(width: sizes.gap), button],
             ],
           ),
         ),

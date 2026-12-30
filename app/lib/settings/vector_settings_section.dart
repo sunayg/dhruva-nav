@@ -7,7 +7,8 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/auto_save_field.dart';
-import '../widgets/dhruva_page.dart' show errorText;
+import '../widgets/dhruva_page.dart'
+    show actionErrorText, errorText, isDataFileError, notAvailable;
 import '../widgets/segments.dart';
 
 const shallowOrderError = "Shallow can't be deeper than safety";
@@ -15,10 +16,29 @@ const safetyOrderError = 'Safety must be between shallow and deep';
 const deepOrderError = "Deep can't be shallower than safety";
 const depthNumberError = 'Depths must be numbers, in metres, like 2.5.';
 
-/// Shown when the saved S-52 settings could not be read on start.
+/// On this page while the saved S-52 settings are lost or unreadable (the
+/// chart's strip has said so): the boxes below hold the defaults.
 const s52RestoreNotice =
-    'Saved depth settings could not be read. Using defaults: check '
-    'Shallow, Safety and Deep.';
+    'Check Shallow, Safety and Deep. They are back to the defaults.';
+
+/// The same when the engine could not be asked: claims nothing about them.
+const s52UnknownNotice = 'Check Shallow, Safety and Deep.';
+
+/// The chart's strip for the same. [safetyM] is the safety depth in use,
+/// null when not known.
+String s52StripText(double? safetyM) => safetyM == null
+    ? 'Check your safety depth.'
+    // The number and its unit never break apart.
+    : 'Check your safety depth. It is back to ${depthText(safetyM)}\u00a0m.';
+
+/// A depth in metres as typed: no needless decimals.
+String depthText(double v) {
+  var t = v.toStringAsFixed(2);
+  if (t.contains('.')) {
+    t = t.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
+  }
+  return t;
+}
 
 /// The S-52 settings of vector charts: three depths (metres), the display
 /// category, text on or off, and buoy and beacon names and light
@@ -80,19 +100,25 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
     try {
       final s = widget.api.s52Settings();
       _saved = s;
-      _shallow.text = _fmt(s.shallowM);
-      _safety.text = _fmt(s.safetyM);
-      _deep.text = _fmt(s.deepM);
+      _shallow.text = depthText(s.shallowM);
+      _safety.text = depthText(s.safetyM);
+      _deep.text = depthText(s.deepM);
     } catch (e) {
       _error = 'Could not read the settings: ${errorText(e)}';
     }
     _restoreError = _readRestoreError();
   }
 
+  /// The read of the restore error itself failed.
+  bool _restoreUnknown = false;
+
   String? _readRestoreError() {
     try {
-      return widget.api.s52RestoreError();
+      final why = widget.api.s52RestoreError();
+      _restoreUnknown = false;
+      return why;
     } catch (e) {
+      _restoreUnknown = true;
       return errorText(e);
     }
   }
@@ -117,15 +143,6 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
       _saved = s;
       _restoreError = _readRestoreError();
     });
-  }
-
-  /// The engine's value, up to 2 decimals, trailing zeros trimmed.
-  String _fmt(double v) {
-    var t = v.toStringAsFixed(2);
-    if (t.contains('.')) {
-      t = t.replaceFirst(RegExp(r'0+$'), '').replaceFirst(RegExp(r'\.$'), '');
-    }
-    return t;
   }
 
   @override
@@ -190,7 +207,12 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
       );
       // Another box's save may have saved this set already.
       if (next != saved || _restoreError != null) {
-        await widget.api.saveS52Depths(next);
+        try {
+          await widget.api.saveS52Depths(next);
+        } on BridgeError catch (e) {
+          if (!isDataFileError(widget.api, e)) rethrow;
+          throw notAvailable;
+        }
         _saved = next;
       }
       if (!mounted) return;
@@ -249,7 +271,7 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
       } catch (e) {
         if (!mounted) return;
         // Nothing was saved.
-        setState(() => _error = errorText(e));
+        setState(() => _error = actionErrorText(widget.api, e));
         return;
       }
       _saved = next;
@@ -332,7 +354,7 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
       saveUnchanged: _restoreError != null,
       controller: controller,
       clearErrorsToken: _clearErrors,
-      initial: value == null ? '' : _fmt(value),
+      initial: value == null ? '' : depthText(value),
       validate: (t) => _checkDepth(which, t),
       save: (t) => _saveDepth(which, t),
       onLeftInvalid: _leftInvalid,
@@ -356,7 +378,7 @@ class _VectorSettingsSectionState extends State<VectorSettingsSection> {
               borderRadius: BorderRadius.circular(8),
             ),
             child: Text(
-              s52RestoreNotice,
+              _restoreUnknown ? s52UnknownNotice : s52RestoreNotice,
               style: theme.textTheme.titleMedium?.copyWith(
                 fontWeight: FontWeight.w800,
               ),

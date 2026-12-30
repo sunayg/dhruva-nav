@@ -58,11 +58,11 @@ on the device, so they survive a restart. If it can't read them back:
   again if someone is still in the water.
 - **Route following**: "Saved route following could not be restored".
   Activate the route again.
-- **Vector chart depths**: "Saved depth settings could not be read. Using
-  defaults: check Shallow, Safety and Deep." The defaults may be shallower
-  than your boat needs. Tap the strip to open the depth settings (**Settings → Charts → Vector
-  charts**), check Shallow, Safety and Deep; each saves when you leave its
-  box.
+- **Vector chart depths**: "Check your safety depth. It is back to 3 m."
+  The saved depths could not be read, and 3 m may be shallower than your
+  boat needs. Tap **Depths** to open the depth settings (**Settings →
+  Charts → Vector charts**), check Shallow, Safety and Deep; each saves when
+  you leave its box. The strip stays until they are saved.
 
 If the safety file itself was damaged, Dhruva keeps a copy of it and
 names where in the reason.
@@ -70,28 +70,39 @@ names where in the reason.
 ## The data file strip
 
 Marks, routes and tracks are kept in a data file, apart from the safety
-file. If that file can't be used, a strip on the chart says so:
+file. While that file can't be used, a strip on the chart says so. The
+chart, the anchor watch and MOB keep working; **Marks**, **Routes** and
+**Tracks** say "Not available".
 
-- `Marks, routes and tracks are still opening.`: wait a moment.
-- `Marks, routes and tracks could not be opened: …. The file has not been
-  changed.`: the reason follows the colon.
+At start the strip may say "Opening your marks, routes and tracks": wait a
+moment. Otherwise it says "Your marks, routes and tracks can't be opened",
+and under it one of these:
 
-The chart, the anchor watch and MOB keep working meanwhile; only marks,
-routes and tracks wait.
+- "Their file is damaged." Tap **Start new** (see below).
+- "Another program is using them. They come back once it is done." Dhruva
+  tries again every few seconds.
+- "Dhruva may need a restart or an update."
 
-When the file is damaged, the strip has a button, **Start a new data
-file**. (It never shows when the file is only locked, for example by
-another copy of Dhruva.) It asks first: "Start a new data file? The old
-one is kept as a .bad copy." **Yes** starts an empty file. The old file is
-kept beside it, renamed with `.bad-` and the time, but its marks, routes
-and tracks no longer show.
+For the last two, tap the strip to read the technical reason.
+
+**Start new** asks first. Your old marks, routes and tracks won't come
+back. The damaged file stays on the device, renamed with `.bad-` and the
+time, but Dhruva can't read it. The technical reason is under **Details**.
+**Not now** changes nothing.
+
+- Reset: marks, routes, tracks, chart groups, added chart folders and depth
+  settings.
+- Stays: your charts, anchor watch and man overboard.
+
+If you exported your marks before, you can
+[import that file](routes-marks-tracks.md) next.
 
 If the data file was missing, Dhruva starts a new one and says once:
 "Marks, routes and tracks file was missing; a new one was started."
 
 The chart depth settings are in the same file. When it can't be used or
-was replaced, they go back to 2, 3 and 6 m, and a strip asks you to check
-them.
+was replaced, they go back to 2, 3 and 6 m, and the depth strip above asks
+you to check them.
 
 ## A chart file failed
 

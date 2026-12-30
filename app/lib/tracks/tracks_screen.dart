@@ -79,6 +79,9 @@ class _TracksScreenState extends State<TracksScreen> {
   String? _open;
   String? _error;
 
+  /// The data file is down: no list, only that it is not available.
+  bool _down = false;
+
   StreamSubscription<EngineEventDto>? _sub;
   late final GpxFiles _files = widget.files ?? const DefaultGpxFiles();
 
@@ -93,8 +96,14 @@ class _TracksScreenState extends State<TracksScreen> {
     // Subscribe first, then read: a change in between arrives as an event.
     // An import adds tracks while this page is open.
     _sub = widget.api.events().listen((e) {
-      if (e.kind == EngineEventKind.dataChanged && mounted) _read();
+      if (!mounted) return;
+      if (e.kind == EngineEventKind.dataStore) {
+        setState(() => _down = e.dataStore != null);
+        _read();
+      }
+      if (e.kind == EngineEventKind.dataChanged) _read();
     });
+    _down = isDataFileDown(widget.api);
     widget.changes?.addListener(_recordingMayHaveChanged);
     _read();
   }
@@ -278,7 +287,7 @@ class _TracksScreenState extends State<TracksScreen> {
             ),
           ),
         ),
-        if (_error != null)
+        if (_error != null && !_down)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
             child: Text(_error!, style: text.titleMedium),
@@ -304,9 +313,12 @@ class _TracksScreenState extends State<TracksScreen> {
       ],
       child: TopThenList(
         top: top,
-        empty: Text('No tracks yet', style: text.titleLarge),
+        empty: Text(
+          _down ? notAvailable : 'No tracks yet',
+          style: text.titleLarge,
+        ),
         padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-        itemCount: rows.length,
+        itemCount: _down ? 0 : rows.length,
         separatorBuilder: (_, _) => const Divider(),
         itemBuilder: (context, i) {
           final t = rows[i];
