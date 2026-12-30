@@ -231,7 +231,7 @@ void main() {
     of: screen,
     matching: find.byKey(const Key('mobButton')),
   );
-  final drift = find.text('Marks where they went in — allow for drift');
+  final drift = find.text('Allow for drift');
 
   for (final run in _Run.values) {
     for (final mode in ColourModeDto.values) {
@@ -273,15 +273,18 @@ void main() {
             expect(chart, findsNothing);
             expect(clear, findsNothing);
             expect(drift, findsNothing);
-            expect(find.textContaining('Elapsed'), findsNothing);
-            // Bearing and distance, as rows with the label at the left.
+            // Bearing and distance, the label above its number.
             expect(find.text('Bearing'), findsOneWidget);
             expect(find.text('Distance'), findsOneWidget);
             final bearing = tester.widget<Text>(find.text('247°T'));
             expect(bearing.style!.fontSize, greaterThanOrEqualTo(40));
             expect(
+              tester.getBottomLeft(find.text('Bearing')).dy,
+              lessThanOrEqualTo(tester.getTopLeft(find.text('247°T')).dy),
+            );
+            expect(
               tester.getTopLeft(find.text('Bearing')).dx,
-              lessThan(tester.getTopLeft(find.text('247°T')).dx),
+              tester.getTopLeft(find.text('247°T')).dx,
             );
             expect(tester.takeException(), isNull);
           });
@@ -312,8 +315,8 @@ void main() {
             find.text('GPS LOST — numbers are from the last fix'),
             findsOneWidget,
           );
-          // The guidance screen: elapsed, drift line, Clear.
-          expect(find.text('Elapsed'), findsOneWidget);
+          // The guidance screen: time, drift line, Clear.
+          expect(find.text('Time'), findsOneWidget);
           expect(drift, findsOneWidget);
           await tester.scrollUntilVisible(
             clear,
@@ -400,9 +403,12 @@ void main() {
             ),
           );
           await tester.pump(const Duration(milliseconds: 100));
-          expect(tester.widget<Text>(causeTitle).data, 'MOB 2 MARKED');
+          expect(tester.widget<Text>(causeTitle).data, 'MOB 2, NO POSITION');
           expect(find.text(mobGpsLostText), findsOneWidget);
-          expect(find.text('Position pending'), findsOneWidget);
+          expect(
+            find.text('No position yet. Looking for GPS.'),
+            findsOneWidget,
+          );
           expect(silence, findsOneWidget);
           expect(tester.takeException(), isNull);
         });
@@ -533,16 +539,23 @@ void main() {
                 reason: '$f $r in $view',
               );
             }
-            // Nothing scrolls: every list under the screen has no extent.
-            for (final e
-                in find
-                    .descendant(of: screen, matching: find.byType(Scrollable))
-                    .evaluate()) {
-              final pos = (e as StatefulElement).state as ScrollableState;
+            // At rest, with nothing scrolled, the guidance is wholly in the
+            // body's window: not only on the screen, but not cut off or
+            // under the block. (The time and position below may scroll.)
+            final body = find.byKey(const Key('mobBody'));
+            final window = tester.getRect(body);
+            for (final f in [
+              find.byKey(const Key('mobArrow')),
+              find.text('Bearing'),
+              find.text('247°T'),
+              find.text('Distance'),
+              find.text('0.42 nm'),
+            ]) {
+              final r = tester.getRect(f);
               expect(
-                pos.position.maxScrollExtent,
-                0,
-                reason: 'the body must not scroll',
+                r.top >= window.top - 0.01 && r.bottom <= window.bottom + 0.01,
+                isTrue,
+                reason: '$f $r is not wholly in the body $window',
               );
             }
             expect(tester.takeException(), isNull);
