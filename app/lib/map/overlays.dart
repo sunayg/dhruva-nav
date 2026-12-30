@@ -290,7 +290,12 @@ class MarksLayer extends StatefulWidget {
     required this.version,
     required this.onTap,
     this.onError,
+    this.hideMobNames = false,
   });
+
+  /// The names of past MOB marks step aside (a mark is being placed); their
+  /// pins stay.
+  final bool hideMobNames;
 
   /// How many times the marker list was built (for tests).
   static int debugListBuilds = 0;
@@ -320,6 +325,7 @@ class _MarksLayerState extends State<MarksLayer> {
   Size? _forSize;
   double? _forZoom;
   ColorScheme? _forScheme;
+  bool? _forHideMobNames;
   List<Marker> _markers = const [];
 
   @override
@@ -354,13 +360,15 @@ class _MarksLayerState extends State<MarksLayer> {
         _forCenter == camera.center &&
         _forSize == size &&
         _forZoom == camera.zoom &&
-        _forScheme == scheme;
+        _forScheme == scheme &&
+        _forHideMobNames == widget.hideMobNames;
     if (!same) {
       _forItems = _items;
       _forCenter = camera.center;
       _forSize = size;
       _forZoom = camera.zoom;
       _forScheme = scheme;
+      _forHideMobNames = widget.hideMobNames;
       _build(context, camera, camera.zoom >= marksLabelZoom, scheme);
     }
     return MarkerLayer(markers: _markers);
@@ -437,7 +445,9 @@ class _MarksLayerState extends State<MarksLayer> {
               child: Column(
                 children: [
                   MarkSymbolIcon(sym: m.sym, size: 44, color: scheme.primary),
-                  if (labels)
+                  if (labels &&
+                      !(widget.hideMobNames &&
+                          markSymbolFor(m.sym) == MarkSymbol.mob))
                     Text(
                       m.name,
                       maxLines: 1,

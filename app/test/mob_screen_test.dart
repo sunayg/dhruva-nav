@@ -1331,10 +1331,8 @@ void main() {
           final at = centre(tester);
           await tester.tap(find.byKey(const Key('pickPlaceButton')));
           await tester.pumpAndSettle();
-          expect(find.byType(AlertDialog), findsOneWidget);
-          expect(api.mobCalls, isNot(contains('moveMobMark')));
-          await tester.tap(find.byKey(const Key('confirmDeleteButton')));
-          await tester.pumpAndSettle();
+          // One tap: no question.
+          expect(find.byType(AlertDialog), findsNothing);
           expect(api.mobCalls, contains('moveMobMark'));
           expectMovedTo(tester, at);
           expect(pickCross, findsNothing);
@@ -1462,8 +1460,6 @@ void main() {
           final at = centre(tester);
           await tester.tap(find.byKey(const Key('pickPlaceButton')));
           await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('confirmDeleteButton')));
-          await tester.pumpAndSettle();
           expect(api.mobCalls, contains('moveMobMark'));
           expectMovedTo(tester, at);
           expect(api.mob.marks.single.pos!.lat, closeTo(at.lat, 1e-6));
@@ -1489,16 +1485,16 @@ void main() {
           await tester.pumpAndSettle();
           expect(pickCross, findsNothing);
           expect(api.mobCalls, isEmpty);
-          // Place, then say no to the question.
+          // Place, then Undo: the mark is where it was.
           await tester.tap(find.byKey(const Key('mobMark_m1')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('mobMoveHere_m1')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('pickPlaceButton')));
           await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('cancelButton')));
+          await tester.tap(find.widgetWithText(TextButton, 'Undo'));
           await tester.pumpAndSettle();
-          expect(api.mobCalls, isEmpty);
+          expect(api.mobCalls, ['moveMobMark', 'undoMobMove']);
           expect(api.mob.marks.single.pos, _farMark);
         });
 
@@ -1523,8 +1519,6 @@ void main() {
           await tester.tap(find.byKey(const Key('mobMoveHere_m1')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('pickPlaceButton')));
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('confirmDeleteButton')));
           await tester.pumpAndSettle();
           expect(
             find.textContaining('Could not move the mark: database is locked'),
@@ -1809,10 +1803,11 @@ void main() {
             ];
             expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: 'pick: $found');
-            // The question after the pick.
+            // The message with Undo after the pick.
             await tester.tap(find.byKey(const Key('pickPlaceButton')));
             await tester.pumpAndSettle();
-            found = _coloursUnder(tester.element(find.byType(AlertDialog)));
+            found = _coloursUnder(tester.element(find.byType(SnackBar)));
+            expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: 'move: $found');
           });
 
