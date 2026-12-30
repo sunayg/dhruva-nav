@@ -70,12 +70,15 @@ dark red version; MBTiles are dimmed to 30 %.
 text theme that has no sizes yet, so rows fall back to 14 sp. Dialogs, snack
 bars, pop-up menus and tooltips take their styles the same way.
 
+**Picked by Sunay, 2026-12-30: larger text, same red.**
+
 **Design.** List rows use `DhruvaSizes.rowTitle`, as chart rows do: 22 sp in
 Comfortable, 16 sp in Compact, in every colour mode. Row heights stay. No
 wording changes.
 
 **Night red.** `#B00000` has about 2.85:1 contrast on black. `#D00000` has
-about 3.8:1. This would change every Night screen, so it is a separate choice.
+about 3.8:1. That would change every Night screen. Sunay
+kept `#B00000`.
 
 **Steps** (failing test first)
 1. Widget test: a menu row is 22 sp in Comfortable and 16 sp in Compact, in
@@ -88,8 +91,6 @@ about 3.8:1. This would change every Night screen, so it is a separate choice.
    no longer fits.
 4. Both UI sizes, a narrow phone, a phone held sideways, and system text at
    200 %. In the mock-up at 200 % the menu kept every word and scrolled.
-5. If the brighter red is picked: `nightRed` in `theme.dart`, and the first
-   Night colour in `crates/dhruva-s52/src/plugin_palette.rs`, which copies it.
 
 ## Mock-ups
 
