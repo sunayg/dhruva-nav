@@ -26,8 +26,8 @@ is not running (the same test as `markHereBlockedReason`):
 - SOG, COG, DTW, BTW, XTE show dashes. The position stays, because the last
   known place matters, but muted and labelled `LAST POS 14:32`.
 - The boat is a hollow ring with a "?", no heading.
-- Centre button: tooltip "Following boat (no GPS)" / "Centre on last
-  position" with a GPS-off icon.
+- Centre button: "Last position", following or not, with a GPS-off icon
+  (buttons carry a word or two, never a phrase).
 - No range and bearing from the boat at the pointer.
 - The position panel says "Last position, 14:32".
 - "Mark here" is blocked.
@@ -35,14 +35,11 @@ is not running (the same test as `markHereBlockedReason`):
   `NO GPS POSITION — last one at 14:32`, over pages too.
 - All of it comes back with the next fix.
 
-## 2. "Stop alarm" ends the watch without saying so
+## 2. "Stop alarm" stays as it is
 
-It is meant to (the screen then offers to re-arm). The button gets a second
-line, "and turn the anchor watch off", while a stop would do that. A retry
-that only silences the sound keeps the plain label. The button never gets
-smaller than now (56 / 96 px); it may grow with big text.
-
-Making the button only silence would change a safety rule: asked Sunay.
+Sunay decided on 2026-12-30 to leave "Stop alarm" exactly as it is, wording
+and behaviour. It means "I've noted the anchor is dragging"; a new watch is
+started once the anchor is reset. No change.
 
 ## 3. Man overboard button
 
@@ -51,6 +48,10 @@ Making the button only silence would change a safety rule: asked Sunay.
   part of the screen free of `coveredMobRect`. MOB does not move.
 - Tide sheet on a phone: the header (title, MOB, close) is the first row of
   the scrolling list. It becomes a pinned header; the sheet still drags by it.
+- Pick bar ("Place here" for a MOB mark): drawn full width, it covered MOB
+  and, on short screens, the cross. It now goes left of MOB's column where it
+  would reach MOB, and on a low chart takes a shorter line, lower buttons and
+  less padding. Huge text on a chart too low for the buttons scrolls.
 
 ## Tests
 
