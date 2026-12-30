@@ -243,6 +243,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sliderNowWidth,
     required this.sliderTickWidth,
     required this.sliderLabelInset,
+    required this.packStillMapHeight,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -347,6 +348,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    packStillMapHeight: 160,
   );
 
   static const compact = DhruvaSizes._(
@@ -451,6 +453,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    packStillMapHeight: 130,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -709,6 +712,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sliderNowWidth;
   final double sliderTickWidth;
   final double sliderLabelInset;
+
+  /// The map on a Download page that only shows the pack's box.
+  final double packStillMapHeight;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
