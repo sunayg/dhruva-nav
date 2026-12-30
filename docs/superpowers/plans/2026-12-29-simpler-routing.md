@@ -20,9 +20,9 @@ its prototype `2026-12-29-simpler-routing-mocks.html`. Read both.
 
 ## Order and pull requests
 
-- **A, dhruva-nav** (one PR into `main`): A1 to A7. Start after PR #232 is
+- **A, dhruva-nav** (one PR into `main`): A1 to A9. Start after PR #232 is
   merged. Line numbers below are from PR #232 at `3bfa631`.
-- **B, dhruva-routing** (one PR into `main`): R1 to R10. Start from PR #4's
+- **B, dhruva-routing** (one PR into `main`): R1 to R11. Start from PR #4's
   code, after it is merged. R1 to R7 need nothing from A. R8 to R10 need A's
   hints in the test kit: pin the SDK to A's branch, and to `main` before merge.
 - **C**: the end-to-end run, with both. A and B are each built, tested and
@@ -202,6 +202,43 @@ Test: beside its existing tests.
   for `.pol` the picker is asked for any file; a file with another ending is
   refused with its name and the endings wanted.
 - [ ] **Step 2:** Run, implement, run: PASS. Commit `Plugins: pick files Android has no type for`, "Closes #220".
+
+### Task A8: The app works out the time, not the plugin (added 2026-12-30)
+
+Before the merge of PR #266. The plugin guessed the zone from the longitude, so
+"tomorrow 06:00" could be hours off. And `_DateTimeNode` uses the device's zone
+while the cells beside it use the user's, so with UTC chosen they disagree.
+
+**Files:** Modify `app/lib/plugins/panel_widgets.dart` (`_DateTimeNode`; move it
+to `app/lib/plugins/date_time_node.dart`), `panel_units.dart`, `checks.rs`
+(`known_hint`), the guide's hint table. Test: `app/test/plugins/date_time_zone_test.dart`.
+
+**Interfaces (produces):** hints on `DateTime`, spec §6.4: `look`=`when`,
+`now`=`yes|no`, `first`=`HH:MM`, `until`=UTC ms. The action stays
+`SetDateTime(ms)`. `PanelUnits.toUtcMs(int year, int month, int day, int hour, int minute) -> int`,
+the one way from a clock time to a moment.
+
+- [ ] **Step 1: Failing tests**, with the zone given by the test, not the machine's
+  - `Pick a time sends tomorrow 06:00 in the user's zone`: India (+5:30) at 2026-12-30 20:00 UTC, which is 31 Dec there, sends 2027-01-01 00:30 UTC; New York at the same moment sends 2026-12-31 11:00 UTC.
+  - `with UTC chosen, the chips, the time, the picker and what is sent are UTC, and say so`; the same for a plain `DateTime`, `look`=`row` and `look`=`time`.
+  - `another day keeps the clock time over a change of summer time`: New York, 2027-03-13 06:00 to the 14th sends 10:00 UTC, not 11:00.
+  - `a time that day does not have moves on`: New York, 2027-03-14 02:30 gives 03:30, and 03:30 is shown.
+  - `days run from today to until, ten at most`; `with no until, ten`.
+  - `the first day is the user's today, not UTC's`; `past midnight the chips move on`.
+  - `a picked date outside the chips shows under Any date, and no chip is ticked`.
+  - `Now sends the present moment`; `a bad first or until is ignored`.
+  - `nothing is sent before a press`.
+  - Both sizes, 360 px, text at 200 %; MOB stays in reach in the pickers.
+  - Rust: `unknown_hints` knows them on `DateTime` only, `now` and `until` only with `look`=`when`, `first` only with `now`.
+- [ ] **Step 2:** Run, implement, run: PASS. Commit `Panels: the app works out days and times, in the user's zone`.
+
+### Task A9: The tapped place says where it is (added 2026-12-30)
+
+**Files:** Modify `app/lib/map/chart_objects_sheet.dart`. Test: `app/test/plugins/place_buttons_test.dart`.
+
+- [ ] Failing tests: `the sheet with place buttons is headed by the mark's name, its position under it`;
+  `with no mark, by the position`, in the app's own position format. Implement,
+  run: PASS. Commit `Tapped place: say where it is`.
 
 ---
 
@@ -413,6 +450,38 @@ modify `src/plugin.rs`. Test: as R8.
   - `text_names_no_plugin_and_no_utc`.
 - [ ] **Step 2:** Run, implement, run: PASS. Commit `Routes on the chart`.
 - [ ] **Step 3:** The whole suite once, then the PR.
+
+### Task R11: No guessed times, and what differs from the prototype (added 2026-12-30)
+
+Before the merge of PR #4. Needs A8 in the pinned test kit.
+
+**Files:** Modify `src/panel/leave.rs`, `plan.rs`, `wind.rs`, `details.rs`,
+`results.rs`, `running.rs`, `mod.rs`, `src/drafts.rs`, `src/job.rs`,
+`src/routes.rs`, `src/offers.rs`, `src/plugin.rs`, `src/text.rs`.
+
+- [ ] **Step 1: Leaving time.** `tomorrow_six`, `days`, the `mode` choice and
+  the day rows go. One `DateTime` with `look`=`when`, `now`, `first`=`06:00`, and
+  `until` where the wind ends. With `now`=`yes` its value is `env.now_ms`. Tests:
+  `no_zone_is_worked_out_from_a_place` (the same tree for a start at 0° and at 150° E);
+  `a_moment_within_60_s_of_now_is_now`, 61 s ahead is a picked time, 61 s back "That time has passed";
+  `until_is_the_winds_end_and_absent_without_one`.
+- [ ] **Step 2: No clock times in words** (#219). A job answers "Route found, 8 h
+  5 min, 42 nm"; a draft's note is "8 h 5 min" and the way line (the app shows
+  each point's time in the user's zone). Test: `no_answer_or_note_holds_a_clock_time_or_utc`.
+- [ ] **Step 3: A draft that was dismissed can be saved again.** Ask for
+  `DraftResult`; keep the draft's id with the route. Dismissed, expired or gone
+  after a restart: Save is back. Approved: "Saved", off. Tests:
+  `a_dismissed_draft_can_be_saved_again`, `an_approved_one_says_saved`,
+  `after_a_restart_no_route_says_in_drafts`.
+- [ ] **Step 4: Change starts from the picked route**, not the last plan: its
+  leaving time, boat, wind and stops. Test: `change_takes_the_picked_routes_time_boat_and_wind`.
+- [ ] **Step 5: The plan says what the wind is.** Under Wind: name, age, "ends"
+  and its end; by hand, "12 kn from 225°" (also in the comparison, where two
+  hand-set winds differ). Under Leave: "In 40 h 43 min". Tests: `the_plan_names_the_winds_age_and_end`,
+  `two_hand_winds_can_be_told_apart`.
+- [ ] **Step 6: Small ones.** Add a stop opens that stop's page. Cancel with no
+  route goes back to the plan with "Cancelled"; "Compute again" and "Run again" go.
+- [ ] **Step 7:** The whole suite once. Commit each step.
 
 ---
 
