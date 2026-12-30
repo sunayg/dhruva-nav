@@ -60,6 +60,10 @@ fn sample() -> DrawList {
                 id: 17,
                 at: [-12.25, 4100.0],
             },
+            DrawItem::Clear {
+                radius_px: 6.5,
+                points: vec![[100.0, 200.0], [300.0, -4.5]],
+            },
         ],
     }
 }
@@ -409,6 +413,10 @@ fn json(list: &DrawList) -> String {
             DrawItem::PatternMark { id, at } => {
                 format!("{{\"kind\":\"pattern_mark\",\"id\":{id},\"at\":{}}}", pt(at))
             }
+            DrawItem::Clear { radius_px, points } => format!(
+                "{{\"kind\":\"clear\",\"radius_px\":{radius_px:?},\"points\":{}}}",
+                pts(points)
+            ),
         })
         .collect();
     format!("{{\"items\":[{}]}}\n", items.join(","))

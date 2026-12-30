@@ -1253,6 +1253,11 @@ pub enum UiKind {
     },
 }
 
+/// The panel name a press on a plugin's button on a tapped place comes in
+/// under, with the command as the node. A plugin may not offer a panel with
+/// this id.
+pub const PLACE_PANEL: &str = "chart-place";
+
 /// A place a person picked on the chart: a point, or a mark with its name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PickedPlace {

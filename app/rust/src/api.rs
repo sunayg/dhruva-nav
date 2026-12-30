@@ -5414,6 +5414,23 @@ pub struct ChartButtonDto {
     pub outside_only: bool,
 }
 
+/// A plugin's button on a tapped place.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceButtonDto {
+    pub plugin: String,
+    pub command: String,
+    pub title: String,
+}
+
+/// The row of a plugin's list that a tap on the chart meant.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelPickDto {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    pub row: String,
+}
+
 /// A plugin's shown data ends before the chart time, or starts after it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldGapDto {
@@ -5471,6 +5488,9 @@ pub enum PluginEventKind {
     NoticeOver,
     /// Read `drafts()`.
     DraftsChanged,
+    /// `draft`: a plugin made it right after a person's press, so its sheet
+    /// may open at once.
+    DraftFromPress,
     /// `plugin`, `req`, `title`, `extensions`: show a file picker and
     /// answer with `plugin_file_picked`.
     PickFile,
@@ -5549,6 +5569,7 @@ pub struct PluginEventDto {
     pub title: Option<String>,
     pub extensions: Vec<String>,
     pub names: Vec<String>,
+    pub draft: Option<String>,
 }
 
 impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
@@ -5564,6 +5585,7 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
             title: None,
             extensions: Vec::new(),
             names: Vec::new(),
+            draft: None,
         };
         match e {
             E::StateChanged { id } => {
@@ -5598,6 +5620,10 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
                 });
             }
             E::DraftsChanged => d.kind = PluginEventKind::DraftsChanged,
+            E::DraftFromPress { draft } => {
+                d.kind = PluginEventKind::DraftFromPress;
+                d.draft = Some(draft.to_string());
+            }
             E::ChartButtonsChanged => d.kind = PluginEventKind::ChartButtonsChanged,
             E::OpenPanel { plugin, panel } => {
                 d.kind = PluginEventKind::OpenPanel;
@@ -6376,6 +6402,47 @@ impl DhruvaEngine {
     /// A person pressed a button on the chart.
     pub fn plugin_press_chart_button(&self, plugin: String, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.plugin_press_chart_button(&plugin, &id)?)
+    }
+
+    /// The buttons plugins have on a tapped place, in the order to show them.
+    #[frb(sync)]
+    pub fn plugin_place_buttons(&self) -> Vec<PlaceButtonDto> {
+        self.engine
+            .plugin_place_buttons()
+            .into_iter()
+            .map(|b| PlaceButtonDto {
+                plugin: b.plugin,
+                command: b.command,
+                title: b.title,
+            })
+            .collect()
+    }
+
+    /// A person pressed such a button, at `at` (`name`: the mark's, if they
+    /// tapped one).
+    pub fn plugin_press_place(
+        &self,
+        plugin: String,
+        command: String,
+        at: LatLonDto,
+        name: Option<String>,
+    ) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .plugin_press_place(&plugin, &command, at.into(), name)?)
+    }
+
+    /// The row of a plugin's list that a tap at `at` means: the nearest
+    /// feature of the layer the list names, within `radius_px` at `zoom`.
+    pub fn plugin_pick_at(&self, at: LatLonDto, zoom: f64, radius_px: f64) -> Option<PanelPickDto> {
+        self.engine
+            .plugin_pick_at(at.into(), zoom, radius_px)
+            .map(|p| PanelPickDto {
+                plugin: p.plugin,
+                panel: p.panel,
+                node: p.node,
+                row: p.row,
+            })
     }
 
     /// The value of the first of `field_ids` that has data, at the boat or
@@ -8079,6 +8146,12 @@ mod tests {
             ev(PluginEvent::DraftsChanged).plugin.unwrap().kind,
             PluginEventKind::DraftsChanged
         );
+        let id = uuid::Uuid::from_u128(5);
+        let p = ev(PluginEvent::DraftFromPress { draft: id })
+            .plugin
+            .unwrap();
+        assert_eq!(p.kind, PluginEventKind::DraftFromPress);
+        assert_eq!(p.draft, Some(id.to_string()));
         let p = ev(PluginEvent::PickFile {
             plugin: "a.b".into(),
             req: 7,

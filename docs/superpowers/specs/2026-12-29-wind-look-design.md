@@ -129,6 +129,15 @@ coast is coarser than a chart's, so drawing it on top of one would show a
 second, false coast. For the same reason the wash is not cut out over land:
 a bay that the base map lacks would look calm.
 
+**Dangers are left clear (#259, #260, #262).** A lighter wash is not enough for
+a small dim mark: at dusk a rock all but vanished under it, and at night a
+dotted danger line did. The draw list now marks, for every rock, wreck and
+obstruction, each of its symbols and lines as not to be covered. On vector
+charts the wash, and any area a plugin fills, is cut away there, so the mark
+and the water right round it look as they do with nothing over them. A
+plugin's own lines and symbols are not cut. Raster charts have their marks in
+the picture and cannot do this (#261).
+
 Builder: base map polygons are cut into cells (1 degree in GSHHG, 10 degrees
 in the crude shapefile). Stroking them whole would show the cell edges as
 lines at sea, so a stretch that runs along a whole degree is left out. That

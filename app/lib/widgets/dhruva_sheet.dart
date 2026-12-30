@@ -215,16 +215,64 @@ Future<T?> showBesideStrips<T>({
   bool showDragHandle = false,
   bool enableDrag = true,
   Color? barrierColor,
+
+  /// Asked about a tap behind the sheet, at its place on the screen; true
+  /// keeps the sheet open. With it the chart behind is not dimmed.
+  Future<bool> Function(Offset at)? takeTap,
 }) {
   final inset = SideStripsScope.maybeOf(context)?.value ?? 0;
+  // The app draws edge to edge: every sheet keeps its last row above the
+  // phone's gesture bar.
+  final body = builder;
+  builder = (sheet) =>
+      SafeArea(top: false, left: false, right: false, child: body(sheet));
+  Future<T?> show({
+    required WidgetBuilder builder,
+    required BoxConstraints? constraints,
+    bool showDragHandle = false,
+    Color? backgroundColor,
+    double? elevation,
+  }) {
+    if (takeTap == null) {
+      return showModalBottomSheet<T>(
+        context: context,
+        routeSettings: const RouteSettings(name: sheetWithMobRoute),
+        barrierColor: barrierColor,
+        showDragHandle: showDragHandle,
+        enableDrag: enableDrag,
+        isScrollControlled: isScrollControlled,
+        backgroundColor: backgroundColor,
+        elevation: elevation,
+        constraints: constraints,
+        builder: builder,
+      );
+    }
+    final navigator = Navigator.of(context);
+    final words = MaterialLocalizations.of(context);
+    return navigator.push(
+      _TapSheetRoute<T>(
+        takeTap: takeTap,
+        settings: const RouteSettings(name: sheetWithMobRoute),
+        capturedThemes: InheritedTheme.capture(
+          from: context,
+          to: navigator.context,
+        ),
+        barrierLabel: words.scrimLabel,
+        barrierOnTapHint: words.scrimOnTapHint(words.bottomSheetLabel),
+        showDragHandle: showDragHandle,
+        enableDrag: enableDrag,
+        isScrollControlled: isScrollControlled,
+        backgroundColor: backgroundColor,
+        elevation: elevation,
+        constraints: constraints,
+        builder: builder,
+      ),
+    );
+  }
+
   if (inset <= 0) {
-    return showModalBottomSheet<T>(
-      context: context,
-      routeSettings: const RouteSettings(name: sheetWithMobRoute),
-      barrierColor: barrierColor,
+    return show(
       showDragHandle: showDragHandle,
-      enableDrag: enableDrag,
-      isScrollControlled: isScrollControlled,
       constraints: constraints,
       builder: builder,
     );
@@ -238,13 +286,7 @@ Future<T?> showBesideStrips<T>({
       sheetTheme.backgroundColor ??
       theme.colorScheme.surfaceContainerLow;
   final c = constraints ?? const BoxConstraints();
-  return showModalBottomSheet<T>(
-    context: context,
-    routeSettings: const RouteSettings(name: sheetWithMobRoute),
-    showDragHandle: false,
-    barrierColor: barrierColor,
-    enableDrag: enableDrag,
-    isScrollControlled: isScrollControlled,
+  return show(
     backgroundColor: const Color(0x00000000),
     elevation: 0,
     constraints: c.copyWith(maxWidth: double.infinity),
@@ -268,6 +310,56 @@ Future<T?> showBesideStrips<T>({
       ),
     ),
   );
+}
+
+/// A modal sheet over an undimmed page, whose barrier says where it was
+/// tapped. It closes as ever unless [takeTap] uses the tap.
+class _TapSheetRoute<T> extends ModalBottomSheetRoute<T> {
+  _TapSheetRoute({
+    required this.takeTap,
+    required super.builder,
+    required super.isScrollControlled,
+    super.settings,
+    super.capturedThemes,
+    super.barrierLabel,
+    super.barrierOnTapHint,
+    super.showDragHandle,
+    super.enableDrag,
+    super.backgroundColor,
+    super.elevation,
+    super.constraints,
+  }) : super(modalBarrierColor: const Color(0x00000000));
+
+  final Future<bool> Function(Offset at) takeTap;
+
+  /// Where the finger went down; null for a dismissal that is no tap (a
+  /// screen reader's).
+  Offset? _down;
+
+  @override
+  Widget buildModalBarrier() {
+    // With no colour it is a plain barrier; only what a tap does changes.
+    final barrier = super.buildModalBarrier();
+    if (barrier is! ModalBarrier) return barrier;
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (e) => _down = e.position,
+      child: ModalBarrier(
+        dismissible: barrier.dismissible,
+        semanticsLabel: barrier.semanticsLabel,
+        barrierSemanticsDismissible: barrier.barrierSemanticsDismissible,
+        clipDetailsNotifier: barrier.clipDetailsNotifier,
+        semanticsOnTapHint: barrier.semanticsOnTapHint,
+        onDismiss: () async {
+          final at = _down;
+          _down = null;
+          if (at != null && await takeTap(at)) return;
+          // As a plain barrier does it.
+          if (isCurrent) await navigator?.maybePop();
+        },
+      ),
+    );
+  }
 }
 
 /// The bar at the top of a sheet that can be dragged, as Material draws it.

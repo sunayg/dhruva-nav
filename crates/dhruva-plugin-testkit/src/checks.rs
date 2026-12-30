@@ -145,38 +145,80 @@ pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
 }
 
 /// Hints the app does not know. Not a mistake (the app ignores them), but
-/// often a misspelt one. It knows `area` = `view` on an area, `pin` =
-/// `bottom` on any node, `look` = `quiet` on a normal button and `opens` =
-/// `more` on rows.
+/// often a misspelt one. It knows:
+/// - on any node: `pin` = `bottom`;
+/// - on an area: `area` = `view`;
+/// - on a normal button: `look` = `quiet`;
+/// - on rows: `opens` = `more`, `look` = `big`, `columns` = `1` to `3`,
+///   `heads` (only with `columns`) and `chart` = a layer's id;
+/// - on a position or a date and time: `look` = `row`;
+/// - on a date and time: `look` = `time` or `when`; with `look` = `when`,
+///   `now` = `yes` or `no` and `until` = UTC milliseconds; with `now`,
+///   `first` = `HH:MM`;
+/// - on a choice: `look` = `chips`.
 pub fn unknown_hints(panel: &str, root: &UiNode) -> Vec<String> {
     let mut out = Vec::new();
     let mut todo = vec![root];
     while let Some(n) = todo.pop() {
         for (name, value) in &n.hints {
-            let known = match (name.as_str(), value.as_str()) {
-                ("area", "view") => matches!(n.kind, UiKind::Area { .. }),
-                ("pin", "bottom") => true,
-                ("look", "quiet") => matches!(
-                    n.kind,
-                    UiKind::Button {
-                        style: ButtonStyle::Normal,
-                        ..
-                    }
-                ),
-                ("opens", "more") => matches!(n.kind, UiKind::Rows { .. }),
-                _ => false,
-            };
-            if known {
-                continue;
+            if !known_hint(n, name, value) {
+                out.push(format!(
+                    "panel {panel:?}: hint {name:?} on node {:?} is not known",
+                    n.id
+                ));
             }
-            out.push(format!(
-                "panel {panel:?}: hint {name:?} on node {:?} is not known",
-                n.id
-            ));
         }
         todo.extend(n.children.iter().rev());
     }
     out
+}
+
+fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
+    let rows = matches!(n.kind, UiKind::Rows { .. });
+    // A hint that goes with another: that one is there, and known too.
+    let with = |name: &str| {
+        n.hints
+            .iter()
+            .any(|(k, v)| k == name && known_hint(n, k, v))
+    };
+    let when = || {
+        n.hints.iter().any(|(k, v)| k == "look" && v == "when")
+            && matches!(n.kind, UiKind::DateTime { .. })
+    };
+    match (name, value) {
+        ("area", "view") => matches!(n.kind, UiKind::Area { .. }),
+        ("pin", "bottom") => true,
+        ("look", "quiet") => matches!(
+            n.kind,
+            UiKind::Button {
+                style: ButtonStyle::Normal,
+                ..
+            }
+        ),
+        ("opens", "more") | ("look", "big") | ("columns", "1" | "2" | "3") => rows,
+        // Headings need columns to stand over.
+        ("heads", words) => rows && !words.is_empty() && with("columns"),
+        ("chart", layer) => rows && !layer.is_empty(),
+        ("look", "row") => matches!(n.kind, UiKind::Position { .. } | UiKind::DateTime { .. }),
+        ("look", "time") => matches!(n.kind, UiKind::DateTime { .. }),
+        ("look", "when") => matches!(n.kind, UiKind::DateTime { .. }),
+        ("now", "yes" | "no") => when(),
+        ("first", clock) => with("now") && is_clock_time(clock),
+        ("until", ms) => when() && ms.parse::<i64>().is_ok(),
+        ("look", "chips") => matches!(n.kind, UiKind::Choice { .. }),
+        _ => false,
+    }
+}
+
+/// `HH:MM`, from 00:00 to 23:59.
+fn is_clock_time(s: &str) -> bool {
+    let two = |s: &str, below: u8| {
+        s.len() == 2
+            && s.bytes().all(|b| b.is_ascii_digit())
+            && s.parse::<u8>().is_ok_and(|v| v < below)
+    };
+    s.split_once(':')
+        .is_some_and(|(h, m)| two(h, 24) && two(m, 60))
 }
 
 /// A notice: a title and some text.
@@ -308,5 +350,108 @@ mod tests {
         assert_eq!(warned(&button(ButtonStyle::Primary), "look", "quiet"), 1);
         assert_eq!(warned(&rows, "opens", "more"), 0);
         assert_eq!(warned(&normal, "opens", "more"), 1);
+    }
+
+    fn warned(kind: &UiKind, hints: &[(&str, &str)]) -> usize {
+        let mut n = UiNode::new("n", kind.clone(), vec![]);
+        n.hints = hints
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect();
+        unknown_hints("main", &n).len()
+    }
+
+    #[test]
+    fn the_hints_for_rows_places_times_and_choices_are_known() {
+        let rows = UiKind::Rows {
+            label: String::new(),
+            rows: vec![],
+            selected: None,
+        };
+        let position = UiKind::Position {
+            label: "From".into(),
+            at: None,
+            name: None,
+        };
+        let time = UiKind::DateTime {
+            label: "Leave".into(),
+            utc_ms: 0,
+        };
+        let choice = UiKind::Choice {
+            label: "Boat".into(),
+            options: vec![],
+            selected: 0,
+        };
+        let all = [&rows, &position, &time, &choice];
+        // Each hint and the kinds that take it.
+        let table: [(&str, &str, &[&UiKind]); 9] = [
+            ("look", "big", &[&rows]),
+            ("columns", "1", &[&rows]),
+            ("columns", "2", &[&rows]),
+            ("columns", "3", &[&rows]),
+            ("look", "row", &[&position, &time]),
+            ("look", "chips", &[&choice]),
+            ("look", "time", &[&time]),
+            ("chart", "lines", &[&rows]),
+            ("chart", "a", &[&rows]),
+        ];
+        for (name, value, takes) in table {
+            for kind in all {
+                let want = usize::from(!takes.contains(&kind));
+                assert_eq!(
+                    warned(kind, &[(name, value)]),
+                    want,
+                    "{name}={value} on {kind:?}"
+                );
+            }
+        }
+        // Headings go with columns.
+        assert_eq!(warned(&rows, &[("columns", "2"), ("heads", "A|B")]), 0);
+        assert_eq!(warned(&rows, &[("heads", "A|B"), ("columns", "2")]), 0);
+        assert_eq!(warned(&rows, &[("heads", "A|B")]), 1);
+        assert_eq!(warned(&rows, &[("columns", "9"), ("heads", "A|B")]), 2);
+        assert_eq!(warned(&rows, &[("columns", "2"), ("heads", "")]), 1);
+        assert_eq!(warned(&choice, &[("columns", "2"), ("heads", "A")]), 2);
+        // One node may have two looks.
+        assert_eq!(warned(&time, &[("look", "row"), ("look", "time")]), 0);
+        // Other values.
+        for value in ["0", "4", "x", ""] {
+            assert_eq!(warned(&rows, &[("columns", value)]), 1, "{value:?}");
+        }
+        assert_eq!(warned(&rows, &[("chart", "")]), 1);
+        assert_eq!(warned(&choice, &[("look", "wide")]), 1);
+    }
+
+    #[test]
+    fn the_hints_for_the_choice_of_a_time_are_known() {
+        let time = UiKind::DateTime {
+            label: "Leave".into(),
+            utc_ms: 0,
+        };
+        let choice = UiKind::Choice {
+            label: "Boat".into(),
+            options: vec![],
+            selected: 0,
+        };
+        let when = ("look", "when");
+        assert_eq!(warned(&time, &[when]), 0);
+        assert_eq!(warned(&choice, &[when]), 1);
+        for now in ["yes", "no"] {
+            assert_eq!(warned(&time, &[when, ("now", now)]), 0);
+            assert_eq!(warned(&time, &[("now", now), when]), 0);
+            assert_eq!(warned(&time, &[("now", now)]), 1);
+            assert_eq!(warned(&choice, &[("now", now)]), 1);
+        }
+        assert_eq!(warned(&time, &[when, ("now", "maybe")]), 1);
+        let now = ("now", "yes");
+        assert_eq!(warned(&time, &[when, now, ("first", "06:00")]), 0);
+        assert_eq!(warned(&time, &[when, now, ("first", "23:59")]), 0);
+        assert_eq!(warned(&time, &[when, ("first", "06:00")]), 1);
+        for bad in ["6:00", "24:00", "06:60", "0600", "+6:00", ""] {
+            assert_eq!(warned(&time, &[when, now, ("first", bad)]), 1, "{bad:?}");
+        }
+        assert_eq!(warned(&time, &[when, ("until", "1798761600000")]), 0);
+        assert_eq!(warned(&time, &[("until", "1798761600000")]), 1);
+        assert_eq!(warned(&time, &[when, ("until", "tomorrow")]), 1);
     }
 }

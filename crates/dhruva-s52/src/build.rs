@@ -218,6 +218,15 @@ pub(crate) enum Shown<'l> {
     },
 }
 
+/// The id, pivot and size of an item drawn with a sprite.
+fn symbol_at(item: &DrawItem) -> Option<(u16, [f32; 2], f32)> {
+    match item {
+        DrawItem::Symbol { id, at, size, .. } => Some((*id, *at, *size)),
+        DrawItem::PatternMark { id, at } => Some((*id, *at, 1.0)),
+        _ => None,
+    }
+}
+
 impl Shown<'_> {
     /// The S-52 display priority it is drawn at.
     pub(crate) fn priority(&self) -> u8 {
@@ -776,7 +785,16 @@ struct Section {
 /// of a raster. A list of them is their union.
 type Cover = Vec<Vec<P>>;
 
+/// The classes that mark a danger to the hull. A `LNDARE` point, an islet
+/// drawn as a dot, is one too.
+const DANGER_CLASSES: [&str; 3] = ["OBSTRN", "UWTROC", "WRECKS"];
+/// How far to each side of a danger's lines nothing may be laid over the
+/// chart. Round a symbol it is the symbol's own box.
+const CLEAR_LINE_MM: f64 = 1.5;
+
 struct Builder<'a> {
+    /// The [`DrawItem::Clear`] items, which end the list.
+    clears: Vec<DrawItem>,
     lib: &'a Library,
     s: &'a S52Settings,
     fr: Frame,
@@ -871,6 +889,7 @@ pub fn build_draw_list_ranked(
         sections: Vec::new(),
         seq: 0,
         lit_texts: HashSet::new(),
+        clears: Vec::new(),
         source: CellSource::S57,
         lc_reach: lc_reach_mm(lib) * units_per_mm,
         edge_top: HashMap::new(),
@@ -958,6 +977,7 @@ pub fn build_draw_list_ranked(
     }
     labels.sort_by_key(|(p, r, seq, _)| (*p, *r, *seq));
     items.extend(labels.into_iter().map(|(_, _, _, item)| item));
+    items.append(&mut b.clears);
     DrawList {
         items: merge_triangles(items),
     }
@@ -1099,8 +1119,50 @@ impl Builder<'_> {
         for (f, shown) in drawn {
             let index = feature_index(cell, f) as u64;
             let owner = cell_key | (index & 0xffff_ffff);
+            let drawn_from = (self.sections[section].items.len(), self.labels.len());
             self.feature(f, shown, &ctx, section, owner, covered, &near);
+            let islet = f.class == "LNDARE" && matches!(f.geometry, Geometry::Point(_));
+            if islet || DANGER_CLASSES.contains(&f.class.as_str()) {
+                self.keep_clear(section, drawn_from);
+            }
         }
+    }
+
+    /// Marks what a danger just drew (its items and labels from
+    /// `drawn_from` on) as not to be tinted or covered: a disc round each
+    /// symbol's sprite, a band along each line.
+    fn keep_clear(&mut self, section: usize, (item, label): (usize, usize)) {
+        let units_per_px = self.fr.units_per_mm / self.fr.px_per_mm;
+        let line_px = (CLEAR_LINE_MM * self.fr.px_per_mm) as f32;
+        let clears: Vec<DrawItem> = self.sections[section].items[item..]
+            .iter()
+            .map(|(_, _, _, i)| i)
+            .chain(self.labels[label..].iter().flat_map(|l| &l.items))
+            .filter_map(|i| match symbol_at(i) {
+                Some((id, at, size)) => {
+                    // The pivot may be far from the middle (a pattern's
+                    // is near a corner). Half the diagonal covers the box
+                    // however the symbol is turned about its middle.
+                    // The box at the size drawn, so the hole follows a
+                    // symbol drawn smaller when zoomed out.
+                    let at = [f64::from(at[0]), f64::from(at[1])];
+                    let b = self.symbol_box(id, at, f64::from(size))?;
+                    let r = (b.x1 - b.x0).hypot(b.y1 - b.y0) / 2.0 / units_per_px;
+                    Some(DrawItem::Clear {
+                        radius_px: r as f32 + 1.0,
+                        points: vec![f32s([(b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0])],
+                    })
+                }
+                None => match i {
+                    DrawItem::Line { points, .. } => Some(DrawItem::Clear {
+                        radius_px: line_px,
+                        points: points.clone(),
+                    }),
+                    _ => None,
+                },
+            })
+            .collect();
+        self.clears.extend(clears);
     }
 
     /// The reader's strokes of `f`, without the shared edges a feature of
@@ -2604,6 +2666,7 @@ mod tests {
             sections: Vec::new(),
             seq: 0,
             lit_texts: HashSet::new(),
+            clears: Vec::new(),
             source: CellSource::S57,
             lc_reach: 0.0,
             edge_top: HashMap::new(),

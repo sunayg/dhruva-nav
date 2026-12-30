@@ -24,6 +24,7 @@ import 'fakes/download_fixtures.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'fakes/test_view.dart';
+import 'plugins/weather_support.dart' show stepsFrom;
 
 class _MemStore implements TidePrefsStore {
   @override
@@ -253,6 +254,123 @@ void main() {
               }
             }
           }
+        });
+      }
+    }
+  }
+
+  // A phone with a navigation bar: the instrument strip takes its height,
+  // so the chart's buttons and the (i) sit close above the time bar, and the
+  // (i) shares the colour scale's row.
+  for (final linux in [false, true]) {
+    for (final ui in [UiSize.comfortable, UiSize.compact]) {
+      for (final wash in [false, true]) {
+        final where =
+            '${ui.name}_${linux ? 'linux' : 'default'}_'
+            '${wash ? 'scale' : 'no_scale'}';
+        testWidgets('no_empty_band_above_the_bar_$where', (tester) async {
+          linuxIf(linux);
+          api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
+          api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
+          api.chartButtonList = [
+            const ChartButtonDto(
+              plugin: 'org.example.harbours',
+              id: 'b',
+              label: [
+                UiCellDto(kind: UiCellKind.text, text: 'Wind', fieldIds: []),
+              ],
+              level: PluginLevelDto.info,
+              outsideOnly: false,
+            ),
+          ];
+          if (wash) {
+            api.fieldLegendBands = const [
+              FieldLegendBandDto(lo: 0, argb: 0xFF400000, ground: 0),
+              FieldLegendBandDto(lo: 5, argb: 0xFF800000, ground: 0),
+            ];
+            api.fieldLayerList = [
+              FieldLayerDto(
+                id: 'f',
+                plugin: 'org.example.harbours',
+                quantity: FieldQuantityDto.wind,
+                source: 'Made up',
+                runMs: api.pluginNowMs,
+                validTimes: stepsFrom(api.pluginNowMs, 24),
+                on_: true,
+                look: FieldLookDto.shading,
+                looks: const [FieldLookDto.shading],
+                wash: true,
+                marks: false,
+                inRangeAtChartTime: true,
+                stopped: false,
+                generation: 1,
+              ),
+            ];
+          }
+          tester.view.padding = const FakeViewPadding(bottom: 48);
+          tester.view.viewPadding = const FakeViewPadding(bottom: 48);
+          await pumpApp(
+            tester,
+            mode: ColourModeDto.day,
+            ui: ui,
+            size: const Size(412, 915),
+          );
+          for (var i = 0; i < 4; i++) {
+            await tester.pump(const Duration(milliseconds: 100));
+          }
+          final chip = find.byKey(
+            const Key('chartButton_org.example.harbours_b'),
+          );
+          final info = find.byKey(const Key('creditInfo'));
+          final line = find.byKey(const Key('creditLine'));
+          final bottom = tester.getRect(find.byType(FlutterMap)).bottom;
+          final close = DhruvaSizes.of(tester.element(info)).gapSmall;
+          expect(
+            bottom - tester.getRect(chip).bottom,
+            lessThanOrEqualTo(close),
+          );
+          // The right-hand column too, its own margin above the bar; MOB is
+          // its usual size and clear of everything.
+          final sizes = DhruvaSizes.of(tester.element(info));
+          final centre = tester.getRect(find.byKey(const Key('centreButton')));
+          expect(bottom - centre.bottom, lessThanOrEqualTo(sizes.mapButtonGap));
+          final mob = tester.getRect(find.byKey(const Key('mobButton')));
+          expect(mob.size, Size.square(sizes.mobButton));
+          for (final other in [chip, info]) {
+            expect(mob.overlaps(tester.getRect(other)), isFalse);
+          }
+
+          void clear() {
+            final button = tester.getRect(chip);
+            expect(button.overlaps(tester.getRect(info)), isFalse);
+            if (line.evaluate().isNotEmpty) {
+              expect(button.overlaps(tester.getRect(line)), isFalse);
+            }
+          }
+
+          expect(line, findsOneWidget);
+          clear();
+          final button = tester.getRect(chip);
+          final mark = tester.getRect(info);
+          if (wash) {
+            final scale = tester.getRect(find.byKey(const Key('fieldScale')));
+            expect(mark.top, lessThan(scale.bottom));
+            expect(mark.bottom, greaterThan(scale.top));
+            expect(mark.overlaps(scale), isFalse);
+          }
+          // The credit fades and comes back: nothing under it moves.
+          await tester.pump(FadingCredit.shownFor);
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(line, findsNothing);
+          expect(tester.getRect(chip), button);
+          expect(tester.getRect(info), mark);
+          await tester.tap(info);
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(line, findsOneWidget);
+          expect(tester.getRect(chip), button);
+          expect(tester.getRect(info), mark);
+          clear();
+          await tester.pumpWidget(const SizedBox.shrink());
         });
       }
     }

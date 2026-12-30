@@ -174,6 +174,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PackBoxDto dco_decode_box_autoadd_pack_box_dto(dynamic raw);
 
   @protected
+  PanelPickDto dco_decode_box_autoadd_panel_pick_dto(dynamic raw);
+
+  @protected
   PauseWhyDto dco_decode_box_autoadd_pause_why_dto(dynamic raw);
 
   @protected
@@ -525,6 +528,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PermissionDto> dco_decode_list_permission_dto(dynamic raw);
 
   @protected
+  List<PlaceButtonDto> dco_decode_list_place_button_dto(dynamic raw);
+
+  @protected
   List<PluginInfoDto> dco_decode_list_plugin_info_dto(dynamic raw);
 
   @protected
@@ -757,6 +763,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PackBoxDto? dco_decode_opt_box_autoadd_pack_box_dto(dynamic raw);
 
   @protected
+  PanelPickDto? dco_decode_opt_box_autoadd_panel_pick_dto(dynamic raw);
+
+  @protected
   PauseWhyDto? dco_decode_opt_box_autoadd_pause_why_dto(dynamic raw);
 
   @protected
@@ -832,10 +841,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PackUpdateDto dco_decode_pack_update_dto(dynamic raw);
 
   @protected
+  PanelPickDto dco_decode_panel_pick_dto(dynamic raw);
+
+  @protected
   PauseWhyDto dco_decode_pause_why_dto(dynamic raw);
 
   @protected
   PermissionDto dco_decode_permission_dto(dynamic raw);
+
+  @protected
+  PlaceButtonDto dco_decode_place_button_dto(dynamic raw);
 
   @protected
   PluginEventDto dco_decode_plugin_event_dto(dynamic raw);
@@ -1231,6 +1246,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PackBoxDto sse_decode_box_autoadd_pack_box_dto(SseDeserializer deserializer);
+
+  @protected
+  PanelPickDto sse_decode_box_autoadd_panel_pick_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   PauseWhyDto sse_decode_box_autoadd_pause_why_dto(
@@ -1672,6 +1692,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<PlaceButtonDto> sse_decode_list_place_button_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<PluginInfoDto> sse_decode_list_plugin_info_dto(
     SseDeserializer deserializer,
   );
@@ -1986,6 +2011,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  PanelPickDto? sse_decode_opt_box_autoadd_panel_pick_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PauseWhyDto? sse_decode_opt_box_autoadd_pause_why_dto(
     SseDeserializer deserializer,
   );
@@ -2093,10 +2123,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PackUpdateDto sse_decode_pack_update_dto(SseDeserializer deserializer);
 
   @protected
+  PanelPickDto sse_decode_panel_pick_dto(SseDeserializer deserializer);
+
+  @protected
   PauseWhyDto sse_decode_pause_why_dto(SseDeserializer deserializer);
 
   @protected
   PermissionDto sse_decode_permission_dto(SseDeserializer deserializer);
+
+  @protected
+  PlaceButtonDto sse_decode_place_button_dto(SseDeserializer deserializer);
 
   @protected
   PluginEventDto sse_decode_plugin_event_dto(SseDeserializer deserializer);
@@ -2567,6 +2603,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_pack_box_dto(
     PackBoxDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_panel_pick_dto(
+    PanelPickDto self,
     SseSerializer serializer,
   );
 
@@ -3153,6 +3195,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_place_button_dto(
+    List<PlaceButtonDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_plugin_info_dto(
     List<PluginInfoDto> self,
     SseSerializer serializer,
@@ -3561,6 +3609,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_panel_pick_dto(
+    PanelPickDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_pause_why_dto(
     PauseWhyDto? self,
     SseSerializer serializer,
@@ -3693,10 +3747,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_pack_update_dto(PackUpdateDto self, SseSerializer serializer);
 
   @protected
+  void sse_encode_panel_pick_dto(PanelPickDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_pause_why_dto(PauseWhyDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_permission_dto(PermissionDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_place_button_dto(
+    PlaceButtonDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_plugin_event_dto(

@@ -280,6 +280,41 @@ sent. The app knows these:
 | `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
 | `look` = `quiet` | a normal `Button` | Draws it as plain text, for a lesser action |
 | `opens` = `more` | a `Rows` | Ends each row with an arrow, for a list that opens something; the picked row has no tick |
+| `look` = `big` | a `Rows` | Puts the rows side by side as figures: small title, large value |
+| `columns` = `1`, `2` or `3` | a `Rows` | Lines up that many first detail cells in columns, the value last; the rest go on a second line |
+| `heads` = words split by `\|` | a `Rows` with `columns` | Heads the columns |
+| `chart` = a layer's id | a `Rows` | A tap on a feature of that layer with a row's id picks the row, and opens the panel if it is closed |
+| `look` = `row` | a `Position` or `DateTime` | Draws it as a list row; the whole row picks |
+| `look` = `time` | a `DateTime` | Asks only the time; the day stays |
+| `look` = `when` | a `DateTime` | Draws the whole choice of a time: a day, a time, any date |
+| `now` = `yes` or `no` | a `DateTime` with `look` = `when` | Adds "Now" and "Pick a time" above; `yes` picks Now |
+| `first` = `HH:MM` | a `DateTime` with `now` | "Pick a time" starts at this time tomorrow (06:00 without it) |
+| `until` = UTC milliseconds | a `DateTime` with `look` = `when` | No day button after this moment's day |
+| `look` = `chips` | a `Choice` | Shows chips that wrap, for any number of options |
+
+A `DateTime` may have both `look` = `row` and `look` = `time`.
+
+**Times are the app's job.** A plugin cannot know the user's time zone, so it
+never works out "tomorrow", a day or a clock time itself. It sends a moment
+(`utc_ms`) and gets a moment back (`SetDateTime`). The app shows and picks
+every `DateTime` in the zone of the user's times: the device's, or UTC if they
+chose that, and then it says UTC. For the same reason, write times in a panel
+as typed cells, never as text.
+
+With `look` = `when` the days are today and up to nine more. Another day keeps
+the clock time, also over a change to or from summer time; a clock time that a
+day does not have moves on. With `now`, a press on "Now" sends the present
+moment: take a moment within 60 seconds of your own clock as Now, and send
+`now` = `yes` back. "Pick a time" sends tomorrow at `first`. Without these
+hints the field is still a date and time that can be picked.
+
+**Picking a row from the chart.** Give the `Rows` the hint `chart` = the id of
+one of your layers, and give each feature of that layer the id of its row. A
+tap within reach of a feature is then the same `PickRow` action as a tap on the
+row. The nearest feature wins; inside an area, away from its edge, a line or a
+point across it wins. A layer that is off or not shown at the chart time takes
+no tap, nor does a greyed-out list, nor any tap during a route edit, a pick, an
+alarm or man overboard.
 
 A panel has one title: its own, or your plugin's name if it has none. A
 `Choice` of 2 to 5 short options is a row of buttons, else a drop-down.
@@ -325,8 +360,13 @@ with `fields_read` any. Rows say where it was read, and when, above the list.
 
 In a row, a `Cell::Time` within six days of now is written short ("Sun
 09:00"). Cells are joined with commas, and words before a time run into it,
-so `Text("ends")` then `Time` reads "ends Sun 09:00". Tables and facts keep
+so `Text("ends")` then `Time` reads "ends Sun 09:00". A chart button writes
+times the same way, with a dot between its other cells. Tables and facts keep
 full dates.
+
+**Pages.** A panel with several pages sends each as its whole tree. The app
+takes the first item's `id` as the page's name and shows a new page from its
+top, so keep that `id` the same while the page is the same.
 
 **Rows to pick from.** A `Rows` node is a list the person picks from: each
 row has an `id`, a `title`, `detail` cells (at most 6), a `value` cell and a
@@ -340,6 +380,37 @@ keeps a panel out of the app's Menu: it is reached from a button or a row.
 the open one. Both work only in `on_ui` (`not-allowed` elsewhere).
 
 The sample `plugins/chart-buttons/` uses all of this.
+
+### A button on a tapped place
+
+A tap on the chart opens a sheet about that place. A command with
+`takes_position` that is not a job is a button at the top of it, named by its
+`title`. There is nothing else to set up:
+
+```rust
+CommandInfo {
+    name: "show".into(),
+    title: "Show this place".into(),
+    effect: EffectClass::Reads,
+    is_job: false,
+    takes_position: true,
+}
+```
+
+The press is `on_ui("chart-place", "show", UiAction::SetPosition(place))`.
+`place.at` is where the person tapped. When they tapped a mark, it is the
+mark's position and `place.name` is its name; else there is no name.
+
+- It is a press like any other: you may open one of your panels or start a
+  job. So no panel of yours may be named `chart-place`.
+- The first 2 such commands are buttons, in the order you offer them. More are
+  left out.
+- A plugin that is not running has no button.
+- With such a button the sheet also opens on empty water, where there is
+  nothing else to show. A mark's own sheet has the button too.
+
+In the test kit, `kit.press_place("show", at, Some("Old Quay"))` presses it.
+The sample `plugins/place-button/` is all of this.
 
 What the plugin calls (modules in the SDK prelude): `log`, `settings`
 (`get`), `nav` (`latest_fix`, `magnetic_variation`), `routes` (read routes,

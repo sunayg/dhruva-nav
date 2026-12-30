@@ -6,6 +6,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
@@ -231,13 +232,22 @@ class CellContext {
     ],
   );
 
-  /// [cells] in one line with " · " between, an old age in [caution].
+  /// [cells] in one line with " · " between, an old age in [caution]. A
+  /// time near now is short, and words lead straight to it ("arrives Wed
+  /// 10:00").
   TextSpan line(List<UiCellDto> cells, Color caution) => TextSpan(
     children: [
       for (final (i, c) in cells.indexed) ...[
-        if (i > 0) const TextSpan(text: ' · '),
+        if (i > 0)
+          TextSpan(
+            text:
+                c.kind == UiCellKind.time &&
+                    cells[i - 1].kind == UiCellKind.text
+                ? ' '
+                : ' · ',
+          ),
         TextSpan(
-          text: text(c),
+          text: rowText(c),
           style: isOld(c) ? TextStyle(color: caution) : null,
         ),
       ],
@@ -268,7 +278,8 @@ String? hereCaption(CellContext ctx, Iterable<UiCellDto> cells) {
 }
 
 /// A plugin's rows: a title, a line under it, a value at the right. A tap
-/// sends the row's id.
+/// sends the row's id. The hint `look` = `big` draws them side by side as
+/// figures, and `columns` (with `heads`) lines their first cells up.
 class PanelRows extends StatelessWidget {
   const PanelRows({
     super.key,
@@ -309,8 +320,300 @@ class PanelRows extends StatelessWidget {
               style: theme.textTheme.bodySmall,
             ),
           ),
-        for (final r in node.pickRows) _row(context, r, caution),
+        if (hasHint(node, 'look', 'big'))
+          _figures(context, caution)
+        else if (_columns case final n?)
+          LayoutBuilder(
+            builder: (context, box) {
+              final table = _fit(context, n, box.maxWidth);
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: table == null
+                    ? [for (final r in node.pickRows) _row(context, r, caution)]
+                    : [
+                        if (table.heads.any((h) => h.isNotEmpty))
+                          _headings(context, table),
+                        for (final r in node.pickRows)
+                          _tableRow(context, table, r, caution),
+                      ],
+              );
+            },
+          )
+        else
+          for (final r in node.pickRows) _row(context, r, caution),
       ],
+    );
+  }
+
+  /// Rows that open something end in an arrow, and keep no room for a tick.
+  bool get _opens => hasHint(node, 'opens', 'more');
+
+  /// How many detail cells stand in columns; null without a good hint.
+  int? get _columns =>
+      [1, 2, 3].where((n) => hasHint(node, 'columns', '$n')).firstOrNull;
+
+  /// A row's tap target, marked as picked for a screen reader.
+  Widget _tappable(UiRowDto r, Widget child) => Semantics(
+    selected: r.id == node.pickedRow,
+    child: Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        key: Key('pickRow_${r.id}'),
+        onTap: onPick == null ? null : () => onPick!(r.id),
+        child: child,
+      ),
+    ),
+  );
+
+  /// The rows side by side, each a small title over a large value; they wrap
+  /// when there is no room.
+  Widget _figures(BuildContext context, Color caution) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return Wrap(
+      alignment: WrapAlignment.spaceBetween,
+      spacing: sizes.gapLarge,
+      runSpacing: sizes.gapSmall,
+      children: [
+        for (final r in node.pickRows)
+          MergeSemantics(
+            child: _tappable(
+              r,
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: sizes.tapFloor,
+                  minHeight: sizes.tile,
+                ),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
+                  child: _figure(context, r, theme, sizes, caution),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _figure(
+    BuildContext context,
+    UiRowDto r,
+    ThemeData theme,
+    DhruvaSizes sizes,
+    Color caution,
+  ) {
+    final warning = r.level == PluginLevelDto.warning;
+    final value = r.value;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                r.title,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: warning ? caution : null,
+                ),
+              ),
+            ),
+            // The picked one is marked by shape, not colour alone.
+            if (r.id == node.pickedRow) Icon(Icons.check, size: sizes.gapLarge),
+          ],
+        ),
+        if (value != null)
+          Text(
+            ctx.rowText(value),
+            style: sizes
+                .figure(theme.textTheme)
+                ?.copyWith(color: ctx.isOld(value) || warning ? caution : null),
+          ),
+        if (r.detail.isNotEmpty)
+          Text.rich(
+            ctx.rowLine(r.detail, caution),
+            style: theme.textTheme.bodySmall,
+          ),
+      ],
+    );
+  }
+
+  /// The column widths that hold every cell on one line in [width]; null when
+  /// there are none (large text, a narrow panel), so the rows stay plain.
+  _Table? _fit(BuildContext context, int n, double width) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final words = [
+      for (final h in node.hints)
+        if (h.name == 'heads') ...h.value.split('|'),
+    ];
+    final valued = node.pickRows.any((r) => r.value != null);
+    final count = n + (valued ? 1 : 0);
+    final heads = [
+      for (var i = 0; i < count; i++) i < words.length ? words[i].trim() : '',
+    ];
+    final lead = _opens ? 0.0 : sizes.gapLarge * 2;
+    final trail = _opens ? IconTheme.of(context).size ?? sizes.icon : 0.0;
+    final base = DefaultTextStyle.of(context).style;
+    final bold = MediaQuery.boldTextOf(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final direction = Directionality.of(context);
+    double measure(String text, TextStyle? style) {
+      var s = base.merge(style);
+      if (bold) s = s.copyWith(fontWeight: FontWeight.bold);
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: s),
+        textDirection: direction,
+        textScaler: scaler,
+      )..layout();
+      final w = painter.width.ceilToDouble();
+      painter.dispose();
+      return w;
+    }
+
+    // The usual list text, else one size down.
+    for (final style in [
+      sizes.rowDetail(theme.textTheme),
+      theme.textTheme.bodyMedium,
+    ]) {
+      final titleStyle = style?.copyWith(fontWeight: FontWeight.w600);
+      var title = 0.0;
+      final widths = [
+        for (final h in heads) measure(h, theme.textTheme.bodySmall),
+      ];
+      for (final r in node.pickRows) {
+        title = math.max(title, measure(r.title, titleStyle));
+        for (var i = 0; i < count; i++) {
+          final c = _cellAt(r, n, i);
+          if (c != null) {
+            widths[i] = math.max(widths[i], measure(ctx.rowText(c), style));
+          }
+        }
+      }
+      final used =
+          lead +
+          title +
+          trail +
+          sizes.gapSmall * count +
+          widths.fold(0.0, (a, b) => a + b);
+      if (used <= width) {
+        final spare = (width - used) / count;
+        return _Table(
+          detail: n,
+          heads: heads,
+          widths: [for (final w in widths) w + spare],
+          lead: lead,
+          title: title,
+          trail: trail,
+          style: style,
+          titleStyle: titleStyle,
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Column [i] of [r]: a detail cell, or after the [n] of those the value.
+  static UiCellDto? _cellAt(UiRowDto r, int n, int i) =>
+      i == n ? r.value : r.detail.elementAtOrNull(i);
+
+  /// The headings. A screen reader hears each with its cell instead.
+  Widget _headings(BuildContext context, _Table t) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return ExcludeSemantics(
+      child: Row(
+        children: [
+          SizedBox(width: t.lead + t.title),
+          for (final (i, head) in t.heads.indexed) ...[
+            SizedBox(width: sizes.gapSmall),
+            SizedBox(
+              width: t.widths[i],
+              child: Text(
+                head,
+                textAlign: i == t.detail ? TextAlign.end : TextAlign.start,
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          ],
+          SizedBox(width: t.trail),
+        ],
+      ),
+    );
+  }
+
+  Widget _tableRow(BuildContext context, _Table t, UiRowDto r, Color caution) {
+    final sizes = DhruvaSizes.of(context);
+    final warning = r.level == PluginLevelDto.warning;
+    final ink = warning ? caution : null;
+    final rest = r.detail.skip(t.detail).toList();
+    Widget cell(int i) {
+      final c = _cellAt(r, t.detail, i);
+      if (c == null) return const SizedBox.shrink();
+      final text = ctx.rowText(c);
+      return Text(
+        text,
+        semanticsLabel: t.heads[i].isEmpty ? null : '${t.heads[i]} $text',
+        textAlign: i == t.detail ? TextAlign.end : TextAlign.start,
+        style: t.style?.copyWith(color: ctx.isOld(c) ? caution : ink),
+      );
+    }
+
+    return MergeSemantics(
+      child: _tappable(
+        r,
+        ConstrainedBox(
+          constraints: BoxConstraints(minHeight: sizes.tile),
+          child: Padding(
+            padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
+            child: Row(
+              children: [
+                if (!_opens)
+                  SizedBox(
+                    width: t.lead,
+                    child: r.id == node.pickedRow
+                        ? const Icon(Icons.check)
+                        : null,
+                  ),
+                SizedBox(
+                  width: t.title,
+                  child: Text(
+                    r.title,
+                    style: t.titleStyle?.copyWith(color: ink),
+                  ),
+                ),
+                SizedBox(width: sizes.gapSmall),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          for (var i = 0; i < t.widths.length; i++) ...[
+                            if (i > 0) SizedBox(width: sizes.gapSmall),
+                            SizedBox(width: t.widths[i], child: cell(i)),
+                          ],
+                        ],
+                      ),
+                      if (rest.isNotEmpty)
+                        Text.rich(
+                          ctx.rowLine(rest, caution),
+                          style: sizes.rowDetail(Theme.of(context).textTheme),
+                        ),
+                    ],
+                  ),
+                ),
+                if (_opens)
+                  SizedBox(
+                    width: t.trail,
+                    child: const Icon(Icons.chevron_right),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -320,68 +623,88 @@ class PanelRows extends StatelessWidget {
     final picked = r.id == node.pickedRow;
     final warning = r.level == PluginLevelDto.warning;
     final value = r.value;
-    // Rows that open something end in an arrow, and keep no room for a tick.
-    final opens = node.hints.any((h) => h.name == 'opens' && h.value == 'more');
-    return Semantics(
-      selected: picked,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          key: Key('pickRow_${r.id}'),
-          onTap: onPick == null ? null : () => onPick!(r.id),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: sizes.tile),
-            child: Padding(
-              padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
-              child: LayoutBuilder(
-                builder: (context, box) => Row(
-                  children: [
-                    // The picked row is marked by shape, not colour alone.
-                    if (!opens)
-                      SizedBox(
-                        width: sizes.gapLarge * 2,
-                        child: picked ? const Icon(Icons.check) : null,
+    return _tappable(
+      r,
+      ConstrainedBox(
+        constraints: BoxConstraints(minHeight: sizes.tile),
+        child: Padding(
+          padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
+          child: LayoutBuilder(
+            builder: (context, box) => Row(
+              children: [
+                // The picked row is marked by shape, not colour alone.
+                if (!_opens)
+                  SizedBox(
+                    width: sizes.gapLarge * 2,
+                    child: picked ? const Icon(Icons.check) : null,
+                  ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        r.title,
+                        style: sizes
+                            .rowTitle(theme.textTheme)
+                            ?.copyWith(color: warning ? caution : null),
                       ),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            r.title,
-                            style: sizes
-                                .rowTitle(theme.textTheme)
-                                ?.copyWith(color: warning ? caution : null),
-                          ),
-                          if (r.detail.isNotEmpty)
-                            Text.rich(
-                              ctx.rowLine(r.detail, caution),
-                              style: sizes.rowDetail(theme.textTheme),
-                            ),
-                        ],
+                      if (r.detail.isNotEmpty)
+                        Text.rich(
+                          ctx.rowLine(r.detail, caution),
+                          style: sizes.rowDetail(theme.textTheme),
+                        ),
+                    ],
+                  ),
+                ),
+                if (value != null) ...[
+                  SizedBox(width: sizes.gapSmall),
+                  // As wide as it needs, up to half, at the row's end.
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: box.maxWidth / 2),
+                    child: Text(
+                      ctx.rowText(value),
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: ctx.isOld(value) || warning ? caution : null,
                       ),
                     ),
-                    if (value != null) ...[
-                      SizedBox(width: sizes.gapSmall),
-                      // As wide as it needs, up to half, at the row's end.
-                      ConstrainedBox(
-                        constraints: BoxConstraints(maxWidth: box.maxWidth / 2),
-                        child: Text(
-                          ctx.rowText(value),
-                          textAlign: TextAlign.end,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            color: ctx.isOld(value) || warning ? caution : null,
-                          ),
-                        ),
-                      ),
-                    ],
-                    if (opens) const Icon(Icons.chevron_right),
-                  ],
-                ),
-              ),
+                  ),
+                ],
+                if (_opens) const Icon(Icons.chevron_right),
+              ],
             ),
           ),
         ),
       ),
     );
   }
+}
+
+/// How the columns of one list are laid out.
+class _Table {
+  const _Table({
+    required this.detail,
+    required this.heads,
+    required this.widths,
+    required this.lead,
+    required this.title,
+    required this.trail,
+    required this.style,
+    required this.titleStyle,
+  });
+
+  /// How many of a row's detail cells stand in columns.
+  final int detail;
+
+  /// One heading and one width a column, the value's last.
+  final List<String> heads;
+  final List<double> widths;
+
+  /// The widths of the tick, of the titles and of the arrow.
+  final double lead;
+  final double title;
+  final double trail;
+
+  final TextStyle? style;
+  final TextStyle? titleStyle;
 }

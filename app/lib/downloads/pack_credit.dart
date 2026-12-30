@@ -133,7 +133,16 @@ class CreditLine extends StatelessWidget {
 /// pan or zoom by the user). The (i) stays in the corner and shows it again.
 /// Nothing at all while [text] is null.
 class FadingCredit extends StatefulWidget {
-  const FadingCredit({super.key, required this.text, required this.mapMoved});
+  const FadingCredit({
+    super.key,
+    required this.text,
+    required this.mapMoved,
+    this.beside,
+  });
+
+  /// Something whose row the (i) shares; the line then shows over that row,
+  /// so nothing under it moves as the line comes and goes.
+  final Widget? beside;
 
   final String? text;
   final Stream<void> mapMoved;
@@ -190,30 +199,49 @@ class _FadingCreditState extends State<FadingCredit> {
   @override
   Widget build(BuildContext context) {
     final text = widget.text;
-    if (text == null) return const SizedBox.shrink();
+    final beside = widget.beside;
+    if (text == null) return beside ?? const SizedBox.shrink();
     final sizes = DhruvaSizes.of(context);
-    return Row(
+    final info = IconButton(
+      key: const Key('creditInfo'),
+      onPressed: () => setState(_show),
+      constraints: BoxConstraints.tightFor(
+        width: sizes.tapFloor,
+        height: sizes.tapFloor,
+      ),
+      padding: EdgeInsets.zero,
+      color: Theme.of(context).colorScheme.onSurface,
+      icon: const Icon(Icons.info_outline),
+    );
+    final line = AnimatedSwitcher(
+      duration: const Duration(milliseconds: 300),
+      child: _shown
+          ? CreditLine(text: text)
+          : const SizedBox.shrink(key: Key('creditHidden')),
+    );
+    if (beside == null) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          info,
+          Flexible(child: line),
+        ],
+      );
+    }
+    return Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        IconButton(
-          key: const Key('creditInfo'),
-          onPressed: () => setState(_show),
-          constraints: BoxConstraints.tightFor(
-            width: sizes.tapFloor,
-            height: sizes.tapFloor,
-          ),
-          padding: EdgeInsets.zero,
-          color: Theme.of(context).colorScheme.onSurface,
-          icon: const Icon(Icons.info_outline),
-        ),
-        Flexible(
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 300),
-            child: _shown
-                ? CreditLine(text: text)
-                : const SizedBox.shrink(key: Key('creditHidden')),
-          ),
+        line,
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            Flexible(child: beside),
+            SizedBox(width: sizes.gapSmall),
+            info,
+          ],
         ),
       ],
     );

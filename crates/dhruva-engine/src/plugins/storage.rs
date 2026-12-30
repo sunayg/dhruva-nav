@@ -775,9 +775,14 @@ fn walk(
             return false;
         }
         *budget -= 1;
-        let Ok(st) = rustix::fs::statat(dir, e.file_name(), AtFlags::SYMLINK_NOFOLLOW) else {
-            complete = false;
-            continue;
+        let st = match rustix::fs::statat(dir, e.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => st,
+            // Removed since it was listed: it holds nothing.
+            Err(Errno::NOENT) => continue,
+            Err(_) => {
+                complete = false;
+                continue;
+            }
         };
         let Ok(leaf) = std::str::from_utf8(raw) else {
             // Not a name a plugin can use; its bytes still count.
@@ -806,10 +811,49 @@ fn walk(
                         complete = false;
                     }
                 }
+                Err(Errno::NOENT) => {}
                 Err(_) => complete = false,
             },
             _ => {}
         }
     }
     complete
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_removed_during_a_walk_does_not_cut_it_short() {
+        // A download's `.part` file can go while the folder is counted, and a
+        // walk that is cut short counts the folder as full.
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..2000 {
+            std::fs::write(d.path().join(format!("f{i}")), b"").unwrap();
+        }
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let churn = {
+            let (stop, dir) = (stop.clone(), d.path().to_path_buf());
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    for i in 0..2000 {
+                        let p = dir.join(format!("f{i}"));
+                        std::fs::remove_file(&p).unwrap();
+                        std::fs::write(&p, b"").unwrap();
+                    }
+                }
+            })
+        };
+        let root = std::fs::File::open(d.path()).unwrap();
+        let cut = (0..200)
+            .filter(|_| {
+                let (mut found, mut dirs, mut budget) = (Vec::new(), 0, MEASURE_MAX_ENTRIES);
+                !walk(root.as_fd(), "", 0, &mut found, &mut dirs, &mut budget)
+            })
+            .count();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        churn.join().unwrap();
+        assert_eq!(cut, 0, "of 200 walks");
+    }
 }

@@ -22,7 +22,10 @@ typedef PickPlace = Future<PickedPlaceResult?> Function(String node);
 /// The longest place name the engine takes.
 const maxPlaceName = 200;
 
-String? _cutName(String name) {
+/// A mark's name as the place's: none when empty, cut to what the engine
+/// takes.
+String? placeName(String name) {
+  if (name.isEmpty) return null;
   final runes = name.runes;
   return runes.length <= maxPlaceName
       ? name
@@ -78,7 +81,7 @@ Future<PickedPlaceResult> placeAtTap(
     }
   }
   if (best == null) return point;
-  return (at: best.pos, name: best.name.isEmpty ? null : _cutName(best.name));
+  return (at: best.pos, name: placeName(best.name));
 }
 
 /// The bar at the bottom while a place is picked.

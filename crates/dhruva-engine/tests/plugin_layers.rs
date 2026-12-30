@@ -12,9 +12,11 @@ mod rig;
 use std::sync::{Arc, Mutex};
 
 use dhruva_core::ColourMode;
+use dhruva_core::LatLon as GeoLatLon;
 use dhruva_engine::PluginStore;
-use dhruva_engine::plugins::PluginState;
+use dhruva_engine::plugins::{PanelPick, PluginState};
 use dhruva_plugin_protocol::*;
+use fake_host::FakeHost;
 use rig::*;
 
 // ---------------------------------------------------------------- tiles
@@ -1625,4 +1627,284 @@ fn bad_time_range_dropped_and_counted() {
     r.advance_ms(1000);
     assert_eq!(r.features(A, RING), Some(3));
     assert_eq!(r.state(A), Some(PluginState::Running));
+}
+
+// ---------------------------------------------------------------- picking
+
+const LINES: &str = "lines";
+const LIST: &str = "list";
+const ZOOM: f64 = 10.0;
+const RADIUS: f64 = 20.0;
+
+/// A host that has loaded A, offering the layer `lines` and the panel `main`.
+fn up_pick(r: &Rig) -> FakeHost {
+    let h = r.hosts.recv_timeout(WAIT).expect("a host was launched");
+    h.wait_for(WAIT, |m| matches!(m, ToHost::Hello { .. }))
+        .expect("hello");
+    let Some(ToHost::Load { plugin, .. }) = h.wait_for(WAIT, is_load) else {
+        panic!("no load")
+    };
+    let mut offers = offers_layers(&[(LINES, "Lines")]);
+    offers.panels = vec![PanelInfo {
+        id: "main".into(),
+        title: "Main".into(),
+        menu: true,
+    }];
+    h.send(&FromHost::Loaded {
+        plugin,
+        offers,
+        compiled: None,
+    });
+    wait_until("running", || r.state(A) == Some(PluginState::Running));
+    h
+}
+
+fn list_of(ids: &[&str], hint: Option<&str>) -> UiNode {
+    let rows = ids
+        .iter()
+        .map(|id| UiRow {
+            id: (*id).into(),
+            title: (*id).into(),
+            detail: vec![],
+            value: None,
+            level: Level::Info,
+        })
+        .collect();
+    let mut n = UiNode::new(
+        LIST,
+        UiKind::Rows {
+            label: String::new(),
+            rows,
+            selected: None,
+        },
+        vec![],
+    );
+    n.hints = hint
+        .map(|v| ("chart".into(), v.into()))
+        .into_iter()
+        .collect();
+    n
+}
+
+fn set_list(r: &Rig, h: &FakeHost, list: UiNode) {
+    let tree = UiNode::new("root", UiKind::Column, vec![list]);
+    r.ask(
+        h,
+        A,
+        Request::SetPanel {
+            panel: "main".into(),
+            tree,
+        },
+    )
+    .unwrap();
+}
+
+fn track(id: &str, points: &[(f64, f64)]) -> Feature {
+    let mut f = line(points.iter().map(|&(a, o)| pt(a, o)).collect(), 0.6);
+    f.id = Some(id.into());
+    f
+}
+
+fn two_tracks() -> Vec<Feature> {
+    vec![
+        track("low", &[(10.0, 20.0), (10.0, 21.0)]),
+        track("high", &[(10.02, 20.0), (10.02, 21.0)]),
+    ]
+}
+
+fn pick(r: &Rig, lat: f64, lon: f64) -> Option<String> {
+    r.engine
+        .plugin_pick_at(GeoLatLon { lat, lon }, ZOOM, RADIUS)
+        .map(|p| p.row)
+}
+
+/// A rig with the two tracks on the chart and a list that names them.
+fn picking() -> (Rig, FakeHost) {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    r.set_layer(&h, A, LINES, two_tracks()).unwrap();
+    set_list(&r, &h, list_of(&["low", "high"], Some(LINES)));
+    (r, h)
+}
+
+#[test]
+fn the_nearer_of_two_lines_is_picked() {
+    let (r, _h) = picking();
+    let got = r.engine.plugin_pick_at(
+        GeoLatLon {
+            lat: 10.015,
+            lon: 20.5,
+        },
+        ZOOM,
+        RADIUS,
+    );
+    assert_eq!(
+        got,
+        Some(PanelPick {
+            plugin: A.into(),
+            panel: "main".into(),
+            node: LIST.into(),
+            row: "high".into(),
+        })
+    );
+    assert_eq!(pick(&r, 10.005, 20.5).as_deref(), Some("low"));
+}
+
+#[test]
+fn a_tap_farther_than_the_radius_picks_nothing() {
+    let (r, _h) = picking();
+    assert_eq!(pick(&r, 10.1, 20.5), None);
+    // Past the end of the lines.
+    assert_eq!(pick(&r, 10.0, 21.1), None);
+    // Numbers that are none.
+    for (lat, zoom, radius) in [
+        (f64::NAN, ZOOM, RADIUS),
+        (10.0, f64::INFINITY, RADIUS),
+        (10.0, ZOOM, f64::NAN),
+        (10.0, ZOOM, -1.0),
+    ] {
+        let at = GeoLatLon { lat, lon: 20.5 };
+        assert_eq!(r.engine.plugin_pick_at(at, zoom, radius), None);
+    }
+}
+
+#[test]
+fn a_line_across_180_degrees_is_hit_on_both_sides() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    r.set_layer(
+        &h,
+        A,
+        LINES,
+        vec![
+            track("east", &[(0.0, 179.0), (0.0, -179.0)]),
+            track("west", &[(1.0, -179.0), (1.0, 179.0)]),
+        ],
+    )
+    .unwrap();
+    set_list(&r, &h, list_of(&["east", "west"], Some(LINES)));
+    for lon in [179.5, -179.5, 180.0, -180.0] {
+        assert_eq!(pick(&r, 0.0, lon).as_deref(), Some("east"), "{lon}");
+        assert_eq!(pick(&r, 1.0, lon).as_deref(), Some("west"), "{lon}");
+    }
+    // Not the long way round.
+    assert_eq!(pick(&r, 0.0, 0.0), None);
+}
+
+#[test]
+fn a_hidden_layer_a_stopped_plugin_or_a_greyed_out_list_picks_nothing() {
+    let (r, h) = picking();
+    let hit = |r: &Rig| pick(r, 10.0, 20.5);
+    assert!(hit(&r).is_some());
+
+    // The layer switched off under Layers.
+    r.engine.set_plugin_layer(A, LINES, false, 1.0).unwrap();
+    assert_eq!(hit(&r), None);
+    r.engine.set_plugin_layer(A, LINES, true, 1.0).unwrap();
+
+    // The plugin's one switch.
+    r.engine.set_plugin_shown(A, false).unwrap();
+    assert_eq!(hit(&r), None);
+    r.engine.set_plugin_shown(A, true).unwrap();
+
+    // The list greyed out, or what holds it.
+    let mut off = list_of(&["low", "high"], Some(LINES));
+    off.off = Some("Working".into());
+    set_list(&r, &h, off);
+    assert_eq!(hit(&r), None);
+    let mut held = UiNode::new(
+        "held",
+        UiKind::Column,
+        vec![list_of(&["low", "high"], Some(LINES))],
+    );
+    held.off = Some("Working".into());
+    set_list(&r, &h, held);
+    assert_eq!(hit(&r), None);
+    set_list(&r, &h, list_of(&["low", "high"], Some(LINES)));
+    assert!(hit(&r).is_some());
+
+    // A fault: the layer is still drawn, but nobody is there to hear.
+    h.send(&FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Trap,
+        text: "boom".into(),
+    });
+    wait_until("stopped", || {
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    assert_eq!(r.features(A, LINES), Some(2));
+    assert_eq!(hit(&r), None);
+}
+
+#[test]
+fn a_layer_no_list_names_never_takes_a_tap() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    r.set_layer(&h, A, LINES, two_tracks()).unwrap();
+    // No panel at all.
+    assert_eq!(pick(&r, 10.0, 20.5), None);
+    // No hint, another layer's name, or no row with the feature's id.
+    for list in [
+        list_of(&["low", "high"], None),
+        list_of(&["low", "high"], Some("other")),
+        list_of(&["nobody"], Some(LINES)),
+    ] {
+        set_list(&r, &h, list);
+        assert_eq!(pick(&r, 10.0, 20.5), None);
+    }
+    // A feature without an id is nobody's row.
+    r.set_layer(
+        &h,
+        A,
+        LINES,
+        vec![line(vec![pt(10.0, 20.0), pt(10.0, 21.0)], 0.6)],
+    )
+    .unwrap();
+    set_list(&r, &h, list_of(&["low"], Some(LINES)));
+    r.advance_ms(1_100);
+    assert_eq!(pick(&r, 10.0, 20.5), None);
+}
+
+#[test]
+fn a_feature_not_shown_at_the_chart_time_is_not_picked() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    let now = r.now_ms();
+    r.set_timed_layer(
+        &h,
+        A,
+        LINES,
+        vec![(
+            track("low", &[(10.0, 20.0), (10.0, 21.0)]),
+            now + 3_600_000,
+            now + 7_200_000,
+        )],
+    )
+    .unwrap();
+    set_list(&r, &h, list_of(&["low"], Some(LINES)));
+    assert_eq!(pick(&r, 10.0, 20.5), None);
+    r.engine.set_chart_time(Some(now + 5_000_000));
+    assert_eq!(pick(&r, 10.0, 20.5).as_deref(), Some("low"));
+}
+
+#[test]
+fn points_are_picked_and_a_line_wins_over_the_area_it_crosses() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    let mut ring = area(10.0, 20.5, 0.5, 100);
+    ring.id = Some("area".into());
+    let mut mark = dot(12.0, 20.5);
+    mark.id = Some("mark".into());
+    r.set_layer(
+        &h,
+        A,
+        LINES,
+        vec![ring, mark, track("low", &[(10.0, 20.0), (10.0, 21.0)])],
+    )
+    .unwrap();
+    set_list(&r, &h, list_of(&["area", "mark", "low"], Some(LINES)));
+    assert_eq!(pick(&r, 10.0, 20.5).as_deref(), Some("low"));
+    assert_eq!(pick(&r, 10.2, 20.5).as_deref(), Some("area"));
+    assert_eq!(pick(&r, 12.0, 20.505).as_deref(), Some("mark"));
+    assert_eq!(pick(&r, 11.0, 20.5), None);
 }

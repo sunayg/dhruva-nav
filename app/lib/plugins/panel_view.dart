@@ -105,6 +105,12 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   List<PanelItem> _items = const [];
   String? _error;
 
+  final _scroll = ScrollController();
+
+  /// Which page the tree shows: a plugin's pages all come as one tree, so
+  /// a page is known by its first item.
+  String? _page;
+
   /// The pinned item, and how tall it was when last laid out.
   String? _pinId;
   double? _pinHeight;
@@ -163,6 +169,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   void dispose() {
     _sub?.cancel();
     widget.live?.removeListener(_liveChanged);
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -202,12 +209,26 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
     final t = _tree;
     _items = t == null ? const [] : flattenPanel(t);
+    _startNewPageAtTop();
     if (widget.viewArea case final view?) {
       // It may move the chart: not while this frame is built.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) view.tree(t);
       });
     }
+  }
+
+  /// The list itself is kept, so a field on the page keeps what is typed.
+  void _startNewPageAtTop() {
+    final first = _items.where((i) => i.node != null).firstOrNull;
+    if (first == null) return;
+    final page = '${widget.plugin}/${widget.panel}/${first.node!.id}';
+    final turned = _page != null && _page != page;
+    _page = page;
+    if (!turned) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+    });
   }
 
   PluginPanelInfoDto? _readInfo() {
@@ -451,6 +472,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
           children: [
             Expanded(
               child: ListView.builder(
+                controller: _scroll,
                 padding: padding,
                 itemCount: list.length,
                 itemBuilder: (context, i) => item(list[i]),
@@ -575,7 +597,8 @@ class PluginSidePanel extends StatelessWidget {
 
 /// A panel as a bottom sheet, at most `sheetMaxScreenFraction` of the screen
 /// tall, so the strips at the top stay in view. Its header carries the MOB
-/// button, as every sheet's does.
+/// button, as every sheet's does. The chart behind is not dimmed, and
+/// [takeTap] may use a tap on it (see [showBesideStrips]).
 Future<void> showPluginPanelSheet(
   BuildContext context, {
   required EngineApi api,
@@ -592,6 +615,7 @@ Future<void> showPluginPanelSheet(
   VoidCallback? onActed,
   ValueChanged<VoidCallback>? onOpened,
   VoidCallback? onPicking,
+  Future<bool> Function(Offset at)? takeTap,
 }) {
   final sizes = DhruvaSizes.of(context);
   final height =
@@ -601,6 +625,7 @@ Future<void> showPluginPanelSheet(
     context: context,
     isScrollControlled: true,
     constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height),
+    takeTap: takeTap,
     builder: (sheet) {
       if (!told) {
         told = true;

@@ -16,6 +16,7 @@ import 'package:latlong2/latlong.dart' show LatLng;
 
 import '../../engine/engine_api.dart';
 import '../engine_tile_provider.dart' show RenderQueue;
+import 'danger_marks.dart';
 import 'draw_list.dart';
 import 'symbol_atlas.dart';
 import 'tile_images.dart';
@@ -56,7 +57,16 @@ class VectorChartLayer extends StatefulWidget {
     this.inFlight = VectorChartLayerState.maxInFlight,
     this.band,
     this.keepStale = false,
+    this.dangerMarks,
+    this.keepClear,
   });
+
+  /// Told where this layer marks a danger.
+  final DangerMarks? dangerMarks;
+
+  /// This layer's filled areas are cut out there: a plugin's layer lies
+  /// over the chart.
+  final DangerMarks? keepClear;
 
   /// A new [generation] does not empty the layer: the tiles of the older
   /// generation stay drawn, each until its tile of the new one arrives (a
@@ -248,6 +258,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
 
   @override
   void dispose() {
+    widget.dangerMarks?.set(this, const [], () => const []);
     _styleToken++;
     _busyTimer?.cancel();
     _settleTimer?.cancel();
@@ -364,6 +375,8 @@ class VectorChartLayerState extends State<VectorChartLayer> {
         }
       }
     }
+    // Stand-ins draw their lines, so theirs count too.
+    _publishDangers([...views, for (final s in standIns) s.view]);
     // Stand-ins in use are not pushed out of the cache.
     for (final key in borrowed) {
       final tile = _cache.remove(key);
@@ -396,9 +409,33 @@ class VectorChartLayerState extends State<VectorChartLayer> {
             devicePixelRatio: MediaQuery.devicePixelRatioOf(context),
             settled: _settled,
             tick: _tick,
+            keepClear: widget.keepClear,
           ),
         ),
       ),
+    );
+  }
+
+  /// Where [views] mark a danger, for what is drawn over the chart.
+  void _publishDangers(List<VectorTileView> views) {
+    widget.dangerMarks?.set(
+      this,
+      [...views],
+      () => [
+        for (final v in views)
+          for (final (points, radius) in v.tile.clears)
+            (
+              [
+                for (var i = 0; i + 1 < points.length; i += 2)
+                  Offset(
+                        v.x + points[i] / kTileUnits,
+                        v.y + points[i + 1] / kTileUnits,
+                      ) *
+                      (256 / (1 << v.z)),
+              ],
+              radius,
+            ),
+      ],
     );
   }
 

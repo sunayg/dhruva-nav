@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart' show BoxHitTestResult;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -95,6 +96,7 @@ import 'place_mark_panel.dart';
 import 'tap_marker.dart';
 import 'tile_updates.dart';
 import 'vector/draw_list.dart' show logicalPxPerMm;
+import 'vector/danger_marks.dart';
 import 'vector/vector_layer.dart';
 
 export '../widgets/simulator_banner.dart';
@@ -260,6 +262,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// and the plugin whose panel is up as a sheet.
   final _sideShown = ValueNotifier<bool>(false);
   String? _sheetPlugin;
+
+  /// The panel of the modal sheet, while [_removeSheet] is set.
+  ({String plugin, String panel})? _sheetPanel;
 
   /// How to take the modal plugin sheet away.
   VoidCallback? _removeSheet;
@@ -1440,6 +1445,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _openedSub?.cancel();
     _tides.dispose();
     _chartTime.dispose();
+    _dangerMarks.dispose();
     for (final t in _shownChips.values) {
       t.cancel();
     }
@@ -1619,6 +1625,9 @@ class _ChartScreenState extends State<ChartScreen> {
           if (e.plugin?.plugin case final plugin?) _pluginCloses(plugin);
         }
         if (k == PluginEventKind.draftsChanged) _readDrafts();
+        if (k == PluginEventKind.draftFromPress) {
+          if (e.plugin?.draft case final id?) _openPressedDraft(id);
+        }
         if (k == PluginEventKind.noticeOver) {
           if (e.plugin?.req case final id?) _notices.over(id.toInt());
         }
@@ -1852,10 +1861,21 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
-  /// Bottom left of the chart: the colour scale and the plugins' buttons.
-  /// A chart too low for them has only the buttons that have to be seen (a
-  /// warning, or one for a place its plugin shows nothing of).
-  Widget _chartControls(double width, double height) {
+  /// Keeps the credit's state as it moves between its two places.
+  final _creditKey = GlobalKey();
+
+  Widget _creditMark({Widget? beside}) => ValueListenableBuilder<String?>(
+    key: _creditKey,
+    valueListenable: _credit,
+    builder: (context, text, _) =>
+        FadingCredit(text: text, mapMoved: _userMoved.stream, beside: beside),
+  );
+
+  /// Bottom left of the chart: the colour scale, with the [credit]'s (i) in
+  /// its row, and the plugins' buttons. A chart too low for them has only
+  /// the buttons that have to be seen (a warning, or one for a place its
+  /// plugin shows nothing of). With no scale the (i) sits above the buttons.
+  Widget _chartControls(double width, double height, {required bool credit}) {
     final sizes = DhruvaSizes.of(context);
     final low = height < sizes.chartButtonsFloor;
     return ListenableBuilder(
@@ -1867,7 +1887,8 @@ class _ChartScreenState extends State<ChartScreen> {
         _tidePrefs,
       ]),
       builder: (context, _) {
-        if (_chartButtonsHidden) return const SizedBox.shrink();
+        final alone = credit ? _creditMark() : const SizedBox.shrink();
+        if (_chartButtonsHidden) return alone;
         final t = _chartTime.time.utcMs;
         final shaded = low
             ? null
@@ -1880,29 +1901,46 @@ class _ChartScreenState extends State<ChartScreen> {
                 (!low || ChartButtons.mustBeSeen(b)))
               b,
         ];
-        if (low && buttons.isEmpty) return const SizedBox.shrink();
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (shaded != null) ...[
-              FieldScale(
+        if (low && buttons.isEmpty) return alone;
+        final scale = shaded == null
+            ? null
+            : FieldScale(
                 api: widget.api,
                 layer: shaded,
                 mode: widget.mode,
                 units: PanelUnits.fromPrefs(_tidePrefs.value),
-              ),
-              SizedBox(height: sizes.gapSmall),
-            ],
-            _withBearings(
-              (mode) => ChartButtons(
-                buttons: buttons,
-                width: width,
-                cells: (plugin) => _buttonCells(plugin, mode),
-                onPress: (b) => unawaited(_pressChartButton(b)),
+              );
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (scale == null) alone,
+            // More of them than the chart is high scroll; the chart still
+            // drags between them.
+            Flexible(
+              child: SingleChildScrollView(
+                reverse: true,
+                hitTestBehavior: HitTestBehavior.deferToChild,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (scale != null) ...[
+                      credit ? _creditMark(beside: scale) : scale,
+                      SizedBox(height: sizes.gapSmall),
+                    ],
+                    _withBearings(
+                      (mode) => ChartButtons(
+                        buttons: buttons,
+                        width: width,
+                        cells: (plugin) => _buttonCells(plugin, mode),
+                        onPress: (b) => unawaited(_pressChartButton(b)),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-            SizedBox(height: sizes.gapSmall),
           ],
         );
       },
@@ -1984,15 +2022,67 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  void _showDraft(DraftDto d) {
+  /// A draft's sheet is being opened: its points are not here yet.
+  bool _draftOpening = false;
+
+  /// A plugin made draft [id] right after a person's press: its sheet opens
+  /// at once. Never over an alarm, man overboard, a pick, a route edit or
+  /// another draft: then it waits in the strip, and does not come up later.
+  void _openPressedDraft(String id) {
+    if (!_mayOpenDraft() || _draftOpening || _draftOnChart.value != null) {
+      return;
+    }
+    final d = _drafts.where((d) => d.id == id).firstOrNull;
+    if (d == null) return;
+    // Asked again when the points are here: MOB may have been pressed.
+    _showDraft(d, mayOpen: _mayOpenDraft);
+  }
+
+  /// A draft comes by itself only over the chart or a plugin's own panel
+  /// sheet: never over a page the person went to since their press.
+  bool _mayOpenDraft() =>
+      mounted &&
+      !_viewAreaBlocked &&
+      (_removeSheet != null || (ModalRoute.of(context)?.isCurrent ?? false));
+
+  void _showDraft(DraftDto d, {bool Function()? mayOpen}) {
+    _draftOpening = true;
     unawaited(
       showDraftSheet(
         context,
         api: widget.api,
         draft: d,
-        onChart: (d) => _draftOnChart.value = d,
+        onChart: (d) {
+          _draftOpening = false;
+          _draftOnChart.value = d;
+        },
         say: _say,
+        approved: () => _draftApproved(d.kind),
+        mayOpen: mayOpen,
         units: PanelUnits.fromPrefs(_tidePrefs.value),
+      ).whenComplete(() => _draftOpening = false),
+    );
+  }
+
+  void _draftApproved(DraftKindDto kind) {
+    if (!mounted) return;
+    if (kind != DraftKindDto.route) {
+      _say('Approved');
+      return;
+    }
+    // A plugin's panel as a sheet would hide the message and its button.
+    _removeSheet?.call();
+    _say(
+      'Route saved',
+      duration: const Duration(seconds: 8),
+      action: (
+        label: 'Open',
+        onPressed: () {
+          // A mode that took the chart since keeps it.
+          if (!mounted || _edit != null || _areaEdit != null) return;
+          if (_placePick != null) return;
+          _openRoutes();
+        },
       ),
     );
   }
@@ -2066,6 +2156,10 @@ class _ChartScreenState extends State<ChartScreen> {
     layer: EngineTileLayer.overlayPacks,
   );
 
+  /// Where the vector charts on screen show dangers: the field tint is
+  /// left clear there.
+  final _dangerMarks = DangerMarks();
+
   /// The layers when the bands cannot be read: today's whole stack. Raster
   /// charts, vector charts, then the overlay packs.
   List<Widget> _wholeStackLayers() => [
@@ -2081,6 +2175,7 @@ class _ChartScreenState extends State<ChartScreen> {
       api: widget.api,
       mode: widget.mode,
       generation: _chartsGeneration,
+      dangerMarks: _dangerMarks,
     ),
     if (_overlayPacksOn)
       TileLayer(
@@ -2118,6 +2213,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 mode: widget.mode,
                 generation: _chartsGeneration,
                 band: i,
+                dangerMarks: _dangerMarks,
               )
             else
               TileLayer(
@@ -2484,6 +2580,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _openMark(WaypointDto mark) {
     if (_edit != null) return;
+    final places = _placeButtons();
     unawaited(
       _sheetAbout(
         toLatLng(mark.pos),
@@ -2503,6 +2600,26 @@ class _ChartScreenState extends State<ChartScreen> {
                     ),
                     child: _fromTheBoat(mark),
                   ),
+                  // What the buttons are for, under the name above.
+                  if (places.isNotEmpty) ...[
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Text(
+                        placePositionText(mark.pos),
+                        key: const Key('placePosition'),
+                        style: Theme.of(sheet).textTheme.titleMedium,
+                      ),
+                    ),
+                    PlaceButtons(
+                      buttons: places,
+                      onPress: (b) => unawaited(
+                        _pressPlace(b, (
+                          at: mark.pos,
+                          name: placeName(mark.name),
+                        )),
+                      ),
+                    ),
+                  ],
                   ListTile(
                     key: const Key('markGoTo'),
                     leading: const Icon(Icons.navigation),
@@ -2707,8 +2824,8 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Counts taps, so only the answer to the latest one is shown.
   int _pickSeq = 0;
 
-  /// A tap on the chart: a point while editing a route, else the objects of
-  /// the vector chart under it.
+  /// A tap on the chart: a point while editing a route, else a plugin's line
+  /// there, else the objects of the vector chart under it.
   void _onMapTap(LatLng at) {
     // While placing, a tap puts the cross there.
     if (_placing) {
@@ -2729,7 +2846,100 @@ class _ChartScreenState extends State<ChartScreen> {
       }
       return;
     }
-    _showObjectsAt(at);
+    // An alarm or MOB: no plugin hears of the tap.
+    if (_viewAreaBlocked) {
+      _showObjectsAt(at);
+      return;
+    }
+    unawaited(_pickAt(at));
+  }
+
+  /// The row of a plugin's list drawn where the person tapped is picked, and
+  /// its panel opens if it is closed. With none there, the tap is the chart's.
+  Future<void> _pickAt(LatLng at) async {
+    final seq = ++_pickSeq;
+    final pick = await _askPlugins(at);
+    // Tapped again, or a mode took the chart meanwhile.
+    if (!mounted || seq != _pickSeq || _edit != null) return;
+    if (_areaEdit != null || _placePick != null) return;
+    if (pick == null || _viewAreaBlocked) {
+      await _showObjectsAt(at);
+      return;
+    }
+    await _sendPick(pick);
+  }
+
+  /// The row of a plugin's list drawn at [at], if any.
+  Future<PanelPickDto?> _askPlugins(LatLng at) async {
+    try {
+      return await widget.api.pluginPickAt(
+        LatLonDto(lat: at.latitude, lon: at.longitude),
+        _map.camera.zoom,
+        DhruvaSizes.of(context).pickRadius,
+      );
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not ask the plugins about the tap: $e');
+      return null;
+    }
+  }
+
+  Future<void> _sendPick(PanelPickDto pick) async {
+    _pressed(pick.plugin);
+    try {
+      await widget.api.pluginUi(
+        pick.plugin,
+        pick.panel,
+        pick.node,
+        UiActionDto(kind: UiActionKind.pickRow, text: pick.row),
+      );
+    } on BridgeError catch (e) {
+      if (mounted) _say(e.message);
+      return;
+    }
+    if (mounted && !_viewAreaBlocked) _showPickedPanel(pick);
+  }
+
+  /// A tap behind a plugin's panel sheet: true when it hit a plugin's line,
+  /// and the sheet stays. Else it closes the sheet, as any tap behind one.
+  Future<bool> _takeTapBehindSheet(Offset global) async {
+    if (!mounted || !_mapReady) return false;
+    final chart = _bodyMapKey.currentContext?.findRenderObject();
+    final page = _scaffoldKey.currentContext?.findRenderObject();
+    if (chart is! RenderBox || page is! RenderBox) return false;
+    // On the chart itself, not on a strip or a button over it.
+    final hit = BoxHitTestResult();
+    page.hitTest(hit, position: page.globalToLocal(global));
+    if (!hit.path.any((e) => e.target == chart)) return false;
+    bool busy() =>
+        _edit != null ||
+        _areaEdit != null ||
+        _placePick != null ||
+        _viewAreaBlocked;
+    if (busy()) return false;
+    final seq = ++_pickSeq;
+    final at = _map.camera.screenOffsetToLatLng(chart.globalToLocal(global));
+    final pick = await _askPlugins(at);
+    if (!mounted) return false;
+    // Tapped again: the newer tap says what happens.
+    if (seq != _pickSeq) return true;
+    if (pick == null || busy()) return false;
+    unawaited(_sendPick(pick));
+    return true;
+  }
+
+  /// Open the panel a pick was made in, unless it is on the screen already.
+  void _showPickedPanel(PanelPickDto pick) {
+    final panel = (plugin: pick.plugin, panel: pick.panel);
+    if (_short == panel || (_sideShown.value && _pluginSide == panel)) return;
+    if (_removeSheet != null && _sheetPanel == panel) return;
+    final info = _pluginPanels
+        .where((p) => p.plugin == pick.plugin && p.panel == pick.panel)
+        .firstOrNull;
+    if (info == null) return;
+    // Another panel's sheet makes way: never one sheet on another.
+    _removeSheet?.call();
+    _openPluginPanel(info);
   }
 
   /// The spots whose sheets are open: in the sidebar they stack, and the
@@ -2776,12 +2986,27 @@ class _ChartScreenState extends State<ChartScreen> {
       for (final b in _chartButtons)
         if (b.outsideOnly && _outside(b.plugin, at)) b,
     ];
+    final places = _placeButtons();
     if (!hasChartObjectsSheet(
       found,
       fields: fields,
       offers: offers.isNotEmpty,
+      places: places.isNotEmpty,
     )) {
       return;
+    }
+    // What a place button sends: a mark near the tap, else the point.
+    PickedPlaceResult? place;
+    if (places.isNotEmpty) {
+      final sizes = DhruvaSizes.of(context);
+      place = await placeAtTap(
+        widget.api,
+        _map.camera,
+        at,
+        radius: sizes.pickRadius,
+        cellPx: sizes.clusterCellPx,
+      );
+      if (!mounted || seq != _pickSeq || _edit != null) return;
     }
     // Marked while the sheet is open, however it closes.
     final spot = TapSpot(at);
@@ -2791,6 +3016,11 @@ class _ChartScreenState extends State<ChartScreen> {
       found,
       onCovers: (sheet) => _uncover(spot, sheet),
       fields: fields,
+      places: places,
+      place: place,
+      onPlace: (b) {
+        if (place case final place?) unawaited(_pressPlace(b, place));
+      },
       offers: offers.isEmpty
           ? null
           : (sheet, width) => _withBearings(
@@ -2848,6 +3078,33 @@ class _ChartScreenState extends State<ChartScreen> {
         _following = true;
       }
     });
+  }
+
+  /// The buttons plugins have on a tapped place; none if they cannot be
+  /// read.
+  List<PlaceButtonDto> _placeButtons() {
+    try {
+      return widget.api.pluginPlaceButtons();
+    } catch (e) {
+      // Plugins are an extra: the tap shows what it always did.
+      debugPrint('Could not read the place buttons: $e');
+      return const [];
+    }
+  }
+
+  Future<void> _pressPlace(PlaceButtonDto b, PickedPlaceResult place) async {
+    // As any press: the plugin may open a panel the person had closed.
+    _pressed(b.plugin);
+    try {
+      await widget.api.pluginPressPlace(
+        b.plugin,
+        b.command,
+        place.at,
+        place.name,
+      );
+    } on BridgeError catch (e) {
+      if (mounted) _say(e.message);
+    }
   }
 
   /// Opens a sheet about the spot [at] with [open], which is given the
@@ -3261,7 +3518,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// Whether something else has the chart or the screen, so it cannot pick
-  /// an area.
+  /// an area, nor a draft open by itself.
   bool get _viewAreaBlocked =>
       _edit != null ||
       _areaEdit != null ||
@@ -3494,6 +3751,7 @@ class _ChartScreenState extends State<ChartScreen> {
     setState(() {
       _sheetPlugin = p.plugin;
     });
+    _sheetPanel = (plugin: p.plugin, panel: p.panel);
     _readJobs();
     // Ours until the app takes it away itself (a swap, a pick).
     var byPerson = true;
@@ -3537,6 +3795,7 @@ class _ChartScreenState extends State<ChartScreen> {
       },
       units: PanelUnits.fromPrefs(_tidePrefs.value),
       live: _live,
+      takeTap: _takeTapBehindSheet,
     );
     unawaited(
       closed.whenComplete(() {
@@ -4393,6 +4652,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                     api: widget.api,
                                     mode: widget.mode,
                                     controller: _chartTime,
+                                    dangerMarks: _dangerMarks,
                                   )
                                 else
                                   const SizedBox.shrink(),
@@ -4411,6 +4671,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                   api: widget.api,
                                   mode: widget.mode,
                                   chartTime: _chartTime,
+                                  dangerMarks: _dangerMarks,
                                 ),
                                 ValueListenableBuilder<List<LatLng>?>(
                                   valueListenable: _cm93Outline,
@@ -4588,8 +4849,8 @@ class _ChartScreenState extends State<ChartScreen> {
                             ),
                           ),
                         ),
-                        // Bottom left: the plugins' buttons, and under
-                        // them the credit. Licences (CC BY-SA,
+                        // Bottom left: the plugins' buttons and the
+                        // credit. Licences (CC BY-SA,
                         // ODbL) need it seen: it ends short of the map
                         // buttons' real width, every column included. On
                         // wide it sits in the sidebar, and over the chart
@@ -4644,45 +4905,17 @@ class _ChartScreenState extends State<ChartScreen> {
                                               _bottomLeftHeight.value = h;
                                             }
                                           },
-                                          child: Column(
-                                            mainAxisSize: MainAxisSize.min,
-                                            crossAxisAlignment:
-                                                CrossAxisAlignment.start,
-                                            children: [
-                                              // More of them than the chart
-                                              // is high scroll; the chart
-                                              // still drags between them.
-                                              Flexible(
-                                                child: SingleChildScrollView(
-                                                  reverse: true,
-                                                  hitTestBehavior:
-                                                      HitTestBehavior
-                                                          .deferToChild,
-                                                  child: _chartControls(
-                                                    box.maxWidth -
-                                                        sizes.gapSmall -
-                                                        (wide
-                                                            ? sizes.gapSmall
-                                                            : inset +
-                                                                  pad.right +
-                                                                  buttons +
-                                                                  sizes
-                                                                      .gapSmall),
-                                                    box.maxHeight,
-                                                  ),
-                                                ),
-                                              ),
-                                              if (credit)
-                                                ValueListenableBuilder<String?>(
-                                                  valueListenable: _credit,
-                                                  builder: (context, text, _) =>
-                                                      FadingCredit(
-                                                        text: text,
-                                                        mapMoved:
-                                                            _userMoved.stream,
-                                                      ),
-                                                ),
-                                            ],
+                                          child: _chartControls(
+                                            box.maxWidth -
+                                                sizes.gapSmall -
+                                                (wide
+                                                    ? sizes.gapSmall
+                                                    : inset +
+                                                          pad.right +
+                                                          buttons +
+                                                          sizes.gapSmall),
+                                            box.maxHeight,
+                                            credit: credit,
                                           ),
                                         ),
                                       ),
@@ -5080,6 +5313,9 @@ class _SafetyStripsState extends State<_SafetyStrips> {
             context: context,
             removeTop: strips.isNotEmpty && !beside,
             removeLeft: strips.isNotEmpty && beside,
+            // The instrument strip under the page takes the phone's bar:
+            // nothing above it keeps clear of the bar a second time.
+            removeBottom: true,
             child: page,
           ),
         ),

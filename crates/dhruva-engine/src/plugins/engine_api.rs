@@ -6,7 +6,8 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use dhruva_plugin_protocol::{
-    Bbox, ColourModeKind, HostError, MAX_SETTINGS_BYTES, Permission, UiAction, UiNode,
+    Bbox, ColourModeKind, HostError, MAX_LABEL_CHARS, MAX_SETTINGS_BYTES, Permission, PickedPlace,
+    UiAction, UiNode,
 };
 
 use super::StoppedPanel;
@@ -299,6 +300,62 @@ impl Engine {
         self.queue_ui(plugin, panel, id, UiAction::Press)
     }
 
+    /// The buttons running plugins have on a tapped place: by plugin name,
+    /// each plugin's in the order it offered the commands.
+    pub fn plugin_place_buttons(&self) -> Vec<super::PlaceButton> {
+        let Some(m) = self.plugin_manager() else {
+            return Vec::new();
+        };
+        let offered = super::lock(&m.shared.place_buttons);
+        let mut plugins: Vec<_> = offered.iter().collect();
+        plugins.sort_by_key(|(id, o)| (&o.name, *id));
+        plugins
+            .into_iter()
+            .flat_map(|(_, o)| o.buttons.iter().cloned())
+            .collect()
+    }
+
+    /// A person pressed a plugin's button on a tapped place (`name`: the
+    /// mark's, if they tapped one). It reaches the plugin as `on-ui` in the
+    /// panel `chart-place`, with the command as the node, and counts as any
+    /// press.
+    pub fn plugin_press_place(
+        &self,
+        plugin: &str,
+        command: &str,
+        at: dhruva_core::LatLon,
+        name: Option<String>,
+    ) -> Result<()> {
+        let invalid = |why: &str| Err(EngineError::InvalidInput(why.into()));
+        let on_globe = |v: f64, limit: f64| v.is_finite() && v.abs() <= limit;
+        if !on_globe(at.lat, 90.0) || !on_globe(at.lon, 180.0) {
+            return invalid("that position is off the globe");
+        }
+        if name
+            .as_ref()
+            .is_some_and(|n| n.chars().count() > MAX_LABEL_CHARS)
+        {
+            return invalid("that name is too long");
+        }
+        // Only a running plugin has buttons listed.
+        if !self
+            .plugin_place_buttons()
+            .iter()
+            .any(|b| b.plugin == plugin && b.command == command)
+        {
+            return Err(EngineError::NotFound);
+        }
+        let place = PickedPlace {
+            at: dhruva_plugin_protocol::LatLon {
+                lat_deg: at.lat,
+                lon_deg: at.lon,
+            },
+            name,
+        };
+        let panel = super::place_buttons::PLACE_PANEL;
+        self.queue_ui(plugin, panel, command, UiAction::SetPosition(place))
+    }
+
     /// One thing a person did, for the plugin to hear in its turn.
     fn queue_ui(&self, id: &str, panel: &str, node: &str, action: UiAction) -> Result<()> {
         let m = self.plugin_mgr()?;
@@ -332,6 +389,58 @@ impl Engine {
             Err(ActionError::Misfit(why)) => return Err(EngineError::InvalidInput(why.into())),
         }
         self.queue_ui(id, panel, node, action)
+    }
+
+    /// The row a tap on the chart at `at` means, if any: a list of a running
+    /// plugin's panel names a layer (hint `chart`), and the nearest feature
+    /// of that layer with a row's id, within `radius_px` at `zoom`, is it.
+    /// A layer that is not drawn and a greyed-out list never take a tap.
+    /// The app then sends the usual row pick.
+    pub fn plugin_pick_at(
+        &self,
+        at: dhruva_core::LatLon,
+        zoom: f64,
+        radius_px: f64,
+    ) -> Option<super::PanelPick> {
+        let numbers = [at.lat, at.lon, zoom, radius_px];
+        if !numbers.iter().all(|v| v.is_finite()) || radius_px < 0.0 {
+            return None;
+        }
+        let m = self.plugin_manager()?;
+        let offered = self.plugin_panel_list();
+        let states = super::lock(&m.shared.states).clone();
+        let at_ms = self.chart_ms_or(None);
+        let mut best: Option<(f64, super::PanelPick)> = None;
+        for list in m.shared.panels.chart_lists() {
+            let (plugin, panel) = (&list.plugin, &list.panel);
+            let heard = states.get(plugin) == Some(&PluginState::Running)
+                && offered.iter().any(|o| o.0 == *plugin && o.1 == *panel);
+            let drawn = !m.fields().is_hidden(plugin)
+                && m.store()
+                    .map(|s| s.layer_pref(plugin, &list.layer))
+                    .unwrap_or_default()
+                    .on;
+            if !heard || !drawn {
+                continue;
+            }
+            let ids = list.rows.iter().map(String::as_str).collect();
+            let found =
+                m.shared
+                    .layers
+                    .nearest(plugin, &list.layer, &ids, at, zoom, radius_px, at_ms);
+            if let Some((d, row)) = found
+                && best.as_ref().is_none_or(|(b, _)| d < *b)
+            {
+                let pick = super::PanelPick {
+                    plugin: list.plugin,
+                    panel: list.panel,
+                    node: list.node,
+                    row,
+                };
+                best = Some((d, pick));
+            }
+        }
+        best.map(|(_, pick)| pick)
     }
 
     /// The person picked a file for a plugin that asked (`PluginEvent::

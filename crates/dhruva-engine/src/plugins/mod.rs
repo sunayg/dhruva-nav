@@ -62,6 +62,7 @@ mod outbox;
 pub mod package;
 pub mod panels;
 pub mod perms;
+mod place_buttons;
 pub mod services;
 pub mod storage;
 mod store;
@@ -84,7 +85,8 @@ pub use install::{InstallOffer, PluginInfo};
 #[cfg(feature = "in-process-host")]
 pub use launcher::InProcessLauncher;
 pub use launcher::{ExitReason, HostConn, HostLauncher, HostMemory, ProcessLauncher};
-pub use layers::{LayerStats, PluginLayerInfo};
+pub use layers::{LayerStats, PanelPick, PluginLayerInfo};
+pub use place_buttons::{PLACE_PANEL, PlaceButton};
 pub use store::{HostKind, InstallSource, InstalledPlugin, LayerPref, PluginStore};
 #[cfg(test)]
 pub(crate) use supervisor::MSG_COST_MAX;
@@ -161,6 +163,11 @@ pub enum PluginEvent {
         id: u64,
     },
     DraftsChanged,
+    /// The plugin made this draft right after a person's press, so the app
+    /// may open it at once. Sent after `DraftsChanged`. It approves nothing.
+    DraftFromPress {
+        draft: uuid::Uuid,
+    },
     /// `Engine::plugin_chart_buttons` changed.
     ChartButtonsChanged,
     /// A plugin, right after a person's press, asks for one of its panels to
@@ -424,6 +431,8 @@ pub(crate) struct Shared {
     pub offered_panels: Mutex<BTreeMap<String, Vec<OfferedPanel>>>,
     /// The buttons running plugins put on the chart.
     pub buttons: chart_buttons::Buttons,
+    /// The buttons each running plugin has on a tapped place.
+    pub place_buttons: Mutex<BTreeMap<String, place_buttons::Offered>>,
     /// Each running plugin's settings schema, for the settings the person
     /// saves while it runs.
     pub schemas: Mutex<BTreeMap<String, String>>,

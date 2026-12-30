@@ -4,8 +4,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../plugins/field_format.dart';
+import '../plugins/place_pick.dart' show PickedPlaceResult;
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
+import '../widgets/position_text.dart';
 
 /// The sheet of what a tap on a vector chart found: warnings about the chart
 /// itself, the object the tap was for (its name, its light and the depth
@@ -21,18 +23,30 @@ import '../widgets/dhruva_sheet.dart';
 /// block under each plugin's name. They sit above the chart objects; with no
 /// vector chart under the tap either, and no block, there is no sheet.
 ///
-/// [offers] is what plugins offer for a tap outside all they show; it is
-/// first, with its own room across.
+/// [offers] is what plugins offer for a tap outside all they show, with its
+/// own room across.
+///
+/// [places] are the buttons plugins have on a tapped place; they are first,
+/// under what [place] says they are for: the mark's name and its position,
+/// or the position alone. A press closes the sheet and then calls [onPlace].
 Future<void> showChartObjectsSheet(
   BuildContext context,
   ObjectsAtDto found, {
   void Function(Cm93AreaDto)? onAdjust,
   List<(String, FieldBlock)> fields = const [],
   Widget Function(BuildContext sheet, double width)? offers,
+  List<PlaceButtonDto> places = const [],
+  PickedPlaceResult? place,
+  void Function(PlaceButtonDto button)? onPlace,
   void Function(Rect sheet)? onCovers,
 }) {
   final cell = found.cell;
-  if (!hasChartObjectsSheet(found, fields: fields, offers: offers != null)) {
+  if (!hasChartObjectsSheet(
+    found,
+    fields: fields,
+    offers: offers != null,
+    places: places.isNotEmpty,
+  )) {
     return Future.value();
   }
   final maxHeight =
@@ -58,6 +72,10 @@ Future<void> showChartObjectsSheet(
         onAdjust: onAdjust,
         fields: fields,
         offers: offers,
+        places: places,
+        place: place,
+        onPlace: onPlace,
+        title: chartObjectsTitle(found),
       ),
     ),
   );
@@ -68,7 +86,8 @@ bool hasChartObjectsSheet(
   ObjectsAtDto found, {
   required List<(String, FieldBlock)> fields,
   required bool offers,
-}) => found.cell != null || fields.isNotEmpty || offers;
+  bool places = false,
+}) => found.cell != null || fields.isNotEmpty || offers || places;
 
 /// The object the tap was for; null in open water.
 ChartObjectDto? _mainOf(List<ChartObjectDto> objects, int? i) =>
@@ -96,9 +115,19 @@ class ChartObjectsSheet extends StatefulWidget {
     this.onAdjust,
     this.fields = const [],
     this.offers,
+    this.places = const [],
+    this.place,
+    this.onPlace,
+    this.title,
   });
 
+  /// The sheet's title, so the place under it does not say it again.
+  final String? title;
+
   final Widget Function(BuildContext sheet, double width)? offers;
+  final List<PlaceButtonDto> places;
+  final PickedPlaceResult? place;
+  final void Function(PlaceButtonDto button)? onPlace;
 
   /// The chart cell under the tap; null when only the fields have
   /// something to say.
@@ -139,6 +168,14 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
             // Under the title, which is in the sheet's header.
             ..._warnings(context, cell),
             ..._summary(context),
+          ],
+          if (widget.places.isNotEmpty) ...[
+            if (widget.place case final place?)
+              _PlaceHead(place: place, title: widget.title),
+            PlaceButtons(
+              buttons: widget.places,
+              onPress: (b) => widget.onPlace?.call(b),
+            ),
           ],
           if (widget.offers case final offers?)
             Padding(
@@ -325,6 +362,88 @@ String depthText(double minM, double? maxM) {
         : 'Dries ${n(minM)} m to ${n(maxM)} m deep';
   }
   return '${n(minM)} to ${n(maxM)} m';
+}
+
+/// A position as the sheet of a place writes it.
+String placePositionText(LatLonDto p) =>
+    '${formatLat(p.lat)} ${formatLon(p.lon)}';
+
+/// Where the place buttons are for: the mark's name with its position under
+/// it, or the position alone.
+class _PlaceHead extends StatelessWidget {
+  const _PlaceHead({required this.place, this.title});
+
+  final PickedPlaceResult place;
+  final String? title;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final name = place.name == title ? null : place.name;
+    final position = placePositionText(place.at);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            name ?? position,
+            key: const Key('placeHead'),
+            // A very long name must not push the buttons far away.
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.headlineSmall,
+          ),
+          if (name != null)
+            Text(
+              position,
+              key: const Key('placePosition'),
+              style: theme.textTheme.titleMedium,
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The buttons plugins have on a tapped place, one under the other, at the
+/// top of a tap's sheet. A press closes the sheet first.
+class PlaceButtons extends StatelessWidget {
+  const PlaceButtons({super.key, required this.buttons, required this.onPress});
+
+  final List<PlaceButtonDto> buttons;
+  final void Function(PlaceButtonDto button) onPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        spacing: sizes.gapSmall,
+        children: [
+          for (final b in buttons)
+            FilledButton(
+              key: Key('placeButton_${b.plugin}_${b.command}'),
+              style: FilledButton.styleFrom(
+                // Desktop density must not shrink the tap target.
+                visualDensity: VisualDensity.standard,
+                minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+              ),
+              onPressed: () {
+                // Not twice: a second pop would take the page below.
+                if (ModalRoute.of(context)?.isCurrent != true) return;
+                Navigator.of(context).pop();
+                onPress(b);
+              },
+              child: Text(b.title, textAlign: TextAlign.center),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 /// Under the plugin's name, one line for each thing, "what · value", then

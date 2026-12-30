@@ -41,6 +41,32 @@ class PanelUnits {
     return deviceOffset?.call(utc) ?? utc.toLocal().timeZoneOffset;
   }
 
+  /// What a clock in the user's zone reads at [utcMs], as a UTC-flagged
+  /// `DateTime` so that days can be counted on it without the device's zone.
+  /// [utcMs] must be one [canShow] accepts.
+  DateTime wallTime(int utcMs) {
+    final t = DateTime.fromMillisecondsSinceEpoch(utcMs, isUtc: true);
+    return t.add(offsetAt(t));
+  }
+
+  /// The moment a clock in the user's zone reads this: the one way from a
+  /// clock time to a moment. Days past a month's end run on. A time the day
+  /// does not have (the clocks went forward) moves on by what was skipped;
+  /// one it has twice is the first.
+  int toUtcMs(int year, int month, int day, int hour, int minute) {
+    final wall = DateTime.utc(year, month, day, hour, minute);
+    if (utc) return wall.millisecondsSinceEpoch;
+    const oneDay = Duration(days: 1);
+    // The zone's offsets either side of any change near this time.
+    final before = offsetAt(wall.subtract(oneDay));
+    final after = offsetAt(wall.add(oneDay));
+    for (final offset in [before, after]) {
+      final t = wall.subtract(offset);
+      if (offsetAt(t) == offset) return t.millisecondsSinceEpoch;
+    }
+    return wall.subtract(before).millisecondsSinceEpoch;
+  }
+
   /// What shows for a time that cannot be shown.
   static const String noTime = '—';
 
@@ -63,8 +89,7 @@ class PanelUnits {
   /// for a time that cannot be shown.
   String dateTime(int utcMs) {
     if (!canShow(utcMs)) return noTime;
-    final t = DateTime.fromMillisecondsSinceEpoch(utcMs, isUtc: true);
-    final s = t.add(offsetAt(t));
+    final s = wallTime(utcMs);
     return '${s.year}-${_two(s.month)}-${_two(s.day)} '
         '${_two(s.hour)}:${_two(s.minute)}${utc ? ' UTC' : ''}';
   }
@@ -73,8 +98,7 @@ class PanelUnits {
   /// that cannot be shown.
   String timeOfDay(int utcMs) {
     if (!canShow(utcMs)) return noTime;
-    final t = DateTime.fromMillisecondsSinceEpoch(utcMs, isUtc: true);
-    final s = t.add(offsetAt(t));
+    final s = wallTime(utcMs);
     return '${_two(s.hour)}:${_two(s.minute)}${utc ? ' UTC' : ''}';
   }
 

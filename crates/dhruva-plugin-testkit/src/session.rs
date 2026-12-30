@@ -15,8 +15,9 @@ use dhruva_plugin_host::testkit::Unstable;
 use dhruva_plugin_host::{HostConfig, run};
 use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData, FromHost,
-    HostError, LatLon, Limits, Notice, Offers, PanelPress, Permission, PluginId, Reply, Request,
-    ToHost, UiAction, UiNode, Value, read_frame, write_frame,
+    HostError, LatLon, Limits, MAX_LABEL_CHARS, Notice, Offers, PLACE_PANEL, PanelPress,
+    Permission, PickedPlace, PluginId, Reply, Request, ToHost, UiAction, UiNode, Value,
+    check_position, read_frame, write_frame,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -1087,6 +1088,38 @@ impl Kit {
             result,
         });
         Ok(())
+    }
+
+    /// A person pressed the plugin's button on a tapped place (`name`: the
+    /// mark's, if they tapped one): `on-ui("chart-place", <command>,
+    /// set-position)`, with everything [`Kit::ui`] does. As in the app, only
+    /// the first two commands that take a position and are not jobs have a
+    /// button.
+    pub fn press_place(
+        &mut self,
+        command: &str,
+        at: LatLon,
+        name: Option<&str>,
+    ) -> Result<(), CallError> {
+        let has_button = self
+            .offers
+            .commands
+            .iter()
+            .filter(|c| c.takes_position && !c.is_job)
+            .take(2)
+            .any(|c| c.name == command);
+        if !has_button {
+            return Err(CallError::NoSuchCommand(command.to_string()));
+        }
+        check_position(&at, "that position").map_err(CallError::Failed)?;
+        if name.is_some_and(|n| n.chars().count() > MAX_LABEL_CHARS) {
+            return Err(CallError::Failed("that name is too long".into()));
+        }
+        let place = PickedPlace {
+            at,
+            name: name.map(str::to_string),
+        };
+        self.ui(PLACE_PANEL, command, UiAction::SetPosition(place))
     }
 
     /// The jobs the plugin started with `jobs.start` while it handled a

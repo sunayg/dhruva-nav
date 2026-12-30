@@ -108,6 +108,15 @@ impl Gate {
     }
 }
 
+/// A list of rows that says (hint `chart`) which layer draws its rows.
+pub(super) struct ChartList {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    pub layer: String,
+    pub rows: Vec<String>,
+}
+
 struct Entry {
     tree: UiNode,
     gate: Gate,
@@ -337,6 +346,33 @@ impl Panels {
         lock(&self.m)
             .get(&(plugin.to_string(), panel.to_string()))
             .map(|e| e.tree.clone())
+    }
+
+    /// Every list with a `chart` hint that can be picked from: not greyed
+    /// out, and in nothing that is.
+    pub(super) fn chart_lists(&self) -> Vec<ChartList> {
+        let mut out = Vec::new();
+        for ((plugin, panel), e) in lock(&self.m).iter() {
+            let mut todo = vec![&e.tree];
+            while let Some(n) = todo.pop() {
+                if n.off.is_some() {
+                    continue;
+                }
+                if let UiKind::Rows { rows, .. } = &n.kind
+                    && let Some((_, layer)) = n.hints.iter().find(|(k, _)| k == "chart")
+                {
+                    out.push(ChartList {
+                        plugin: plugin.clone(),
+                        panel: panel.clone(),
+                        node: n.id.clone(),
+                        layer: layer.clone(),
+                        rows: rows.iter().map(|r| r.id.clone()).collect(),
+                    });
+                }
+                todo.extend(n.children.iter().rev());
+            }
+        }
+        out
     }
 
     /// Panels with a change the app has not been told of, whose 100 ms are
