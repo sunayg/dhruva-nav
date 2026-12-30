@@ -30,6 +30,7 @@ import 'fakes/download_fixtures.dart';
 import 'fakes/test_view.dart';
 import 'plugin_ui_support.dart';
 import 'plugins/weather_support.dart' show stepsFrom;
+import 'helpers/menu_pages.dart';
 
 const _plugin = 'org.example.areas';
 
@@ -442,13 +443,7 @@ void main() {
     testWidgets('while_a_route_is_drawn', (tester) async {
       await pump(tester);
       expect(_card, findsOneWidget);
-      await tester.tap(find.byKey(const Key('menuButton')));
-      await tester.pumpAndSettle();
-      final item = find.byKey(const Key('menuNewRoute'));
-      await tester.ensureVisible(item);
-      await tester.pumpAndSettle();
-      await tester.tap(item);
-      await tester.pumpAndSettle();
+      await newRouteFromMenu(tester);
       expect(_card, findsNothing);
       await tester.tap(find.byKey(const Key('cancelEditButton')));
       await tester.pumpAndSettle();

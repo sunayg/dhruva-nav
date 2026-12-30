@@ -147,11 +147,8 @@ void main() {
                 mode: v.mode,
                 onSetMode: (_) {},
                 recording: false,
-                onMarkHere: null,
-                onToggleTrack: () {},
-                onNewRoute: () {},
-                anchor: AnchorButton.hidden,
-                onAnchor: () {},
+                showAnchor: false,
+                anchorArmed: false,
                 showCharts: false,
                 onPlace: (_) {},
                 extras: [

@@ -218,8 +218,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.buttonMinWidth,
     required this.smallButton,
     required this.bigButton,
-    required this.menuButtonMinWidth,
-    required this.menuSquareMinWidth,
     required this.shortScreen,
     required this.stripMin,
     required this.bannerMin,
@@ -350,8 +348,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     buttonMinWidth: 96,
     smallButton: 48,
     bigButton: 64,
-    menuButtonMinWidth: 150,
-    menuSquareMinWidth: 96,
     shortScreen: 480,
     stripMin: 56,
     bannerMin: 48,
@@ -482,8 +478,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     buttonMinWidth: 64,
     smallButton: 40,
     bigButton: 48,
-    menuButtonMinWidth: 130,
-    menuSquareMinWidth: 88,
     shortScreen: 480,
     stripMin: 40,
     bannerMin: 40,
@@ -630,14 +624,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The main button of a bar (route editing Done).
   final double bigButton;
-
-  /// The least width of an action button in the menu, with the icon beside
-  /// its label: buttons that wrap keep to it.
-  final double menuButtonMinWidth;
-
-  /// The least width of an action button with the icon over its label: the
-  /// menu's buttons are one row where each gets this much.
-  final double menuSquareMinWidth;
 
   /// A screen shorter than this (a phone held sideways) is short: the menu
   /// puts the place rows first, so they are in view.

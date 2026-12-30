@@ -22,7 +22,7 @@ LatLng toLatLng(LatLonDto p) => LatLng(p.lat, p.lon);
 
 /// The boat at [fix], pointing along its course over ground. The map is
 /// always north-up, so the icon turns by COG alone. It takes no taps: a
-/// mark under it (Mark here) still opens.
+/// mark under it (one dropped on the boat) still opens.
 class BoatLayer extends StatelessWidget {
   const BoatLayer({
     super.key,

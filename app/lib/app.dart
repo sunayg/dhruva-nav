@@ -32,6 +32,7 @@ import 'plugins/notice_sound.dart';
 import 'settings/chart_import_controller.dart';
 import 'settings/chart_view.dart';
 import 'settings/colour_mode_store.dart';
+import 'settings/colours.dart';
 import 'settings/settings_platform.dart';
 import 'settings/ui_prefs.dart';
 import 'theme.dart';
@@ -52,6 +53,7 @@ class DhruvaApp extends StatefulWidget {
     this.deviceGps,
     this.initialMode = ColourModeDto.day,
     this.modeStore,
+    this.colours,
     this.initialSize = UiSize.auto,
     this.initialInstrumentsFolded = false,
     this.initialSidebarFolded = false,
@@ -115,11 +117,14 @@ class DhruvaApp extends StatefulWidget {
   /// The tide preferences, loaded at start; defaults when none.
   final TidePrefsController? tidePrefs;
 
-  /// The colour mode to open in (the one saved last time).
+  /// Without [colours]: Auto is off, and this is the colour mode.
   final ColourModeDto initialMode;
 
-  /// Where a changed colour mode is saved; none in tests.
+  /// Without [colours], where a changed colour mode is saved.
   final ColourModeStore? modeStore;
+
+  /// The colour choice as kept from last time.
+  final ColoursStore? colours;
 
   final EngineApi api;
 
@@ -140,8 +145,11 @@ class DhruvaApp extends StatefulWidget {
 }
 
 class _DhruvaAppState extends State<DhruvaApp> {
-  late ColourModeDto _mode = widget.initialMode;
-  late final _modeNotifier = ValueNotifier(widget.initialMode);
+  /// Which colours to show. Made after the watches, so its first question
+  /// knows of a restored alarm.
+  late final ColoursController _colours;
+  late final ValueNotifier<ColourModeDto> _modeNotifier;
+  ColourModeDto get _mode => _colours.mode;
   late final _sizeNotifier = ValueNotifier(widget.initialSize);
   late final _bearingsNotifier = ValueNotifier(widget.initialBearings);
   late final _foldedNotifier = ValueNotifier(widget.initialInstrumentsFolded);
@@ -199,6 +207,20 @@ class _DhruvaAppState extends State<DhruvaApp> {
     // gone) may be left from an earlier run: replace it, but only once
     // both states were read. A watch that may be on keeps the old copy.
     if (_watch.stateRead && _mob.stateRead) _hub.confirmWatching();
+    _colours = ColoursController(
+      api: widget.api,
+      store:
+          widget.colours ??
+          ModeColoursStore(widget.initialMode, widget.modeStore),
+      alarmUp: () =>
+          _watch.showAlarmScreen ||
+          _watch.state.isAlarm ||
+          (_mob.active && _mob.showFullScreen) ||
+          _mob.alarmSounding,
+      alarms: Listenable.merge([_watch, _mob]),
+    );
+    _modeNotifier = ValueNotifier(_colours.mode);
+    _colours.addListener(_onColours);
     final gps = widget.deviceGps;
     if (gps != null) _gpsLink = GpsLink(widget.api, gps, _hub)..start();
     _lifecycle = AppLifecycleListener(
@@ -206,6 +228,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
         // Perhaps back from a settings page: the GPS may work now.
         unawaited(widget.deviceGps?.recheck());
         unawaited(_hub.recheckWarnings());
+        _colours.check();
       },
       onShow: () => widget.api.setAppVisible(true),
       onHide: () => widget.api.setAppVisible(false),
@@ -224,6 +247,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
     _lifecycle.dispose();
     _gpsLink?.dispose();
     HardwareKeyboard.instance.removeHandler(_mob.handleKey);
+    _colours.dispose();
     _mob.dispose();
     _watch.dispose();
     _hub.dispose();
@@ -239,17 +263,10 @@ class _DhruvaAppState extends State<DhruvaApp> {
     super.dispose();
   }
 
-  void _setMode(ColourModeDto m) {
-    setState(() => _mode = m);
-    _modeNotifier.value = m;
-    final store = widget.modeStore;
-    if (store != null) {
-      unawaited(
-        store.save(m).catchError((Object e) {
-          debugPrint('Colour mode not saved: $e');
-        }),
-      );
-    }
+  void _onColours() {
+    if (_colours.mode == _modeNotifier.value) return;
+    setState(() {});
+    _modeNotifier.value = _colours.mode;
   }
 
   void _setSize(UiSize s) {
@@ -526,7 +543,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
         mob: _mob,
         mode: _mode,
         modeListenable: _modeNotifier,
-        onSetMode: _setMode,
+        onSetMode: _colours.pick,
+        colours: _colours,
         sizeListenable: _sizeNotifier,
         onSetSize: _setSize,
         bearingsListenable: _bearingsNotifier,

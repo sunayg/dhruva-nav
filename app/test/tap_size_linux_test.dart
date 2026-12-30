@@ -16,6 +16,8 @@ import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:dhruva_fakes/fake_gpx_files.dart';
 
+import 'helpers/menu_pages.dart';
+
 const _boat = LatLonDto(lat: 18.92, lon: 72.83);
 
 void main() {
@@ -134,7 +136,7 @@ void main() {
         api.boat = true;
         await tester.tap(find.byKey(const Key('menuButton')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('menuAnchor')));
+        await tester.tap(find.byKey(const Key('menuPlace_anchor')));
         await tester.pumpAndSettle();
         await expectFloorScrolled(tester, 'Anchor');
         await back(tester);
@@ -194,7 +196,7 @@ void main() {
 
       testWidgets('new_route_editing', (tester) async {
         final semantics = await pumpApp(tester);
-        await openFromMenu(tester, 'New route');
+        await newRouteFromMenu(tester);
         await expectFloor(tester, 'route editing');
         semantics.dispose();
       });

@@ -11,6 +11,7 @@ import '../engine/engine_api.dart';
 import '../gps/gps_off.dart';
 import '../tides/tide_prefs.dart';
 import 'chart_import_controller.dart';
+import 'colours.dart';
 import 'settings_platform.dart';
 import 'ui_prefs.dart';
 
@@ -28,6 +29,7 @@ class SettingsDeps {
     required this.mapCentre,
     required this.platform,
     required this.tidePrefs,
+    this.colours,
     this.chartImport,
     this.downloads,
     this.network,
@@ -42,6 +44,9 @@ class SettingsDeps {
 
   /// The colour mode now, for the base map in Get charts.
   final ValueListenable<ColourModeDto> mode;
+
+  /// The colour choice; no Auto colours switch without it.
+  final ColoursController? colours;
 
   /// The Size choice now; the app sets the theme from it.
   final ValueListenable<UiSize> size;

@@ -282,7 +282,7 @@ void main() {
     });
   }
 
-  // Issue #86: on a phone or tablet the menu has no Drop anchor button, in
+  // Issue #86: on a phone or tablet the menu has no Anchor row, in
   // both sizes and every colour mode.
   for (final mode in ColourModeDto.values) {
     for (final size in [UiSize.compact, UiSize.comfortable]) {
@@ -306,8 +306,8 @@ void main() {
         api.boat = true;
         await tester.tap(find.byKey(const Key('menuButton')));
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('menuAnchor')), findsNothing);
-        expect(find.byKey(const Key('menuNewRoute')), findsOneWidget);
+        expect(find.byKey(const Key('menuPlace_anchor')), findsNothing);
+        expect(find.byKey(const Key('menuPlace_routes')), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }

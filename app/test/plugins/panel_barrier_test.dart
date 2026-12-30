@@ -170,7 +170,7 @@ void main() {
         await start(tester, v);
         await tester.tap(find.byKey(const Key('menuButton')).hitTestable());
         await tester.pumpAndSettle();
-        final row = find.byKey(const Key('menuNewRoute'));
+        final row = find.byKey(const Key('menuPlace_routes'));
         expect(barrierOf(tester, row)!.a, greaterThan(0));
       });
 

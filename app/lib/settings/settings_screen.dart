@@ -19,6 +19,7 @@ import '../tides/tide_settings_screen.dart';
 import '../widgets/dhruva_page.dart';
 import 'about_page.dart';
 import 'chart_import_controller.dart';
+import 'colours.dart';
 import 'chart_set.dart';
 import 'chart_settings_page.dart';
 import 'display_settings_page.dart';
@@ -37,6 +38,7 @@ class SettingsScreen extends StatefulWidget {
     required this.api,
     required this.watch,
     required this.mode,
+    this.colours,
     required this.size,
     required this.onSizeChanged,
     this.bearings,
@@ -58,6 +60,9 @@ class SettingsScreen extends StatefulWidget {
 
   /// The colour mode now, for the base map in Get charts.
   final ValueListenable<ColourModeDto> mode;
+
+  /// The colour choice, for the Auto colours switch.
+  final ColoursController? colours;
 
   /// The Size choice now; the app sets the theme from it.
   final ValueListenable<UiSize> size;
@@ -114,6 +119,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     api: widget.api,
     watch: widget.watch,
     mode: widget.mode,
+    colours: widget.colours,
     size: widget.size,
     onSizeChanged: widget.onSizeChanged,
     bearings: widget.bearings ?? _ownBearings,

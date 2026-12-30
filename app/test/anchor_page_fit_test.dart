@@ -90,11 +90,11 @@ void main() {
     // twice the text size (not this page's doing).
     if (textScale >= 2) tester.takeException();
     // A wide window has the menu in its sidebar.
-    if (!tester.any(find.byKey(const Key('menuAnchor')))) {
+    if (!tester.any(find.byKey(const Key('menuPlace_anchor')))) {
       await tester.tap(find.byKey(const Key('menuButton')));
       await tester.pumpAndSettle();
     }
-    final row = find.byKey(const Key('menuAnchor'));
+    final row = find.byKey(const Key('menuPlace_anchor'));
     await tester.ensureVisible(row);
     await tester.pumpAndSettle();
     await tester.tap(row);
