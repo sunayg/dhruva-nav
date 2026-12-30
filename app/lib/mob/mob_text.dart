@@ -195,6 +195,10 @@ String mobDistanceText(double nm) {
 String mobPositionText(LatLonDto p) =>
     '${formatLat(p.lat, decimals: 3)} ${formatLon(p.lon, decimals: 3)}';
 
+/// The position on two lines, for a narrow column.
+String mobPositionLines(LatLonDto p) =>
+    '${formatLat(p.lat, decimals: 3)}\n${formatLon(p.lon, decimals: 3)}';
+
 /// The bearing lines to show: one for True or Magnetic, two for Both. The
 /// magnetic value is the engine's (`bearingMagDeg`); null shows "—°M".
 List<String> mobBearingLines(MobGuidanceDto g, BearingMode mode) => [
@@ -289,4 +293,89 @@ List<String> mobNotices(MobWatch mob) => [
 int _lateMinutes(int seconds) {
   final m = _minutes(seconds);
   return m < 1 ? 1 : m;
+}
+
+/// Where the arrow points, in words: eight sectors of 45°, each centred on
+/// its direction. Relative to the course, or with [northUp] to the compass.
+String mobDirectionWords(double angleDeg, {required bool northUp}) {
+  const relative = [
+    'Ahead',
+    'Ahead, to starboard',
+    'To starboard',
+    'Behind, to starboard',
+    'Behind',
+    'Behind, to port',
+    'To port',
+    'Ahead, to port',
+  ];
+  const compass = [
+    'north',
+    'north-east',
+    'east',
+    'south-east',
+    'south',
+    'south-west',
+    'west',
+    'north-west',
+  ];
+  final i = (((angleDeg % 360 + 360) % 360 + 22.5) ~/ 45) % 8;
+  return northUp ? 'To the ${compass[i]}' : relative[i];
+}
+
+/// This close to the mark there is no direction to give.
+const mobAtMarkM = 10;
+
+/// The boat is at the mark: within [mobAtMarkM] by a live fix of good
+/// accuracy. Never with GPS lost or poor, silenced or not, nor when the
+/// numbers are [stale] (location off, the engine gone quiet).
+bool mobAtMark(MobStateDto s, {bool stale = false}) {
+  final g = s.guidance;
+  if (g == null || stale) return false;
+  final doubtful = s.causes.any(
+    (c) =>
+        c.kind == MobCauseKind.gpsLost || c.kind == MobCauseKind.poorAccuracy,
+  );
+  return !doubtful && g.distanceNm * _mPerNm <= mobAtMarkM;
+}
+
+/// The device GPS's words for location being off (DeviceGps).
+const _locationOff = 'Location is turned off on this device';
+
+/// Why the mark has no position. Location is called off only when [gpsOff]
+/// (the device GPS's reason) says so.
+String mobNoPositionReason(String? gpsOff, int ageS) {
+  if (gpsOff == _locationOff) {
+    return 'No position. Location is off on this device.';
+  }
+  if (gpsOff != null) {
+    final why = gpsOff.endsWith('.') ? gpsOff : '$gpsOff.';
+    return 'No position. $why';
+  }
+  return ageS >= mobGiveUpAfterS
+      ? 'No position.'
+      : 'No position yet. Looking for GPS.';
+}
+
+/// The question before a clear, which clears every mark.
+({String title, String body}) mobClearQuestion(List<MobMarkDto> marks) {
+  if (marks.isEmpty) return (title: 'Clear MOB?', body: 'The alarm stops.');
+  final lost = [
+    for (final m in marks)
+      if (m.pos == null) m.number,
+  ];
+  final kept = marks.length - lost.length;
+  return (
+    title: marks.length == 1
+        ? 'Clear MOB ${marks.single.number}?'
+        : 'Clear all MOBs?',
+    body: [
+      'The alarm and the arrow stop.',
+      if (kept == 1) 'The place is kept in Marks.',
+      if (kept > 1) 'The places are kept in Marks.',
+      if (lost.length == 1)
+        'MOB ${lost.single} has no position, so it is not kept.',
+      if (lost.length > 1)
+        'MOB ${lost.join(', ')} have no position, so they are not kept.',
+    ].join(' '),
+  );
 }
