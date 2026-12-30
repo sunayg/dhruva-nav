@@ -97,6 +97,7 @@ jobs:
       - run: cargo clippy --manifest-path crates/dhruva-plugin-testkit/Cargo.toml --all-targets -- -D warnings
       - run: cargo clippy -p dhruva-plugin-host --features testkit --all-targets -- -D warnings
       - run: scripts/test-check-plugin-licences.sh && scripts/check-plugin-licences.sh
+      - run: scripts/test-pack-plugin.sh
       # The network rule (chart downloader design): only dhruva-download
       # may use the HTTP client, and dhruva-engine for the plugin network
       # broker (plugin design §10.2, approved before the downloader design).
