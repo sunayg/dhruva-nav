@@ -25,6 +25,7 @@ import '../layout/sidebar.dart';
 import '../layout/wide.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
+import '../routes/shown_route_bar.dart';
 import '../settings/chart_import_controller.dart';
 import '../settings/chart_view.dart';
 import '../settings/settings_deps.dart';
@@ -73,6 +74,7 @@ import '../widgets/position_text.dart';
 import '../widgets/page_strips.dart';
 import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
+import 'bounds.dart';
 import 'chart_objects_sheet.dart';
 import 'chart_sheet.dart';
 import 'cm93_offset_sheet.dart';
@@ -456,6 +458,100 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A recorded track the user chose to show.
   TrackDto? _shownTrack;
 
+  /// A saved route chosen to be looked at: drawn dashed. One at a time.
+  RouteDto? _shownRoute;
+
+  /// [_shownRoute] has its bar under the chart (Show, or Done, on a phone).
+  /// Else the Routes page beside the chart shows it, and [_shownBy] is that
+  /// page's mark: only that page takes it away again.
+  bool _shownBar = false;
+  Object? _shownBy;
+
+  void _clearShown() {
+    if (_shownRoute == null) return;
+    setState(() {
+      _shownRoute = null;
+      _shownBar = false;
+    });
+  }
+
+  /// The route the open row of the Routes page beside the chart shows, or
+  /// null when it shows none.
+  void _showFromList(Object page, RouteDto? route) {
+    if (!mounted) return;
+    if (route == null) {
+      if (_shownBy == page && !_shownBar) _clearShown();
+      return;
+    }
+    setState(() {
+      _shownRoute = route;
+      _shownBar = false;
+      _shownBy = page;
+    });
+    _fitRoute(route);
+  }
+
+  /// Draw [route] with its bar under the chart, and fit the chart to it.
+  void _showWithBar(RouteDto route) {
+    setState(() {
+      _shownRoute = route;
+      _shownBar = true;
+      _following = false;
+    });
+    // After the frame: the bar makes the chart smaller.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && identical(_shownRoute, route)) _fitRoute(route);
+    });
+  }
+
+  void _fitRoute(RouteDto route) {
+    if (route.points.isEmpty) return;
+    _fitBounds(boundsOfPoints([for (final w in route.points) w.pos]));
+  }
+
+  /// The shown route's bar is up: it steps aside while something else has
+  /// the foot of the chart.
+  bool get _shownBarUp =>
+      _shownBar &&
+      _shownRoute != null &&
+      _edit == null &&
+      _areaEdit == null &&
+      _placePick == null &&
+      _viewArea == null &&
+      _short == null &&
+      _sheetPlugin == null &&
+      widget.mob.placingId == null;
+
+  Widget _shownRouteBar(RouteDto route) {
+    var nm = 0.0;
+    for (var i = 1; i < route.points.length; i++) {
+      nm += widget.api
+          .rangeBearing(route.points[i - 1].pos, route.points[i].pos)
+          .distanceNm;
+    }
+    return ShownRouteBar(
+      route: route,
+      lengthNm: nm,
+      onClose: _clearShown,
+      onFollow: () => unawaited(_followShown(route.id)),
+    );
+  }
+
+  Future<void> _followShown(String id) async {
+    // Read again: the engine follows the route as saved.
+    final RouteDto route;
+    try {
+      route = await widget.api.getRoute(id);
+      await widget.api.activateRoute(id);
+    } on BridgeError catch (e) {
+      if (mounted) _say(errorText(e));
+      return;
+    }
+    if (!mounted) return;
+    _setFollowed(route);
+    _menuTick.value++;
+  }
+
   /// Plugin notices and drafts (plan stage 4, Task 18). None of it is in the
   /// way of an alarm, the chart or route following: they only show here.
   late final NoticeCenter _notices;
@@ -648,6 +744,10 @@ class _ChartScreenState extends State<ChartScreen> {
       final route = await widget.api.activeRoute();
       if (!mounted || read != _routeRead) return;
       setState(() => _activeRoute = route);
+      // Followed now: its bar offers nothing.
+      if (_shownBar && route != null && route.id == _shownRoute?.id) {
+        _clearShown();
+      }
     } on BridgeError {
       return;
     }
@@ -657,6 +757,9 @@ class _ChartScreenState extends State<ChartScreen> {
   void _setFollowed(RouteDto route) {
     _routeRead++;
     setState(() => _activeRoute = route);
+    // Following takes the bar away. Beside the chart the open row keeps its
+    // route, which is drawn once: as the followed one.
+    if (_shownBar) _clearShown();
   }
 
   /// An engine motion with nothing in it (no fix yet) counts as none.
@@ -2249,6 +2352,7 @@ class _ChartScreenState extends State<ChartScreen> {
     // Play must not run on unseen while a route is drawn.
     _chartTime.stopPlay();
     _closeViewArea();
+    _clearShown();
     setState(() {
       _following = false;
       _edit = RouteEdit(
@@ -2450,6 +2554,25 @@ class _ChartScreenState extends State<ChartScreen> {
     if (wasActive && !stillActive) _showFollowed();
     edit.dispose();
     _say('${route.name} saved');
+    // The saved route is shown, unless it is the one being followed (which
+    // is drawn already).
+    if (!wasActive) _showSaved(route);
+  }
+
+  /// After Done: beside the chart Routes opens at [route]; on a phone it is
+  /// drawn with its bar.
+  void _showSaved(RouteDto route) {
+    // After the frame: the sidebar takes places again once the edit bar is
+    // gone from it.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _edit != null) return;
+      if (opensInSidebar(context)) {
+        _places?.popToMenu();
+        _openRoutes(route.id);
+      } else {
+        _showWithBar(route);
+      }
+    });
   }
 
   /// Leave edit mode, asking first if a change would be lost.
@@ -2507,6 +2630,8 @@ class _ChartScreenState extends State<ChartScreen> {
       }
     } else if (widget.watch.showAlarmScreen) {
       return;
+    } else if (_shownBarUp) {
+      _clearShown();
     } else if (widget.watch.armed) {
       widget.watch.moveToBackground();
     } else if (widget.downloads?.moveToBack case final toBack?) {
@@ -2550,6 +2675,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A route was deleted from the list. The engine has already stopped
   /// following it: show what it follows now.
   void _routeDeleted(String id) {
+    if (_shownRoute?.id == id) _clearShown();
     if (_activeRoute?.id != id) return;
     _showFollowed();
   }
@@ -3329,7 +3455,10 @@ class _ChartScreenState extends State<ChartScreen> {
     _map.move(LatLng(fit.center.latitude, centreLon), fit.zoom);
   }
 
-  void _openRoutes() {
+  /// Opens Routes, at [openId] if given.
+  void _openRoutes([String? openId]) {
+    // This page's mark on the route it shows.
+    final mark = Object();
     unawaited(
       openPlace<void>(
         context,
@@ -3339,7 +3468,17 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           bearings: widget.bearingsListenable,
           activeId: _activeRoute?.id,
-          onPreview: _fitBounds,
+          initialOpenId: openId,
+          onShow: (route) {
+            // Only a page beside the chart sends null, maybe as it goes.
+            if (route == null || SidebarScope.maybeOf(page) != null) {
+              _showFromList(mark, route);
+              return;
+            }
+            // Narrow: Show, back to the chart.
+            Navigator.of(page).pop();
+            _showWithBar(route);
+          },
           onActivate: (route) {
             _setFollowed(route);
             _menuTick.value++;
@@ -3817,6 +3956,12 @@ class _ChartScreenState extends State<ChartScreen> {
                                     ),
                                   ),
                                 ),
+                                // A route looked at, under the followed one,
+                                // which is never drawn twice.
+                                if (_shownRoute case final route?
+                                    when route.id != _activeRoute?.id &&
+                                        _edit == null)
+                                  ShownRouteLayer(route: route),
                                 // The followed route is above the marks and their
                                 // clusters: a badge never covers a route point.
                                 if (_activeRoute != null)
@@ -4091,6 +4236,13 @@ class _ChartScreenState extends State<ChartScreen> {
                     ),
                   if (_placePick != null)
                     PlacePickBar(onCancel: () => _finishPlace(null)),
+                  // The shown route's name, Close and Follow.
+                  ListenableBuilder(
+                    listenable: widget.mob,
+                    builder: (context, _) => _shownBarUp
+                        ? _shownRouteBar(_shownRoute!)
+                        : const SizedBox.shrink(),
+                  ),
                   // On a wide window the bar is in the sidebar instead.
                   if (_edit != null && !(wide && !_sidebarTooNarrow))
                     _editBar(sidebar: false),

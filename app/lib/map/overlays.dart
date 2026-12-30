@@ -536,6 +536,49 @@ class ActiveRouteLayer extends StatelessWidget {
   }
 }
 
+/// A route chosen to be looked at, not followed: dashed like a route under
+/// edit, with its numbered points. It takes no taps, so the marks and the
+/// chart under it keep theirs.
+class ShownRouteLayer extends StatelessWidget {
+  const ShownRouteLayer({super.key, required this.route});
+
+  final RouteDto route;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final pts = route.points;
+    return IgnorePointer(
+      child: Stack(
+        children: [
+          if (pts.length > 1)
+            PolylineLayer(
+              polylines: [
+                Polyline(
+                  points: [for (final p in pts) toLatLng(p.pos)],
+                  strokeWidth: 5,
+                  color: scheme.primary,
+                  pattern: StrokePattern.dashed(segments: const [14, 8]),
+                ),
+              ],
+            ),
+          MarkerLayer(
+            markers: [
+              for (var i = 0; i < pts.length; i++)
+                Marker(
+                  point: toLatLng(pts[i].pos),
+                  width: 48,
+                  height: 48,
+                  child: NumberedDot(key: Key('shownPoint$i'), number: i + 1),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// A recorded track shown on the chart.
 class TrackLayer extends StatelessWidget {
   const TrackLayer({super.key, required this.track});

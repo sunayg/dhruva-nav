@@ -8,7 +8,6 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../gpx/gpx_actions.dart';
 import '../layout/sidebar.dart';
-import '../map/bounds.dart';
 import '../settings/ui_prefs.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
@@ -34,7 +33,8 @@ class RoutesScreen extends StatefulWidget {
     this.bearings,
     this.files,
     this.onShowBounds,
-    this.onPreview,
+    this.onShow,
+    this.initialOpenId,
   });
 
   /// The files GPX needs; the real ones when null.
@@ -43,8 +43,13 @@ class RoutesScreen extends StatefulWidget {
   /// Show the imported items on the chart.
   final ValueChanged<BoundsDto>? onShowBounds;
 
-  /// Wide: move the chart to a route without closing the page.
-  final ValueChanged<BoundsDto>? onPreview;
+  /// Draw a route on the chart, or (null) nothing. In the sidebar the open
+  /// row's route is shown; on a phone the Show button sends it, and the
+  /// chart then closes the page.
+  final ValueChanged<RouteDto?>? onShow;
+
+  /// A route to open (and show) as the page opens: the one just saved.
+  final String? initialOpenId;
 
   /// Ticks when the chart's follow state may have changed (arrival, Stop
   /// from the chart); the page then asks [readActiveId] again.
@@ -98,34 +103,51 @@ class _RoutesScreenState extends State<RoutesScreen> {
   /// page; it is shown first and never repeated below.
   RouteSummaryDto? _pinned;
 
+  /// The summary of [RoutesScreen.initialOpenId], listed after the followed
+  /// route: a route just saved would else be at the end of a long list.
+  RouteSummaryDto? _first;
+
+  /// Counts row taps, so a slow read never opens a row after a later tap.
+  int _openSeq = 0;
+
+  /// Whether the page is beside the chart, and whether it has a route drawn
+  /// there. Kept for [dispose], which cannot ask the context.
+  bool _sidebar = false;
+  bool _showing = false;
+
   /// In the sidebar the chart stays in view; as a full page it does not.
   bool _inSidebar(BuildContext context) =>
       SidebarScope.maybeOf(context) != null;
 
-  Future<void> _tap(RouteSummaryDto r) async {
-    if (_open == r.id) {
-      setState(() => _open = null);
-      return;
-    }
-    await _openRow(r.id, preview: _inSidebar(context));
+  /// Draw [route] beside the chart, or take it away.
+  void _show(RouteDto? route) {
+    _showing = route != null;
+    widget.onShow?.call(route);
   }
 
-  Future<void> _openRow(String id, {required bool preview}) async {
+  Future<void> _tap(RouteSummaryDto r) async {
+    if (_open == r.id) {
+      _openSeq++;
+      setState(() => _open = null);
+      if (_sidebar) _show(null);
+      return;
+    }
+    await _openRow(r.id, show: _sidebar);
+  }
+
+  Future<void> _openRow(String id, {required bool show}) async {
+    final seq = ++_openSeq;
     try {
       final route = await widget.api.getRoute(id);
-      if (!mounted) return;
+      if (!mounted || seq != _openSeq) return;
       setState(() {
         _open = id;
         _openRoute = route;
         _error = null;
       });
-      if (preview && route.points.isNotEmpty) {
-        widget.onPreview?.call(
-          boundsOfPoints([for (final w in route.points) w.pos]),
-        );
-      }
+      if (show) _show(route);
     } catch (e) {
-      if (mounted) {
+      if (mounted && seq == _openSeq) {
         setState(() => _error = 'Could not read the route: ${errorText(e)}');
       }
     }
@@ -145,6 +167,13 @@ class _RoutesScreenState extends State<RoutesScreen> {
       }
     }
     if (_pinned?.id == id) return;
+    final summary = await _summaryOf(id);
+    if (summary == null || !mounted || _activeId != id) return;
+    setState(() => _pinned = summary);
+  }
+
+  /// A route's summary read from the route itself; null if it cannot be.
+  Future<RouteSummaryDto?> _summaryOf(String id) async {
     try {
       final route = await widget.api.getRoute(id);
       var nm = 0.0;
@@ -153,26 +182,34 @@ class _RoutesScreenState extends State<RoutesScreen> {
             .rangeBearing(route.points[i].pos, route.points[i + 1].pos)
             .distanceNm;
       }
-      if (!mounted || _activeId != id) return;
-      setState(
-        () => _pinned = RouteSummaryDto(
-          id: id,
-          name: route.name,
-          lengthNm: nm,
-          points: route.points.length,
-        ),
+      return RouteSummaryDto(
+        id: id,
+        name: route.name,
+        lengthNm: nm,
+        points: route.points.length,
       );
     } catch (_) {
-      // The row simply is not pinned.
+      // The row simply is not listed first.
+      return null;
     }
   }
 
-  /// The rows: the followed route first, then the loaded ones.
+  Future<void> _readFirst() async {
+    final id = widget.initialOpenId;
+    if (id == null) return;
+    final summary = await _summaryOf(id);
+    if (mounted) setState(() => _first = summary);
+  }
+
+  /// The rows: the followed route first, then the one the page opened for,
+  /// then the loaded ones.
   List<RouteSummaryDto> get _rows {
     // Stopping keeps the row listed (without its tag) until the next reload.
     final pinned = _pinned;
-    if (pinned == null) return _routes;
-    return [pinned, ..._routes.where((r) => r.id != pinned.id)];
+    final first = _first?.id == pinned?.id ? null : _first;
+    final top = [?pinned, ?first];
+    if (top.isEmpty) return _routes;
+    return [...top, ..._routes.where((r) => top.every((t) => t.id != r.id))];
   }
 
   Widget _legs(TextTheme text) {
@@ -244,15 +281,33 @@ class _RoutesScreenState extends State<RoutesScreen> {
     if (now != null) unawaited(_pin());
   }
 
-  /// The first read; the followed route is then open, without a preview.
+  /// The first read. The route asked for is then open and shown; else the
+  /// followed one is open, and the chart already draws it.
   Future<void> _start() async {
+    final seq = _openSeq;
     await _reload();
-    final id = _activeId;
-    if (id != null && mounted) await _openRow(id, preview: false);
+    await _readFirst();
+    final asked = widget.initialOpenId;
+    final id = asked ?? _activeId;
+    // A row tapped meanwhile wins.
+    if (id == null || !mounted || seq != _openSeq) return;
+    await _openRow(id, show: asked != null && _sidebar);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _sidebar = _inSidebar(context);
   }
 
   @override
   void dispose() {
+    // Leaving the page takes its route off the chart. After the frame: the
+    // chart cannot be rebuilt while this one is being taken down.
+    if (_sidebar && _showing) {
+      final onShow = widget.onShow;
+      WidgetsBinding.instance.addPostFrameCallback((_) => onShow?.call(null));
+    }
     widget.changes?.removeListener(_followMayHaveChanged);
     _sub?.cancel();
     _scroll.dispose();
@@ -330,6 +385,12 @@ class _RoutesScreenState extends State<RoutesScreen> {
     if (close) Navigator.of(context).pop();
   }
 
+  /// Show (on a phone): the chart draws the route and closes the page.
+  Future<void> _showOnChart(RouteSummaryDto r) => _run(() async {
+    final route = await widget.api.getRoute(r.id);
+    if (mounted) widget.onShow?.call(route);
+  });
+
   Future<void> _delete(RouteSummaryDto r) async {
     final active = r.id == _activeId;
     final ok = await confirmDelete(
@@ -347,6 +408,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
       if (active && mounted) setState(() => _activeId = null);
       widget.onRouteDeleted(r.id);
       if (_open == r.id) _open = null;
+      if (_first?.id == r.id) _first = null;
       if (mounted) await _reload();
     });
   }
@@ -418,6 +480,12 @@ class _RoutesScreenState extends State<RoutesScreen> {
                 label: active ? 'Stop following' : 'Follow',
                 onPressed: active ? _stop : () => _follow(r),
               ),
+              if (!active && !_sidebar)
+                QuietAction(
+                  key: Key('show_${r.id}'),
+                  label: 'Show',
+                  onPressed: () => _showOnChart(r),
+                ),
               QuietAction(
                 key: Key('edit_${r.id}'),
                 label: 'Edit',

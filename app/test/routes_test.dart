@@ -10,6 +10,7 @@ import 'package:dhruva/routes/routes_screen.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/overlays.dart';
 import 'package:dhruva/routes/route_edit_mode.dart';
+import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +24,7 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'fakes/night_buttons.dart';
 import 'fakes/test_view.dart';
+import 'plugin_ui_support.dart' show installInto, manifestOf, offerOf;
 
 WaypointDto wp(String id, String name, double lat, double lon) => WaypointDto(
   id: id,
@@ -286,6 +288,10 @@ void main() {
         await tester.tap(inSide('doneButton'));
         await tester.pump(const Duration(milliseconds: 100));
         expect(api.savedRoutes, hasLength(1));
+        await tester.pumpAndSettle();
+        // Routes opens at the saved route, ‹ goes back to the menu.
+        expect(find.byType(RoutesScreen), findsOneWidget);
+        await tester.tap(find.byKey(const Key('backButton')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('menuNewRoute')), findsOneWidget);
       });
@@ -1379,7 +1385,7 @@ void main() {
           child: RoutesScreen(
             api: api,
             activeId: null,
-            onPreview: (_) => calls.add('preview'),
+            onShow: (_) => calls.add('show'),
             onActivate: (_) => calls.add('activate'),
             onEdit: (_) {},
             onNew: () {},
@@ -1827,6 +1833,506 @@ void main() {
         expect(stopLabel(), findsNothing);
       });
     }
+  }
+
+  group('shown route', () {
+    RouteDto harbour() => RouteDto(
+      id: 'r1',
+      name: 'Harbour',
+      points: [wp('a', 'WP1', 18.9, 72.8), wp('b', 'WP2', 19.0, 72.7)],
+    );
+    RouteDto south() => RouteDto(
+      id: 'r2',
+      name: 'South',
+      points: [wp('c', 'WP1', 17.0, 71.0), wp('d', 'WP2', 17.2, 71.2)],
+    );
+
+    final shown = find.byType(ShownRouteLayer);
+    final bar = find.byKey(const Key('shownRouteBar'));
+    final close = find.byKey(const Key('shownRouteClose'));
+    final follow = find.byKey(const Key('shownRouteFollow'));
+    String? shownId(WidgetTester tester) => shown.evaluate().isEmpty
+        ? null
+        : tester.widget<ShownRouteLayer>(shown).route.id;
+
+    for (final run in ['comfortable', 'compact', 'linux']) {
+      Future<MapController> start(
+        WidgetTester tester,
+        Size size, {
+        ColourModeDto mode = ColourModeDto.day,
+        ValueNotifier<String?>? gpsOff,
+      }) async {
+        if (run == 'linux') {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        final map = MapController();
+        addTearDown(map.dispose);
+        await tester.pumpWidget(
+          DhruvaApp(
+            initialChartView: testView,
+            api: api,
+            mapController: map,
+            initialMode: mode,
+            gpsOff: gpsOff,
+            initialSize: switch (run) {
+              'comfortable' => UiSize.comfortable,
+              'compact' => UiSize.compact,
+              _ => UiSize.auto,
+            },
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        return map;
+      }
+
+      const narrowSize = Size(400, 800);
+      const wideSize = Size(1280, 800);
+      double floor() => run == 'comfortable' ? 48 : 40;
+
+      Future<void> wideRoutes(WidgetTester tester) async {
+        final item = find.byKey(const Key('menuPlace_routes'));
+        await tester.ensureVisible(item);
+        await tester.pumpAndSettle();
+        await tester.tap(item);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> press(WidgetTester tester, Finder f) async {
+        await tester.ensureVisible(f);
+        await tester.pumpAndSettle();
+        await tester.tap(f);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> narrowShow(WidgetTester tester, String id) async {
+        await openMenuItem(tester, 'Routes');
+        await tapRoute(tester, id);
+        await press(tester, find.byKey(Key('show_$id')));
+      }
+
+      /// Draw two points on a new route and press Done.
+      Future<void> drawTwo(WidgetTester tester) async {
+        final c = tester.getCenter(find.byType(FlutterMap));
+        await tapChart(tester, c + const Offset(-60, -40));
+        await tapChart(tester, c + const Offset(60, 40));
+        await tester.tap(find.byKey(const Key('doneButton')));
+        await tester.pumpAndSettle();
+      }
+
+      testWidgets('wide_open_row_draws_the_route_$run', (tester) async {
+        api.routes['r1'] = harbour();
+        api.routes['r2'] = south();
+        final map = await start(tester, wideSize);
+        await wideRoutes(tester);
+        expect(shown, findsNothing);
+        await tapRoute(tester, 'r1');
+        expect(shownId(tester), 'r1');
+        expect(find.byKey(const Key('shownPoint1')), findsOneWidget);
+        expect(map.camera.center.latitude, closeTo(18.95, 0.2));
+        expect(bar, findsNothing);
+        expect(find.byKey(const Key('show_r1')), findsNothing);
+        // Another row replaces it.
+        await tapRoute(tester, 'r2');
+        expect(shownId(tester), 'r2');
+        expect(map.camera.center.latitude, closeTo(17.1, 0.2));
+        // Closing the row removes it.
+        await tapRoute(tester, 'r2');
+        expect(shown, findsNothing);
+        // Leaving the page removes it.
+        await tapRoute(tester, 'r1');
+        await press(tester, find.byKey(const Key('backButton')));
+        expect(shown, findsNothing);
+        // New route removes it.
+        await wideRoutes(tester);
+        await tapRoute(tester, 'r1');
+        await press(tester, find.byKey(const Key('newRouteButton')));
+        expect(find.byKey(const Key('doneButton')), findsOneWidget);
+        expect(shown, findsNothing);
+      });
+
+      testWidgets('narrow_show_draws_fits_and_close_removes_$run', (
+        tester,
+      ) async {
+        api.routes['r1'] = harbour();
+        final map = await start(tester, narrowSize);
+        await openMenuItem(tester, 'Routes');
+        await tapRoute(tester, 'r1');
+        await press(tester, find.byKey(const Key('show_r1')));
+        expect(find.byType(RoutesScreen), findsNothing);
+        expect(shownId(tester), 'r1');
+        expect(map.camera.center.latitude, closeTo(18.95, 0.2));
+        expect(map.camera.center.longitude, closeTo(72.75, 0.2));
+        expect(
+          find.descendant(of: bar, matching: find.text('Harbour')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: bar, matching: find.textContaining('2 points')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: bar, matching: find.textContaining(' nm')),
+          findsOneWidget,
+        );
+        for (final f in [close, follow]) {
+          expect(f.hitTestable(), findsOneWidget);
+          expect(tester.getSize(f).height, greaterThanOrEqualTo(floor()));
+          expect(tester.getSize(f).width, greaterThanOrEqualTo(floor()));
+        }
+        expect(
+          find.byKey(const Key('mobButton')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(
+          tester.getRect(find.byKey(const Key('mobButton'))).bottom,
+          lessThanOrEqualTo(tester.getRect(bar).top),
+        );
+        await press(tester, close);
+        expect(bar, findsNothing);
+        expect(shown, findsNothing);
+      });
+
+      testWidgets('narrow_back_closes_the_bar_$run', (tester) async {
+        api.routes['r1'] = harbour();
+        await start(tester, narrowSize);
+        await narrowShow(tester, 'r1');
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(bar, findsNothing);
+        expect(shown, findsNothing);
+      });
+
+      testWidgets('narrow_follow_starts_following_and_removes_the_bar_$run', (
+        tester,
+      ) async {
+        api.routes['r1'] = harbour();
+        await start(tester, narrowSize);
+        await narrowShow(tester, 'r1');
+        await press(tester, follow);
+        expect(api.activated, ['r1']);
+        expect(bar, findsNothing);
+        expect(shown, findsNothing);
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+      });
+
+      testWidgets('a_refused_follow_keeps_the_bar_$run', (tester) async {
+        api.routes['r1'] = harbour();
+        await start(tester, narrowSize);
+        await narrowShow(tester, 'r1');
+        api.routes.remove('r1');
+        await press(tester, follow);
+        expect(api.activated, isEmpty);
+        expect(bar, findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('following_from_the_list_removes_the_bar_$run', (
+        tester,
+      ) async {
+        api.routes['r1'] = harbour();
+        api.routes['r2'] = south();
+        await start(tester, narrowSize);
+        await narrowShow(tester, 'r1');
+        await openMenuItem(tester, 'Routes');
+        await tapRoute(tester, 'r2');
+        await press(tester, find.byKey(const Key('activate_r2')));
+        expect(bar, findsNothing);
+        expect(shown, findsNothing);
+      });
+
+      testWidgets('deleting_the_shown_route_removes_it_narrow_$run', (
+        tester,
+      ) async {
+        api.routes['r1'] = harbour();
+        await start(tester, narrowSize);
+        await narrowShow(tester, 'r1');
+        await openMenuItem(tester, 'Routes');
+        await tapRoute(tester, 'r1');
+        await routeMore(tester, 'r1', 'delete');
+        await press(tester, find.byKey(const Key('confirmDeleteButton')));
+        await press(tester, find.byKey(const Key('backButton')));
+        expect(bar, findsNothing);
+        expect(shown, findsNothing);
+      });
+
+      testWidgets('deleting_the_shown_route_removes_it_wide_$run', (
+        tester,
+      ) async {
+        api.routes['r1'] = harbour();
+        await start(tester, wideSize);
+        await wideRoutes(tester);
+        await tapRoute(tester, 'r1');
+        await routeMore(tester, 'r1', 'delete');
+        await press(tester, find.byKey(const Key('confirmDeleteButton')));
+        expect(shown, findsNothing);
+      });
+
+      testWidgets('the_followed_route_is_drawn_once_$run', (tester) async {
+        api.routes['r1'] = harbour();
+        await start(tester, wideSize);
+        await wideRoutes(tester);
+        await tapRoute(tester, 'r1');
+        await press(tester, find.byKey(const Key('activate_r1')));
+        expect(shown, findsNothing);
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+        await tapRoute(tester, 'r1');
+        await tapRoute(tester, 'r1');
+        expect(shown, findsNothing);
+        expect(find.byKey(const Key('routePoint0')), findsOneWidget);
+      });
+
+      testWidgets('done_shows_the_saved_route_narrow_$run', (tester) async {
+        await start(tester, narrowSize);
+        await openMenuItem(tester, 'New route');
+        await drawTwo(tester);
+        final saved = api.savedRoutes.single;
+        expect(shownId(tester), saved.id);
+        expect(
+          find.descendant(of: bar, matching: find.text(saved.name)),
+          findsOneWidget,
+        );
+      });
+
+      testWidgets('done_shows_the_saved_route_wide_$run', (tester) async {
+        // Enough routes that a new one is far down the list.
+        for (var i = 0; i < 30; i++) {
+          api.routes['old$i'] = RouteDto(
+            id: 'old$i',
+            name: 'Old $i',
+            points: harbour().points,
+          );
+        }
+        await start(tester, wideSize);
+        await press(tester, find.byKey(const Key('menuNewRoute')));
+        await drawTwo(tester);
+        final saved = api.savedRoutes.single;
+        expect(find.byType(RoutesScreen), findsOneWidget);
+        expect(
+          find.byKey(Key('activate_${saved.id}')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(shownId(tester), saved.id);
+        expect(bar, findsNothing);
+        await press(tester, find.byKey(const Key('backButton')));
+        expect(shown, findsNothing);
+      });
+
+      for (final wide in [false, true]) {
+        final layout = wide ? 'wide' : 'narrow';
+        testWidgets('done_on_the_followed_route_shows_nothing_${layout}_$run', (
+          tester,
+        ) async {
+          api.routes['r1'] = harbour();
+          await start(tester, wide ? wideSize : narrowSize);
+          if (wide) {
+            await wideRoutes(tester);
+          } else {
+            await openMenuItem(tester, 'Routes');
+          }
+          await tapRoute(tester, 'r1');
+          await press(tester, find.byKey(const Key('activate_r1')));
+          if (!wide) await openMenuItem(tester, 'Routes');
+          await press(tester, find.byKey(const Key('edit_r1')));
+          final c = tester.getCenter(find.byType(FlutterMap));
+          await tapChart(tester, c + const Offset(0, 100));
+          await tester.tap(find.byKey(const Key('doneButton')));
+          await tester.pumpAndSettle();
+          expect(api.savedRoutes, hasLength(1));
+          expect(shown, findsNothing);
+          expect(bar, findsNothing);
+          expect(find.byType(RoutesScreen), findsNothing);
+        });
+      }
+
+      testWidgets('window_crossing_the_cut_off_throws_nothing_$run', (
+        tester,
+      ) async {
+        api.routes['r1'] = harbour();
+        await start(tester, wideSize);
+        await wideRoutes(tester);
+        await tapRoute(tester, 'r1');
+        tester.view.physicalSize = narrowSize;
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(shown, findsNothing);
+        tester.view.physicalSize = wideSize;
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        // Shown on a phone, then widened: the bar stays and still closes.
+        tester.view.physicalSize = narrowSize;
+        await tester.pumpAndSettle();
+        await press(tester, find.byKey(const Key('backButton')));
+        await narrowShow(tester, 'r1');
+        tester.view.physicalSize = wideSize;
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(shownId(tester), 'r1');
+        await press(tester, close);
+        expect(shown, findsNothing);
+      });
+
+      testWidgets('two_quick_taps_draw_the_later_route_$run', (tester) async {
+        final gated = GatedRouteApi();
+        api = gated;
+        api.routes['r1'] = harbour();
+        api.routes['r2'] = south();
+        await start(tester, wideSize);
+        await wideRoutes(tester);
+        final first = gated.gates['r1'] = Completer<void>();
+        await tapRoute(tester, 'r1');
+        await tapRoute(tester, 'r2');
+        first.complete();
+        await tester.pumpAndSettle();
+        expect(shownId(tester), 'r2');
+        expect(find.byKey(const Key('activate_r2')), findsOneWidget);
+        expect(find.byKey(const Key('activate_r1')), findsNothing);
+      });
+
+      testWidgets('the_bar_steps_aside_for_picks_and_plugin_sheets_$run', (
+        tester,
+      ) async {
+        const id = 'org.example.harbours';
+        api.routes['r1'] = harbour();
+        await installInto(
+          api,
+          offerOf(
+            manifest: manifestOf(id: id, name: 'Harbours'),
+          ),
+        );
+        api.pluginPanelList = [
+          const PluginPanelInfoDto(
+            menu: false,
+            plugin: id,
+            panel: 'list',
+            title: '',
+          ),
+        ];
+        UiNodeDto item(
+          String id,
+          UiKindDto kind, [
+          List<UiNodeDto> children = const [],
+        ]) => UiNodeDto(
+          id: id,
+          kind: kind,
+          children: children,
+          label: id,
+          facts: const [],
+          columns: const [],
+          rows: const [],
+          options: const [],
+          cells: const [],
+          hints: const [],
+          pickRows: const [],
+        );
+        api.panels[(id, 'list')] = item('root', UiKindDto.column, [
+          item('pos', UiKindDto.position),
+          item('a', UiKindDto.area),
+        ]);
+        api.chartButtonList = [
+          const ChartButtonDto(
+            plugin: id,
+            id: 'list',
+            label: [
+              UiCellDto(kind: UiCellKind.text, text: 'List', fieldIds: []),
+            ],
+            level: PluginLevelDto.info,
+            opens: 'list',
+            outsideOnly: false,
+          ),
+        ];
+        await start(tester, narrowSize);
+        await narrowShow(tester, 'r1');
+        await press(tester, find.byKey(const Key('chartButton_${id}_list')));
+        expect(find.byKey(const Key('shortSheet')), findsOneWidget);
+        expect(bar, findsNothing);
+        await press(tester, find.text('Pick'));
+        expect(find.byKey(const Key('placePickBar')), findsOneWidget);
+        expect(bar, findsNothing);
+        await press(tester, find.byKey(const Key('placePickCancel')));
+        await press(tester, find.byKey(const Key('areaDraw_a')));
+        expect(find.byKey(const Key('areaDoneButton')), findsOneWidget);
+        expect(bar, findsNothing);
+        await press(tester, find.byKey(const Key('areaCancelButton')));
+        await press(tester, find.byKey(const Key('pluginPanelClose')));
+        expect(bar, findsOneWidget);
+        expect(shownId(tester), 'r1');
+      });
+
+      for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
+        testWidgets('bar_has_no_filled_button_at_night_${mode.name}_$run', (
+          tester,
+        ) async {
+          api.routes['r1'] = harbour();
+          await start(tester, narrowSize, mode: mode);
+          await narrowShow(tester, 'r1');
+          expectOnlyMobFilledAtNight(
+            tester,
+            bar,
+            night: mode == ColourModeDto.night,
+          );
+        });
+      }
+
+      for (final size in const [Size(360, 640), Size(640, 360)]) {
+        testWidgets('bar_under_safety_strips_'
+            '${size.width.toInt()}x${size.height.toInt()}_$run', (
+          tester,
+        ) async {
+          api.routes['r1'] = harbour();
+          final gps = ValueNotifier<String?>(null);
+          addTearDown(gps.dispose);
+          await start(tester, const Size(400, 800), gpsOff: gps);
+          await narrowShow(tester, 'r1');
+          gps.value = 'Location is off.';
+          api.simulating.value = true;
+          api.s52RestoreErrorText = 'Saved depths could not be read.';
+          api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
+          tester.view.physicalSize = size;
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.byType(SimulatorBanner), findsOneWidget);
+        });
+      }
+
+      for (final (name, size, scale) in const [
+        ('phone_upright', Size(360, 640), 1.0),
+        ('phone_sideways', Size(640, 360), 1.0),
+        ('narrow_x2', Size(600, 900), 2.0),
+        ('narrow_sideways_x2', Size(850, 600), 2.0),
+      ]) {
+        testWidgets('bar_fits_${name}_$run', (tester) async {
+          api.routes['r1'] = harbour();
+          await start(tester, const Size(400, 800));
+          await narrowShow(tester, 'r1');
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          tester.view.physicalSize = size;
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(close.hitTestable(), findsOneWidget);
+          expect(follow.hitTestable(), findsOneWidget);
+          expect(
+            find.byKey(const Key('mobButton')).hitTestable(),
+            findsOneWidget,
+          );
+        });
+      }
+    }
+  });
+}
+
+/// [getRoute] waits for [gates], to answer two taps out of order.
+class GatedRouteApi extends FakeEngineApi {
+  final gates = <String, Completer<void>>{};
+
+  @override
+  Future<RouteDto> getRoute(String id) async {
+    await gates[id]?.future;
+    return super.getRoute(id);
   }
 }
 
