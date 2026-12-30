@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Issue #83: a map with no chart says why. Charts drawn only closer in:
-// "Zoom in to see your charts", the folder's area dashed, and "Zoom to
-// <folder>". Charts switched off: "Your charts here are switched off" and
-// "Switch <folder> on". "No charts" only when nothing covers the view.
+// "Zoom in to see your charts", the folder's area dashed, and "Zoom".
+// Charts switched off: "Your charts here are switched off" and
+// "Switch on". "No charts" only when nothing covers the view.
 // Both UI sizes, Linux density, Day and Night.
 
 import 'package:dhruva/app.dart';
@@ -111,8 +111,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
   }
 
-  final switchOn = find.widgetWithText(TextButton, 'Switch Satellite on');
-  final zoomTo = find.widgetWithText(TextButton, 'Zoom to Satellite');
+  final switchOn = find.widgetWithText(TextButton, 'Switch on');
+  final zoomTo = find.widgetWithText(TextButton, 'Zoom');
   final outline = find.byKey(const Key('folderOutline'));
 
   testWidgets('switched_off_says_so_and_switch_on_turns_the_folder_on', (
@@ -170,7 +170,7 @@ void main() {
     );
     await pumpApp(tester);
     await switchTo(tester, 'sat');
-    await tester.tap(find.widgetWithText(TextButton, 'Switch them on'));
+    await tester.tap(find.widgetWithText(TextButton, 'Switch on'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(api.folderCalls, [('/c/sat', true), ('/c/kap', true)]);
