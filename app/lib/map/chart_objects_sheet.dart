@@ -90,14 +90,28 @@ bool hasChartObjectsSheet(
 }) => found.cell != null || fields.isNotEmpty || offers || places;
 
 /// The object the tap was for; null in open water.
-ChartObjectDto? _mainOf(List<ChartObjectDto> objects, int? i) =>
+ChartObjectDto? mainObjectOf(List<ChartObjectDto> objects, int? i) =>
     i != null && i >= 0 && i < objects.length ? objects[i] : null;
+
+/// What a boat must not miss among [objects] besides [main]; null with
+/// nothing.
+String? alsoHereText(List<ChartObjectDto> objects, ChartObjectDto? main) {
+  final notices = {
+    for (final o in objects)
+      if (o.notice && !identical(o, main))
+        (o.name ?? o.kind ?? o.className) +
+            (o.soundingM == null
+                ? ''
+                : ', ${depthText(o.soundingM!, o.soundingM)}'),
+  };
+  return notices.isEmpty ? null : 'Also here: ${notices.join('; ')}';
+}
 
 /// The sheet's title: the name (or what it is) of the object the tap was
 /// for; in open water the depth.
 String? chartObjectsTitle(ObjectsAtDto found) {
   if (found.cell == null) return null;
-  final main = _mainOf(found.objects, found.main);
+  final main = mainObjectOf(found.objects, found.main);
   if (main != null) return main.name ?? main.kind ?? main.className;
   final minM = found.depthMinM;
   return minM == null ? null : depthText(minM, found.depthMaxM);
@@ -153,7 +167,7 @@ class ChartObjectsSheet extends StatefulWidget {
 class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
   bool _details = false;
 
-  ChartObjectDto? get _main => _mainOf(widget.objects, widget.main);
+  ChartObjectDto? get _main => mainObjectOf(widget.objects, widget.main);
 
   @override
   Widget build(BuildContext context) {
@@ -258,23 +272,13 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
       small(caption),
     ];
     // What a boat must not miss is never only under Details.
-    final notices = {
-      for (final o in widget.objects)
-        if (o.notice && !identical(o, main))
-          (o.name ?? o.kind ?? o.className) +
-              (o.soundingM == null
-                  ? ''
-                  : ', ${depthText(o.soundingM!, o.soundingM)}'),
-    };
-    final alsoHere = notices.isEmpty
+    final notices = alsoHereText(widget.objects, main);
+    final alsoHere = notices == null
         ? null
         : Padding(
             key: const Key('alsoHere'),
             padding: EdgeInsets.fromLTRB(24, sizes.gap, 24, 0),
-            child: Text(
-              'Also here: ${notices.join('; ')}',
-              style: theme.textTheme.titleMedium,
-            ),
+            child: Text(notices, style: theme.textTheme.titleMedium),
           );
     if (main == null) {
       return [

@@ -154,6 +154,7 @@ void main() {
           cell: _cell,
           objects: [_buoy],
           main: 0,
+          onObject: true,
         );
         await pump(tester, size: wide, ui: ui, linux: linux);
         await tester.tapAt(tester.getCenter(find.byType(FlutterMap)));

@@ -196,7 +196,7 @@ use crate::safety_store::{
 };
 use crate::store::Store;
 use crate::tapped::{
-    at_lighthouse, is_notice, kind, light_lines, main_and_depth, metres, same_place,
+    at_lighthouse, is_notice, kind, light_lines, main_and_depth, metres, on_object, same_place,
 };
 use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
 use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
@@ -319,6 +319,9 @@ pub struct ObjectsAt {
     /// The index in `objects` of the one the tap was for; `None` in open
     /// water, where the depth says it.
     pub main: Option<usize>,
+    /// The tap was on something drawn (a buoy, a light, a wreck, a bridge or
+    /// another point object): `main` is what it was for, not a stand-in.
+    pub on_object: bool,
     /// The depth at the point; `None` when the chart does not say.
     pub depth: Option<DepthRange>,
 }
@@ -3436,6 +3439,7 @@ impl Engine {
             objects: Vec::new(),
             areas: Vec::new(),
             main: None,
+            on_object: false,
             depth: None,
         };
         if !(at.lat.is_finite() && at.lon.is_finite() && zoom.is_finite()) {
@@ -3525,6 +3529,7 @@ impl Engine {
                     let (main, depth) = main_and_depth(&objects);
                     ObjectsAt {
                         cell: Some(cell_summary(&cell.meta)),
+                        on_object: on_object(&objects),
                         objects,
                         areas,
                         main,
