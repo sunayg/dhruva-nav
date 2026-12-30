@@ -516,12 +516,12 @@ void main() {
         });
       });
 
-      both('marks say Approved, with nothing to open', (tester) async {
+      both('marks say Saved, with nothing to open', (tester) async {
         await start(tester, v);
         await fromPress(tester, _draft(kind: DraftKindDto.marks));
         await tester.tap(find.byKey(const Key('draftApprove')));
         await tester.pumpAndSettle();
-        expect(find.text('Approved'), findsOneWidget);
+        expect(find.text('Saved'), findsOneWidget);
         expect(find.text('Open'), findsNothing);
       });
     });

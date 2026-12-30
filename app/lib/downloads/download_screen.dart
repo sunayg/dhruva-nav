@@ -5,7 +5,7 @@
 /// what is on the device. It finds its job in the controller, whoever
 /// started it. Where nothing of the pack is here yet, it checks the size with
 /// the server (a network call) when the person opens the page or taps: a
-/// format, Try again or Download. After Cancel, Discard or Remove it shows
+/// format, Try again or Download. After Cancel or Remove it shows
 /// the saved list's sizes and asks nothing until then. Nothing downloads
 /// until Download is tapped.
 library;
@@ -71,7 +71,7 @@ Future<void> openJobPage(
     // The job alone still has its buttons.
   }
   if (!context.mounted) return;
-  final region = regionOfJob(regionsOf(sources).regions, job);
+  final region = regionOfJob(regionsOf(sources), job);
   await openPlace<void>(
     context,
     (_) => DownloadScreen(
@@ -454,8 +454,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
           ? j.totalBytes
           : j.totalBytes - j.doneBytes;
       final ok = await _ask(
-        "You're on mobile data.",
-        'This uses ${formatBytes(left.toInt())}.',
+        'Wait for Wi-Fi?',
+        '${formatBytes(left.toInt())} on mobile data.',
         ('waitForWifiButton', 'Wait'),
         ('useMobileDataButton', 'Download'),
       );
@@ -479,10 +479,10 @@ class _DownloadScreenState extends State<DownloadScreen> {
   Future<void> _discard(DownloadJobDto j) async {
     if (j.doneBytes > BigInt.zero) {
       final ok = await _ask(
-        'Discard the download?',
+        'Remove the download?',
         '${formatBytes(j.doneBytes.toInt())} so far is deleted.',
         ('keepButton', 'Keep'),
-        ('discardConfirmButton', 'Discard'),
+        ('discardConfirmButton', 'Remove'),
       );
       if (!ok || !mounted) return;
     }
@@ -520,18 +520,13 @@ class _DownloadScreenState extends State<DownloadScreen> {
 
   /// Asks first, then deletes the downloaded folder.
   Future<void> _remove(InstalledPackDto p, String name) async {
-    final n = _installedCharts;
     final bytes = _installedBytes;
-    final leave = n == 0
-        ? 'Its charts leave the chart'
-        : '$n ${n == 1 ? 'chart leaves' : 'charts leave'} the chart';
-    final freed = bytes == null
-        ? ''
-        : ', and ${formatBytes(bytes.toInt())} is freed';
     final ok = await confirmDelete(
       context,
       title: 'Remove $name?',
-      body: '$leave$freed. You can download them again.',
+      body: bytes == null
+          ? 'You can download it again.'
+          : 'Frees ${formatBytes(bytes.toInt())}. You can download it again.',
       confirmLabel: 'Remove',
     );
     if (!ok || !mounted) return;
@@ -748,11 +743,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         ),
       ),
       if (check != null && check.loading)
-        Text(
-          'Checking the size with the server…',
-          key: const Key('checking'),
-          style: small,
-        ),
+        Text('Checking size…', key: const Key('checking'), style: small),
       if (check != null && check.offline)
         const Notice(
           key: Key('noInternet'),
@@ -770,9 +761,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         Notice(
           key: const Key('noRoom'),
           child: Text(
-            'Not enough space. Free up ${formatBytes(missing.toInt())} on '
-            'this device first. Unpacking needs the download and the charts '
-            'at once, plus a safety margin.',
+            'Not enough space. Free up ${formatBytes(missing.toInt())} first.',
           ),
         ),
       if (dto?.replaces != null)
@@ -785,20 +774,13 @@ class _DownloadScreenState extends State<DownloadScreen> {
         Notice(
           key: const Key('meteredWarning'),
           child: Text(
-            "You're on mobile data. This uses ${formatBytes(download)}. "
-            'Wait keeps it here for Wi-Fi.',
+            '${formatBytes(download)} on mobile data. Wait for Wi-Fi?',
           ),
         ),
       if (_error != null)
         Notice(
           key: const Key('startError'),
           child: Text(serverErrorText(_error!, _who)),
-        ),
-      if (dto != null)
-        Text(
-          'Size checked with the server just now.',
-          key: const Key('checkedLine'),
-          style: small,
         ),
     ];
     final buttons = [
@@ -888,7 +870,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         Padding(
           padding: EdgeInsets.only(top: sizes.gapSmall),
           child: Text(
-            'Tap Resume when you are back online. What you have is kept.',
+            'Tap Resume when online.',
             key: const Key('keptLine'),
             style: small,
           ),
@@ -919,7 +901,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         ),
         button('cancel', 'Cancel', () => _discard(j), false),
       ],
-      // The archive is deleted: Cancel asks as Discard does.
+      // The archive is deleted: Cancel asks as Remove does.
       JobPhaseDto.unpacking => [
         button('cancel', 'Cancel', () => _discard(j), false),
       ],
@@ -932,7 +914,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
           resume,
           true,
         ),
-        button('cancel', 'Discard', () => _discard(j), false),
+        button('cancel', 'Remove', () => _discard(j), false),
       ],
       JobPhaseDto.failed => [
         button(
@@ -943,7 +925,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         ),
         button(
           'cancel',
-          j.doneBytes > BigInt.zero ? 'Discard' : 'Dismiss',
+          j.doneBytes > BigInt.zero ? 'Remove' : 'Dismiss',
           () => _discard(j),
           false,
         ),
@@ -992,7 +974,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
       ),
       if (newer)
         Text(
-          'A newer file is on the server. Update it from Charts.',
+          'Update available in Charts.',
           key: const Key('newerLine'),
           style: small,
         ),
@@ -1004,7 +986,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         for (final f in files) Text(f, style: small),
         if (more > 0) Text('$more more', style: small),
         if (counts.unreadable > BigInt.zero)
-          Text('Skipped; every other chart loads.', style: small),
+          Text('Skipped. Your other charts still work.', style: small),
       ],
       if (credit != null) ...[
         SizedBox(height: sizes.gap),
@@ -1130,8 +1112,6 @@ class _DownloadScreenState extends State<DownloadScreen> {
           ),
       ] else
         KvRow('Format', chosen.label, valueKey: const Key('format')),
-      if (offering && chosen.unpacks)
-        Text('It is unpacked after the download.', style: small),
       if (kind != null) KvRow('Kind', kind),
       if (edition != null)
         KvRow(

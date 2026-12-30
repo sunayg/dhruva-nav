@@ -36,9 +36,8 @@ downloads at start-up or on its own. Alarms, the anchor watch, MOB, route
 following and the chart all work with no internet.
 
 **The list.** **Get charts** opens on the area the chart is showing and
-lists the charts that cover it, smallest area first, under **In this
-area**. Bigger ones come under **Bigger areas**, worldwide ones under
-**Whole world**. Move the map (on a phone) or the chart (on a laptop) to
+lists the charts that cover it, smallest area first, under **This
+area**. Bigger ones, up to the whole world, come under **Bigger areas**. Move the map (on a phone) or the chart (on a laptop) to
 see another area. **All areas** lists everything; **This area** goes back.
 **Search a place** looks through the whole world. If there are no official
 charts for the area, Dhruva says so.
@@ -54,7 +53,7 @@ one from the Dhruva project. Release 0 offers:
   one.
 
 **Labels.** Each row shows who makes the charts, for example `Official,
-NOAA` or `OpenSeaMap`, and **for planning only** where the source says
+NOAA` or `OpenSeaMap`, and **Planning only** where the source says
 so. A pack's page also marks charts that are **Not official**. Charts
 that are not official cannot replace official charts. The licence (under
 **Details**) is on the pack's page too. The publisher's credit shows on
@@ -77,7 +76,7 @@ margin.
 
 When it ends, the charts are checked, unpacked and shown on the chart at
 once. The page then has **Show** and **Remove**. A paused download keeps
-what it has: tap **Resume** to go on, or **Discard** to delete it. After a
+what it has: tap **Resume** to go on, or **Remove** to delete it. After a
 restart, paused downloads wait for your tap.
 
 On Android a notification shows while a download runs, so it keeps going
@@ -163,7 +162,7 @@ The import goes on when you leave Dhruva or lock the phone. If it stops
 (Android ended Dhruva, a file could not be read, or the phone ran out of
 space), what it copied is kept. Open **Settings → Charts**, tap the
 "stopped" line, then **Resume** to carry on from where it stopped, or
-**Discard** to delete the copy so far (Dhruva asks first). **Cancel** while
+**Remove** to delete the copy so far (Dhruva asks first). **Cancel** while
 copying throws the copy away; it cannot be resumed.
 
 To pick up new or changed files from the same folder later, tap its row,

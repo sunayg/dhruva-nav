@@ -15,7 +15,7 @@ import '../gps/gps_off.dart';
 import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
-import '../widgets/dhruva_page.dart' show confirmDelete, errorText;
+import '../widgets/dhruva_page.dart' show confirmDelete, failedText;
 import '../widgets/simulator_banner.dart';
 import 'hold_detector.dart';
 import 'mob_button.dart';
@@ -504,7 +504,7 @@ class _MobScreenState extends State<MobScreen> {
     final gpsOff = mob.api.simulating.value && !s.simulatorNote
         ? null
         : widget.gpsOff?.value;
-    final repeated = mobCauseNotice(cause);
+    final repeated = mobCauseNotice(cause, s);
     Widget note(String text, {Key? key}) => Padding(
       padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
       child: Text(text, key: key, style: look.notice),
@@ -539,7 +539,10 @@ class _MobScreenState extends State<MobScreen> {
         SizedBox(height: look.sizes.gap),
       ],
       if (toPlace != null) ...[
-        note(mobNoPositionReason(gpsOff, mobMarkAgeS(s, toPlace))),
+        // With GPS lost and no old position, the notice (or the block) has
+        // said it. Why the GPS is off is still told.
+        if (gpsOff != null || !mobGpsLostWithNoPosition(s))
+          note(mobNoPositionReason(gpsOff, mobMarkAgeS(s, toPlace))),
         Padding(
           padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
           child: Text(
@@ -883,7 +886,7 @@ class _ClearedPanelState extends State<_ClearedPanel> {
     try {
       call();
     } catch (e) {
-      setState(() => _error = 'Could not $what: ${errorText(e)}');
+      setState(() => _error = failedText('Could not $what', e));
       return;
     }
     widget.onDone();
