@@ -61,9 +61,9 @@ on the device, so they survive a restart. If it can't read them back:
   Follow the route again.
 - **Vector chart depths**: "Check your safety depth. It is back to 3 m."
   The saved depths could not be read, and 3 m may be shallower than your
-  boat needs. Tap **Depths** to open the depth settings (**Settings →
-  Charts → Depths**), check Shallow, Safety and Deep; each saves on
-  its own. The strip stays until they are saved.
+  boat needs. Tap **Depths** to open **Chart settings** (also **Menu →
+  Settings → Chart settings**), check Shallow, Safety and Deep; each
+  saves on its own. The strip stays until they are saved.
 
 If the safety file itself was damaged, Dhruva keeps a copy of it and
 names where in the reason.
@@ -91,8 +91,7 @@ back. The damaged file stays on the device, renamed with `.bad-` and the
 time, but Dhruva can't read it. The technical reason is under **Details**.
 **Not now** changes nothing.
 
-- Reset: marks, routes, tracks, chart groups, added chart folders and depth
-  settings.
+- Reset: marks, routes, tracks, added chart folders and depth settings.
 - Stays: your charts, anchor watch and man overboard.
 
 If you exported your marks before, you can
@@ -108,7 +107,7 @@ you to check them.
 ## A chart file failed
 
 A chart file that can't be read is skipped: every other chart still
-loads. **Menu → Settings → Charts** shows `1 problem file` (or how many).
+loads. **Menu → Settings → My charts** shows `1 problem file` (or how many).
 Tap it: **Problem files** groups them by what is wrong and says what to do,
 and **Details** has each path and message. **Try again** reads every chart
 again.
@@ -118,14 +117,9 @@ charts (oeSENC) are not read at all, so they are not listed here either.
 
 Other chart messages:
 
-- `No charts in … cover this area`: the chart group you picked has no
-  chart here. Pick another group or `All charts` with the chart group
-  button.
-- `Group … is gone: showing all charts`: the folder behind an automatic
-  group was removed.
 - A missing or unreadable chart folder is listed there too. On Android a
-  folder Dhruva may no longer read shows as **No access to** on the Charts
-  page.
+  folder Dhruva may no longer read shows as **No access to** on **My
+  charts**.
 
 ## Alarm sound
 

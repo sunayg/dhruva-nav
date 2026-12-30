@@ -26,8 +26,8 @@ CM93 sets are not official charts; Dhruva says so wherever it names them.
 ## Get charts
 
 **Get charts** downloads charts into Dhruva's own **Charts** folder.
-Open it from **Menu → Settings → Charts → Get charts**, or from the
-**Get charts** button in **On the chart** when there is no chart here.
+Open it from **Menu → Settings → My charts → Get charts**, or from the
+**Get charts** button in **Charts on screen** when there is no chart here.
 
 Dhruva uses the internet for charts only when you tap: **Refresh** (at
 the foot of the list), opening a pack's page (to check its size),
@@ -59,7 +59,8 @@ that are not official cannot replace official charts. The licence (under
 **Details**) is on the pack's page too. The publisher's credit shows on
 the chart while those charts are on screen. On a phone it fades after
 five seconds or when you move the chart; tap **(i)** in the corner to see
-it again. On a laptop it sits at the foot of the sidebar.
+it again. On a laptop it sits at the foot of the sidebar. All credits are
+also listed on **My charts**.
 
 **Downloading.**
 
@@ -69,7 +70,7 @@ it again. On a laptop it sits at the foot of the sidebar.
    licence and where it is saved (**Saved to**).
 3. Tap **Download**. The page shows the progress, with **Pause** and
    **Cancel**. One download runs at a time; others wait their turn. A card
-   on **Settings → Charts** leads back to the page.
+   on **Settings → My charts** leads back to the page.
 
 It needs room for the download and the unpacked charts at once, plus a
 margin.
@@ -90,7 +91,7 @@ Dhruva never starts it by itself. Updates never use mobile data. On Linux
 Dhruva asks NetworkManager; if it cannot tell the network type,
 **Update** asks you first.
 
-**Updates.** On **Settings → Charts**, tap **Check updates** beside **On
+**Updates.** On **Settings → My charts**, tap **Check updates** beside **On
 this device** to compare your packs with the server, then **Update**. A
 newer pack downloads beside the old one and replaces it in one step; your
 old charts stay in use until then.
@@ -99,30 +100,34 @@ old charts stay in use until then.
 **On Android, uninstalling Dhruva deletes downloaded charts**, as it does
 imported ones.
 
-## The Charts page
+## My charts
 
-**Menu → Settings → Charts** has:
+**Menu → Settings → My charts** is for your chart files. It has:
 
 - **Get charts** and **Add files**.
-- **On this device**: one row per folder of charts, with how many charts
-  it has and where they are from. Tap a row for its page.
-- **How they look**: **Depths**, **Detail** and **Groups**.
+- Running downloads and imports, and any problem files.
+- **Check updates** beside **On this device**.
+- One row for each folder of charts, with how many charts it has and where
+  they are from. A folder that is hidden says `Hidden`. Tap a row for its
+  page.
+- The chart credits.
 
-The page reads your chart folders again when you open it. If a chart looks
-wrong, tap **⋯**, then **Reload**.
+The page finds new and changed files when you open it. If a file was
+changed but its size and time stayed the same, remove the folder and add it
+again.
 
 ### A folder's page
 
-**Shown on the chart** has a switch for each chart, with its kind and
-scale, and a search field when there are more than 12. A chart switched
-off here stays off after a restart. **Show** moves the chart there.
-**Rename** changes the folder's name in Dhruva. **Remove** asks first: it
-deletes charts that are in Dhruva's own Charts folder, and only drops a
-folder you added from the list.
+It has **Show**, **Rename**, **Remove**, **Import again** (on Android) and
+the list of the folder's charts. There are no switches here. **Show** goes
+to the chart with [Charts on screen](#charts-on-screen) open, where you can
+switch a chart on. **Rename** changes the folder's name in Dhruva.
+**Remove** asks first: it deletes charts that are in Dhruva's own Charts
+folder, and only drops a folder you added from the list.
 
 ## Adding a chart folder (Linux)
 
-1. Open **Menu → Settings → Charts**.
+1. Open **Menu → Settings → My charts**.
 2. Tap **Add files**, then **Folder**. If the picker can't reach it (for
    example an SD card or USB drive), tap **Type path** instead, type the
    path and tap **Add**.
@@ -149,7 +154,7 @@ Dhruva reads charts only from its own **Charts** folder. It never asks for
 - Tap **Add files**, then **Files**: pick one or more chart files. They go
   into a folder called **Imported files**; later picks add to it.
 - **USB**: copy the charts into the folder that **Add files** names, then
-  open **Settings → Charts**. They show up by themselves.
+  open **Settings → My charts**. They show up by themselves.
 
 Before an import copies anything, Dhruva shows the size of the charts and
 the free space on the phone. It needs free space for the charts plus a
@@ -160,7 +165,7 @@ Importing copies. It never changes or deletes your original files.
 
 The import goes on when you leave Dhruva or lock the phone. If it stops
 (Android ended Dhruva, a file could not be read, or the phone ran out of
-space), what it copied is kept. Open **Settings → Charts**, tap the
+space), what it copied is kept. Open **Settings → My charts**, tap the
 "stopped" line, then **Resume** to carry on from where it stopped, or
 **Remove** to delete the copy so far (Dhruva asks first). **Cancel** while
 copying throws the copy away; it cannot be resumed.
@@ -181,55 +186,85 @@ it, then **Import** once, or **Remove** to forget it.
 ### Bad chart files
 
 A chart file that can't be read is skipped; every other chart still
-loads. **Settings → Charts** then shows `1 problem file` (or how many).
+loads. **Settings → My charts** then shows `1 problem file` (or how many).
 Tap it for **Problem files**, which says what is wrong and what to do;
 **Details** has each path and message. See
 [Troubleshooting](troubleshooting.md#a-chart-file-failed).
 
-## Choosing what shows
+## Charts on screen
 
-Tap the **chart group button** on the chart (the layers icon; it carries
-a small mark while any chart is off), or **Charts** in the sidebar. **On
-the chart** holds every choice:
+Tap the **Charts** button on the chart (the layers icon; it carries a dot
+while anything is hidden), or **Charts** in the sidebar. **Charts on
+screen** opens: a sheet on a phone, the sidebar on a wide window. You can
+still use the map, and the list follows it.
 
-- **Showing.** Tap it to choose a group: `All charts`, then your own
-  groups, then one group per chart folder under `From chart folders`. On a
-  computer, keys 0–9 pick them: 0 is all charts, 1–9 the groups in order. A
-  group with nothing at the map's spot says `No charts here`.
-- **Layers.** The **Tides** switch (see [Tides and currents](tides.md)),
-  and the switches of installed plugins.
-- **Charts here.** One row per chart folder with charts at the map's
-  centre and in view. The row shows the folder's name, how many charts it
-  has here, and the most detailed scale. The eye hides or shows the
-  folder; it is saved, so a folder you switch off stays off after a
-  restart. Switch a folder off to look under it, for example at a
-  satellite tile pack under an official chart. The only folder with charts
-  here stays on. Drag the handle to move a folder up or down the drawing
-  order. Tap a row to see its charts, each with its own switch (a pack
-  marked as an overlay says `on top`), and the pencil to change the
-  folder's name.
-- **Chart settings** opens the Charts page.
+There is one row for each folder with a chart on the screen, the top one
+drawn first. World maps are not listed.
 
-When the map shows nothing, Dhruva says why: `Zoom in to see your
-charts` (with a button to zoom to the folder), or `Your charts here are
-switched off` (with a button to switch them on).
+- **The switch** hides or shows the whole folder, everywhere. It stays so
+  after a restart. A hidden folder keeps its place and goes grey. If only
+  some of its charts are hidden, the switch is on; tap it to hide them all.
+- **The small line** under the name may say `3 charts` (those on the
+  screen), `1 hidden`, `Zoom in to see`, or `Under Harbour pictures` (its
+  charts are wholly covered here by that folder).
+- **Tap the name** of a folder with more than one chart to see its charts,
+  each with its own switch. A chart's line gives the place and scale, like
+  `Cowes · 1:8,530`, or `CM93 (not official)`. Charts with the same name
+  show the file name in place of the place.
 
-Unless you change the order, official charts are drawn above tile packs.
-Where the charts of one folder overlap, the most detailed one is drawn on
-top.
+You can hide any chart, also the last one. If every chart here is hidden,
+the panel says `All charts here are hidden`, and so does a card on the map
+with **Show**. New files in a folder that is wholly hidden start hidden.
 
-## Groups
+With no chart on the screen the panel says `No charts here. You see only the
+world map.` and has **Get charts**. When the map shows nothing because you
+are too far out, Dhruva says `Zoom in to see your charts`, with a **Zoom**
+button.
 
-A group shows only some of your charts, for one trip or area. On **Settings
-→ Charts → Groups** tap **New group**, give it a name and **Create** it,
-then choose its charts. You can rename and delete your groups; the charts
-themselves are never deleted. **Folder groups** also makes a group for each
-folder; **Copy** turns one of those into a group you can edit.
+Switch a folder off to look under it, for example at a satellite pack under
+an official chart.
 
-## Depths
+The panel holds what changes while sailing. What you set once is in
+Settings: [Chart settings](#chart-settings), [My charts](#my-charts) and
+[tides](tides.md). A plugin's switch is in its own screen (see
+[Weather](weather.md#a-plugins-own-screen)).
 
-**Settings → Charts → Depths** sets three depths in metres, for charts that
-hold depth data (S-57 and CM93). Picture charts keep their own colours.
+## Which chart is on top
+
+Dhruva orders the charts itself. You do not sort them.
+
+1. From bottom to top: world map, CM93, picture packs, ENC and KAP charts,
+   overlay packs.
+2. Among ENC and KAP charts the most detailed is on top, and an ENC wins a
+   tie.
+3. If two other charts have the same scale, the smaller one is on top.
+4. A KAP, ENC or picture pack stretched more than 4 times (two zoom levels
+   past its own) goes under finer CM93 and picture packs, though an ENC
+   still stays over a pack.
+5. Where nothing finer has data, the rough chart still shows. Overlay packs
+   are always on top.
+
+This is only for the chart you see. Checking a route does not use it, and
+reads hidden charts too.
+
+### If you had groups or your own order
+
+Chart groups are gone, and so is your own order. On the first start after
+the update, Dhruva says so once. If you had a group picked, the charts
+outside it are switched off, so the screen looks the same. Switch them on
+again in **Charts on screen**. The number keys no longer pick a group.
+
+## Chart settings
+
+**Menu → Settings → Chart settings** opens a panel over the map, so you see
+each change at once. **Back** returns to Settings. All the settings are on
+one page.
+
+**Level of detail**: **Least**, **Standard** or **All**. **Least** hides
+buoys, beacons and lights.
+
+**Depths**, in metres, for charts that hold depth data (S-57 and CM93).
+Picture charts keep their own colours.
 
 - **Safety**: the bold line. Set it to your boat's draught plus a margin.
   The line follows the next depth line on your chart, so it can sit a
@@ -239,21 +274,18 @@ hold depth data (S-57 and CM93). Picture charts keep their own colours.
 
 Change a depth with **−** and **+**, or tap the number and type. Each one
 saves on its own. A depth in the wrong order is not saved; Dhruva says why
-and what is still in force.
+and what is still in force. **Depth numbers** shows the depths written on
+the chart. At **All** they always show.
 
-## Detail
+**Names and notes**: **Text**, **Buoy names** and **Light details**. The
+last two are off while **Text** is off.
 
-**Settings → Charts → Detail**:
+**Closer charts appear**: a slider from **Later** to **Sooner**. It picks
+less or more detailed charts as you zoom in, like OpenCPN's chart zoom
+setting.
 
-- **Show**: **Least**, **Standard** or **All**. **Least** hides buoys,
-  beacons and lights.
-- **Depth numbers**: show the depths written on the chart. At **All** they
-  always show.
-- **Text**, **Buoy names** and **Light details** switches. The last two are
-  off while **Text** is off.
-- **Closer charts appear**: a slider from **Later** to **Sooner**. It picks
-  less or more detailed charts as you zoom in, like OpenCPN's chart zoom
-  setting.
+If only picture charts or the world map show here, the panel says that they
+do not change.
 
 ## What's on the chart
 

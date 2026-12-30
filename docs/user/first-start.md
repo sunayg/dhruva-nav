@@ -7,8 +7,8 @@
 Dhruva opens on the chart screen. The chart fills the screen. There is no
 menu bar:
 
-- **Buttons on the right**: the red MOB button first, then the chart group
-  button, **Menu** and the centre button (`Centre on boat` /
+- **Buttons on the right**: the red MOB button first, then the **Charts**
+  button (the layers icon), **Menu** and the centre button (`Centre on boat` /
   `Centred on boat`).
 - **Instruments along the bottom**: SOG (speed over ground, kn), COG
   (course over ground), POS (position). While you follow a route, DTW,
