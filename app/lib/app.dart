@@ -349,6 +349,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
               bearings: _bearingsNotifier,
               onPlaceByHand: _placeByHand,
               beside: beside,
+              gpsOff: widget.gpsOff?.value,
             );
             final liftedStrips = lifted.isEmpty
                 ? null
@@ -476,6 +477,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
                           child: MobOverlay(
                             mob: _mob,
                             bearings: _bearingsNotifier,
+                            gpsOff: widget.gpsOff,
                             onPlaceByHand: _placeByHand,
                           ),
                         ),

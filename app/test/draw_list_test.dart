@@ -29,7 +29,7 @@ class W {
 }
 
 W header(int count) => W()
-  ..bytes(ascii.encode('DDL2'))
+  ..bytes(ascii.encode('DDL3'))
   ..u32(count);
 
 List<List<double>> pts(Float32List f) => [
@@ -91,6 +91,7 @@ void main() {
           expect(got.id, w['id']);
           expect([got.x, got.y], nums(w['at'] as List));
           expect(got.rotationDeg, w['rotation_deg']);
+          expect(got.size, w['size']);
         case 'text':
           got as TextItem;
           expect(got.text, w['text']);
@@ -196,7 +197,7 @@ void main() {
   });
 
   /// One text item ("A", numbers 0) whose important byte is [flag].
-  W textWithFlag(int flag, {String magic = 'DDL2'}) => W()
+  W textWithFlag(int flag, {String magic = 'DDL3'}) => W()
     ..bytes(ascii.encode(magic))
     ..u32(1)
     ..u8(3)
@@ -208,7 +209,7 @@ void main() {
     ..u8(flag);
 
   test('text_important_flag_is_0_or_1', () {
-    // Ruling R35: DDL2 text items end with an important byte.
+    // Ruling R35: DDL3 text items end with an important byte.
     for (final (flag, want) in [(0, false), (1, true)]) {
       final t = DrawList.decode(textWithFlag(flag).out).items.single;
       expect((t as TextItem).important, want);
@@ -219,10 +220,13 @@ void main() {
       () => DrawList.decode(Uint8List.sublistView(short, 0, short.length - 1)),
       throwsFormatException,
     );
-    expect(
-      () => DrawList.decode(textWithFlag(0, magic: 'DDL1').out),
-      throwsFormatException,
-    );
+    for (final old in ['DDL1', 'DDL2']) {
+      expect(
+        () => DrawList.decode(textWithFlag(0, magic: old).out),
+        throwsFormatException,
+        reason: old,
+      );
+    }
   });
 
   test('huge_lengths_fail_fast_without_allocating', () {
@@ -276,9 +280,59 @@ void main() {
         ..u16(1)
         ..f32(bad)
         ..f32(0)
-        ..f32(0);
+        ..f32(0)
+        ..f32(1);
       expect(() => DrawList.decode(b.out), throwsFormatException);
     }
+  });
+
+  /// One symbol item with [size].
+  W symbolWithSize(double size) => header(1)
+    ..u8(2)
+    ..u16(7)
+    ..f32(1)
+    ..f32(2)
+    ..f32(90)
+    ..f32(size);
+
+  test('symbol_size_is_the_last_f32', () {
+    final s = DrawList.decode(symbolWithSize(0.65).out).items.single;
+    s as SymbolItem;
+    expect([s.id, s.x, s.y, s.rotationDeg], [7, 1, 2, 90]);
+    expect(s.size, closeTo(0.65, 1e-6));
+    expect(DrawList.decode(symbolWithSize(1).out).items, hasLength(1));
+    // A symbol made in code is full size unless told.
+    expect(const SymbolItem(1, 0, 0, 0).size, 1);
+  });
+
+  test('decode_rejects_a_symbol_size_outside_0_to_1', () {
+    for (final bad in [
+      0.0,
+      -0.0,
+      -0.5,
+      1.0001,
+      2.0,
+      1e30,
+      double.nan,
+      double.infinity,
+      double.negativeInfinity,
+    ]) {
+      expect(
+        () => DrawList.decode(symbolWithSize(bad).out),
+        throwsFormatException,
+        reason: 'size $bad',
+      );
+    }
+    // The old format, with no size, is refused by its magic.
+    final old = W()
+      ..bytes(ascii.encode('DDL2'))
+      ..u32(1)
+      ..u8(2)
+      ..u16(7)
+      ..f32(1)
+      ..f32(2)
+      ..f32(90);
+    expect(() => DrawList.decode(old.out), throwsFormatException);
   });
 
   test('large_claimed_counts_are_bounded', () {

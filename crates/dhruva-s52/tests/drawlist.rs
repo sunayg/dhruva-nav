@@ -21,6 +21,13 @@ fn sample() -> DrawList {
                 id: 42,
                 at: [2048.0, 1024.5],
                 rotation_deg: 90.0,
+                size: 0.5,
+            },
+            DrawItem::Symbol {
+                id: 43,
+                at: [10.0, 20.0],
+                rotation_deg: 0.0,
+                size: 1.0,
             },
             DrawItem::Text {
                 text: "Île Ø".to_string(),
@@ -62,7 +69,7 @@ fn sample() -> DrawList {
 }
 
 fn header(count: u32) -> Vec<u8> {
-    let mut b = b"DDL2".to_vec();
+    let mut b = b"DDL3".to_vec();
     b.extend_from_slice(&count.to_le_bytes());
     b
 }
@@ -92,6 +99,60 @@ fn pattern_mark_layout() {
     want.extend_from_slice(&(-2.0f32).to_le_bytes());
     assert_eq!(b, want);
     assert_eq!(DrawList::decode(&b).unwrap(), list);
+}
+
+/// One encoded Symbol with the given size.
+fn symbol_with_size(size: f32) -> Vec<u8> {
+    let mut b = header(1);
+    b.push(2);
+    b.extend_from_slice(&7u16.to_le_bytes());
+    for v in [1.0f32, 2.0, 90.0, size] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b
+}
+
+#[test]
+fn symbol_size_is_the_last_f32() {
+    let l = DrawList::decode(&symbol_with_size(0.65)).unwrap();
+    assert_eq!(
+        l.items,
+        vec![DrawItem::Symbol {
+            id: 7,
+            at: [1.0, 2.0],
+            rotation_deg: 90.0,
+            size: 0.65,
+        }]
+    );
+    assert_eq!(l.encode(), symbol_with_size(0.65));
+    // 1 is full size, and the smallest positive size is fine.
+    assert!(DrawList::decode(&symbol_with_size(1.0)).is_ok());
+    assert!(DrawList::decode(&symbol_with_size(f32::MIN_POSITIVE)).is_ok());
+}
+
+#[test]
+fn decode_rejects_a_symbol_size_outside_0_to_1() {
+    for bad in [
+        0.0,
+        -0.0,
+        -0.5,
+        1.0001,
+        2.0,
+        1.0e30,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ] {
+        assert!(
+            DrawList::decode(&symbol_with_size(bad)).is_err(),
+            "size {bad} accepted"
+        );
+    }
+    // The old format, with no size, is refused (by its magic).
+    let mut b = symbol_with_size(1.0);
+    b.truncate(b.len() - 4);
+    b[3] = b'2';
+    assert!(DrawList::decode(&b).is_err());
 }
 
 #[test]
@@ -178,7 +239,7 @@ fn text_with_flag(flag: u8) -> Vec<u8> {
 #[test]
 fn text_important_flag_is_one_byte_0_or_1() {
     // Ruling R35: text items carry an important flag (S-52 text group
-    // under 20); the format is DDL2.
+    // under 20); the format is DDL3.
     for (flag, want) in [(0, false), (1, true)] {
         let l = DrawList::decode(&text_with_flag(flag)).unwrap();
         let [DrawItem::Text { important, .. }] = l.items.as_slice() else {
@@ -247,6 +308,7 @@ fn decode_rejects_non_finite_floats() {
                 id: 1,
                 at: [bad, 0.0],
                 rotation_deg: 0.0,
+                size: 1.0,
             }],
         };
         assert!(DrawList::decode(&list.encode()).is_err());
@@ -323,8 +385,9 @@ fn json(list: &DrawList) -> String {
                 id,
                 at,
                 rotation_deg,
+                size,
             } => format!(
-                "{{\"kind\":\"symbol\",\"id\":{id},\"at\":{},\"rotation_deg\":{rotation_deg:?}}}",
+                "{{\"kind\":\"symbol\",\"id\":{id},\"at\":{},\"rotation_deg\":{rotation_deg:?},\"size\":{size:?}}}",
                 pt(at)
             ),
             DrawItem::Text {

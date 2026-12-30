@@ -128,7 +128,7 @@ LatLng tileUnitsToLatLng(int z, int x, int y, double u, double v) =>
 
 Uint8List listBytes(List<int> body, int count) {
   final b = BytesBuilder()
-    ..add('DDL2'.codeUnits)
+    ..add('DDL3'.codeUnits)
     ..add(
       (ByteData(4)..setUint32(0, count, Endian.little)).buffer.asUint8List(),
     )
@@ -143,13 +143,13 @@ List<int> u16(int v) =>
 List<int> u32(int v) =>
     (ByteData(4)..setUint32(0, v, Endian.little)).buffer.asUint8List();
 
-List<int> symbolItem(int id, double x, double y, double rot) => [
-  2,
-  ...u16(id),
-  ...f32(x),
-  ...f32(y),
-  ...f32(rot),
-];
+List<int> symbolItem(
+  int id,
+  double x,
+  double y,
+  double rot, [
+  double size = 1,
+]) => [2, ...u16(id), ...f32(x), ...f32(y), ...f32(rot), ...f32(size)];
 
 List<int> patternMarkItem(int id, double x, double y) => [
   6,
@@ -976,6 +976,37 @@ void main() {
       final angle = math.atan2(t[5], t[4]) * 180 / math.pi;
       expect(angle, closeTo(75, 1e-3));
       expect(math.sqrt(t[4] * t[4] + t[5] * t[5]), closeTo(k, 1e-4));
+    });
+
+    test('a_smaller_symbol_is_smaller_and_stays_on_its_pivot', () {
+      final (z, x, y) = centreTile();
+      final list = DrawList.decode(
+        listBytes([
+          ...symbolItem(7, 2048, 2048, 0),
+          ...symbolItem(7, 2048, 2048, 0, 0.5),
+        ], 2),
+      );
+      final cam = camera();
+      final canvas = RecordingCanvas();
+      VectorPainter(
+        camera: cam,
+        tiles: [VectorTileView(z, x, y, PreparedTile(list))],
+        style: style(),
+      ).paint(canvas, size);
+
+      final t = canvas.atlasTransforms.single;
+      expect(t.length, 8);
+      final k = 1.28 * logicalPxPerMm() / 4;
+      expect(t[0], closeTo(k, 1e-4));
+      expect(t[4], closeTo(k / 2, 1e-4));
+      // Both pivots (2, 2 in the 4 x 4 bitmap) land on the same anchor.
+      final at = cam.latLngToScreenOffset(
+        tileUnitsToLatLng(z, x, y, 2048, 2048),
+      );
+      for (final i in [0, 4]) {
+        expect(t[i] * 2 - t[i + 1] * 2 + t[i + 2], closeTo(at.dx, 0.05));
+        expect(t[i + 1] * 2 + t[i] * 2 + t[i + 3], closeTo(at.dy, 0.05));
+      }
     });
 
     test('labels_paint_after_all_geometry', () {

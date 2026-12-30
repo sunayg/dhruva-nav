@@ -3,7 +3,7 @@
 //! Plugin vector layers (spec §9.2, plan Task 14).
 //!
 //! A plugin gives features in lat/lon with colour roles; the engine keeps
-//! them, cuts them into tiles of the `DDL2` draw list (the format the chart
+//! them, cuts them into tiles of the `DDL3` draw list (the format the chart
 //! uses, so the app's painter draws both) and caches the lists in a cache of
 //! its own. The chart path never calls in here: `render_tile_with_vectors`
 //! and the chart's draw-list cache do not know plugin layers exist.
@@ -1172,7 +1172,7 @@ impl Layers {
         lock(&self.cache).len()
     }
 
-    /// One tile of a layer: a `DDL2` draw list whose colour ids index
+    /// One tile of a layer: a `DDL3` draw list whose colour ids index
     /// [`dhruva_s52::plugin_palette`]; `None` if there is nothing in the
     /// tile, the layer is not there, the pool is busy, or the tile took
     /// longer than its budget. `log` gets a line for the last of those.
@@ -2093,6 +2093,7 @@ fn symbol_items(
                     id: def.id,
                     at: [at[0] as f32, at[1] as f32],
                     rotation_deg: rot_deg,
+                    size: 1.0,
                 });
             }
             return;
