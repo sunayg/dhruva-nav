@@ -228,4 +228,6 @@ offset. The objects sheet then says `Position adjusted by you`.
 
 The boat is drawn pointing along its course over ground. The chart is
 always north-up. On a computer, hovering the mouse over the chart shows
-range and bearing from the boat to the pointer.
+range and bearing from the boat to the pointer. With no current position
+the boat is a hollow ring with a `?` (see
+[When the position is old](first-start.md#when-the-position-is-old)).

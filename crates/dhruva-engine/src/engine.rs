@@ -368,6 +368,10 @@ const TRACK_MIN_DIST_M: f64 = 10.0;
 /// ... or this much time has passed since the last point.
 const TRACK_MIN_INTERVAL: Duration = Duration::seconds(10);
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
+/// The displayed fix is old when nothing has followed it for this long: three
+/// times the slowest rate the GPS is read at (5 s), so one or two missed
+/// fixes don't count.
+const POSITION_OLD_AFTER: Duration = Duration::seconds(15);
 
 pub struct EngineConfig {
     /// Folder for `dhruva.sqlite`; created if missing.
@@ -465,6 +469,10 @@ pub enum EngineEvent {
         shown: Motion,
     },
     Anchor(AnchorState),
+    /// The displayed position is old: no fix for [`POSITION_OLD_AFTER`], or
+    /// stopping the simulator took its fix away. Sent once per loss; the
+    /// next `Fix` ends it. The screen reads `last_fix` again.
+    PositionOld,
     Follow(Option<FollowStatus>),
     /// The man-overboard state: on every change and once a second while
     /// a MOB is active (for the elapsed time).
@@ -512,6 +520,7 @@ pub type InstallPause = Arc<dyn Fn() + Send + Sync>;
 pub enum TickStage {
     Anchor,
     Mob,
+    Position,
 }
 
 /// How many times `clear_mob` starts over when the MOB moves meanwhile.
@@ -635,6 +644,8 @@ struct Core {
     fix_meter: FixIntervalMeter,
     /// When `last_fix` was received (the engine's clock).
     last_fix_at: Option<DateTime<Utc>>,
+    /// `PositionOld` went out for this loss.
+    position_old_sent: bool,
     /// The latest fix from a device (not the simulator) and when it was
     /// received (the engine's clock, as the watches use): its `time` is the
     /// GPS date used when the clock is wrong. The receive time, never the
@@ -732,6 +743,13 @@ impl Core {
             self.follow_next_retry = self.follow_next_retry.map(|t| t - step);
         }
         self.clock_seen = now;
+    }
+
+    /// The displayed fix has had no successor for [`POSITION_OLD_AFTER`].
+    fn position_is_old(&mut self, now: DateTime<Utc>) -> bool {
+        self.rebase(now);
+        self.last_fix_at
+            .is_some_and(|t| now - t >= POSITION_OLD_AFTER)
     }
 }
 
@@ -2447,6 +2465,7 @@ impl Engine {
                 gps_sent: None,
                 fix_meter: FixIntervalMeter::new(),
                 last_fix_at: None,
+                position_old_sent: false,
                 last_device_fix: None,
                 clock_seen: opened_at,
                 variation_source,
@@ -4706,6 +4725,9 @@ impl Engine {
         {
             core.last_fix = None;
             core.last_fix_at = None;
+            core.position_old_sent = false;
+            // So the screen reads `last_fix` again and drops the boat.
+            self.inner.emit(EngineEvent::PositionOld);
         }
     }
 
@@ -4731,6 +4753,15 @@ impl Engine {
 
     pub fn last_fix(&self) -> Option<PositionFix> {
         lock_core(&self.inner.core).last_fix.clone()
+    }
+
+    /// Whether [`Engine::last_fix`] is too old to be where the boat is now
+    /// (see [`EngineEvent::PositionOld`]). False when there is no fix.
+    pub fn position_is_old(&self) -> bool {
+        let mut core = lock_core(&self.inner.core);
+        // Read under the lock, so it is never behind `clock_seen`.
+        let now = (self.inner.clock)();
+        core.position_is_old(now)
     }
 
     /// The smoothed speed and course shown with the last displayed fix.
@@ -4863,7 +4894,8 @@ impl Engine {
     // Anchor watch.
 
     /// Arm at `at`, or at the latest fix when `None`. Checks, in order:
-    /// Boat GPS (`NotBoatGps`), a fix (`NoFix`), the radius and position
+    /// Boat GPS (`NotBoatGps`), a fix that is not old (`NoFix`; an old one is
+    /// where the boat was), the radius and position
     /// (`InvalidInput`). The config is saved before the watch is armed; if
     /// saving fails, the watch is left as it was and the error returned.
     pub fn arm_anchor(&self, at: Option<LatLon>, radius_m: f64) -> Result<()> {
@@ -4874,6 +4906,7 @@ impl Engine {
         }
         let anchor = match at {
             Some(p) => p,
+            None if core.position_is_old(now) => return Err(EngineError::NoFix),
             None => core.last_fix.as_ref().ok_or(EngineError::NoFix)?.pos,
         };
         let cfg = AnchorConfig { anchor, radius_m };
@@ -7541,6 +7574,8 @@ impl Inner {
         self.run_stage("simulator", || self.tick_simulator(now));
         self.run_stage("anchor", || self.tick_anchor(now));
         self.run_stage("mob", || self.tick_mob(now));
+        // Last: it can hold up no alarm.
+        self.run_stage("position", || self.tick_position(now));
     }
 
     fn run_stage(&self, name: &str, f: impl FnOnce()) {
@@ -7618,6 +7653,15 @@ impl Inner {
         self.send_gps_request(&mut core);
     }
 
+    fn tick_position(&self, now: DateTime<Utc>) {
+        let mut core = lock_core(&self.core);
+        self.maybe_inject_panic(TickStage::Position);
+        if core.position_is_old(now) && !core.position_old_sent {
+            core.position_old_sent = true;
+            self.emit(EngineEvent::PositionOld);
+        }
+    }
+
     fn handle_fix(
         &self,
         core: &mut Core,
@@ -7685,6 +7729,7 @@ impl Inner {
         };
         core.last_fix = Some(fix.clone());
         core.last_fix_at = Some(now);
+        core.position_old_sent = false;
         self.emit(EngineEvent::Fix {
             fix: fix.clone(),
             var: var.clone(),
@@ -8709,14 +8754,17 @@ impl Engine {
     }
 
     /// The curve and events of a station, and its distance (nm) and bearing
-    /// (deg true) from the last usable fix, if there is one.
+    /// (deg true) from the last usable fix, if there is one and it is not old.
     pub fn tide_prediction(
         &self,
         id: &str,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<(dhruva_tides::Prediction, Option<(f64, f64)>)> {
-        let from_pos = self.last_fix().filter(usable_for_nav).map(|f| f.pos);
+        let from_pos = self
+            .last_fix()
+            .filter(|f| usable_for_nav(f) && !self.position_is_old())
+            .map(|f| f.pos);
         self.inner
             .tides
             .prediction(id, from.timestamp(), to.timestamp(), from_pos)

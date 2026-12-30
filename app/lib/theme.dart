@@ -21,6 +21,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.boat,
     required this.boatOutline,
     required this.panel,
+    required this.stale,
     required this.bannerBackground,
     required this.bannerText,
     required this.warning,
@@ -47,6 +48,11 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
 
   /// Background behind the instrument numbers.
   final Color panel;
+
+  /// A value that is no longer current (the last position), on [panel].
+  /// Quieter than the text, but still read easily. Night keeps the full
+  /// red: a dimmer one would be too faint.
+  final Color stale;
 
   /// SIMULATOR banner.
   final Color bannerBackground;
@@ -94,6 +100,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
       boat: Color.lerp(boat, other.boat, t)!,
       boatOutline: Color.lerp(boatOutline, other.boatOutline, t)!,
       panel: Color.lerp(panel, other.panel, t)!,
+      stale: Color.lerp(stale, other.stale, t)!,
       bannerBackground: Color.lerp(
         bannerBackground,
         other.bannerBackground,
@@ -179,6 +186,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.gapLarge,
     required this.noteBorder,
     required this.mobButton,
+    required this.dialogMaxWidth,
+    required this.dialogComfortWidth,
+    required this.dialogLeastWidth,
+    required this.dialogLeastHeight,
     required this.sidebarWidth,
     required this.sidebarFoldedWidth,
     required this.alarmButton,
@@ -283,6 +294,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 16,
     noteBorder: 3,
     mobButton: 64,
+    dialogMaxWidth: 560,
+    dialogComfortWidth: 400,
+    dialogLeastWidth: 240,
+    dialogLeastHeight: 240,
     sidebarWidth: 360,
     sidebarFoldedWidth: 96,
     alarmButton: 56,
@@ -387,6 +402,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 12,
     noteBorder: 2,
     mobButton: 48,
+    dialogMaxWidth: 560,
+    dialogComfortWidth: 400,
+    dialogLeastWidth: 240,
+    dialogLeastHeight: 240,
     sidebarWidth: 300,
     sidebarFoldedWidth: 76,
     alarmButton: 56,
@@ -553,6 +572,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The man-overboard button: round, and its whole area is the hold target.
   final double mobButton;
+
+  /// Dialogs (see `showClearDialog`): the widest one; the room beside the
+  /// MOB button that is comfortable for one; and the least width and height
+  /// that still do. Widths and heights include the space round the dialog.
+  final double dialogMaxWidth;
+  final double dialogComfortWidth;
+  final double dialogLeastWidth;
+  final double dialogLeastHeight;
 
   /// Width of the sidebar on a wide window, and folded to icons.
   final double sidebarWidth;
@@ -753,6 +780,7 @@ abstract final class DhruvaTheme {
         boat: Color(0xFFC00060),
         boatOutline: Color(0xFF000000),
         panel: Color(0xE6F4F4F0),
+        stale: Color(0xFF55554F),
         bannerBackground: Color(0xFFFFD600),
         bannerText: Color(0xFF000000),
         warning: Color(0xFF8A5300),
@@ -784,6 +812,7 @@ abstract final class DhruvaTheme {
         boat: Color(0xFFE07030),
         boatOutline: Color(0xFF000000),
         panel: Color(0xE61A2226),
+        stale: Color(0xFFAD9871),
         bannerBackground: Color(0xFFFFD600),
         bannerText: Color(0xFF000000),
         warning: Color(0xFFFFB300),
@@ -815,6 +844,7 @@ abstract final class DhruvaTheme {
         boat: nightRed,
         boatOutline: _black,
         panel: Color(0xE6000000),
+        stale: nightRed,
         bannerBackground: _black,
         bannerText: nightRed,
         warning: Color(0xFFFF0000),

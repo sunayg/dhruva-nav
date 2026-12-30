@@ -27,3 +27,11 @@ String formatLat(double lat, {int decimals = 2}) =>
 /// Longitude as degrees and minutes: "072°49.80′ E".
 String formatLon(double lon, {int decimals = 2}) =>
     _dm(lon, 'E', 'W', 3, decimals);
+
+/// The local time of [ms] (UTC milliseconds) as "14:32": when the last
+/// position came, for one that is old.
+String formatFixTime(int ms) {
+  final t = DateTime.fromMillisecondsSinceEpoch(ms);
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${two(t.hour)}:${two(t.minute)}';
+}
