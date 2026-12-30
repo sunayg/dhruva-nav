@@ -6,6 +6,7 @@
 
 import 'dart:io';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/mob/mob_screen.dart';
@@ -24,7 +25,7 @@ import 'fakes/test_view.dart';
 
 const _boat = LatLonDto(lat: 18.9, lon: 72.8);
 const _markPos = LatLonDto(lat: 18.92, lon: 72.83);
-const _locationOff = 'Location is turned off on this device';
+const _locationOff = GpsOff.locationOff;
 const _lost = MobCauseDto(kind: MobCauseKind.gpsLost, acknowledged: true);
 const _poor = MobCauseDto(kind: MobCauseKind.poorAccuracy, acknowledged: true);
 
@@ -88,7 +89,7 @@ Future<void> _loadRoboto() async {
 
 void main() {
   late FakeEngineApi api;
-  late ValueNotifier<String?> gpsOff;
+  late ValueNotifier<GpsOff?> gpsOff;
 
   setUp(() {
     api = FakeEngineApi();

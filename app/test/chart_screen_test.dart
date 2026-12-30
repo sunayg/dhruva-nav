@@ -2,6 +2,7 @@
 
 import 'dart:math' as math;
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/map_buttons.dart';
@@ -208,18 +209,15 @@ void main() {
 
   // Final review: no device GPS is shown, not silent.
   testWidgets('gps_off_is_shown_on_the_chart', (tester) async {
-    final off = ValueNotifier<String?>(null);
+    final off = ValueNotifier<GpsOff?>(null);
     await tester.pumpWidget(DhruvaApp(api: api, gpsOff: off));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byKey(const Key('gpsOffBanner')), findsNothing);
 
-    off.value = 'Location is turned off on this device';
+    off.value = GpsOff.locationOff;
     await tester.pump();
     expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
-    expect(
-      find.textContaining('Location is turned off on this device'),
-      findsOneWidget,
-    );
+    expect(find.text('GPS is off'), findsOneWidget);
   });
 
   testWidgets('compact_toolbar_buttons_are_40', (tester) async {
@@ -416,7 +414,7 @@ void main() {
         expect(find.text('044'), findsOneWidget);
       });
 
-      testWidgets('mark_sheet_shows_var_at_the_mark_$where', (tester) async {
+      testWidgets('mark_sheet_shows_distance_not_var_$where', (tester) async {
         api.fix = fixAt(18.92, 72.83);
         api.waypoints.add(
           WaypointDto(
@@ -436,7 +434,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         await tester.tap(find.byKey(const Key('mark_m1')));
         await tester.pumpAndSettle();
-        expect(find.text('Var 2°30′ E'), findsOneWidget);
+        expect(find.textContaining('from the boat'), findsOneWidget);
+        expect(find.textContaining('Var '), findsNothing);
       });
     }
   }

@@ -4,6 +4,7 @@
 // file pick a plugin asks for. A draft is a proposal: nothing happens until
 // a person taps Approve, and the strip never pushes a safety strip away.
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
@@ -54,6 +55,7 @@ DraftDto draftOf({
 const _broken = DataStoreErrorDto(
   message: 'Marks, routes and tracks could not be opened.',
   canStartNew: true,
+  cause: DataStoreCauseDto.damaged,
 );
 
 void main() {
@@ -150,7 +152,7 @@ void main() {
           'hides them [${density.name} ${beside ? 'landscape' : 'portrait'}]',
           (tester) async {
             final v = Variant(density, false, ColourModeDto.day);
-            final gps = ValueNotifier<String?>(null);
+            final gps = ValueNotifier<GpsOff?>(null);
             addTearDown(gps.dispose);
             api.boat = true;
             api.fix = const PositionFixDto(
@@ -188,7 +190,7 @@ void main() {
             await tester.pumpAndSettle();
             await tester.tap(find.byKey(const Key('backButton')));
             await tester.pumpAndSettle();
-            gps.value = 'Location is off';
+            gps.value = GpsOff.locationOff;
             api.setDataStoreError(_broken);
             await tester.pump(const Duration(milliseconds: 100));
             tester.view.physicalSize = beside

@@ -7,6 +7,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
@@ -50,7 +51,7 @@ void main() {
     required UiSize ui,
     required bool linux,
     ColourModeDto mode = ColourModeDto.day,
-    ValueListenable<String?>? gpsOff,
+    ValueListenable<GpsOff?>? gpsOff,
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
@@ -217,7 +218,7 @@ void main() {
           api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
           api.anchor = _watching;
           api.simulating.value = true;
-          final off = ValueNotifier<String?>('Location is off');
+          final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
           addTearDown(off.dispose);
           await pump(tester, size: size, ui: ui, linux: linux, gpsOff: off);
           final banner = find.text('SIMULATOR — not real GPS');
@@ -251,7 +252,7 @@ void main() {
             api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
             api.anchor = _watching;
             api.simulating.value = true;
-            final off = ValueNotifier<String?>('Location is off');
+            final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
             addTearDown(off.dispose);
             await pump(
               tester,

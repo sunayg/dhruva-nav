@@ -9,6 +9,7 @@ import 'dart:math' as math;
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     show PlatformInt64Util;
 import 'package:material_ui/material_ui.dart';
@@ -36,7 +37,7 @@ class World {
   final api = PluginApi();
   final alarmService = FakeAlarmService();
   final alarmPlayer = FakeAlarmPlayer();
-  final gpsOff = ValueNotifier<String?>(null);
+  final gpsOff = ValueNotifier<GpsOff?>(null);
 
   // The real ones of these ask dart:io's Platform, which throws on the web.
   final noticeSound = FakeNoticeSound();

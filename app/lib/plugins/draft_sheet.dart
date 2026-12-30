@@ -33,7 +33,7 @@ String _kindName(DraftKindDto k) => switch (k) {
   DraftKindDto.track => 'Track',
 };
 
-/// What the sheet shows, with its two buttons.
+/// What the sheet shows under its title, with its two buttons.
 class DraftSheetBody extends StatelessWidget {
   const DraftSheetBody({
     super.key,
@@ -71,14 +71,6 @@ class DraftSheetBody extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            '${draft.sourceName} proposes',
-            style: theme.textTheme.titleLarge?.copyWith(
-              color: scheme.primary,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          SizedBox(height: sizes.gapSmall),
           Text(
             name == null || name.isEmpty
                 ? _kindName(draft.kind)
@@ -272,6 +264,7 @@ Future<void> showDraftSheet(
   final shown = draft.withPoints(points);
   onChart(shown);
   return showDhruvaSheet<void>(
+    title: '${draft.sourceName} proposes',
     context: context,
     isScrollControlled: true,
     builder: (sheet) => _DraftSheet(

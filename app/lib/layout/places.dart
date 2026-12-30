@@ -8,6 +8,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
+import '../widgets/dhruva_sheet.dart';
 import 'sidebar.dart';
 
 /// A place's route. Remembers what built it, so that when the window
@@ -17,11 +18,15 @@ class PlaceRoute<T> extends MaterialPageRoute<T> {
     required this.place,
     this.sheet = false,
     bool bodyScrolls = false,
+    String? title,
     this.instant = false,
   }) : super(
          builder: sheet
-             ? (c) =>
-                   SidebarSheetFrame(bodyScrolls: bodyScrolls, child: place(c))
+             ? (c) => SidebarSheetFrame(
+                 title: title,
+                 bodyScrolls: bodyScrolls,
+                 child: place(c),
+               )
              : place,
        );
 
@@ -198,24 +203,32 @@ class _StepRoute<T> extends MaterialPageRoute<T> {
 Future<T?>? openSheetInSidebar<T>(
   BuildContext context,
   WidgetBuilder builder, {
+  String? title,
   bool bodyScrolls = false,
 }) {
   final side = _sidebarFor(context);
   if (side == null) return null;
   return side.push(
-    PlaceRoute<T>(place: builder, sheet: true, bodyScrolls: bodyScrolls),
+    PlaceRoute<T>(
+      place: builder,
+      sheet: true,
+      title: title,
+      bodyScrolls: bodyScrolls,
+    ),
   );
 }
 
-/// The ‹ header over a sheet's content in the sidebar (no title).
+/// The ‹ header over a sheet's content in the sidebar, with its title.
 class SidebarSheetFrame extends StatelessWidget {
   const SidebarSheetFrame({
     super.key,
     required this.child,
+    this.title,
     this.bodyScrolls = false,
   });
 
   final Widget child;
+  final String? title;
 
   /// The content scrolls by itself (a list); else it is put in a scroll view.
   final bool bodyScrolls;
@@ -235,18 +248,23 @@ class SidebarSheetFrame extends StatelessWidget {
               sizes.pageHeaderPad,
               0,
             ),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: IconButton(
-                key: const Key('backButton'),
-                tooltip: 'Back',
-                constraints: BoxConstraints.tightFor(
-                  width: sizes.button,
-                  height: sizes.button,
+            child: Row(
+              children: [
+                IconButton(
+                  key: const Key('backButton'),
+                  tooltip: 'Back',
+                  constraints: BoxConstraints.tightFor(
+                    width: sizes.button,
+                    height: sizes.button,
+                  ),
+                  onPressed: () => Navigator.of(context).maybePop(),
+                  icon: const Icon(Icons.chevron_left),
                 ),
-                onPressed: () => Navigator.of(context).maybePop(),
-                icon: const Icon(Icons.chevron_left),
-              ),
+                if (title case final title?) ...[
+                  SizedBox(width: sizes.gapSmall),
+                  Expanded(child: SheetTitle(title)),
+                ],
+              ],
             ),
           ),
           Expanded(

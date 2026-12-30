@@ -150,12 +150,16 @@ void main() {
       });
 
       testWidgets('objects_at_point_open_in_sidebar_$where', (tester) async {
-        api.objectsAtResult = const ObjectsAtDto(cell: _cell, objects: [_buoy]);
+        api.objectsAtResult = const ObjectsAtDto(
+          cell: _cell,
+          objects: [_buoy],
+          main: 0,
+        );
         await pump(tester, size: wide, ui: ui, linux: linux);
         await tester.tapAt(tester.getCenter(find.byType(FlutterMap)));
         await settleSome(tester);
-        expect(find.text('Chart objects'), findsOneWidget);
-        expect(inSidebar(tester, find.text('Chart objects')), isTrue);
+        expect(find.text('Details'), findsOneWidget);
+        expect(inSidebar(tester, find.text('Details')), isTrue);
         expect(find.byType(BottomSheet), findsNothing);
         expect(find.text('Gong 4'), findsOneWidget);
         expect(_mob.hitTestable(), findsOneWidget);

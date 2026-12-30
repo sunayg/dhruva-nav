@@ -13,6 +13,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../gps/gps_off.dart';
 import '../anchor/alarm_service.dart' show alarmLimitation;
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
@@ -33,7 +34,7 @@ class MobStrip extends StatelessWidget {
   });
 
   /// Why the device GPS is off, if it is: then nothing is "at the mark".
-  final String? gpsOff;
+  final GpsOff? gpsOff;
 
   /// In the column beside the pages on a short, wide screen (see
   /// `stripsBeside`). There the numbers and the place button come first

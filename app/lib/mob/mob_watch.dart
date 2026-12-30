@@ -65,7 +65,15 @@ String _reasonText(MobAlarmCause c, MobStateDto s) {
 }
 
 class MobWatch extends ChangeNotifier {
-  MobWatch({required this.api, required this.hub, this.anchorAlarmUp});
+  MobWatch({
+    required this.api,
+    required this.hub,
+    this.anchorAlarmUp,
+    this.onPressed,
+  });
+
+  /// Called after every press, once the mark is made (or failed).
+  final VoidCallback? onPressed;
 
   /// Whether the anchor alarm screen is up. Silencing MOB then leaves the
   /// MOB full screen for it, so the anchor's Stop is not hidden.
@@ -446,6 +454,12 @@ class MobWatch extends ChangeNotifier {
   /// Press MOB. Never throws and is never refused; pressing during an
   /// active MOB is a second mark.
   void press() {
+    _press();
+    // After the mark is made, so nothing here can hold it up.
+    onPressed?.call();
+  }
+
+  void _press() {
     try {
       final s = api.markMob();
       error = null;

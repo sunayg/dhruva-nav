@@ -87,6 +87,55 @@ TidePredictionDto prediction({
   );
 }
 
+TideNowDto nowDto({
+  TideStationKindDto kind = TideStationKindDto.tide,
+  double value = 1.4,
+  bool rising = true,
+  double? dir,
+  bool slack = false,
+  bool noNext = false,
+  int at = 6 * _hour,
+}) {
+  final cur = kind == TideStationKindDto.current;
+  return TideNowDto(
+    info: info(kind: kind),
+    atMs: _day0 + at,
+    value: value,
+    rising: rising,
+    directionDeg: dir,
+    slack: slack,
+    next: noNext
+        ? null
+        : TideEventDto(
+            tMs: _day0 + 8 * _hour + 10 * 60000,
+            kind: cur ? TideEventKindDto.slack : TideEventKindDto.high,
+            value: cur ? 0 : 1.9,
+            stationOffsetS: 19800,
+          ),
+    distanceNm: 3.2,
+    bearingDeg: 90,
+  );
+}
+
+/// The texts of each event row: name, time, value.
+List<List<String>> eventRows(WidgetTester tester) => [
+  for (var i = 0; find.byKey(Key('tideEvent$i')).evaluate().isNotEmpty; i++)
+    [
+      for (final t in tester.widgetList<Text>(
+        find.descendant(
+          of: find.byKey(Key('tideEvent$i')),
+          matching: find.byType(Text),
+        ),
+      ))
+        t.data!,
+    ],
+];
+
+double contrast(Color a, Color b) {
+  final x = a.computeLuminance(), y = b.computeLuminance();
+  return (x > y ? x + 0.05 : y + 0.05) / (x > y ? y + 0.05 : x + 0.05);
+}
+
 bool nightOk(Color c) {
   final r = c.r * 255;
   final g = c.g * 255;
@@ -101,6 +150,18 @@ class _StationDayApi extends FakeEngineApi {
     tideCalls.add('day $id $year-$month-$day');
     final s = DateTime.utc(year, month, day, 8).millisecondsSinceEpoch;
     return TideDayDto(startMs: s, endMs: s + 24 * _hour);
+  }
+}
+
+class _HeldNowApi extends FakeEngineApi {
+  final held = <Completer<TideNowDto>>[];
+  var holding = false;
+
+  @override
+  Future<TideNowDto> tideNow(String id, int atMs) {
+    if (!holding) return super.tideNow(id, atMs);
+    held.add(Completer<TideNowDto>());
+    return held.last.future;
   }
 }
 
@@ -132,8 +193,11 @@ void main() {
     ColourModeDto mode = ColourModeDto.day,
     Duration deviceOffset = const Duration(hours: 2),
     VoidCallback? onClose,
+    DateTime Function()? now,
+    String stationId = 'builtin:xtide#7',
+    Size view = const Size(800, 1400),
   }) async {
-    tester.view.physicalSize = const Size(800, 1400);
+    tester.view.physicalSize = view;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
@@ -142,9 +206,9 @@ void main() {
         home: Scaffold(
           body: TidePanel(
             api: api,
-            stationId: 'builtin:xtide#7',
+            stationId: stationId,
             prefs: prefs,
-            now: () => DateTime.utc(2026, 12, 21, 6),
+            now: now ?? () => DateTime.utc(2026, 12, 21, 6),
             deviceOffset: (_) => deviceOffset,
             onClose: onClose,
           ),
@@ -155,13 +219,20 @@ void main() {
     await tester.pump();
   }
 
+  Future<void> tapKey(WidgetTester tester, String key) async {
+    await tester.tap(find.byKey(Key(key)));
+    await tester.pump();
+    await tester.pump();
+  }
+
   group('contents', () {
     testWidgets('events_in_device_zone', (tester) async {
       await pumpPanel(tester);
       // 03:00 UTC + 2 h device offset.
-      expect(find.textContaining('High  05:00'), findsOneWidget);
-      expect(find.textContaining('Low  11:30'), findsOneWidget);
-      expect(find.textContaining('1.83 m'), findsOneWidget);
+      expect(eventRows(tester), [
+        ['High', '05:00', '1.83 m'],
+        ['Low', '11:30', '0.30 m'],
+      ]);
       expect(find.text('Test Harbour'), findsOneWidget);
       expect(find.textContaining('12.3 nm'), findsOneWidget);
       expect(find.textContaining('045°'), findsWidgets);
@@ -170,12 +241,12 @@ void main() {
     testWidgets('events_in_station_zone_and_utc', (tester) async {
       prefs.value = prefs.value.copyWith(zone: TideTimeZone.station);
       await pumpPanel(tester);
-      expect(find.textContaining('High  08:30'), findsOneWidget);
+      expect(eventRows(tester).first[1], '08:30');
       expect(api.tideCalls, contains('day builtin:xtide#7 2026-12-21'));
       prefs.value = prefs.value.copyWith(zone: TideTimeZone.utc);
       await tester.pump();
       await tester.pump();
-      expect(find.textContaining('High  03:00'), findsOneWidget);
+      expect(eventRows(tester).first[1], '03:00');
     });
 
     testWidgets('unknown_station_zone_says_times_are_utc', (tester) async {
@@ -183,11 +254,12 @@ void main() {
       prefs.value = prefs.value.copyWith(zone: TideTimeZone.station);
       await pumpPanel(tester);
       expect(find.textContaining('times are UTC'), findsOneWidget);
-      expect(find.textContaining('High  03:00'), findsOneWidget);
+      expect(eventRows(tester).first[1], '03:00');
     });
 
     testWidgets('zone_buttons_set_prefs', (tester) async {
       await pumpPanel(tester);
+      await tapKey(tester, 'tideTimeUnits');
       await tester.tap(find.byKey(const Key('tideZoneStation')));
       await tester.pump();
       expect(prefs.value.zone, TideTimeZone.station);
@@ -204,6 +276,7 @@ void main() {
       await pumpPanel(tester);
       expect(find.textContaining('6.0 ft'), findsOneWidget);
       expect(find.textContaining('1.83 m'), findsNothing);
+      await tapKey(tester, 'tideTimeUnits');
       await tester.tap(find.byKey(const Key('tideUnitMetres')));
       await tester.pump();
       expect(prefs.value.unit, HeightUnit.metres);
@@ -232,11 +305,10 @@ void main() {
     testWidgets('current_station_in_knots_with_direction', (tester) async {
       api.tidePredictionResult = prediction(kind: TideStationKindDto.current);
       await pumpPanel(tester);
-      expect(find.textContaining('Max flood  05:00'), findsOneWidget);
-      expect(find.textContaining('2.4 kn'), findsOneWidget);
-      expect(find.textContaining('Slack  11:30'), findsOneWidget);
-      expect(find.textContaining('Flood 045°'), findsOneWidget);
-      expect(find.textContaining('ebb 225°'), findsOneWidget);
+      expect(eventRows(tester), [
+        ['Max flood', '05:00', '2.4 kn'],
+        ['Slack', '11:30', ''],
+      ]);
     });
 
     testWidgets('current_direction_unknown', (tester) async {
@@ -245,6 +317,7 @@ void main() {
         flood: null,
         ebb: null,
       );
+      api.tideNowResult = nowDto(kind: TideStationKindDto.current);
       await pumpPanel(tester);
       expect(find.textContaining('direction unknown'), findsOneWidget);
     });
@@ -308,12 +381,12 @@ void main() {
       await pumpPanel(tester);
       final from = DateTime.utc(2026, 12, 20, 8).millisecondsSinceEpoch;
       expect(api.tidePredictionQueries.last.$2, from);
-      expect(find.textContaining('20 Dec 2026'), findsOneWidget);
+      expect(find.text('Sun 20 Dec'), findsOneWidget);
       // Switching zone back and forth re-picks today.
       prefs.value = prefs.value.copyWith(zone: TideTimeZone.utc);
       await tester.pump();
       await tester.pump();
-      expect(find.textContaining('21 Dec 2026'), findsOneWidget);
+      expect(find.text('Mon 21 Dec'), findsOneWidget);
     });
 
     testWidgets('old_curve_is_gone_while_a_new_day_loads', (tester) async {
@@ -327,7 +400,7 @@ void main() {
       await tester.tap(find.byKey(const Key('tideNextDay')));
       await tester.pump();
       expect(find.byKey(const Key('tideGraph')), findsNothing);
-      expect(find.textContaining('High  '), findsNothing);
+      expect(eventRows(tester), isEmpty);
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
       slow.hold!.complete(prediction());
       await tester.pump();
@@ -417,8 +490,291 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(api.tidePredictionQueries.last.$2, _day0 + 48 * _hour);
-      expect(find.textContaining('23 Dec 2026'), findsOneWidget);
+      expect(find.text('Wed 23 Dec'), findsOneWidget);
     });
+  });
+
+  group('the sheet', () {
+    final value = find.byKey(const Key('tideNowValue'));
+    String valueText(WidgetTester tester) =>
+        tester.widget<Text>(value).textSpan!.toPlainText();
+
+    testWidgets('order_from_the_top', (tester) async {
+      api.tideNowResult = nowDto();
+      await pumpPanel(tester);
+      final order = [
+        find.text('Test Harbour'),
+        find.text('3.2 nm, 090°T from the boat'),
+        value,
+        find.text('High 1.90 m at 10:10, in 2 h 10 min'),
+        find.text('Mon 21 Dec'),
+        find.byKey(const Key('tideGraph')),
+        find.byKey(const Key('tideEvent0')),
+        find.text('Time and units'),
+        find.textContaining('harmonics-test.tcd'),
+        find.text('Predictions, not for primary navigation'),
+      ];
+      var last = -1.0;
+      for (final f in order) {
+        expect(f, findsOneWidget, reason: '$f');
+        final y = tester.getTopLeft(f).dy;
+        expect(y, greaterThan(last), reason: '$f');
+        last = y;
+      }
+      expect(valueText(tester), '1.40 m');
+      expect(find.text('Rising'), findsOneWidget);
+      expect(find.text('Height now, 08:00'), findsOneWidget);
+    });
+
+    testWidgets('falling_and_feet', (tester) async {
+      api.tideNowResult = nowDto(rising: false);
+      prefs.value = prefs.value.copyWith(unit: HeightUnit.feet);
+      await pumpPanel(tester);
+      expect(valueText(tester), '4.6 ft');
+      expect(find.text('Falling'), findsOneWidget);
+      expect(find.text('High 6.2 ft at 10:10, in 2 h 10 min'), findsOneWidget);
+    });
+
+    testWidgets('value_stays_now_on_another_day', (tester) async {
+      api.tideNowResult = nowDto();
+      await pumpPanel(tester);
+      await tapKey(tester, 'tideNextDay');
+      expect(valueText(tester), '1.40 m');
+      expect(find.text('Height now, 08:00'), findsOneWidget);
+      final at = _day0 + 6 * _hour;
+      expect(api.tideNowQueries.map((q) => q.$2).toSet(), {at});
+    });
+
+    testWidgets('today_shows_only_on_another_day', (tester) async {
+      prefs.value = prefs.value.copyWith(zone: TideTimeZone.utc);
+      await pumpPanel(tester);
+      final today = find.byKey(const Key('tideToday')).hitTestable();
+      expect(today, findsNothing);
+      await tapKey(tester, 'tidePrevDay');
+      expect(today, findsOneWidget);
+      await tapKey(tester, 'tideToday');
+      expect(today, findsNothing);
+    });
+
+    testWidgets('now_dot_on_today_only_and_past_greyed', (tester) async {
+      api.tideNowResult = nowDto();
+      prefs.value = prefs.value.copyWith(zone: TideTimeZone.utc);
+      await pumpPanel(tester);
+      TideGraphPainter painter() =>
+          tester
+                  .widget<CustomPaint>(
+                    find.descendant(
+                      of: find.byKey(const Key('tideGraph')),
+                      matching: find.byType(CustomPaint),
+                    ),
+                  )
+                  .painter!
+              as TideGraphPainter;
+      expect(painter().nowValue, 1.4);
+      expect(painter().scaleUnit, 'm');
+      Color? colour(String text) =>
+          tester.widget<Text>(find.text(text)).style?.color;
+      final colors = DhruvaTheme.of(ColourModeDto.day)
+          .extension<DhruvaColors>()!;
+      // 03:00 is past at 06:00; 09:30 is not.
+      expect(colour('03:00'), colors.tidePast);
+      expect(colour('09:30'), isNot(colors.tidePast));
+      await tapKey(tester, 'tidePrevDay');
+      expect(painter().nowValue, isNull);
+      expect(colour('03:00'), isNot(colors.tidePast));
+    });
+
+    for (final mode in [
+      ColourModeDto.day,
+      ColourModeDto.dusk,
+      ColourModeDto.night,
+    ]) {
+      test('greyed_events_readable_${mode.name}', () {
+        final theme = DhruvaTheme.of(mode);
+        final past = theme.extension<DhruvaColors>()!.tidePast;
+        final night = mode == ColourModeDto.night;
+        expect(
+          contrast(past, theme.colorScheme.surface),
+          greaterThanOrEqualTo(night ? 2.0 : 4.5),
+        );
+        expect(past, isNot(theme.colorScheme.onSurface));
+        if (night) expect(nightOk(past), isTrue);
+      });
+    }
+
+    testWidgets('time_and_units_is_folded_and_says_the_choice', (tester) async {
+      api.tideNowResult = nowDto();
+      await pumpPanel(tester);
+      expect(find.text('Device time, metres'), findsOneWidget);
+      expect(find.byKey(const Key('tideZoneUtc')), findsNothing);
+      expect(find.byKey(const Key('tideUnitFeet')), findsNothing);
+      await tapKey(tester, 'tideTimeUnits');
+      await tapKey(tester, 'tideZoneUtc');
+      await tapKey(tester, 'tideUnitFeet');
+      expect(find.text('UTC, feet'), findsOneWidget);
+      expect(valueText(tester), '4.6 ft');
+      expect(find.text('Height now, 06:00'), findsOneWidget);
+      await tapKey(tester, 'tideTimeUnits');
+      expect(find.byKey(const Key('tideZoneUtc')), findsNothing);
+    });
+
+    testWidgets('a_current_has_no_height_units', (tester) async {
+      api.tidePredictionResult = prediction(kind: TideStationKindDto.current);
+      await pumpPanel(tester);
+      expect(find.text('Time'), findsOneWidget);
+      await tapKey(tester, 'tideTimeUnits');
+      expect(find.byKey(const Key('tideUnitFeet')), findsNothing);
+    });
+
+    testWidgets('refreshes_each_minute', (tester) async {
+      api.tideNowResult = nowDto();
+      var clock = DateTime.utc(2026, 12, 21, 6);
+      await pumpPanel(tester, now: () => clock);
+      expect(api.tideNowQueries, hasLength(1));
+      clock = clock.add(const Duration(minutes: 1));
+      api.tideNowResult = nowDto(value: 1.5, at: 6 * _hour + 60000);
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pump();
+      expect(api.tideNowQueries.last.$2, clock.millisecondsSinceEpoch);
+      expect(valueText(tester), '1.50 m');
+      expect(find.text('High 1.90 m at 10:10, in 2 h 9 min'), findsOneWidget);
+    });
+
+    testWidgets('error_shows_no_number', (tester) async {
+      api.tideNowError = const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'No prediction: bad station',
+      );
+      await pumpPanel(tester);
+      expect(find.text('No prediction for now'), findsOneWidget);
+      expect(value, findsNothing);
+      expect(find.textContaining('in 2 h'), findsNothing);
+    });
+
+    testWidgets('error_after_a_good_value_drops_it', (tester) async {
+      api.tideNowResult = nowDto();
+      var clock = DateTime.utc(2026, 12, 21, 6);
+      await pumpPanel(tester, now: () => clock);
+      expect(value, findsOneWidget);
+      api.tideNowError = const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'gone',
+      );
+      clock = clock.add(const Duration(minutes: 1));
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pump();
+      expect(value, findsNothing);
+      expect(find.textContaining('in 2 h'), findsNothing);
+      expect(find.text('Rising'), findsNothing);
+      expect(find.text('No prediction for now'), findsOneWidget);
+    });
+
+    testWidgets('a_value_that_is_not_renewed_goes', (tester) async {
+      final held = _HeldNowApi()
+        ..tidePredictionResult = prediction()
+        ..tideNowResult = nowDto();
+      api.close();
+      api = held;
+      var clock = DateTime.utc(2026, 12, 21, 6);
+      await pumpPanel(tester, now: () => clock);
+      held.holding = true;
+      for (var i = 0; i < 3; i++) {
+        clock = clock.add(const Duration(minutes: 1));
+        await tester.pump(const Duration(minutes: 1));
+      }
+      expect(value, findsNothing);
+    });
+
+    testWidgets('late_reply_for_another_station_is_ignored', (tester) async {
+      final held = _HeldNowApi()
+        ..tidePredictionResult = prediction()
+        ..holding = true;
+      api.close();
+      api = held;
+      await pumpPanel(tester, stationId: 'a');
+      await pumpPanel(tester, stationId: 'b');
+      expect(held.held, hasLength(2));
+      held.held[1].complete(nowDto(value: 2));
+      await tester.pump();
+      held.held[0].complete(nowDto(value: 9));
+      await tester.pump();
+      expect(valueText(tester), '2.00 m');
+      // And the old one first never shows at all.
+      await pumpPanel(tester, stationId: 'c');
+      expect(value, findsNothing);
+    });
+
+    testWidgets('current_station_and_slack', (tester) async {
+      api.tidePredictionResult = prediction(kind: TideStationKindDto.current);
+      api.tideNowResult = nowDto(
+        kind: TideStationKindDto.current,
+        value: -1.25,
+        dir: 190,
+      );
+      var clock = DateTime.utc(2026, 12, 21, 6);
+      await pumpPanel(tester, now: () => clock);
+      expect(valueText(tester), '1.3 kn');
+      expect(find.text('Ebb, 190°T'), findsOneWidget);
+      expect(find.text('Current now, 08:00'), findsOneWidget);
+      expect(find.text('Slack at 10:10, in 2 h 10 min'), findsOneWidget);
+      api.tideNowResult = nowDto(
+        kind: TideStationKindDto.current,
+        value: 0.05,
+        dir: 10,
+        slack: true,
+      );
+      clock = clock.add(const Duration(minutes: 1));
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pump();
+      // "Slack" is the state; the event table has its own.
+      expect(find.byKey(const Key('tideNowState')), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('tideNowState'))).data,
+        'Slack',
+      );
+    });
+
+    testWidgets('no_next_turn_no_line', (tester) async {
+      api.tideNowResult = nowDto(noNext: true);
+      await pumpPanel(tester);
+      expect(valueText(tester), '1.40 m');
+      expect(find.textContaining(', in '), findsNothing);
+    });
+
+    testWidgets('rolls_to_the_new_day_at_midnight', (tester) async {
+      prefs.value = prefs.value.copyWith(zone: TideTimeZone.utc);
+      var clock = DateTime.utc(2026, 12, 21, 23, 59, 30);
+      await pumpPanel(tester, now: () => clock);
+      clock = clock.add(const Duration(minutes: 1));
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pump();
+      expect(find.text('Tue 22 Dec'), findsOneWidget);
+      expect(find.byKey(const Key('tideToday')).hitTestable(), findsNothing);
+    });
+
+    for (final density in UiDensity.values) {
+      testWidgets('narrow_big_text_does_not_overflow_${density.name}', (
+        tester,
+      ) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        api.tidePredictionResult = prediction(kind: TideStationKindDto.current);
+        api.tideNowResult = nowDto(
+          kind: TideStationKindDto.current,
+          value: 1.2,
+          dir: 10,
+        );
+        await pumpPanel(
+          tester,
+          density: density,
+          view: const Size(300, 2400),
+          onClose: () {},
+        );
+        await tapKey(tester, 'tideNextDay');
+        await tapKey(tester, 'tideTimeUnits');
+        expect(tester.takeException(), isNull);
+      });
+    }
   });
 
   group('painter', () {
@@ -485,9 +841,14 @@ void main() {
 
         testWidgets('tap_targets_and_sizes_$name', (tester) async {
           asLinux();
+          api.tideNowResult = nowDto();
           await pumpPanel(tester, density: density, mode: mode, onClose: () {});
           final floor = density == UiDensity.compact ? 40.0 : 48.0;
+          // Another day, so Today shows; and the choices unfolded.
+          await tapKey(tester, 'tideNextDay');
+          await tapKey(tester, 'tideTimeUnits');
           for (final key in [
+            'tideTimeUnits',
             'tidePrevDay',
             'tideNextDay',
             'tideToday',
@@ -508,16 +869,24 @@ void main() {
             tester.getSize(find.byKey(const Key('tideGraph'))).height,
             sizes.tideGraphHeight,
           );
-          final ev = tester.widget<Text>(
-            find.textContaining('High  05:00').first,
-          );
+          final ev = tester.widget<Text>(find.text('05:00'));
           expect(ev.style?.fontSize, sizes.tideEventText);
+          expect(
+            tester.widget<Text>(find.byKey(const Key('tideNowValue'))),
+            isA<Text>().having(
+              (t) => t.textSpan?.style?.fontSize ?? t.style?.fontSize,
+              'size',
+              sizes.tideNowText,
+            ),
+          );
         });
 
         if (mode == ColourModeDto.night) {
           testWidgets('night_texts_and_paints_$name', (tester) async {
             asLinux();
+            api.tideNowResult = nowDto();
             await pumpPanel(tester, density: density, mode: mode);
+            await tapKey(tester, 'tideTimeUnits');
             final texts = tester.widgetList<RichText>(find.byType(RichText));
             expect(texts, isNotEmpty);
             for (final t in texts) {
@@ -686,6 +1055,7 @@ void main() {
                 events: prediction().events,
                 stationOffsetS: 19800,
               );
+              api.tideNowResult = nowDto();
               await pumpApp(
                 tester,
                 UiSize.comfortable,

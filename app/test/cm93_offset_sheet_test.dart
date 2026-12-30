@@ -6,6 +6,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/cm93_offset_sheet.dart';
@@ -502,6 +503,10 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 500));
           await tester.pump(const Duration(milliseconds: 500));
+          await tester.ensureVisible(find.text('Details'));
+          await tester.pump();
+          await tester.tap(find.text('Details'));
+          await tester.pump(const Duration(milliseconds: 500));
           final adjust = find.text('Adjust position');
           await tester.ensureVisible(adjust);
           await tester.pump();
@@ -595,6 +600,10 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 500));
           await tester.pump(const Duration(milliseconds: 500));
+          await tester.ensureVisible(find.text('Details'));
+          await tester.pump();
+          await tester.tap(find.text('Details'));
+          await tester.pump(const Duration(milliseconds: 500));
           final adjust = find.text('Adjust position');
           await tester.ensureVisible(adjust);
           await tester.pump();
@@ -604,7 +613,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 600));
           await tester.pump(const Duration(milliseconds: 600));
           // The modal objects sheet is gone; the offset sheet is up.
-          expect(find.text('Chart objects'), findsNothing);
+          expect(find.byType(ChartObjectsSheet), findsNothing);
           expect(find.text('CM93 area D 1 · 1:100000'), findsOneWidget);
           expect(find.byKey(_east), findsOneWidget);
           // The outline is drawn, closed, on the chart.

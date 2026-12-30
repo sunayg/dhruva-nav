@@ -17,8 +17,9 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use dhruva_charts::ChartKind;
 use dhruva_core::{Bounds, ColourMode, LatLon};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, ChartHereState, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, MobState, OpenHooks, PositionFix, SimConfig, ViewArea, ViewCoverage, motion::Motion,
+    AnchorConfig, AnchorState, CHART_EXPECTED_ZOOM, ChartCard, ChartHereState, Engine,
+    EngineConfig, EngineError, EngineEvent, FixSource, MobState, OpenHooks, PositionFix, SimConfig,
+    ViewArea, ViewCoverage, motion::Motion,
 };
 use tempfile::TempDir;
 
@@ -2648,6 +2649,83 @@ mod groups {
         assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
     }
 
+    // The card at the top of the chart (`chart_card`).
+
+    #[test]
+    fn chart_card_says_no_charts_yet_at_any_zoom() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let e = open(config(dir.path(), &clock));
+        assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
+        for z in [0, CHART_EXPECTED_ZOOM, 18] {
+            assert_eq!(e.chart_card(here(), z), Some(ChartCard::NoCharts));
+        }
+    }
+
+    #[test]
+    fn chart_card_says_no_chart_here_only_close_in_and_uncovered() {
+        let f = fixture();
+        let e = open_fx(&f);
+        let z = CHART_EXPECTED_ZOOM;
+        assert_eq!(e.chart_card(here(), z), None);
+        assert_eq!(e.chart_card(nowhere(), z - 1), None);
+        assert_eq!(e.chart_card(nowhere(), z), Some(ChartCard::NoChartHere));
+    }
+
+    #[test]
+    fn chart_card_leaves_charts_off_or_outside_the_group_to_their_own_notice() {
+        let f = fixture();
+        let e = open_fx(&f);
+        let (pa, pb) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
+        let z = CHART_EXPECTED_ZOOM;
+        // A group that holds no chart here: the group's message says so.
+        let empty = group("ge", "Empty", &f.dir.path().join("none"));
+        e.save_chart_group(&empty).unwrap();
+        e.set_active_chart_group(Some("ge")).unwrap();
+        assert_eq!(e.view_coverage(here(), z), ViewCoverage::Nothing);
+        assert_eq!(e.chart_card(here(), z), None);
+        assert_eq!(e.chart_card(nowhere(), z), Some(ChartCard::NoChartHere));
+        // Switched off, or hidden in Settings: still loaded, and here.
+        e.set_active_chart_group(None).unwrap();
+        e.set_chart_on(&pa, false, here()).unwrap();
+        e.set_chart_hidden(&pa, true).unwrap();
+        e.set_chart_on(&pb, false, nowhere()).unwrap();
+        assert_eq!(e.chart_card(here(), z), None);
+    }
+
+    #[test]
+    fn chart_card_waits_until_the_charts_are_read() {
+        let f = fixture();
+        let dir = f.dir.path().join("data");
+        let mut cfg = config(&dir, &f.clock);
+        cfg.chart_dirs = vec![f.charts.clone()];
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let e = Engine::open_with_hooks(
+            cfg,
+            OpenHooks {
+                before_chart_scan: Some(std::sync::Arc::new(move || {
+                    let _ = held
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(std::time::Duration::from_secs(30));
+                })),
+                ..OpenHooks::default()
+            },
+        )
+        .unwrap();
+        // Nothing is read yet: no "No charts yet" flash.
+        assert_eq!(e.chart_card(here(), CHART_EXPECTED_ZOOM), None);
+        assert_eq!(e.chart_card(nowhere(), CHART_EXPECTED_ZOOM), None);
+        release.send(()).unwrap();
+        assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
+        assert_eq!(e.chart_card(here(), CHART_EXPECTED_ZOOM), None);
+        assert_eq!(
+            e.chart_card(nowhere(), CHART_EXPECTED_ZOOM),
+            Some(ChartCard::NoChartHere)
+        );
+    }
+
     /// A pack with tiles at zoom 16 only, of one colour, around `at`:
     /// the shape many export tools write. Returns its bounds.
     fn single_zoom_pack(path: &Path, at: LatLon, colour: [u8; 4], overlay: bool) -> Bounds {
@@ -4127,6 +4205,46 @@ mod vectors {
     }
 
     #[test]
+    fn objects_at_joins_a_buoys_light_and_depth() {
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert!(buoy_of(&o).light_lines.is_empty(), "unlit: {o:?}");
+        assert_eq!(buoy_of(&o).kind, "Red buoy");
+        // LIGHTS (object class 75) on a node of its own at the buoy's place:
+        // LITCHR, COLOUR, SIGPER, VALNMR.
+        write_update(
+            &f.charts.join("DH5TEST1.001"),
+            &UpdateSpec {
+                name: "DH5TEST1".into(),
+                edition: 7,
+                update: 1,
+                records: vec![UpdateRecord::InsertPoint {
+                    rcid: 100,
+                    objl: 75,
+                    attrs: vec![
+                        (107, "2".into()),
+                        (75, "3".into()),
+                        (142, "4".into()),
+                        (178, "4".into()),
+                    ],
+                    at: BUOY,
+                }],
+            },
+        );
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(buoy_of(&o).light_lines, ["Fl R 4s 4M"], "{o:?}");
+        let main = &o.objects[o.main.expect("a main object")];
+        assert_eq!(main.class, "BOYLAT");
+        let area = o.objects.iter().find(|o| o.class == "DEPARE").unwrap();
+        assert!(area.depth_min_m.is_some());
+        let depth = o.depth.expect("a depth");
+        assert_eq!(Some(depth.min_m), area.depth_min_m);
+        assert_eq!(depth.max_m, area.depth_max_m);
+    }
+
+    #[test]
     fn objects_at_normalises_longitude() {
         let dir = TempDir::new().unwrap();
         let clock = FakeClock::new();
@@ -4210,6 +4328,8 @@ mod vectors {
             cell: None,
             objects: Vec::new(),
             areas: Vec::new(),
+            main: None,
+            depth: None,
         };
         assert_eq!(objects(&e, BUOY.0, BUOY.1, 17.0), empty);
         // Away from the cell, also with one.
@@ -4437,6 +4557,7 @@ mod vectors {
             .expect("VALSOU listed");
         assert_eq!(valsou.name, "Value of sounding");
         assert_eq!(valsou.value, "7.5 m");
+        assert_eq!(sounding.sounding_m, Some(7.5));
     }
 
     #[test]

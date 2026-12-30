@@ -5,12 +5,16 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../engine/engine_api.dart';
-import '../widgets/dhruva_page.dart' show errorText;
+import '../widgets/dhruva_page.dart' show actionErrorText, errorText;
+import 'settings_summary.dart' show depthText;
 
-/// Shown when the saved S-52 settings could not be read on start.
-const s52RestoreNotice =
-    'Saved depth settings could not be read. Using defaults: check '
-    'Shallow, Safety and Deep.';
+/// The chart's strip while the saved depths are lost or could not be read.
+/// [safetyM] is the safety depth in use, null when not known.
+String s52StripText(double? safetyM) => safetyM == null
+    ? 'Check your safety depth.'
+    // The number and its unit never break apart.
+    : 'Check your safety depth. It is back to '
+          '${depthText(safetyM)}\u00a0m.';
 
 /// One of the three depths of vector charts.
 enum Depth { shallow, safety, deep }
@@ -138,7 +142,7 @@ class S52SettingsStore extends ChangeNotifier {
     try {
       await api.saveS52Depths(next);
     } catch (e) {
-      return errorText(e);
+      return actionErrorText(api, e);
     }
     _saved = next;
     _restoreError = _readRestoreError();
@@ -181,7 +185,7 @@ class S52SettingsStore extends ChangeNotifier {
           _error = null;
           _restoreError = _readRestoreError();
         } catch (e) {
-          _error = errorText(e);
+          _error = actionErrorText(api, e);
         }
         _notify();
       });

@@ -145,7 +145,9 @@ void main() {
         expect(first.bottom, lessThanOrEqualTo(second.top));
         expect(
           second.bottom,
-          lessThanOrEqualTo(tester.getRect(find.text('Chart objects')).top),
+          lessThanOrEqualTo(
+            tester.getRect(find.byKey(const Key('chartDetails'))).top,
+          ),
         );
       });
 

@@ -107,14 +107,17 @@ fn down(e: MainOpenError) -> DataStoreError {
         MainOpenError::Corrupt(why) => DataStoreError {
             message: could_not_open(&why),
             can_start_new: true,
+            cause: DataStoreCause::Damaged,
         },
         MainOpenError::Locked(why) => DataStoreError {
             message: could_not_open(&why),
             can_start_new: false,
+            cause: DataStoreCause::InUse,
         },
         MainOpenError::Other(e) => DataStoreError {
             message: could_not_open(&e.to_string()),
             can_start_new: false,
+            cause: DataStoreCause::Other,
         },
     }
 }
@@ -134,6 +137,19 @@ fn probe(path: &Path) -> std::result::Result<(), MainOpenError> {
     }
 }
 
+/// Which kind of thing keeps the main data file closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataStoreCause {
+    /// The first try at opening it has not ended.
+    Opening,
+    /// Not a database, or damaged. Never retried.
+    Damaged,
+    /// Another connection holds its lock. Retried.
+    InUse,
+    /// Anything else (a newer schema, a disk error, ...). Retried.
+    Other,
+}
+
 /// Why the main data file cannot be used, in words for the user.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataStoreError {
@@ -141,6 +157,8 @@ pub struct DataStoreError {
     pub message: String,
     /// Whether the user may start a new, empty data file.
     pub can_start_new: bool,
+    /// For the app, which never reads `message` to tell the cases apart.
+    pub cause: DataStoreCause,
 }
 
 /// The main store, or the reason there is none.
@@ -274,6 +292,7 @@ mod tests {
         let mut slot = DataSlot::Unavailable(DataStoreError {
             message: "Marks, routes and tracks could not be opened: x.".into(),
             can_start_new: true,
+            cause: DataStoreCause::Damaged,
         });
         match slot.store() {
             Err(EngineError::DataUnavailable(m)) => {
@@ -313,12 +332,28 @@ mod tests {
             panic!("a damaged file opened");
         };
         assert!(e.can_start_new);
+        assert_eq!(e.cause, DataStoreCause::Damaged);
         assert!(
             e.message
                 .starts_with("Marks, routes and tracks could not be opened: ")
         );
         assert!(e.message.ends_with(". The file has not been changed."));
         assert_eq!(std::fs::read(&p).unwrap(), junk);
+    }
+
+    #[test]
+    fn a_newer_file_is_down_for_another_cause() {
+        let d = dir();
+        let p = d.path().join("dhruva.sqlite");
+        drop(Store::open(&p).unwrap());
+        let c = Connection::open(&p).unwrap();
+        c.pragma_update(None, "user_version", 999).unwrap();
+        drop(c);
+        let MainOpen::Down(e) = open_main(&p) else {
+            panic!("a newer file opened");
+        };
+        assert_eq!(e.cause, DataStoreCause::Other);
+        assert!(!e.can_start_new);
     }
 
     #[test]
@@ -364,6 +399,7 @@ mod tests {
             panic!("a locked file opened");
         };
         assert!(!e.can_start_new, "a locked file is never replaced");
+        assert_eq!(e.cause, DataStoreCause::InUse);
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
         holder.execute_batch("ROLLBACK").unwrap();
     }

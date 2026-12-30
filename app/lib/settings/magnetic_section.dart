@@ -7,7 +7,8 @@ import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/auto_save_field.dart';
 import '../widgets/bearing_text.dart';
-import '../widgets/dhruva_page.dart' show errorText;
+import '../widgets/dhruva_page.dart'
+    show errorText, isDataFileError, notAvailable;
 import 'settings_platform.dart';
 import 'ui_prefs.dart';
 
@@ -105,7 +106,12 @@ class _MagneticSectionState extends State<MagneticSection> {
   /// it and keeps the old value.
   Future<void> _setManual(String text) async {
     final v = parseVariation(text)!;
-    await _api.setManualVariation(v);
+    try {
+      await _api.setManualVariation(v);
+    } on BridgeError catch (e) {
+      if (!isDataFileError(_api, e)) rethrow;
+      throw notAvailable;
+    }
     if (!mounted) return;
     setState(() {
       _manualValue = v;

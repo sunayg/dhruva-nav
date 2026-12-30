@@ -100,4 +100,13 @@ class FakeSettingsPlatform implements SettingsPlatform {
 
   @override
   Future<String> version() async => '1.2.3';
+
+  /// Whether Android's battery page opens.
+  bool batteryOpens = true;
+
+  @override
+  Future<bool> openBatterySettings() async {
+    calls.add('battery');
+    return batteryOpens;
+  }
 }

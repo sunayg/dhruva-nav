@@ -1006,6 +1006,16 @@ class FakeEngineApi extends EngineApi {
     );
   }
 
+  /// What [chartCard] answers; every request is kept (lat, lon, z).
+  ChartCardKind? card;
+  final cardRequests = <(double, double, int)>[];
+
+  @override
+  Future<ChartCardKind?> chartCard(double lat, double lon, int z) async {
+    cardRequests.add((lat, lon, z));
+    return card;
+  }
+
   @override
   String newChartGroupId() => 'group-${++_groupIds}';
 
@@ -2133,6 +2143,13 @@ class FakeEngineApi extends EngineApi {
   BridgeError? tidePredictionError;
   TideDayDto tideDay = const TideDayDto(startMs: 0, endMs: 86400000);
 
+  /// What `tideNow` gives; `notFound` when null.
+  TideNowDto? tideNowResult;
+  BridgeError? tideNowError;
+
+  /// `tideNow` arguments: (id, atMs).
+  final tideNowQueries = <(String, int)>[];
+
   /// Paths of each `addTideFiles` call.
   final addedTideFiles = <List<String>>[];
 
@@ -2189,6 +2206,15 @@ class FakeEngineApi extends EngineApi {
     final err = tidePredictionError;
     if (err != null) throw err;
     return tidePredictionResult ??
+        (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
+  }
+
+  @override
+  Future<TideNowDto> tideNow(String id, int atMs) async {
+    tideNowQueries.add((id, atMs));
+    final err = tideNowError;
+    if (err != null) throw err;
+    return tideNowResult ??
         (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
   }
 

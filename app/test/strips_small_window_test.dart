@@ -8,6 +8,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
@@ -25,6 +26,7 @@ const _broken = DataStoreErrorDto(
       'Marks, routes and tracks could not be opened: file is not a database. '
       'The file has not been changed.',
   canStartNew: true,
+  cause: DataStoreCauseDto.damaged,
 );
 
 /// [_activeMob] after Silence and Chart, still sounding: the strip's tallest.
@@ -110,7 +112,7 @@ void main() {
                 debugDefaultTargetPlatformOverride = TargetPlatform.linux;
                 addTearDown(() => debugDefaultTargetPlatformOverride = null);
               }
-              final gps = ValueNotifier<String?>(null);
+              final gps = ValueNotifier<GpsOff?>(null);
               addTearDown(gps.dispose);
               final player = FakeAlarmPlayer();
               api.boat = true;
@@ -191,7 +193,7 @@ void main() {
               }
               // The MOB's own stop works: only the anchor's sound may be on.
               player.failStop = null;
-              gps.value = 'Location is off';
+              gps.value = GpsOff.locationOff;
               api.setDataStoreError(_broken);
               api.emitMob(_activeMob);
               await tester.pump(const Duration(milliseconds: 100));
@@ -416,7 +418,7 @@ void main() {
             debugDefaultTargetPlatformOverride = TargetPlatform.linux;
             addTearDown(() => debugDefaultTargetPlatformOverride = null);
           }
-          final gps = ValueNotifier<String?>('Location is off');
+          final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
           addTearDown(gps.dispose);
           api.s52RestoreErrorText = 'Saved depths could not be read.';
           api.restoreError = 'The saved anchor could not be read.';
@@ -478,7 +480,7 @@ void main() {
           debugDefaultTargetPlatformOverride = TargetPlatform.linux;
           addTearDown(() => debugDefaultTargetPlatformOverride = null);
         }
-        final gps = ValueNotifier<String?>('Location is off');
+        final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
         addTearDown(gps.dispose);
         _follow(api);
         api.follow = const FollowStatusDto(
@@ -534,7 +536,7 @@ void main() {
                 debugDefaultTargetPlatformOverride = TargetPlatform.linux;
                 addTearDown(() => debugDefaultTargetPlatformOverride = null);
               }
-              final gps = ValueNotifier<String?>('Location is off');
+              final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
               addTearDown(gps.dispose);
               tester.view.physicalSize = Size(360, height);
               tester.view.devicePixelRatio = 1;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
 import 'package:dhruva/engine/engine_api.dart';
@@ -18,12 +19,14 @@ const _broken = DataStoreErrorDto(
       'Marks, routes and tracks could not be opened: file is not a database. '
       'The file has not been changed.',
   canStartNew: true,
+  cause: DataStoreCauseDto.damaged,
 );
 const _locked = DataStoreErrorDto(
   message:
       'Marks, routes and tracks could not be opened: database is locked. '
       'The file has not been changed.',
   canStartNew: false,
+  cause: DataStoreCauseDto.inUse,
 );
 
 void main() {
@@ -39,6 +42,7 @@ void main() {
     UiDensity density = UiDensity.comfortable,
     ColourModeDto mode = ColourModeDto.day,
     Size size = const Size(800, 1600),
+    bool scrolls = false,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -47,48 +51,166 @@ void main() {
       MaterialApp(
         theme: DhruvaTheme.of(mode, density: density),
         home: Scaffold(
-          body: Column(
-            children: [DataStoreStrip(error: error, onStartNew: onStartNew)],
-          ),
+          body: scrolls
+              // As the app's strips do on a screen too low for them.
+              ? SingleChildScrollView(
+                  child: DataStoreStrip(error: error, onStartNew: onStartNew),
+                )
+              : Column(
+                  children: [
+                    DataStoreStrip(error: error, onStartNew: onStartNew),
+                  ],
+                ),
         ),
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
   }
 
-  testWidgets('strip_shows_message_and_button_when_can_start_new', (
-    tester,
-  ) async {
-    await pumpStrip(tester, _broken, () {});
-    expect(find.text(_broken.message), findsOneWidget);
-    expect(find.text('Start a new data file'), findsOneWidget);
+  const headline = "Your marks, routes and tracks can't be opened";
+  const words = {
+    DataStoreCauseDto.damaged: 'Their file is damaged.',
+    DataStoreCauseDto.inUse:
+        'Another program is using them. They come back once it is done.',
+    DataStoreCauseDto.other: 'Dhruva may need a restart or an update.',
+  };
+
+  for (final MapEntry(key: cause, value: second) in words.entries) {
+    testWidgets('words_for_${cause.name}_not_the_message', (tester) async {
+      final damaged = cause == DataStoreCauseDto.damaged;
+      await pumpStrip(
+        tester,
+        DataStoreErrorDto(
+          message: 'technical reason',
+          canStartNew: damaged,
+          cause: cause,
+        ),
+        () {},
+      );
+      expect(find.text(headline), findsOneWidget);
+      expect(find.text(second), findsOneWidget);
+      expect(find.textContaining('technical reason'), findsNothing);
+      expect(find.text('Start new'), damaged ? findsOneWidget : findsNothing);
+    });
+  }
+
+  testWidgets('while_opening_it_says_only_that', (tester) async {
+    await pumpStrip(
+      tester,
+      const DataStoreErrorDto(
+        message: 'still opening',
+        canStartNew: false,
+        cause: DataStoreCauseDto.opening,
+      ),
+      () {},
+    );
+    expect(find.text('Opening your marks, routes and tracks'), findsOneWidget);
+    expect(find.text(headline), findsNothing);
+    expect(find.byType(OutlinedButton), findsNothing);
+    // Nothing to read yet: a tap opens nothing.
+    await tester.tap(find.byType(DataStoreStrip));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
   });
 
-  testWidgets('no_button_when_locked', (tester) async {
-    await pumpStrip(tester, _locked, () {});
-    expect(find.text(_locked.message), findsOneWidget);
-    expect(find.text('Start a new data file'), findsNothing);
+  testWidgets('no_button_only_when_the_engine_says_so', (tester) async {
+    await pumpStrip(
+      tester,
+      const DataStoreErrorDto(
+        message: 'x',
+        canStartNew: false,
+        cause: DataStoreCauseDto.damaged,
+      ),
+      () {},
+    );
+    expect(find.text('Start new'), findsNothing);
   });
+
+  for (final density in UiDensity.values) {
+    testWidgets('a_tap_shows_the_reason_when_there_is_no_question_'
+        '${density.name}', (tester) async {
+      await pumpStrip(tester, _locked, () {}, density: density);
+      final floor = density == UiDensity.comfortable ? 48.0 : 40.0;
+      expect(
+        tester.getSize(find.byType(DataStoreStrip)).height,
+        greaterThanOrEqualTo(floor),
+      );
+      await tester.tap(find.byType(DataStoreStrip));
+      await tester.pumpAndSettle();
+      expect(find.text(_locked.message), findsOneWidget);
+      expect(
+        tester.getSize(find.byKey(const Key('dataStoreDetailsClose'))).height,
+        greaterThanOrEqualTo(floor),
+      );
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      // The strip stays.
+      expect(find.byType(DataStoreStrip), findsOneWidget);
+    });
+  }
 
   testWidgets('button_asks_before_starting', (tester) async {
     var calls = 0;
     await pumpStrip(tester, _broken, () => calls++);
-    await tester.tap(find.text('Start a new data file'));
+    await tester.tap(find.byKey(const Key('dataStoreStartNew')));
     await tester.pumpAndSettle();
-    expect(
-      find.text('Start a new data file? The old one is kept as a .bad copy.'),
-      findsOneWidget,
-    );
-    await tester.tap(find.text('Cancel'));
+    for (final line in [
+      'Start a new file?',
+      "Your old marks, routes and tracks won't come back.",
+      "The damaged file stays on this device, but Dhruva can't read it.",
+      'Reset',
+      'Marks, routes, tracks, chart groups, added chart folders and depth '
+          'settings',
+      'Stays',
+      'Your charts, anchor watch and man overboard',
+      'If you exported your marks before, you can import that file next.',
+    ]) {
+      expect(find.text(line), findsOneWidget, reason: line);
+    }
+    // The technical reason is folded away.
+    expect(find.text(_broken.message), findsNothing);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    expect(find.text(_broken.message), findsOneWidget);
+    await tester.tap(find.text('Not now'));
     await tester.pumpAndSettle();
     expect(calls, 0);
 
-    await tester.tap(find.text('Start a new data file'));
+    await tester.tap(find.byKey(const Key('dataStoreStartNew')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Yes'));
+    await tester.tap(find.byKey(const Key('dataStoreConfirm')));
     await tester.pumpAndSettle();
     expect(calls, 1);
   });
+
+  for (final density in UiDensity.values) {
+    testWidgets('the_question_scrolls_on_a_small_screen_${density.name}', (
+      tester,
+    ) async {
+      var calls = 0;
+      await pumpStrip(
+        tester,
+        _broken,
+        () => calls++,
+        density: density,
+        size: const Size(320, 360),
+        scrolls: true,
+      );
+      await tester.tap(find.byKey(const Key('dataStoreStartNew')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Details'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Details'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text(_broken.message));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('dataStoreConfirm')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(calls, 1);
+    });
+  }
 
   for (final linux in [false, true]) {
     for (final density in UiDensity.values) {
@@ -122,7 +244,7 @@ void main() {
       tester,
     ) async {
       await pumpStrip(tester, _broken, () {}, density: density);
-      await tester.tap(find.text('Start a new data file'));
+      await tester.tap(find.byKey(const Key('dataStoreStartNew')));
       await tester.pumpAndSettle();
       final floor = density == UiDensity.comfortable ? 48.0 : 40.0;
       for (final k in ['dataStoreCancel', 'dataStoreConfirm']) {
@@ -150,7 +272,7 @@ void main() {
           .color;
       expect(white(c ?? const Color(0xFF000000)), isFalse);
     }
-    await tester.tap(find.text('Start a new data file'));
+    await tester.tap(find.byKey(const Key('dataStoreStartNew')));
     await tester.pumpAndSettle();
     final dialog = tester.widget<Material>(
       find
@@ -176,10 +298,10 @@ void main() {
       await pumpApp(tester);
       expect(find.byType(DataStoreStrip), findsOneWidget);
 
-      await tester.tap(find.text('Start a new data file'));
+      await tester.tap(find.byKey(const Key('dataStoreStartNew')));
       await tester.pumpAndSettle();
       expect(api.startNewDataFileCalls, 0);
-      await tester.tap(find.text('Yes'));
+      await tester.tap(find.byKey(const Key('dataStoreConfirm')));
       await tester.pumpAndSettle();
       expect(api.startNewDataFileCalls, 1);
       expect(find.byType(DataStoreStrip), findsNothing);
@@ -187,7 +309,7 @@ void main() {
       // A later failure shows again, from the event alone.
       api.setDataStoreError(_locked);
       await tester.pump(const Duration(milliseconds: 100));
-      expect(find.text(_locked.message), findsOneWidget);
+      expect(find.text(words[DataStoreCauseDto.inUse]!), findsOneWidget);
     });
 
     testWidgets('depth_strip_is_read_again_on_a_data_store_event', (
@@ -217,9 +339,9 @@ void main() {
         message: 'disk full',
       );
       await pumpApp(tester);
-      await tester.tap(find.text('Start a new data file'));
+      await tester.tap(find.byKey(const Key('dataStoreStartNew')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Yes'));
+      await tester.tap(find.byKey(const Key('dataStoreConfirm')));
       await tester.pumpAndSettle();
       expect(find.text('disk full'), findsOneWidget);
       expect(find.byType(DataStoreStrip), findsOneWidget);
@@ -337,7 +459,7 @@ void main() {
                   debugDefaultTargetPlatformOverride = TargetPlatform.linux;
                   addTearDown(() => debugDefaultTargetPlatformOverride = null);
                 }
-                final gps = ValueNotifier<String?>(null);
+                final gps = ValueNotifier<GpsOff?>(null);
                 addTearDown(gps.dispose);
                 final player = FakeAlarmPlayer();
                 api.boat = true;
@@ -401,7 +523,7 @@ void main() {
                 );
                 // The MOB's own stop works: only the anchor's sound may be on.
                 player.failStop = null;
-                gps.value = 'Location is off';
+                gps.value = GpsOff.locationOff;
                 api.setDataStoreError(_broken);
                 if (withMob) {
                   api.emitMob(_activeMob);
@@ -461,7 +583,7 @@ void main() {
                 expect(b.bottom, lessThanOrEqualTo(view.height + 0.5));
                 await tester.tap(button);
                 await tester.pumpAndSettle();
-                expect(find.text(DataStoreStrip.confirmText), findsOneWidget);
+                expect(find.text(DataStoreStrip.questionTitle), findsOneWidget);
                 expect(tester.takeException(), isNull);
               });
             }

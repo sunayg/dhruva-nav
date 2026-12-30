@@ -143,6 +143,34 @@ String errorText(Object e) => switch (e) {
   _ => '$e',
 };
 
+/// Said instead of the reason while the data file is down: the strip on top
+/// has said why.
+const notAvailable = 'Not available';
+
+/// Whether the main data file (marks, routes, tracks) is down now.
+bool isDataFileDown(EngineApi api) {
+  try {
+    return api.dataStoreError() != null;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Whether [e] only says again that the data file is down: the engine's own
+/// error for it, whole. Any other failure is told as it is.
+bool isDataFileError(EngineApi api, Object e) {
+  if (e is! BridgeError || e.kind != BridgeErrorKind.store) return false;
+  try {
+    return api.dataStoreError()?.message == e.message;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// [errorText], for an action the user took.
+String actionErrorText(EngineApi api, Object e) =>
+    isDataFileError(api, e) ? notAvailable : errorText(e);
+
 /// Ask before deleting. True only if the user confirms.
 ///
 /// With [changes] and [still] the question goes by itself, as a no, once

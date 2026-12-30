@@ -324,6 +324,11 @@ abstract class EngineApi {
   /// active group.
   Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z);
 
+  /// The card the chart shows at this view, if any: no charts loaded, or
+  /// none here (the engine says from which zoom one is expected). Null while
+  /// the charts are being read.
+  Future<ChartCardKind?> chartCard(double lat, double lon, int z);
+
   /// A fresh id for a new chart group (made in Rust: no uuid package).
   String newChartGroupId();
 
@@ -533,6 +538,10 @@ abstract class EngineApi {
   /// "No prediction for 2200 in this data" (ruling 14). `pointsMs` is
   /// the bridge's strict Int64List: read the times through `.inner`.
   Future<TidePredictionDto> tidePrediction(String id, int fromMs, int toMs);
+
+  /// The station at [atMs] with its next turn; throws when there is no
+  /// prediction then.
+  Future<TideNowDto> tideNow(String id, int atMs);
 
   /// The UTC start and end of a calendar day in the station's own zone.
   TideDayDto tideStationDay(String id, int year, int month, int day);
@@ -1174,6 +1183,9 @@ class BridgeEngineApi extends EngineApi {
   Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) =>
       _engine.viewCoverage(lat: lat, lon: lon, z: z);
   @override
+  Future<ChartCardKind?> chartCard(double lat, double lon, int z) =>
+      _engine.chartCard(lat: lat, lon: lon, z: z);
+  @override
   String newChartGroupId() => rust.newChartGroupId();
 
   @override
@@ -1398,6 +1410,10 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<TidePredictionDto> tidePrediction(String id, int fromMs, int toMs) =>
       _engine.tidePrediction(id: id, fromMsUtc: fromMs, toMsUtc: toMs);
+
+  @override
+  Future<TideNowDto> tideNow(String id, int atMs) =>
+      _engine.tideNow(id: id, atMsUtc: atMs);
 
   @override
   TideDayDto tideStationDay(String id, int year, int month, int day) {

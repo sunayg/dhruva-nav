@@ -6,6 +6,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
@@ -467,7 +468,7 @@ void main() {
           '[${density.name} ${beside ? 'landscape' : 'portrait'}]', (
         tester,
       ) async {
-        final gps = ValueNotifier<String?>(null);
+        final gps = ValueNotifier<GpsOff?>(null);
         addTearDown(gps.dispose);
         final player = FakeAlarmPlayer();
         api.boat = true;
@@ -532,11 +533,12 @@ void main() {
           ),
         );
         player.failStop = null;
-        gps.value = 'Location is off';
+        gps.value = GpsOff.locationOff;
         api.setDataStoreError(
           const DataStoreErrorDto(
             message: 'Marks, routes and tracks could not be opened.',
             canStartNew: true,
+            cause: DataStoreCauseDto.damaged,
           ),
         );
         // A MOB: its screen first, then the chart with its strip.

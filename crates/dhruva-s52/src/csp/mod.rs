@@ -38,6 +38,7 @@ mod wrecks;
 use crate::{CellContext, S52Settings};
 use dhruva_s57::Feature;
 
+pub use lights::light_description;
 pub use soundg::sounding;
 
 /// The procedure names [`conditional`] knows. The first group is what
