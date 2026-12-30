@@ -22,6 +22,7 @@
 | 80,000 | under about 3 nm | Notices, other buildings, signal stations, town names, and symbols in the middle of areas |
 
 - A sectored light above 160,000 shows a plain flare (`LIGHTS13`, 135 degrees) in place of its rings.
+- An area that always shows keeps its middle symbol: a traffic lane is drawn by its arrow alone. Built-up areas lose theirs.
 - An object of a class not known (`NEWOBJ`) always shows, as do `LOGPON`, `WATTUR`, `OILBAR` and `ICEARE`.
 - **Detail "All" (`DisplayCategory::Other`) turns the groups off.** Least and Standard keep their meaning; the groups only take away more.
 
