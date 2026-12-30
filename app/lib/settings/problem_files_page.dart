@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
+import 'chart_dirs.dart';
 import 'chart_group_edit_screen.dart' show normPath;
 import 'settings_deps.dart';
 import 'settings_widgets.dart';
@@ -113,15 +114,13 @@ class _ProblemFilesPageState extends State<ProblemFilesPage> {
     });
     try {
       // A memory card put back must be seen by this read.
-      if (_android) {
-        try {
-          final dirs = await _deps.chartImport!.platform.libraryDirs();
-          if (dirs.isNotEmpty) await _api.setLibraryDirs(dirs);
-        } catch (e) {
-          debugPrint('Dhruva: could not refresh the Charts folders: $e');
-        }
-      }
-      await _api.rebuildChartList();
+      await inChartTurn(_api, () async {
+        await refreshLibraryDirs(
+          _api,
+          _android ? _deps.chartImport!.platform : null,
+        );
+        return _api.rebuildChartList();
+      });
       if (mounted) setState(_read);
     } catch (e) {
       if (mounted) setState(() => _error = errorText(e));

@@ -11,7 +11,6 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_group_edit_screen.dart';
 import 'package:dhruva/settings/chart_groups_screen.dart';
-import 'package:dhruva/settings/charts_list_screen.dart';
 import 'package:dhruva/settings/chart_settings_page.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
@@ -167,11 +166,7 @@ void main() {
           // Comfortable on Linux keeps the desktop's visual density, which
           // takes 8 px off a dialog button (as in main's own dialogs).
           if (!linux || density == UiDensity.compact) {
-            if (k == 'chartDetailSlider') {
-              expect(s.height, sizes.button, reason: k);
-            } else {
-              expect(s.height, greaterThanOrEqualTo(sizes.button), reason: k);
-            }
+            expect(s.height, greaterThanOrEqualTo(sizes.button), reason: k);
             expect(s.width, greaterThanOrEqualTo(sizes.buttonMinWidth));
           }
         }
@@ -270,20 +265,6 @@ void main() {
         debugDefaultTargetPlatformOverride = null;
       });
 
-      testWidgets('chart_list_$name', (tester) async {
-        asLinux();
-        for (final view in const [Size(800, 1600), Size(360, 640)]) {
-          await pumpIn(tester, density, ChartsListScreen(api: api), view: view);
-          expect(tester.takeException(), isNull, reason: '$view');
-          expectTargetsAtLeast(tester, min, 'chart list $view');
-          final sizes = DhruvaSizes.forDensity(density);
-          final sw = find.byKey(const Key('show_/c/one.kap'));
-          final item = find.ancestor(of: sw, matching: find.byType(InkWell));
-          expect(tester.getSize(item.first).height, sizes.chartListItem);
-        }
-        debugDefaultTargetPlatformOverride = null;
-      });
-
       testWidgets('settings_chart_rows_$name', (tester) async {
         asLinux();
         final watch = AnchorWatch(
@@ -312,11 +293,7 @@ void main() {
               .jumpTo(0);
           await tester.pump();
           final sizes = DhruvaSizes.forDensity(density);
-          for (final k in [
-            'chartGroupsButton',
-            'chartListButton',
-            'chartDetailSlider',
-          ]) {
+          for (final k in ['depthsRow', 'detailRow', 'chartGroupsButton']) {
             final f = find.byKey(Key(k));
             await tester.scrollUntilVisible(
               f,
@@ -324,11 +301,7 @@ void main() {
               scrollable: find.byType(Scrollable).first,
             );
             final s = tester.getSize(f);
-            if (k == 'chartDetailSlider') {
-              expect(s.height, sizes.button, reason: k);
-            } else {
-              expect(s.height, greaterThanOrEqualTo(sizes.button), reason: k);
-            }
+            expect(s.height, greaterThanOrEqualTo(sizes.button), reason: k);
             expect(s.height, greaterThanOrEqualTo(min), reason: k);
             expect(s.width, greaterThanOrEqualTo(min), reason: k);
           }
