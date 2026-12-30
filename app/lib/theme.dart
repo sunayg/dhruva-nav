@@ -334,6 +334,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.anchorPickBeside,
     required this.anchorText,
     required this.anchorSmallText,
+    required this.soundStripMin,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -462,6 +463,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorPickBeside: 300,
     anchorText: 20,
     anchorSmallText: 16,
+    soundStripMin: 72,
   );
 
   static const compact = DhruvaSizes._(
@@ -590,6 +592,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorPickBeside: 300,
     anchorText: 18,
     anchorSmallText: 14,
+    soundStripMin: 72,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -902,6 +905,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double anchorDrawingMin;
   final double anchorColumnsMin;
   final double anchorPickBeside;
+
+  /// The least height of the "sound may still be on" strip: its Stop is
+  /// full size in every size.
+  final double soundStripMin;
 
   /// That screen's lines and buttons, and its smaller words.
   final double anchorText;

@@ -134,3 +134,9 @@ No exception text is shown; it goes to the log. A sound that did not start
 says "NO ALARM SOUND. Stay on watch.", one that did not stop "Sound may still
 be on — tap … again.", and a failed engine call adds only the engine's own
 words.
+
+## Anchor page
+
+It fits a laptop: smaller words and gaps, and the buttons **Drop anchor** and
+**Turn off** (under the line that says the watch is on; a screen reader says
+"Turn the anchor watch off").
