@@ -4269,19 +4269,29 @@ fn cm93_light_arc_shrinks_s57_does_not() {
     let (s17, w_s17) = arc(17, false, None);
     let r57 = s17;
     assert!(r57 > 100.0, "no arc: {r57}");
-    // Zoom 10: the arc is kilometres of ground; x is 0.5.
-    let (s10, w_s10) = arc(10, false, None);
-    let (c10, w_c10) = arc(10, true, None);
+    // Zoom 10: the arc is kilometres of ground. The S-57 arc keeps its
+    // size; a CM93 light shows a plain flare above 1:160 000 (see
+    // `thin.rs`), so its rings are checked at zoom 12 (about 1:110 000).
+    let (s10, _) = arc(10, false, None);
     assert!((s10 - r57).abs() < 1.0, "S-57 radius {s10}, want {r57}");
-    assert!((c10 - r57 / 2.0).abs() < 1.0, "CM93 radius {c10}");
-    assert!(w_c10 <= w_s10 && w_c10 <= (c10 / 16.0 / 10.0) as f32 + 0.01);
+    let (c10, _) = arc(10, true, None);
+    assert_eq!(c10, 0.0, "CM93 rings at 1:440 000");
+    let (s12, w_s12) = arc(12, false, None);
+    let (c12, w_c12) = arc(12, true, None);
+    let scale12 = view_scale(tile_at(ll(40.07, -73.95), 12), LOGICAL_PX_PER_MM);
+    let x =
+        (1000.0 / (r57 / 16.0 / f64::from(LOGICAL_PX_PER_MM) / 1000.0 * scale12)).clamp(0.5, 1.0);
+    assert!((s12 - r57).abs() < 1.0, "S-57 radius {s12}, want {r57}");
+    assert!((c12 - r57 * x).abs() < 1.0, "CM93 radius {c12}, x {x}");
+    assert!(x < 0.9, "the zoom does not test the shrink: x {x}");
+    assert!(w_c12 <= w_s12 && w_c12 <= (c12 / 16.0 / 10.0) as f32 + 0.01);
     // Zoom 17: under a kilometre of ground; x is 1.
     let (c17, w_c17) = arc(17, true, None);
     assert!((c17 - s17).abs() < 0.01, "CM93 radius {c17}, S-57 {s17}");
     assert_eq!(w_c17, w_s17);
     // A light with a SCAMIN keeps its size, in CM93 as in S-57.
-    let (c10_scamin, _) = arc(10, true, Some(50_000_000));
-    assert!((c10_scamin - r57).abs() < 1.0, "{c10_scamin}");
+    let (c12_scamin, _) = arc(12, true, Some(50_000_000));
+    assert!((c12_scamin - r57).abs() < 1.0, "{c12_scamin}");
 }
 
 // Shared edges (issue #30): an edge two features use is stroked once, by

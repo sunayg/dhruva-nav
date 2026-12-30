@@ -90,6 +90,7 @@ use crate::hpgl::HpglDrawing;
 use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::labels::{Placer, Rect};
 use crate::tessellate::{self, P, Square};
+use crate::thin::thin;
 use crate::{
     CellContext, Library, Lookup, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray,
     portray_lookup, scamin_exempt, select_lookup,
@@ -1075,7 +1076,10 @@ impl Builder<'_> {
         let cell_key = (section as u64) << 32;
         let drawn: Vec<(&Feature, Shown)> = cell
             .features_in(&wide)
-            .filter_map(|f| Some((f, shown(f, self.lib, self.s, &ctx, self.scale)?)))
+            .filter_map(|f| {
+                let shown = shown(f, self.lib, self.s, &ctx, self.scale)?;
+                Some((f, thin(shown, f, self.source, self.s, self.scale)?))
+            })
             .collect();
         // Shared edges (OpenCPN `s57chart::SetLinePriorities`,
         // `s57chart.cpp:729`; `s52plib.cpp:7881`, `:7955`): each one goes
