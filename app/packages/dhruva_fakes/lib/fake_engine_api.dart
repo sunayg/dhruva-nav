@@ -274,6 +274,18 @@ class FakeEngineApi extends EngineApi {
     return sources;
   }
 
+  /// What [searchPlaces] answers for a query; none by default.
+  List<PlaceDto> Function(String query) places = (_) => const [];
+
+  /// The queries [searchPlaces] was asked, in order.
+  final placeSearches = <String>[];
+
+  @override
+  Future<List<PlaceDto>> searchPlaces(String query) async {
+    placeSearches.add(query);
+    return places(query);
+  }
+
   @override
   Future<bool> refreshChartSources() async {
     await _download('refreshChartSources', 'refreshChartSources');

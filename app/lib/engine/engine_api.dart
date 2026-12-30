@@ -85,6 +85,11 @@ abstract class EngineApi {
   /// built-in one. No network.
   Future<List<SourceDto>> chartSources();
 
+  /// At most 6 places for what the user typed ("Search a place"), best
+  /// first, from the list built into Dhruva. No network. Words after a
+  /// comma narrow by what the place is in ("newport, wales").
+  Future<List<PlaceDto>> searchPlaces(String query);
+
   /// Fetch the newest source list. True when it was newer and is now
   /// used; a broken list is badFile and the old list stays.
   Future<bool> refreshChartSources();
@@ -922,6 +927,9 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   Future<List<SourceDto>> chartSources() => _engine.chartSources();
+  @override
+  Future<List<PlaceDto>> searchPlaces(String query) =>
+      _engine.searchPlaces(query: query);
   @override
   Future<bool> refreshChartSources() => _engine.refreshChartSources();
   @override

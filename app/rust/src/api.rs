@@ -15,6 +15,7 @@ use dhruva_download::sources::{Format, Pack, Source, SourceList};
 use dhruva_engine::downloads::PackUpdate;
 use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::import_job::{self, JobEnd};
+use dhruva_engine::places::{self, Place};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartCard, ChartHere, ChartHereState, ChartObject,
     ChartProblem, Cm93AreaInfo, DataStoreCause, DataStoreError, DoneCounts, DownloadJob, Engine,
@@ -2196,6 +2197,32 @@ pub struct PackBoxDto {
     pub north_deg: f64,
 }
 
+/// A place found by "Search a place".
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceDto {
+    pub name: String,
+    /// "Rhode Island, United States" for a town, the country for a region,
+    /// "" for waters and countries.
+    pub within: String,
+    /// Its area; a town's is a point.
+    pub area: PackBoxDto,
+}
+
+impl From<Place> for PlaceDto {
+    fn from(p: Place) -> Self {
+        PlaceDto {
+            name: p.name,
+            within: p.within,
+            area: PackBoxDto {
+                west_deg: p.west_deg,
+                south_deg: p.south_deg,
+                east_deg: p.east_deg,
+                north_deg: p.north_deg,
+            },
+        }
+    }
+}
+
 /// One downloadable pack of a source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackDto {
@@ -2526,6 +2553,9 @@ impl From<PackUpdate> for PackUpdateDto {
         }
     }
 }
+
+/// Places "Search a place" shows at most.
+const MAX_PLACES: usize = 6;
 
 // The engine.
 
@@ -3546,6 +3576,16 @@ impl DhruvaEngine {
     /// built-in one. No network.
     pub fn chart_sources(&self) -> Vec<SourceDto> {
         sources_dto(self.engine.chart_sources())
+    }
+
+    /// At most 6 places for what the user typed, best first, from the list
+    /// built into the engine. No network. Words after a comma narrow by
+    /// what the place is in ("newport, wales").
+    pub fn search_places(&self, query: String) -> Vec<PlaceDto> {
+        places::search(&query, MAX_PLACES)
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
 
     /// Fetch the newest source list ("Refresh list"). `true` when it was
@@ -9047,6 +9087,19 @@ mod tests {
                 complete: true
             })
         );
+    }
+
+    #[test]
+    fn search_places_gives_at_most_six_with_their_areas() {
+        let (e, dir) = open_test_engine();
+        let found = e.search_places("Mumbai".into());
+        assert_eq!(found[0].name, "Mumbai");
+        assert_eq!(found[0].within, "Maharashtra, India");
+        assert_eq!(found[0].area.west_deg, found[0].area.east_deg);
+        assert_eq!(e.search_places("san".into()).len(), 6);
+        assert!(e.search_places("".into()).is_empty());
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

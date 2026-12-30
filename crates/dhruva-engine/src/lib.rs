@@ -18,6 +18,7 @@ pub mod mob;
 mod mob_sidecar;
 pub mod model;
 pub mod motion;
+pub mod places;
 pub mod plugins;
 pub mod position;
 mod safety_split;
