@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The chart's menu: one row for each place, and the Day | Dusk | Night
-/// choice at the bottom.
+/// The chart's menu: one row for each place, and the colour choice (Auto |
+/// Day | Dusk | Night) at the bottom.
 library;
 
 import 'package:material_ui/material_ui.dart';
@@ -33,7 +33,17 @@ class MainMenu extends StatelessWidget {
     required this.showCharts,
     required this.onPlace,
     this.extras = const [],
+    this.auto = false,
+    this.hand,
+    this.onFollowSun,
+    this.colourLine,
   });
+
+  /// As [MenuColours].
+  final bool auto;
+  final ColourModeDto? hand;
+  final VoidCallback? onFollowSun;
+  final String? colourLine;
 
   final ColourModeDto mode;
   final ValueChanged<ColourModeDto> onSetMode;
@@ -126,7 +136,14 @@ class MainMenu extends StatelessWidget {
               row(Key('menuExtra_${x.id}'), x.icon, x.label, x.onTap),
             place(MenuPlace.settings, Icons.settings, 'Settings'),
             SizedBox(height: sizes.gapSmall),
-            MenuColours(mode: mode, onSetMode: onSetMode),
+            MenuColours(
+              mode: mode,
+              onSetMode: onSetMode,
+              auto: auto,
+              hand: hand,
+              onFollowSun: onFollowSun,
+              line: colourLine,
+            ),
           ],
         ),
       ),
@@ -141,21 +158,65 @@ class MainMenu extends StatelessWidget {
   );
 }
 
-/// The colour choice at the bottom of the menu.
+/// The colour choice at the bottom of the menu, and with Auto on the line
+/// that says what shows and until when.
 class MenuColours extends StatelessWidget {
-  const MenuColours({super.key, required this.mode, required this.onSetMode});
+  const MenuColours({
+    super.key,
+    required this.mode,
+    required this.onSetMode,
+    this.auto = false,
+    this.hand,
+    this.onFollowSun,
+    this.line,
+  });
 
   final ColourModeDto mode;
   final ValueChanged<ColourModeDto> onSetMode;
 
+  /// Auto colours is on: an Auto choice comes first.
+  final bool auto;
+
+  /// With [auto], the colour picked by hand; null for Auto.
+  final ColourModeDto? hand;
+  final VoidCallback? onFollowSun;
+  final String? line;
+
+  static const _modes = [
+    (ColourModeDto.day, 'colourChoice_day', 'Day'),
+    (ColourModeDto.dusk, 'colourChoice_dusk', 'Dusk'),
+    (ColourModeDto.night, 'colourChoice_night', 'Night'),
+  ];
+
   @override
-  Widget build(BuildContext context) => Segments<ColourModeDto>(
-    value: mode,
-    choices: const [
-      (ColourModeDto.day, 'colourChoice_day', 'Day'),
-      (ColourModeDto.dusk, 'colourChoice_dusk', 'Dusk'),
-      (ColourModeDto.night, 'colourChoice_night', 'Night'),
-    ],
-    onChanged: onSetMode,
-  );
+  Widget build(BuildContext context) {
+    if (!auto) {
+      return Segments<ColourModeDto>(
+        value: mode,
+        choices: _modes,
+        onChanged: onSetMode,
+      );
+    }
+    final text = line;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Segments<ColourModeDto?>(
+          value: hand,
+          choices: const [(null, 'colourChoice_auto', 'Auto'), ..._modes],
+          onChanged: (m) => m == null ? onFollowSun?.call() : onSetMode(m),
+        ),
+        if (text != null) ...[
+          SizedBox(height: DhruvaSizes.of(context).gapSmall),
+          Text(
+            text,
+            key: const Key('menuColourLine'),
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium,
+          ),
+        ],
+      ],
+    );
+  }
 }

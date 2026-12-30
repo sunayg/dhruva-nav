@@ -35,6 +35,7 @@ import '../settings/gps_settings_page.dart';
 import '../settings/chart_import_controller.dart';
 import '../settings/chart_settings_page.dart';
 import '../settings/chart_view.dart';
+import '../settings/colours.dart';
 import '../settings/depths_page.dart';
 import '../settings/s52_settings_store.dart' show s52StripText;
 import '../settings/settings_deps.dart';
@@ -121,6 +122,7 @@ class ChartScreen extends StatefulWidget {
     required this.mode,
     required this.modeListenable,
     required this.onSetMode,
+    this.colours,
     required this.sizeListenable,
     required this.onSetSize,
     this.bearingsListenable,
@@ -197,6 +199,9 @@ class ChartScreen extends StatefulWidget {
   /// it changes, and the way to set it directly.
   final ValueListenable<ColourModeDto> modeListenable;
   final ValueChanged<ColourModeDto> onSetMode;
+
+  /// The colour choice; null where a test gives only the mode.
+  final ColoursController? colours;
 
   /// The Size choice, for Settings, and the way to set it.
   final ValueListenable<UiSize> sizeListenable;
@@ -773,6 +778,9 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // Also when a page or sheet over the chart closes.
+    ModalRoute.of(context);
+    _sayColoursSoon();
     final wide = isWide(context);
     final was = _wasWide;
     _wasWide = wide;
@@ -912,6 +920,37 @@ class _ChartScreenState extends State<ChartScreen> {
     // The one-off notices need a Scaffold, so they wait for the first frame.
     WidgetsBinding.instance.addPostFrameCallback((_) => _sayDataNotices());
     HardwareKeyboard.instance.addHandler(_onKey);
+    for (final l in _colourNotice) {
+      l.addListener(_sayColoursSoon);
+    }
+  }
+
+  /// What may let the message about Auto colours be said.
+  List<Listenable> get _colourNotice => [
+    ?widget.colours,
+    widget.watch,
+    widget.mob,
+  ];
+
+  /// The message now on the chart, if any.
+  Object? _messageUp;
+
+  void _sayColoursSoon() {
+    if (widget.colours?.messageDue != true) return;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) => _sayColours())
+      ..ensureVisualUpdate();
+  }
+
+  /// Once after an update, when the chart is in view with no alarm and no
+  /// other message; else it waits.
+  void _sayColours() {
+    final colours = widget.colours;
+    if (!mounted || colours == null || !colours.messageDue) return;
+    if (colours.alarmUp() || _messageUp != null) return;
+    if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
+    _say(coloursFollowSunText, duration: const Duration(seconds: 8));
+    colours.messageSaid();
   }
 
   void _readState() {
@@ -1420,7 +1459,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final sizes = DhruvaSizes.of(context);
     final place = _messagePlace(message, action?.label);
     final padding = MessageLine.barPadding(sizes, action: action != null);
-    return messenger.showSnackBar(
+    final shown = messenger.showSnackBar(
       SnackBar(
         margin: place?.margin,
         padding: padding,
@@ -1442,6 +1481,15 @@ class _ChartScreenState extends State<ChartScreen> {
         duration: duration ?? const Duration(seconds: 4),
       ),
     );
+    _messageUp = shown;
+    unawaited(
+      shown.closed.then((_) {
+        if (!mounted || !identical(_messageUp, shown)) return;
+        _messageUp = null;
+        _sayColoursSoon();
+      }),
+    );
+    return shown;
   }
 
   /// Where a message goes, from the chart as it is now: clear of the map
@@ -1564,6 +1612,9 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   void dispose() {
     _undoTimer?.cancel();
+    for (final l in _colourNotice) {
+      l.removeListener(_sayColoursSoon);
+    }
     _lift.dispose();
     widget.strips?.detach(_safetyStrips);
     HardwareKeyboard.instance.removeHandler(_onKey);
@@ -4231,6 +4282,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }) => ListenableBuilder(
     listenable: Listenable.merge([
       widget.modeListenable,
+      ?widget.colours,
       widget.watch,
       _menuTick,
     ]),
@@ -4238,6 +4290,10 @@ class _ChartScreenState extends State<ChartScreen> {
       return MainMenu(
         mode: widget.modeListenable.value,
         onSetMode: (m) => choose(() => widget.onSetMode(m)),
+        auto: widget.colours?.auto ?? false,
+        hand: widget.colours?.hand,
+        onFollowSun: () => choose(() => widget.colours?.followSun()),
+        colourLine: widget.colours?.line,
         recording: _isRecording(),
         showAnchor: widget.watch.allowedHere,
         anchorArmed: widget.watch.armed,
@@ -4837,6 +4893,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// What the Settings pages need, from what the chart screen holds.
   SettingsDeps _settingsDeps() => SettingsDeps(
+    colours: widget.colours,
     api: widget.api,
     watch: widget.watch,
     mode: widget.modeListenable,
@@ -4873,6 +4930,7 @@ class _ChartScreenState extends State<ChartScreen> {
       openPlace<void>(
         context,
         (page) => SettingsScreen(
+          colours: widget.colours,
           api: widget.api,
           watch: widget.watch,
           mode: widget.modeListenable,

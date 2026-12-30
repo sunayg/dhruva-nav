@@ -2,11 +2,27 @@
 
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/main_menu.dart';
+import 'package:dhruva/settings/colours.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+
+import 'package:dhruva_fakes/fake_engine_api.dart';
+
+import 'helpers/colour_answer.dart';
+
+class ModeStoreState implements ColoursStore {
+  ModeStoreState(this.state);
+
+  @override
+  ColoursState state;
+
+  @override
+  Future<void> save(ColoursState s) async => state = s;
+}
 
 void main() {
   Future<void> pumpMenu(
@@ -23,6 +39,10 @@ void main() {
     ColourModeDto theme = ColourModeDto.day,
     Size size = const Size(400, 1000),
     double textScale = 1,
+    bool auto = false,
+    ColourModeDto? hand,
+    VoidCallback? onFollowSun,
+    String? line,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -43,6 +63,10 @@ void main() {
               showCharts: showCharts,
               onPlace: onPlace ?? (_) {},
               extras: extras,
+              auto: auto,
+              hand: hand,
+              onFollowSun: onFollowSun,
+              colourLine: line,
             ),
           ),
         ),
@@ -256,5 +280,202 @@ void main() {
       final d = b.decoration;
       if (d is BoxDecoration) expect(d.color, isNot(white));
     }
+  });
+
+  group('auto colours', () {
+    const all = [
+      'colourChoice_auto',
+      'colourChoice_day',
+      'colourChoice_dusk',
+      'colourChoice_night',
+    ];
+
+    Color fill(WidgetTester tester, String key) =>
+        tester.widget<Material>(find.byKey(Key(key))).color!;
+
+    testWidgets('four_choices_with_auto_on_three_off', (tester) async {
+      var auto = 0;
+      final set = <ColourModeDto>[];
+      await pumpMenu(
+        tester,
+        auto: true,
+        onFollowSun: () => auto++,
+        onSetMode: set.add,
+        line: 'Day until sunset, 18:05',
+      );
+      final xs = [
+        for (final k in all) tester.getTopLeft(find.byKey(Key(k))).dx,
+      ];
+      expect(xs, [...xs]..sort());
+      final scheme = DhruvaTheme.of(ColourModeDto.day).colorScheme;
+      expect(fill(tester, 'colourChoice_auto'), scheme.primary);
+      expect(fill(tester, 'colourChoice_day'), scheme.surface);
+      expect(
+        top(tester, 'menuColourLine'),
+        greaterThan(top(tester, 'colourChoice_auto')),
+      );
+      await tester.tap(find.byKey(const Key('colourChoice_auto')));
+      await tester.tap(find.byKey(const Key('colourChoice_dusk')));
+      expect(auto, 1);
+      expect(set, [ColourModeDto.dusk]);
+
+      await pumpMenu(tester, auto: true, hand: ColourModeDto.night);
+      expect(fill(tester, 'colourChoice_night'), scheme.primary);
+      expect(fill(tester, 'colourChoice_auto'), scheme.surface);
+      expect(find.byKey(const Key('menuColourLine')), findsNothing);
+
+      await pumpMenu(tester, line: 'never shown');
+      expect(find.byKey(const Key('colourChoice_auto')), findsNothing);
+      expect(find.byKey(const Key('menuColourLine')), findsNothing);
+    });
+
+    for (final density in UiDensity.values) {
+      for (final (width, scale) in [(320.0, 1.0), (320.0, 2.0), (360.0, 2.0)]) {
+        for (final linux in [false, true]) {
+          testWidgets('words_whole_${density.name}_${width.toInt()}_'
+              '${scale}_$linux', (tester) async {
+            if (linux) {
+              debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            }
+            addTearDown(() => debugDefaultTargetPlatformOverride = null);
+            await pumpMenu(
+              tester,
+              auto: true,
+              density: density,
+              size: Size(width, 640),
+              textScale: scale,
+              line: 'Night until first light, 06:40, by last position',
+            );
+            expect(tester.takeException(), isNull);
+            final floor = DhruvaSizes.forDensity(density).tapFloor;
+            for (final k in all) {
+              final box = tester.getSize(find.byKey(Key(k)));
+              expect(box.width, greaterThanOrEqualTo(floor), reason: k);
+              expect(box.height, greaterThanOrEqualTo(floor), reason: k);
+              final text = tester.renderObject<RenderParagraph>(
+                find.descendant(
+                  of: find.byKey(Key(k)),
+                  matching: find.byType(RichText),
+                ),
+              );
+              // The whole word on one line, inside its choice.
+              expect(
+                text.size.width,
+                greaterThanOrEqualTo(
+                  text.getMaxIntrinsicWidth(double.infinity) - 0.5,
+                ),
+                reason: k,
+              );
+              expect(text.size.width, lessThanOrEqualTo(box.width), reason: k);
+            }
+            debugDefaultTargetPlatformOverride = null;
+          });
+        }
+      }
+    }
+
+    testWidgets('night_has_no_white', (tester) async {
+      await pumpMenu(
+        tester,
+        auto: true,
+        mode: ColourModeDto.night,
+        theme: ColourModeDto.night,
+        line: 'Night until sunrise, 06:40',
+      );
+      const white = Color(0xFFFFFFFF);
+      for (final t in tester.widgetList<RichText>(find.byType(RichText))) {
+        expect(t.text.style?.color, isNot(white), reason: t.text.toPlainText());
+      }
+      for (final m in tester.widgetList<Material>(find.byType(Material))) {
+        expect(m.color, isNot(white));
+      }
+    });
+  });
+
+  group('the line', () {
+    late FakeEngineApi api;
+    setUp(() => api = FakeEngineApi());
+    tearDown(() => api.close());
+
+    final at = DateTime(2026, 3, 1, 6, 4).millisecondsSinceEpoch;
+
+    String? line(
+      ColourModeDto mode, {
+      ColoursState state = const ColoursState(),
+      ColourPlaceDto place = ColourPlaceDto.current,
+      SunEventDto? next,
+      int? nextMs,
+      bool waiting = false,
+    }) {
+      api.coloursAnswer = answering(
+        mode,
+        place: place,
+        next: next,
+        nextMs: nextMs,
+        waiting: waiting,
+      );
+      final c = ColoursController(
+        api: api,
+        store: ModeStoreState(state),
+        alarmUp: () => false,
+      );
+      addTearDown(c.dispose);
+      return c.line;
+    }
+
+    test('names_each_event', () {
+      for (final (event, words) in [
+        (SunEventDto.firstLight, 'first light'),
+        (SunEventDto.sunrise, 'sunrise'),
+        (SunEventDto.sunset, 'sunset'),
+        (SunEventDto.dark, 'dark'),
+      ]) {
+        expect(
+          line(ColourModeDto.night, next: event, nextMs: at),
+          'Night until $words, 06:04',
+        );
+      }
+    });
+
+    test('says_the_last_position', () {
+      expect(
+        line(
+          ColourModeDto.dusk,
+          next: SunEventDto.dark,
+          nextMs: at,
+          place: ColourPlaceDto.last,
+        ),
+        'Dusk until dark, 06:04, by last position',
+      );
+    });
+
+    test('a_hand_choice_and_no_place', () {
+      const picked = ColoursState(hand: HandColourDto(mode: ColourModeDto.day));
+      expect(line(ColourModeDto.day, nextMs: at), 'Day until 06:04');
+      expect(
+        line(ColourModeDto.day, state: picked, place: ColourPlaceDto.none),
+        'Day until you change it',
+      );
+      expect(
+        line(ColourModeDto.day, place: ColourPlaceDto.none),
+        'Auto needs GPS',
+      );
+    });
+
+    test('a_waiting_change_and_auto_off', () {
+      expect(
+        line(
+          ColourModeDto.night,
+          next: SunEventDto.sunset,
+          nextMs: at,
+          waiting: true,
+        ),
+        'Night until the alarm is over',
+      );
+      expect(
+        line(ColourModeDto.day, state: const ColoursState(auto: false)),
+        isNull,
+      );
+    });
   });
 }
