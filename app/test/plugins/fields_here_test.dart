@@ -4,6 +4,7 @@
 // the sheet a tap opens, in knots, hPa, metres and mm/h, ending in one line
 // with the model, the run and the time.
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:dhruva/app.dart';
@@ -11,6 +12,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/plugins/panel_units.dart';
 import 'package:dhruva/plugins/field_format.dart';
+import 'package:dhruva/plugins/place_fields.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -216,9 +218,9 @@ void main() {
                     objects: objects,
                     main: objects.isEmpty ? null : 0,
                   ),
-                  fields: [
+                  fields: ValueNotifier([
                     for (final b in fieldBlocks(weather, w.units)) ('Buoys', b),
-                  ],
+                  ]),
                 ),
                 child: const Text('open'),
               ),
@@ -342,6 +344,236 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(find.text('Buoys'), findsNothing);
       expect(find.text('Gong 4'), findsOneWidget);
+    });
+  });
+
+  group('read again while the sheet is open', () {
+    List<(String, FieldBlock)> blocks(double kn) => [
+      for (final b in fieldBlocks([wind(kn, 240)], w.units)) ('Buoys', b),
+    ];
+    String? shown(PlaceFields f) => f.blocks.value.isEmpty
+        ? null
+        : f.blocks.value.single.$2.lines.single.value;
+
+    late List<Completer<List<(String, FieldBlock)>>> asked;
+    late ValueNotifier<int> time;
+    late PlaceFields f;
+    setUp(() {
+      asked = [];
+      time = ValueNotifier(0);
+      f = PlaceFields(
+        read: () {
+          asked.add(Completer());
+          return asked.last.future;
+        },
+        follow: time,
+      );
+    });
+    Future<void> settle() => Future<void>.delayed(Duration.zero);
+
+    test('each change reads again', () async {
+      unawaited(f.refresh());
+      time.value = 1;
+      expect(asked, hasLength(2));
+      f.dispose();
+    });
+
+    test('an older reply shows only while nothing newer has', () async {
+      for (var i = 1; i <= 3; i++) {
+        time.value = i;
+      }
+      asked[0].complete(blocks(10));
+      await settle();
+      expect(shown(f), '10 kn from 240°');
+      asked[2].complete(blocks(30));
+      await settle();
+      asked[1].complete(blocks(20));
+      await settle();
+      expect(shown(f), '30 kn from 240°');
+      f.dispose();
+    });
+
+    test('a failed read clears the blocks', () async {
+      time.value = 1;
+      asked[0].complete(blocks(10));
+      await settle();
+      time.value = 2;
+      asked[1].completeError(StateError('no weather'));
+      await settle();
+      expect(f.blocks.value, isEmpty);
+      f.dispose();
+    });
+
+    test('nothing is read or set after dispose', () async {
+      time.value = 1;
+      f.dispose();
+      time.value = 2;
+      expect(asked, hasLength(1));
+      asked[0].complete(blocks(10));
+      await settle();
+      expect(f.blocks.value, isEmpty);
+    });
+
+    eachVariant('the sheet follows, and says when the data ends', (
+      tester,
+      v,
+    ) async {
+      final fields = ValueNotifier(blocks(18));
+      await pumpPage(
+        tester,
+        v,
+        Scaffold(
+          body: ChartObjectsSheet(
+            cell: null,
+            objects: const [],
+            fields: fields,
+          ),
+        ),
+      );
+      final none = find.byKey(const Key('fieldsNone'));
+      expect(none, findsNothing);
+      fields.value = blocks(25);
+      await tester.pump();
+      expect(find.text('25 kn from 240°'), findsOneWidget);
+      fields.value = const [];
+      await tester.pump();
+      expect(find.text('25 kn from 240°'), findsNothing);
+      final line = tester.widget<Text>(
+        find.descendant(of: none, matching: find.byType(Text)),
+      );
+      expect(line.data, 'No data here at this time');
+      final theme = Theme.of(tester.element(none));
+      expect(line.style, theme.textTheme.titleMedium);
+      expect(tester.getTopLeft(find.byWidget(line)).dx, 24);
+      if (v.mode == ColourModeDto.night) await expectNoWhite(tester, v);
+      fields.value = blocks(12);
+      await tester.pump();
+      expect(none, findsNothing);
+      expect(find.text('12 kn from 240°'), findsOneWidget);
+    });
+
+    testWidgets('no line where there never were values', (tester) async {
+      final fields = ValueNotifier(<(String, FieldBlock)>[]);
+      await pumpPage(
+        tester,
+        const Variant(UiDensity.compact, false, ColourModeDto.day),
+        Scaffold(
+          body: ChartObjectsSheet(
+            cell: null,
+            objects: const [],
+            fields: fields,
+          ),
+        ),
+      );
+      expect(find.byKey(const Key('fieldsNone')), findsNothing);
+    });
+  });
+
+  group('the time moves with the sheet open', () {
+    Future<void> open(
+      WidgetTester tester, {
+      required Size view,
+      UiSize size = UiSize.comfortable,
+    }) async {
+      await installInto(
+        api,
+        offerOf(
+          manifest: manifestOf(id: 'org.example.buoys', name: 'Buoys'),
+        ),
+      );
+      api.pluginNowMs = DateTime.now().millisecondsSinceEpoch;
+      api.fieldLayerList = [w.windLayer(run: api.pluginNowMs - w.hourMs)];
+      api.pointValues = [wind(18, 240)];
+      api.objectsAtResult = const ObjectsAtDto(
+        cell: _cell,
+        objects: [_buoy],
+        main: 0,
+        onObject: true,
+      );
+      tester.view.physicalSize = view;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(initialChartView: testView, api: api, initialSize: size),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    Future<void> tapChart(WidgetTester tester) async {
+      await tester.tapAt(tester.getCenter(find.byType(FlutterMap)));
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    Future<void> press(WidgetTester tester, String key) async {
+      await tester.tap(find.byKey(Key(key)));
+      await tester.pump();
+      await tester.pump();
+    }
+
+    final none = find.byKey(const Key('fieldsNone'));
+
+    // Wide: the sheet is in the sidebar, and the bar stays in reach.
+    for (final size in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets('the bar moves the values [${size.name}]', (tester) async {
+        await open(tester, view: const Size(1280, 800), size: size);
+        await tapChart(tester);
+        expect(find.text('18 kn from 240°'), findsOneWidget);
+        final place = api.fieldsAsked.single;
+        api.pointValues = [wind(25, 240)];
+        await press(tester, 'timeBarNext');
+        expect(api.chartTimeMs, isNotNull);
+        expect(api.fieldsAsked.last, place);
+        expect(find.text('25 kn from 240°'), findsOneWidget);
+        // The data ends.
+        api.pointValues = [];
+        await press(tester, 'timeBarNext');
+        expect(find.text('25 kn from 240°'), findsNothing);
+        expect(none, findsOneWidget);
+        // Back to now, then a read that fails.
+        api.pointValues = [wind(18, 240)];
+        await press(tester, 'timeBarNow');
+        expect(find.text('18 kn from 240°'), findsOneWidget);
+        api.fieldsError = StateError('no weather');
+        await press(tester, 'timeBarNext');
+        expect(find.text('18 kn from 240°'), findsNothing);
+        expect(none, findsOneWidget);
+      });
+    }
+
+    testWidgets('Play, then new data at the minute', (tester) async {
+      await open(tester, view: const Size(800, 1200));
+      await press(tester, 'timeBarPlay');
+      await tapChart(tester);
+      api.pointValues = [wind(25, 240)];
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump();
+      expect(find.text('25 kn from 240°'), findsOneWidget);
+      // Play ends at the last step; the minute's read still comes.
+      for (var i = 0; i < 80; i++) {
+        await tester.pump(const Duration(milliseconds: 500));
+      }
+      api.pointValues = [wind(31, 240)];
+      await tester.pump(const Duration(minutes: 1));
+      await tester.pump();
+      expect(find.text('31 kn from 240°'), findsOneWidget);
+    });
+
+    testWidgets('a closed sheet reads no more', (tester) async {
+      await open(tester, view: const Size(800, 1200));
+      await tapChart(tester);
+      await tester.tapAt(const Offset(5, 100));
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(ChartObjectsSheet), findsNothing);
+      final asked = api.fieldsAsked.length;
+      await press(tester, 'timeBarNext');
+      expect(api.fieldsAsked, hasLength(asked));
+    });
+
+    testWidgets('the screen goes with the sheet open', (tester) async {
+      await open(tester, view: const Size(1280, 800));
+      await tapChart(tester);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
     });
   });
 }
