@@ -1644,6 +1644,11 @@ class _ChartScreenState extends State<ChartScreen> {
         if (k == PluginEventKind.draftFromPress) {
           if (e.plugin?.draft case final id?) _openPressedDraft(id);
         }
+        if (k == PluginEventKind.draftToSave) {
+          if (e.plugin?.draft case final id?) {
+            unawaited(_savePressedDraft(id));
+          }
+        }
         if (k == PluginEventKind.noticeOver) {
           if (e.plugin?.req case final id?) _notices.over(id.toInt());
         }
@@ -1761,6 +1766,28 @@ class _ChartScreenState extends State<ChartScreen> {
     } catch (e) {
       debugPrint('Could not read the shown areas: $e');
       return false;
+    }
+  }
+
+  /// Does anything [plugin] draws touch the chart in view? True also if
+  /// it draws nothing, and while that cannot be told.
+  bool _drawsInView(String plugin) {
+    if (!_mapReady) return true;
+    try {
+      final cam = _map.camera;
+      final v = cam.visibleBounds;
+      // Not the bounds' own longitudes, which end at 180° (#225).
+      final lons = lonsUnder(cam, Offset.zero & cam.nonRotatedSize);
+      return widget.api.pluginInView(
+        plugin,
+        lons.west,
+        v.south,
+        lons.east,
+        v.north,
+      );
+    } catch (e) {
+      debugPrint('Could not read what is in view: $e');
+      return true;
     }
   }
 
@@ -1911,10 +1938,14 @@ class _ChartScreenState extends State<ChartScreen> {
             : _chartTime.fields
                   .where((l) => l.on_ && l.wash && fieldInRange(l, t))
                   .firstOrNull;
+        // Asked once a plugin. Its button goes with what it draws, but
+        // one that has to be seen stays.
+        final inView = <String, bool>{};
         final buttons = [
           for (final b in _chartButtons)
             if ((!b.outsideOnly || _midOutside(b.plugin)) &&
-                (!low || ChartButtons.mustBeSeen(b)))
+                (ChartButtons.mustBeSeen(b) ||
+                    (!low && (inView[b.plugin] ??= _drawsInView(b.plugin)))))
               b,
         ];
         if (low && buttons.isEmpty) return alone;
@@ -2086,21 +2117,38 @@ class _ChartScreenState extends State<ChartScreen> {
       _say('Approved');
       return;
     }
+    _sayRouteSaved('Open', () {
+      // A mode that took the chart since keeps it.
+      if (!mounted || _edit != null || _areaEdit != null) return;
+      if (_placePick != null) return;
+      _openRoutes();
+    });
+  }
+
+  void _sayRouteSaved(String label, VoidCallback onPressed) {
     // A plugin's panel as a sheet would hide the message and its button.
     _removeSheet?.call();
     _say(
       'Route saved',
       duration: const Duration(seconds: 8),
-      action: (
-        label: 'Open',
-        onPressed: () {
-          // A mode that took the chart since keeps it.
-          if (!mounted || _edit != null || _areaEdit != null) return;
-          if (_placePick != null) return;
-          _openRoutes();
-        },
-      ),
+      action: (label: label, onPressed: onPressed),
     );
+  }
+
+  /// The person's press on a plugin's button already said yes to this
+  /// route: it is saved wherever they are by now, with Undo.
+  Future<void> _savePressedDraft(String id) async {
+    if (await _tryAsync(() => widget.api.savePressedDraft(id))) {
+      _sayRouteSaved(
+        'Undo',
+        () => unawaited(_tryAsync(() => widget.api.undoSavedDraft(id))),
+      );
+    } else {
+      // It waits in the strip for Approve, with no event of its own. A
+      // plugin's panel as a sheet would hide the strip and the reason.
+      _removeSheet?.call();
+      _readDrafts();
+    }
   }
 
   /// The panels the Menu lists and the names of their plugins. The newest

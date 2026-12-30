@@ -42,7 +42,8 @@ class PanelContext {
   });
 
   /// A person acted on the node with this id.
-  final void Function(String node, UiActionDto action) act;
+  /// [saves]: the label shown on a button that says it saves a route.
+  final void Function(String node, UiActionDto action, {String? saves}) act;
   final void Function(int job) cancelJob;
   final BearingMode bearings;
 
@@ -1645,10 +1646,17 @@ class _ButtonNode extends StatelessWidget {
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final colors = Theme.of(context).extension<DhruvaColors>()!;
-    void press() =>
-        ctx.act(node.id, const UiActionDto(kind: UiActionKind.press));
+    final shown = node.label ?? '';
+    // What was shown goes with the press: the engine takes it as a press
+    // that saves only if the button still says that.
+    final saves = hasHint(node, 'saves', 'route') ? shown : null;
+    void press() => ctx.act(
+      node.id,
+      const UiActionDto(kind: UiActionKind.press),
+      saves: saves,
+    );
     final key = Key('panelButton_${node.id}');
-    final label = Text(node.label ?? '');
+    final label = Text(shown);
     final Widget b = switch (node.buttonStyle ?? ButtonStyleDto.normal) {
       // A lesser button: plain text, the same size to tap.
       // It starts at the left, where the panel's words do.
