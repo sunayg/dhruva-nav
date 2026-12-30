@@ -3,6 +3,7 @@
 pub mod anchor;
 mod chart_problem;
 mod checkpoint;
+mod colours;
 mod data_slot;
 pub mod downloads;
 pub mod drafts;
@@ -32,8 +33,10 @@ pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use chart_problem::{ChartProblem, chart_problem};
+pub use colours::{ColoursAsk, ColoursNow, HandColour, PlaceFrom};
 pub use data_slot::{DataStoreCause, DataStoreError};
 pub use dhruva_charts::Drawn;
+pub use dhruva_core::SunEvent;
 pub use dhruva_download::sources::SourceList;
 pub use dhruva_s57::Prim;
 pub use dhruva_tides::{Prediction, StationInfo, StationState, TideNow};
