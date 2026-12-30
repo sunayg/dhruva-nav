@@ -8722,6 +8722,17 @@ impl Engine {
             .prediction(id, from.timestamp(), to.timestamp(), from_pos)
     }
 
+    /// A station at `at` ("now" for its sheet) with its next turn, and its
+    /// distance (nm) and bearing (deg true) as in `tide_prediction`.
+    pub fn tide_now(
+        &self,
+        id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(dhruva_tides::TideNow, Option<(f64, f64)>)> {
+        let from_pos = self.last_fix().filter(usable_for_nav).map(|f| f.pos);
+        self.inner.tides.now(id, at.timestamp(), from_pos)
+    }
+
     /// The UTC start and end of a calendar day in the station's own zone.
     pub fn tide_station_day(
         &self,

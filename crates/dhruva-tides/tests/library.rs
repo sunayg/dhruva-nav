@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 use common::unix_s;
 use dhruva_core::Bounds;
 use dhruva_tides::{
-    EventKind, SourceSpec, SourceStatus, StationId, StationKind, TideError, TideLibrary,
-    resolve_zone,
+    Event, EventKind, SourceSpec, SourceStatus, StationId, StationInfo, StationKind, TideError,
+    TideLibrary, resolve_zone,
 };
 
 fn data(rel: &str) -> PathBuf {
@@ -415,4 +415,149 @@ fn extreme_times_are_invalid_input() {
     // Near the end of i64: a window the right size must not overflow either.
     let r = l.predict(&id, i64::MAX - 3600, i64::MAX);
     assert!(r.is_err());
+}
+
+fn sf_tide() -> StationInfo {
+    lib()
+        .0
+        .list_in(bx(37.78, -122.50, 37.82, -122.40), 100)
+        .into_iter()
+        .find(|s| s.name.starts_with("San Francisco,"))
+        .expect("SF")
+}
+
+fn turns(id: &StationId, kinds: &[EventKind]) -> Vec<Event> {
+    let p = lib().0.predict(id, T0, T0 + 2 * 86400).expect("predict");
+    p.events
+        .into_iter()
+        .filter(|e| kinds.contains(&e.kind))
+        .collect()
+}
+
+#[test]
+fn tide_now_rising_and_falling_lead_to_the_next_high_or_low() {
+    let id = sf_tide().id;
+    let ev = turns(&id, &[EventKind::High, EventKind::Low]);
+    let mut seen = [false; 2];
+    for w in ev.windows(2) {
+        let at = w[0].t_s + (w[1].t_s - w[0].t_s) / 2;
+        let now = lib().0.now(&id, at).expect("now");
+        assert_eq!(now.at_s, at);
+        assert_eq!(now.info.id, id);
+        assert_eq!(now.next, Some(w[1]));
+        assert_eq!(now.rising, w[1].kind == EventKind::High);
+        assert_eq!(now.next_offset_s, -28800);
+        assert_eq!((now.direction_deg, now.slack), (None, false));
+        seen[usize::from(now.rising)] = true;
+    }
+    assert_eq!(seen, [true, true]);
+}
+
+#[test]
+fn tide_now_just_before_and_at_a_turn() {
+    let id = sf_tide().id;
+    let ev = turns(&id, &[EventKind::High, EventKind::Low]);
+    let before = lib().0.now(&id, ev[1].t_s - 1).unwrap();
+    assert_eq!(before.next, Some(ev[1]));
+    let at = lib().0.now(&id, ev[1].t_s).unwrap();
+    assert_eq!(at.next, Some(ev[2]));
+    assert_eq!(at.rising, ev[2].kind == EventKind::High);
+}
+
+#[test]
+fn current_now_has_direction_slack_and_next_slack() {
+    let l = &lib().0;
+    let id = StationId("builtin:xtide#3644".into());
+    let slacks = turns(&id, &[EventKind::Slack]);
+    let flood = turns(&id, &[EventKind::MaxFlood])[0];
+    let ebb = turns(&id, &[EventKind::MaxEbb])[0];
+    for (peak, dir) in [
+        (flood, l.station(&id).unwrap().flood_dir_deg),
+        (ebb, l.station(&id).unwrap().ebb_dir_deg),
+    ] {
+        let now = l.now(&id, peak.t_s).unwrap();
+        assert!(!now.slack);
+        assert!(dir.is_some());
+        assert_eq!(now.direction_deg, dir);
+        let next = slacks.iter().find(|e| e.t_s > peak.t_s).copied();
+        assert_eq!(now.next, next);
+    }
+    let at = l.now(&id, slacks[0].t_s).unwrap();
+    assert!(at.slack, "{}", at.value);
+    assert_eq!(at.next, Some(slacks[1]));
+    let before = l.now(&id, slacks[1].t_s - 1).unwrap();
+    assert_eq!(before.next, Some(slacks[1]));
+}
+
+#[test]
+fn now_agrees_with_stations_in() {
+    let l = &lib().0;
+    let at = unix_s(2027, 1, 1, 3, 13);
+    let all = l.stations_in(bx(37.78, -122.50, 37.85, -122.40), at, 1000);
+    assert!(all.iter().any(|s| s.info.is_reference));
+    assert!(all.iter().any(|s| !s.info.is_reference));
+    for s in all.iter().filter(|s| s.error.is_none()) {
+        let now = l.now(&s.info.id, at).unwrap();
+        assert_eq!(now.info, s.info);
+        assert_eq!(now.value, s.value);
+        assert_eq!(now.rising, s.rising);
+        assert_eq!(now.direction_deg, s.direction_deg);
+        assert_eq!(now.slack, s.slack);
+    }
+}
+
+#[test]
+fn now_of_an_unpredictable_station_is_an_error() {
+    let l = &lib().0;
+    assert!(matches!(
+        l.now(&StationId("nope#1".into()), T0),
+        Err(TideError::NotFound(_))
+    ));
+    assert!(matches!(
+        l.now(&sf_tide().id, unix_s(1500, 1, 1, 0, 0)),
+        Err(TideError::YearOutOfRange { year: 1500 })
+    ));
+    let (small, _) = idx_lib("hidden_ref.IDX");
+    let lost = small
+        .list_in(WORLD, 100)
+        .into_iter()
+        .find(|s| s.name == "Lost Sub")
+        .unwrap();
+    assert!(matches!(
+        small.now(&lost.id, unix_s(2027, 6, 1, 0, 0)),
+        Err(TideError::MissingReference { .. })
+    ));
+}
+
+#[test]
+fn now_keeps_the_value_when_the_look_ahead_leaves_the_tables() {
+    let (l, _) = idx_lib("hidden_ref.IDX");
+    let id = l
+        .list_in(WORLD, 100)
+        .into_iter()
+        .find(|s| s.name == "Shown Harbour")
+        .unwrap()
+        .id;
+    // 20 h before the tables end: 26 h ahead fails, the value does not.
+    let at = unix_s(2028, 12, 31, 4, 0);
+    assert!(l.predict(&id, at, at + 26 * 3600).is_err());
+    let now = l.now(&id, at).expect("value");
+    assert!(now.value.is_finite());
+    let next = now.next.expect("next inside the tables");
+    assert!(next.t_s > at && next.t_s <= at + 13 * 3600);
+}
+
+#[test]
+fn now_at_extreme_times_is_an_error() {
+    let l = &lib().0;
+    let subordinate = l
+        .list_in(bx(37.0, -123.0, 39.0, -121.0), 1000)
+        .into_iter()
+        .filter(|s| !s.is_reference);
+    let ids: Vec<StationId> = subordinate.map(|s| s.id).chain([sf_tide().id]).collect();
+    for id in ids {
+        for at in [i64::MIN, i64::MIN + 1, i64::MAX - 1, i64::MAX] {
+            assert!(l.now(&id, at).is_err(), "{id:?} {at}");
+        }
+    }
 }

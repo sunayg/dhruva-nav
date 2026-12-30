@@ -24,6 +24,7 @@ pub use file::{DataFile, MAX_TIDE_FILE_BYTES, check_file_size, open_data_file};
 pub use idx::IdxFile;
 pub use library::{
     Prediction, SourceSpec, SourceStatus, StationId, StationInfo, StationState, TideLibrary,
+    TideNow,
 };
 pub use predict::{Curve, ReferencePredictor};
 pub use station::{Constants, Offsets, StationDetail, StationKind, StationRecord, Units};

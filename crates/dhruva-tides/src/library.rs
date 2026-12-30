@@ -31,6 +31,11 @@ const STATE_WINDOW_S: i64 = 13 * 3600;
 const MAX_WINDOW_S: i64 = 8 * 86400;
 /// Spacing of the points of `predict`.
 const POINT_STEP_S: i64 = 600;
+/// How far ahead `now` looks for the next turn.
+const NEXT_LOOKAHEAD_S: i64 = 26 * 3600;
+/// `now` refuses times further than this from 1970 (about 35 000 years),
+/// so that no window or offset added to a time can overflow.
+const MAX_NOW_ABS_S: u64 = 1 << 40;
 /// A current weaker than this is slack, knots.
 const SLACK_KN: f64 = 0.1;
 const M_PER_FT: f64 = 0.3048;
@@ -99,6 +104,24 @@ pub struct Prediction {
     /// Offset of the station's zone from UTC at `from`.
     pub utc_offset_s: i32,
     pub event_offsets_s: Vec<i32>,
+}
+
+/// A station at one moment, for its sheet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TideNow {
+    pub info: StationInfo,
+    pub at_s: i64,
+    /// Height in metres for a tide, speed in knots (+ flood) for a current.
+    pub value: f64,
+    pub rising: bool,
+    /// Currents: the flood or ebb direction, as in `StationState`.
+    pub direction_deg: Option<f64>,
+    pub slack: bool,
+    /// The first high or low water (tide) or slack (current) after `at_s`,
+    /// within 26 h.
+    pub next: Option<Event>,
+    /// Offset of the station's zone from UTC at `next`; 0 if there is none.
+    pub next_offset_s: i32,
 }
 
 struct Source {
@@ -523,6 +546,46 @@ impl TideLibrary {
         resolve_zone(&self.record(e).1.zone).unwrap_or(Tz::UTC)
     }
 
+    /// The state of one station at `at_s`, worked out as in `stations_in`,
+    /// and its next turn. A station that cannot be predicted then is an
+    /// error. The next turn is `None` if there is none to be found.
+    pub fn now(&self, id: &StationId, at_s: i64) -> Result<TideNow, TideError> {
+        let e = self
+            .entry(id)
+            .ok_or_else(|| TideError::NotFound(id.0.clone()))?;
+        if at_s.unsigned_abs() > MAX_NOW_ABS_S {
+            return Err(TideError::InvalidInput("the time is out of range".into()));
+        }
+        let state = self.try_state_of(e, self.info_of(e), at_s)?;
+        let kind = state.info.kind;
+        let mut curve = self.curve(e)?;
+        // The look-ahead can leave the years of the tables while the value
+        // is fine: then look only as far as the state itself did.
+        let next = curve
+            .events(at_s, at_s + NEXT_LOOKAHEAD_S)
+            .or_else(|_| curve.events(at_s, at_s + STATE_WINDOW_S))
+            .unwrap_or_default()
+            .into_iter()
+            .find(|ev| {
+                ev.t_s > at_s
+                    && match kind {
+                        StationKind::Tide => matches!(ev.kind, EventKind::High | EventKind::Low),
+                        StationKind::Current => ev.kind == EventKind::Slack,
+                    }
+            });
+        let tz = self.zone_of(e);
+        Ok(TideNow {
+            next_offset_s: next.map_or(0, |ev| offset_s(tz, ev.t_s)),
+            info: state.info,
+            at_s,
+            value: state.value,
+            rising: state.rising,
+            direction_deg: state.direction_deg,
+            slack: state.slack,
+            next,
+        })
+    }
+
     /// The curve of a station from `from_s` to `to_s` (at most 8 days).
     pub fn predict(&self, id: &StationId, from_s: i64, to_s: i64) -> Result<Prediction, TideError> {
         let Some(span) = to_s.checked_sub(from_s) else {
@@ -553,11 +616,7 @@ impl TideLibrary {
         }
         let events = curve.events(from_s, to_s)?;
         let tz = self.zone_of(e);
-        let offset_at = |t_s: i64| -> i32 {
-            chrono::DateTime::from_timestamp(t_s, 0)
-                .map(|d| d.with_timezone(&tz).offset().fix().local_minus_utc())
-                .unwrap_or(0)
-        };
+        let offset_at = |t_s: i64| offset_s(tz, t_s);
         Ok(Prediction {
             info: self.info_of(e),
             utc_offset_s: offset_at(from_s),
@@ -587,6 +646,13 @@ impl TideLibrary {
             .ok_or_else(|| TideError::InvalidInput(format!("no day after {y}-{m}-{d}")))?;
         Ok((midnight(tz, day)?, midnight(tz, next)?))
     }
+}
+
+/// Offset of `tz` from UTC at `t_s`, seconds; 0 for a time chrono cannot hold.
+fn offset_s(tz: Tz, t_s: i64) -> i32 {
+    chrono::DateTime::from_timestamp(t_s, 0)
+        .map(|d| d.with_timezone(&tz).offset().fix().local_minus_utc())
+        .unwrap_or(0)
 }
 
 /// Start of `day` in `tz`. In a DST overlap the earliest instant; in a gap

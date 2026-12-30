@@ -32,7 +32,7 @@ pub use data_slot::DataStoreError;
 pub use dhruva_charts::Drawn;
 pub use dhruva_download::sources::SourceList;
 pub use dhruva_s57::Prim;
-pub use dhruva_tides::{Prediction, StationInfo, StationState};
+pub use dhruva_tides::{Prediction, StationInfo, StationState, TideNow};
 pub use downloads::{
     DoneCounts, DownloadJob, InstalledPack, JobPhase, NoRoom, PackCheck, PauseWhy,
 };
