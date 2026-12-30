@@ -16,13 +16,13 @@ use dhruva_engine::downloads::PackUpdate;
 use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::import_job::{self, JobEnd};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
-    DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack, JobPhase, MarkItem, MarkView,
-    MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX,
-    ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route, RouteSummary,
-    SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage,
-    Waypoint,
+    AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, ChartProblem,
+    Cm93AreaInfo, DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError,
+    EngineEvent, FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack, JobPhase,
+    MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource,
+    NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route,
+    RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea,
+    ViewCoverage, Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -785,6 +785,36 @@ pub struct ChartErrorDto {
     /// folder on Android 11 or later), not a broken file. The app offers
     /// to import it instead.
     pub no_access: bool,
+    /// What is wrong, so the app never reads `message` to decide.
+    pub kind: ChartProblemDto,
+}
+
+/// The kind of a chart error (the engine's `ChartProblem`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartProblemDto {
+    PartlyDamaged,
+    Unreadable,
+    Unsupported,
+    Cancelled,
+    UpdateIgnored,
+    Missing,
+    NoAccess,
+    Other,
+}
+
+impl From<ChartProblem> for ChartProblemDto {
+    fn from(p: ChartProblem) -> Self {
+        match p {
+            ChartProblem::PartlyDamaged => Self::PartlyDamaged,
+            ChartProblem::Unreadable => Self::Unreadable,
+            ChartProblem::Unsupported => Self::Unsupported,
+            ChartProblem::Cancelled => Self::Cancelled,
+            ChartProblem::UpdateIgnored => Self::UpdateIgnored,
+            ChartProblem::Missing => Self::Missing,
+            ChartProblem::NoAccess => Self::NoAccess,
+            ChartProblem::Other => Self::Other,
+        }
+    }
 }
 
 fn chart_errors(v: Vec<(PathBuf, String)>) -> Vec<ChartErrorDto> {
@@ -792,6 +822,7 @@ fn chart_errors(v: Vec<(PathBuf, String)>) -> Vec<ChartErrorDto> {
         .map(|(p, message)| ChartErrorDto {
             path: p.to_string_lossy().into_owned(),
             no_access: message.starts_with(NO_ACCESS_PREFIX),
+            kind: chart_problem(&message).into(),
             message,
         })
         .collect()
@@ -2116,9 +2147,10 @@ pub struct PackDto {
 
 impl From<Pack> for PackDto {
     fn from(p: Pack) -> Self {
+        let name = p.shown_name().to_string();
         PackDto {
             id: p.id,
-            name: p.name,
+            name,
             bytes: p.bytes,
             unpacked_bytes: p.unpacked_bytes,
             edition: p.edition,
@@ -2902,6 +2934,12 @@ impl DhruvaEngine {
         Ok(self
             .engine
             .rename_chart_folder(std::path::Path::new(&folder), &name)?)
+    }
+
+    /// The name shown for a chart folder: the given one, or its own.
+    #[frb(sync)]
+    pub fn chart_folder_name(&self, folder: String) -> String {
+        self.engine.chart_folder_name(std::path::Path::new(&folder))
     }
 
     #[frb(sync)]
@@ -8251,6 +8289,20 @@ mod tests {
         ]);
         assert!(v[0].no_access);
         assert!(!v[1].no_access);
+        assert_eq!(v[0].kind, ChartProblemDto::NoAccess);
+        assert_eq!(v[1].kind, ChartProblemDto::Other);
+    }
+
+    #[test]
+    fn a_pack_is_listed_by_its_title() {
+        let mut p: Pack = serde_json::from_str(
+            r#"{"id":"cgd-01","name":"Coast Guard District 1",
+                "url":"https://x/a.zip","bytes":1,"unpacked_bytes":1}"#,
+        )
+        .unwrap();
+        assert_eq!(PackDto::from(p.clone()).name, "Coast Guard District 1");
+        p.title = Some("New England".into());
+        assert_eq!(PackDto::from(p).name, "New England");
     }
 
     #[test]
@@ -8786,6 +8838,7 @@ mod tests {
         let pack = Pack {
             id: "fiji-kap".into(),
             name: "Fiji".into(),
+            title: None,
             url: "https://example.org/fiji.7z".into(),
             bytes: 5,
             unpacked_bytes: 9,

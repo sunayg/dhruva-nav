@@ -26,7 +26,7 @@ pub use catalog::{Catalog, SavedCatalog, ScanOptions, ScanReport};
 pub use chart_list::LIST_MAX_ENTRIES;
 pub use cm93::{Cm93Set, Cm93Tile, FinestCells};
 pub use enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
-pub use error::ChartError;
+pub use error::{ChartError, MISSING_PREFIX, NO_ACCESS_PREFIX};
 pub use mbtiles::MbTilesChart;
 pub use quilt::{ChartGroup, GroupElement, Quilt, QuiltSettings};
 pub use render::{Band, Drawn, TileRenderer};
