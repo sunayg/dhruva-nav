@@ -628,6 +628,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     String? name,
   });
 
+  /// A person pressed a panel button with the hint `saves` = `route`;
+  /// `label` is what the app showed on it. Refused as `plugin_ui` is.
+  Future<void> pluginPressSave({
+    required String plugin,
+    required String panel,
+    required String node,
+    required String label,
+  });
+
   /// Delete a plugin, its settings, its files and its compiled code.
   Future<void> pluginRemove({required String id});
 
@@ -803,6 +812,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Insert or update by id. A blank or duplicate name is InvalidInput.
   Future<void> saveChartGroup({required ChartGroupDto g});
 
+  /// Save the route of a `draftToSave` event. If it fails the draft waits
+  /// in `drafts()` for the person's approval.
+  Future<void> savePressedDraft({required String id});
+
   Future<void> saveRoute({required RouteDto r});
 
   /// As set_s52_settings, from the user's "Save depths": the depths
@@ -969,6 +982,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Take back the last move of a MOB mark. A mark first placed by hand
   /// goes back to pending.
   void undoMobMove({required String id});
+
+  /// Take back the last route `save_pressed_draft` saved. Refused
+  /// (`invalidInput`) if it is followed or was changed.
+  Future<void> undoSavedDraft({required String id});
 
   VariationDto variationAt({required double lat, required double lon});
 
@@ -4010,6 +4027,10 @@ enum PluginEventKind {
   /// `draft`: a plugin made it right after a person's press, so its sheet
   /// may open at once.
   draftFromPress,
+
+  /// `draft`: a route a person's press said yes to; call
+  /// `save_pressed_draft`. No `draftsChanged` comes with it.
+  draftToSave,
 
   /// `plugin`, `req`, `title`, `extensions`: show a file picker and
   /// answer with `plugin_file_picked`.

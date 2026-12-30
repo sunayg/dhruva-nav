@@ -55,6 +55,7 @@ UiNodeDto _node(
   UiKindDto kind, {
   List<UiNodeDto> children = const [],
   String? label,
+  List<UiHintDto> hints = const [],
 }) => UiNodeDto(
   id: id,
   kind: kind,
@@ -65,7 +66,7 @@ UiNodeDto _node(
   rows: const [],
   options: const [],
   cells: const [],
-  hints: const [],
+  hints: hints,
   pickRows: const [],
 );
 
@@ -374,6 +375,143 @@ void main() {
           expect(tester.takeException(), isNull);
         });
       }
+
+      group('a route saved by one press', () {
+        /// The plugin's panel with one button.
+        void button({required bool saves}) {
+          api.panels[(ringsId, _panel)] = _node(
+            'root',
+            UiKindDto.column,
+            children: [
+              _node(
+                'save',
+                UiKindDto.button,
+                label: 'Save as route',
+                hints: [
+                  if (saves) const UiHintDto(name: 'saves', value: 'route'),
+                ],
+              ),
+            ],
+          );
+        }
+
+        /// What the engine sends for a route its save press made.
+        Future<void> toSave(WidgetTester tester) async {
+          api.draftList = [_draft(), ...api.draftList];
+          await emit(tester, PluginEventKind.draftToSave, draft: 'd1');
+        }
+
+        final undo = find.widgetWithText(TextButton, 'Undo');
+
+        both('a button with the hint sends the label shown', (tester) async {
+          button(saves: true);
+          await start(tester, v);
+          await openPanel(tester);
+          await tester.tap(find.byKey(const Key('panelButton_save')));
+          await tester.pumpAndSettle();
+          expect(api.saveActions, [
+            (
+              plugin: ringsId,
+              panel: _panel,
+              node: 'save',
+              label: 'Save as route',
+            ),
+          ]);
+          expect(api.uiActions, isEmpty);
+        });
+
+        both('a button without it is an ordinary press', (tester) async {
+          button(saves: false);
+          await start(tester, v);
+          await openPanel(tester);
+          await tester.tap(find.byKey(const Key('panelButton_save')));
+          await tester.pumpAndSettle();
+          expect(api.saveActions, isEmpty);
+          expect(api.uiActions.single.action.kind, UiActionKind.press);
+        });
+
+        for (final size in [_size, _wide]) {
+          both('saves at once, says so, and Undo takes it back '
+              '(${size.width.round()} wide)', (tester) async {
+            button(saves: true);
+            await start(tester, v, size: size);
+            await openPanel(tester);
+            await toSave(tester);
+            expect(api.savedDrafts, ['d1']);
+            expect(find.byKey(_sheet), findsNothing);
+            expect(find.byKey(_strip), findsNothing);
+            expect(find.text('Route saved'), findsOneWidget);
+            expect(find.text('Open'), findsNothing);
+            expect(undo.hitTestable(), findsOneWidget);
+            expect(tester.getSize(undo).height, greaterThanOrEqualTo(v.floor));
+            await tester.tap(undo);
+            await tester.pumpAndSettle();
+            expect(api.undoneDrafts, ['d1']);
+          });
+        }
+
+        both('saves from another page too', (tester) async {
+          await start(tester, v);
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('menuPlace_settings')));
+          await tester.pumpAndSettle();
+          await toSave(tester);
+          expect(api.savedDrafts, ['d1']);
+          expect(find.text('Route saved'), findsOneWidget);
+        });
+
+        both('saves during man overboard, clear of its button', (tester) async {
+          await start(tester, v);
+          api.markMob();
+          await settle(tester);
+          await toSave(tester);
+          expect(api.savedDrafts, ['d1']);
+          expect(
+            find.byKey(const Key('mobScreen')).hitTestable(),
+            findsOneWidget,
+          );
+          expect(tester.takeException(), isNull);
+        });
+
+        both('the message goes after 8 seconds', (tester) async {
+          await start(tester, v);
+          await toSave(tester);
+          await tester.pump(const Duration(seconds: 6));
+          expect(find.text('Route saved'), findsOneWidget);
+          await tester.pump(const Duration(seconds: 3));
+          await tester.pumpAndSettle();
+          expect(find.text('Route saved'), findsNothing);
+        });
+
+        both('a refused Undo says why', (tester) async {
+          await start(tester, v);
+          await toSave(tester);
+          api.undoSavedError = const BridgeError(
+            kind: BridgeErrorKind.invalidInput,
+            message: 'This route is being followed.',
+          );
+          await tester.tap(undo);
+          await tester.pumpAndSettle();
+          expect(find.text('This route is being followed.'), findsOneWidget);
+          expect(api.undoneDrafts, isEmpty);
+        });
+
+        both('a failed save says why and leaves it in the strip', (
+          tester,
+        ) async {
+          await start(tester, v);
+          api.savePressedError = const BridgeError(
+            kind: BridgeErrorKind.invalidInput,
+            message: 'The disk is full',
+          );
+          await toSave(tester);
+          expect(find.text('The disk is full'), findsOneWidget);
+          expect(find.text('Route saved'), findsNothing);
+          expect(find.byKey(_strip), findsOneWidget);
+          expect(find.byKey(_sheet), findsNothing);
+        });
+      });
 
       both('marks say Approved, with nothing to open', (tester) async {
         await start(tester, v);

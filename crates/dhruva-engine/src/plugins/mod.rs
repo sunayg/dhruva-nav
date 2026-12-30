@@ -168,6 +168,13 @@ pub enum PluginEvent {
     DraftFromPress {
         draft: uuid::Uuid,
     },
+    /// The person pressed a button that says it saves a route, and the
+    /// plugin proposed one in that call: the app saves it at once
+    /// (`Engine::save_pressed_draft`). Sent instead of `DraftsChanged` and
+    /// `DraftFromPress`.
+    DraftToSave {
+        draft: uuid::Uuid,
+    },
     /// `Engine::plugin_chart_buttons` changed.
     ChartButtonsChanged,
     /// A plugin, right after a person's press, asks for one of its panels to
@@ -531,7 +538,15 @@ pub struct StoppedPanel {
 pub(crate) type OfferedPanel = (String, String, bool);
 
 /// A person's action in a panel: panel, node, what they did.
-pub(crate) type UiCall = (String, String, UiAction);
+#[derive(Debug, Clone)]
+pub(crate) struct UiCall {
+    pub panel: String,
+    pub node: String,
+    pub action: UiAction,
+    /// A press on a button that says it saves a route (see
+    /// `Panels::check_press`).
+    pub saves: bool,
+}
 
 /// Actions waiting for one plugin (spec §6.6: the event queue is 64).
 pub(crate) const UI_QUEUE_MAX: usize = 64;

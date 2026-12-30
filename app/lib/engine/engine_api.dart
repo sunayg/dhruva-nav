@@ -619,6 +619,15 @@ abstract class EngineApi {
 
   /// A person acted in a panel widget.
   Future<void> pluginUi(String id, String panel, String node, UiActionDto a);
+
+  /// A person pressed a panel button that says it saves a route (hint
+  /// `saves`), showing [label]. The engine decides whether it counts.
+  Future<void> pluginPressSave(
+    String id,
+    String panel,
+    String node,
+    String label,
+  );
   Future<List<PluginLayerInfoDto>> pluginLayers();
 
   /// One tile of a plugin layer as a draw list whose colour ids index
@@ -769,6 +778,12 @@ abstract class EngineApi {
 
   /// Apply a draft; [hash] is the [DraftDto.hash] the person saw.
   Future<void> approveDraft(String id, Uint8List hash);
+
+  /// Save the route of a draftToSave event.
+  Future<void> savePressedDraft(String id);
+
+  /// Take back the last route [savePressedDraft] saved.
+  Future<void> undoSavedDraft(String id);
   void dismissDraft(String id);
 
   /// The person picked a file for a plugin that asked ([req] of the
@@ -1493,6 +1508,19 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> pluginUi(String id, String panel, String node, UiActionDto a) =>
       _engine.pluginUi(id: id, panel: panel, node: node, action: a);
+
+  @override
+  Future<void> pluginPressSave(
+    String id,
+    String panel,
+    String node,
+    String label,
+  ) => _engine.pluginPressSave(
+    plugin: id,
+    panel: panel,
+    node: node,
+    label: label,
+  );
   @override
   List<PluginPanelInfoDto> pluginPanels() => _engine.pluginPanels();
 
@@ -1676,6 +1704,12 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> approveDraft(String id, Uint8List hash) =>
       _engine.approveDraft(id: id, hash: hash);
+
+  @override
+  Future<void> savePressedDraft(String id) => _engine.savePressedDraft(id: id);
+
+  @override
+  Future<void> undoSavedDraft(String id) => _engine.undoSavedDraft(id: id);
   @override
   void dismissDraft(String id) => _engine.dismissDraft(id: id);
   @override
