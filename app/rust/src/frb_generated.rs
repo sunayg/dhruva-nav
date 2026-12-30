@@ -1556,6 +1556,7 @@ fn wire__crate__api__DhruvaEngine_clear_mob_impl(
             let api_that = <RustOpaqueMoi<
                 flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DhruvaEngine>,
             >>::sse_decode(&mut deserializer);
+            let api_utc_offset_min = <i32>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::BridgeError>((move || {
@@ -1573,7 +1574,8 @@ fn wire__crate__api__DhruvaEngine_clear_mob_impl(
                         }
                     }
                     let api_that_guard = api_that_guard.unwrap();
-                    let output_ok = crate::api::DhruvaEngine::clear_mob(&*api_that_guard)?;
+                    let output_ok =
+                        crate::api::DhruvaEngine::clear_mob(&*api_that_guard, api_utc_offset_min)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }

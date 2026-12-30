@@ -81,7 +81,13 @@ class MobWatch extends ChangeNotifier {
     required this.hub,
     this.anchorAlarmUp,
     this.onPressed,
+    this.utcOffset = _deviceUtcOffset,
   });
+
+  /// The device's offset from UTC now, for the saved marks' names.
+  final Duration Function() utcOffset;
+
+  static Duration _deviceUtcOffset() => DateTime.now().timeZoneOffset;
 
   /// Called after every press, once the mark is made (or failed).
   final VoidCallback? onPressed;
@@ -564,7 +570,7 @@ class MobWatch extends ChangeNotifier {
     clearing = true;
     _notify();
     try {
-      final report = await api.clearMob();
+      final report = await api.clearMob(utcOffset().inMinutes);
       error = null;
       clearing = false;
       _readBack();

@@ -211,6 +211,7 @@ void main() {
           expect(inStrip('GPS LOST'), findsOneWidget);
           expect(inStrip('MOB 1 has no position yet.'), findsOneWidget);
           expect(inStrip('GPS LOST. Old position.'), findsNothing);
+          expect(inStrip('NO GPS. No position yet.'), findsNothing);
           expectSilence(tester);
           expect(_mob, findsOneWidget);
           expect(tester.getRect(_mob), mob);
@@ -453,7 +454,7 @@ void main() {
           (
             'a_clear_and_a_new_press',
             () async {
-              await api.clearMob();
+              await api.clearMob(0);
               api.emitMob(_state([_mark(1, pos: _spot)]));
               api.emitMob(_state([_mark(2, pos: _spot)]));
             },

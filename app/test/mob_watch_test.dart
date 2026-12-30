@@ -630,6 +630,24 @@ void main() {
   });
 
   group('actions', () {
+    for (final offset in const [
+      Duration(hours: 5, minutes: 30),
+      Duration(hours: -3),
+      Duration.zero,
+    ]) {
+      mobTest('clear_gives_the_device_offset_${offset.inMinutes}', (
+        tester,
+      ) async {
+        final local = MobWatch(api: api, hub: hub, utcOffset: () => offset);
+        addTearDown(local.dispose);
+        local.start();
+        local.press();
+        await settle(tester);
+        expect(await local.clear(), isNotNull);
+        expect(api.clearMobUtcOffsetMin, offset.inMinutes);
+      });
+    }
+
     mobTest('clear_returns_the_report_and_failure_is_null_with_text', (
       tester,
     ) async {

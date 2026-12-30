@@ -172,7 +172,7 @@ void main() {
       api.markMob();
       await tester.pump(const Duration(milliseconds: 100));
       expect(find.byKey(const Key('mark_mob-mark-1')), findsNothing);
-      await api.clearMob();
+      await api.clearMob(0);
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump();
       expect(find.byKey(const Key('mark_mob-mark-1')), findsOneWidget);

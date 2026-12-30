@@ -3854,8 +3854,11 @@ impl DhruvaEngine {
         self.engine.mob_restore_error()
     }
 
-    pub fn clear_mob(&self) -> Result<MobClearReportDto, BridgeError> {
-        Ok(self.engine.clear_mob()?.into())
+    /// Clear the MOB, keeping its marks. `utc_offset_min` is the device's
+    /// offset from UTC (east positive), for the saved marks' local-time
+    /// names.
+    pub fn clear_mob(&self, utc_offset_min: i32) -> Result<MobClearReportDto, BridgeError> {
+        Ok(self.engine.clear_mob(utc_offset_min)?.into())
     }
 
     #[frb(sync)]
@@ -7406,7 +7409,7 @@ mod tests {
         assert_eq!(d.marks[0].pos, None, "no fix yet: the mark is pending");
         assert!(e.mob_state().active);
         e.silence_mob();
-        let r = e.clear_mob().unwrap();
+        let r = e.clear_mob(0).unwrap();
         assert_eq!(r.skipped, vec![1]);
         assert!(!e.mob_state().active);
         assert_eq!(e.mob_restore_error(), None);
