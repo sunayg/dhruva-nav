@@ -97,7 +97,7 @@ class MainMenu extends StatelessWidget {
       _Action(
         const Key('menuTrack'),
         recording ? Icons.stop_circle : Icons.timeline,
-        recording ? 'Stop track · recording' : 'Start track',
+        recording ? 'Stop track' : 'Start track',
         noPosition && !recording ? null : onToggleTrack,
         dot: recording ? _dot(const Key('trackDot'), red, sizes) : null,
       ),

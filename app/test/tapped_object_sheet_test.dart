@@ -153,6 +153,7 @@ void main() {
 
       Future<void> unfold(WidgetTester tester) async {
         await tester.ensureVisible(find.text('Details'));
+        await tester.pump();
         await tester.tap(find.text('Details'));
         await tester.pumpAndSettle();
       }

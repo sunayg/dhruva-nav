@@ -468,7 +468,7 @@ void main() {
         expect(find.byKey(const Key('trackDot')), findsNothing);
         await tester.tap(find.byKey(const Key('menuTrack')));
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.text('Stop track · recording'), findsOneWidget);
+        expect(find.text('Stop track'), findsOneWidget);
         expect(find.byKey(const Key('trackDot')), findsOneWidget);
         expect(find.byKey(const Key('tracksDot')), findsOneWidget);
         await tester.tap(find.byKey(const Key('menuTrack')));

@@ -27,6 +27,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   String? activeRouteId();
 
+  /// Index of the followed route's next point, with or without a fix.
+  int? activeRouteNext();
+
   /// Copy tide files into the data folder and load them. Async: it
   /// copies files.
   Future<void> addTideFiles({required List<String> paths});
@@ -263,6 +266,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<RouteDto> getRoute({required String id});
 
   Future<TrackDto> getTrack({required String id});
+
+  /// Make point `to` of the followed route the next one. Refused when
+  /// route `route` or its next point `from` is no longer what is
+  /// followed, and during a MOB. Not sync: it writes the safety file.
+  Future<void> goToRoutePoint({
+    required String route,
+    required int from,
+    required int to,
+  });
 
   /// What the GPS source should do now.
   GpsRequestDto gpsRequest();
@@ -672,6 +684,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Open every chart again and save a new chart list.
   Future<List<ChartErrorDto>> rebuildChartList();
+
+  /// The newest `max` points of the track being recorded, oldest first;
+  /// empty when none records. Not sync: it reads the main file.
+  Future<List<LatLonDto>> recordingPath({required int max});
 
   String? recordingTrack();
 

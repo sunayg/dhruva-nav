@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/layout/wide.dart';
+import 'package:dhruva/routes/follow_line.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/instrument_strip.dart';
@@ -375,4 +377,145 @@ void main() {
       expect(taps, 1);
     });
   }
+
+  // The follow line: the route's name and Stop, with the numbers.
+  var opened = 0;
+  var stopped = 0;
+
+  Future<void> pumpLine(
+    WidgetTester tester, {
+    required Size size,
+    required UiDensity density,
+    ColourModeDto mode = ColourModeDto.day,
+    bool folded = false,
+  }) async {
+    opened = 0;
+    stopped = 0;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(mode, density: density),
+        home: WideScope(
+          child: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomCenter,
+              child: InstrumentStrip(
+                fix: fix,
+                follow: following,
+                folded: folded,
+                onFoldChanged: folds.add,
+                followLine: FollowLine(
+                  name: 'A long evening sail round the outer lighthouse',
+                  next: 1,
+                  count: 5,
+                  onOpen: () => opened++,
+                  onStop: () => stopped++,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  for (final linux in [false, true]) {
+    for (final d in UiDensity.values) {
+      final run = '${d.name}${linux ? '_linux' : ''}';
+      final floor = d == UiDensity.comfortable ? 48.0 : 40.0;
+      final line = find.byKey(const Key('followLine'));
+      final sog = find.byKey(const Key('sogValue'));
+
+      testWidgets('follow_line_is_above_the_numbers_on_a_phone_$run', (
+        tester,
+      ) async {
+        platform(linux);
+        await pumpLine(tester, size: const Size(360, 640), density: d);
+        expect(find.text('To point 2 of 5'), findsOneWidget);
+        expect(
+          tester.getRect(line).bottom,
+          lessThanOrEqualTo(tester.getRect(sog).top),
+        );
+        for (final k in ['followStop', 'followLineOpen']) {
+          final s = tester.getSize(find.byKey(Key(k)));
+          expect(s.height, greaterThanOrEqualTo(floor), reason: k);
+          expect(s.width, greaterThanOrEqualTo(floor), reason: k);
+        }
+        await tester.tap(find.byKey(const Key('followLineOpen')));
+        await tester.tap(find.byKey(const Key('followStop')));
+        expect((opened, stopped), (1, 1));
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('follow_line_is_left_of_the_numbers_on_a_laptop_$run', (
+        tester,
+      ) async {
+        platform(linux);
+        await pumpLine(tester, size: const Size(1280, 800), density: d);
+        expect(
+          tester.getRect(line).right,
+          lessThanOrEqualTo(tester.getRect(sog).left),
+        );
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('follow_line_is_after_the_numbers_on_a_short_screen_$run', (
+        tester,
+      ) async {
+        platform(linux);
+        await pumpLine(tester, size: const Size(640, 360), density: d);
+        expect(
+          tester.getRect(line).top,
+          greaterThanOrEqualTo(tester.getRect(sog).bottom),
+        );
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets('follow_line_night_has_no_white_$run', (tester) async {
+        platform(linux);
+        await pumpLine(
+          tester,
+          size: const Size(360, 640),
+          density: d,
+          mode: ColourModeDto.night,
+        );
+        bool white(Color? c) =>
+            c != null && c.a > 0 && c.r > 0.5 && c.g > 0.5 && c.b > 0.5;
+        for (final e
+            in find
+                .descendant(of: line, matching: find.byType(RichText))
+                .evaluate()) {
+          expect(white((e.widget as RichText).text.style?.color), isFalse);
+        }
+        for (final e
+            in find
+                .descendant(of: line, matching: find.byType(Material))
+                .evaluate()) {
+          expect(white((e.widget as Material).color), isFalse);
+        }
+      });
+    }
+  }
+
+  testWidgets('follow_line_stays_when_the_numbers_are_folded', (tester) async {
+    for (final size in const [Size(360, 640), Size(1280, 800)]) {
+      await pumpLine(
+        tester,
+        size: size,
+        density: UiDensity.compact,
+        folded: true,
+      );
+      expect(find.byKey(const Key('followLine')), findsOneWidget);
+      expect(find.byKey(const Key('instrumentsFolded')), findsOneWidget);
+      expect(find.byKey(const Key('sogValue')), findsNothing);
+      // The line says what is followed.
+      expect(find.text('Following route'), findsNothing);
+      await tester.tap(find.byKey(const Key('followStop')));
+      expect(stopped, 1);
+      expect(tester.takeException(), isNull);
+    }
+  });
 }

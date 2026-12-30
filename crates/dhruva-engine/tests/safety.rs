@@ -10,10 +10,11 @@ mod bsb_writer;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use common::{FakeClock, config, fix_at, open, v4_folder};
+use common::{FakeClock, config, drain, fix_at, open, v4_folder};
 use dhruva_core::LatLon;
 use dhruva_engine::{
-    AnchorState, DataStoreCause, Engine, MobActive, MobState, OpenHooks, SplitStep,
+    AnchorState, DataStoreCause, Engine, EngineError, EngineEvent, MobActive, MobState, OpenHooks,
+    SplitStep,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use rusqlite::{Connection, OptionalExtension};
@@ -1438,6 +1439,220 @@ fn deleted_route_followed_from_copy_with_note() {
         Some("Route deleted; following the saved copy")
     );
     e.push_fix(fix_at(at(15.55), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 1);
+}
+
+// Going to another point of the followed route ("Skip" and its Undo).
+
+fn saved_next(dir: &TempDir) -> u64 {
+    let json = safety_value(dir, "follow").unwrap();
+    serde_json::from_str::<serde_json::Value>(&json).unwrap()["next"]
+        .as_u64()
+        .unwrap()
+}
+
+fn invalid(r: Result<(), EngineError>) -> String {
+    match r {
+        Err(EngineError::InvalidInput(m)) => m,
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+}
+
+fn follow_events(rx: &std::sync::mpsc::Receiver<EngineEvent>) -> Vec<EngineEvent> {
+    drain(rx)
+        .into_iter()
+        .filter(|ev| matches!(ev, EngineEvent::Follow(_)))
+        .collect()
+}
+
+#[test]
+fn skip_is_saved_and_survives_a_restart() {
+    let (dir, clock, e, r) = following_leg_one();
+    assert_eq!(e.active_route_next(), Some(1));
+    let rx = e.subscribe();
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(saved_next(&dir), 2);
+    assert_eq!(e.active_route_next(), Some(2));
+    // The status is for the new point at once, from the last fix.
+    let st = e.follow_status().unwrap();
+    assert_eq!((st.next_index, st.next_name.as_str()), (2, "C"));
+    assert!(!st.finished);
+    assert!(st.var.is_some());
+    let ev = follow_events(&rx);
+    assert!(
+        matches!(&ev[..], [EngineEvent::Follow(Some(s))] if s.next_index == 2),
+        "{ev:?}"
+    );
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), Some(r.id));
+    // Known with no fix.
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(e.active_route_next(), Some(2));
+    // And back again (Undo).
+    e.go_to_route_point(r.id, 2, 1).unwrap();
+    assert_eq!(saved_next(&dir), 1);
+}
+
+#[test]
+fn skip_with_a_stale_from_is_refused() {
+    let (dir, _clock, e, r) = following_leg_one();
+    let rx = e.subscribe();
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 0, 1)),
+        "The next point has changed"
+    );
+    // Pressed twice: the second is refused, and no point is skipped twice.
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 1, 2)),
+        "The next point has changed"
+    );
+    assert_eq!(invalid(e.go_to_route_point(r.id, 2, 3)), "No such point");
+    assert_eq!(e.active_route_next(), Some(2));
+    assert_eq!(saved_next(&dir), 2);
+    assert_eq!(follow_events(&rx).len(), 1, "a refusal sends nothing");
+}
+
+#[test]
+fn skip_of_another_route_is_refused() {
+    let (dir, _clock, e, r) = following_leg_one();
+    assert_eq!(
+        invalid(e.go_to_route_point(uuid::Uuid::new_v4(), 1, 2)),
+        "This route is not being followed"
+    );
+    assert_eq!(e.active_route_next(), Some(1));
+    assert_eq!(saved_next(&dir), 1);
+    e.deactivate_route();
+    assert_eq!(e.active_route_next(), None);
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 1, 2)),
+        "This route is not being followed"
+    );
+    assert_eq!(safety_value(&dir, "follow"), None);
+}
+
+#[test]
+fn skip_during_mob_is_refused() {
+    let (dir, clock, e, r) = following_leg_one();
+    e.mark_mob();
+    assert_eq!(e.active_route_next(), None);
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 1, 2)),
+        "Clear the MOB first"
+    );
+    // The suspended route is untouched, in the file and in memory.
+    assert_eq!(safety_value(&dir, "follow"), None);
+    e.clear_mob().unwrap();
+    e.resume_suspended_route().unwrap();
+    assert_eq!(e.active_route_next(), Some(1));
+    e.push_fix(fix_at(at(15.55), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 1);
+}
+
+#[test]
+fn skip_with_no_fix_keeps_following_without_a_status() {
+    // No fix since the restart.
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(e.active_route_next(), Some(2));
+    assert_eq!(saved_next(&dir), 2);
+    assert!(matches!(
+        &follow_events(&rx)[..],
+        [EngineEvent::Follow(None)]
+    ));
+    // The next fix gives a status.
+    e.push_fix(fix_at(at(15.65), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 2);
+
+    // A fix too old, or too poor, does not count: the old status goes.
+    clock.advance(15);
+    e.go_to_route_point(r.id, 2, 1).unwrap();
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(e.active_route_id(), Some(r.id));
+    e.push_fix(fix_at(at(15.55), &clock));
+    let mut poor = fix_at(at(15.55), &clock);
+    poor.accuracy_m = Some(500.0);
+    e.push_fix(poor);
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(saved_next(&dir), 2);
+}
+
+/// Follow a route that ends where it starts, with the next point the far
+/// one and the boat back at the end.
+fn following_out_and_back() -> (TempDir, FakeClock, Engine, dhruva_engine::Route) {
+    let (dir, clock, e) = setup();
+    let mut r = trip("Out and back");
+    r.points[1].pos = at(15.9);
+    r.points[2].pos = at(15.5);
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    e.push_fix(fix_at(at(15.45), &clock));
+    e.push_fix(fix_at(at(15.5), &clock));
+    assert_eq!(e.active_route_next(), Some(1));
+    (dir, clock, e, r)
+}
+
+#[test]
+fn skip_to_a_last_point_already_reached_finishes_like_an_arrival() {
+    let (dir, clock, e, r) = following_out_and_back();
+    let rx = e.subscribe();
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    let ev = drain(&rx);
+    let follow: Vec<_> = ev
+        .iter()
+        .filter(|ev| matches!(ev, EngineEvent::Follow(_)))
+        .collect();
+    assert!(
+        matches!(&follow[..], [EngineEvent::Follow(Some(s))] if s.finished),
+        "{follow:?}"
+    );
+    assert!(
+        ev.iter().any(|ev| matches!(ev, EngineEvent::GpsRequest(_))),
+        "the GPS need changes as on an arrival: {ev:?}"
+    );
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.active_route_next(), None);
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(safety_value(&dir, "follow"), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_note(), None);
+}
+
+/// A skip to a point the boat has already reached lands on the one after,
+/// `active_route_next` says so, and going back from there sticks: the same
+/// fix does not move it on again.
+#[test]
+fn skip_past_a_reached_point_says_where_it_landed_and_going_back_sticks() {
+    let (_dir, clock, e) = setup();
+    let mut r = trip("There, back and on");
+    r.points[1].pos = at(15.9);
+    r.points[2].pos = at(15.5);
+    let mut last = r.points[2].clone();
+    last.id = uuid::Uuid::new_v4();
+    last.name = "D".into();
+    last.pos = at(15.2);
+    r.points.push(last);
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    e.push_fix(fix_at(at(15.45), &clock));
+    e.push_fix(fix_at(at(15.5), &clock));
+    assert_eq!(e.active_route_next(), Some(1));
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(e.active_route_next(), Some(3));
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 2, 1)),
+        "The next point has changed"
+    );
+    e.go_to_route_point(r.id, 3, 1).unwrap();
+    assert_eq!(e.active_route_next(), Some(1));
     assert_eq!(e.follow_status().unwrap().next_index, 1);
 }
 

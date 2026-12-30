@@ -1507,6 +1507,7 @@ class FakeEngineApi extends EngineApi {
     if (failActivate != null) throw failActivate!;
     activated.add(id);
     activeId = id;
+    activeNext = 0;
     followedCopy = routes[id];
     // Like the engine: no status until the next fix.
     follow = null;
@@ -1526,6 +1527,38 @@ class FakeEngineApi extends EngineApi {
 
   @override
   String? activeRouteId() => activeId;
+
+  /// The followed route's next point, while one is followed.
+  int activeNext = 0;
+  @override
+  int? activeRouteNext() => activeId == null ? null : activeNext;
+
+  /// Every [goToRoutePoint] call: route id, from, to.
+  final goToCalls = <(String, int, int)>[];
+
+  /// When set, [goToRoutePoint] throws it and nothing changes.
+  BridgeError? failGoTo;
+
+  /// Where the next [goToRoutePoint] ends up, when the boat has already
+  /// reached the point asked for.
+  int? goToLands;
+
+  @override
+  Future<void> goToRoutePoint(String routeId, int from, int to) async {
+    goToCalls.add((routeId, from, to));
+    if (failGoTo != null) throw failGoTo!;
+    if (from != activeNext) {
+      throw const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'The next point has changed',
+      );
+    }
+    activeNext = goToLands ?? to;
+    goToLands = null;
+    // The fake works out no status; a test sets [follow] itself.
+    follow = null;
+    emit(const EngineEventDto(kind: EngineEventKind.follow));
+  }
 
   /// When set, [activeRoute] throws it.
   BridgeError? failActiveRoute;
@@ -1956,6 +1989,15 @@ class FakeEngineApi extends EngineApi {
 
   @override
   String? recordingTrack() => recording;
+
+  /// The recording's points, oldest first, for [recordingPath].
+  List<LatLonDto> recordingPoints = [];
+  @override
+  Future<List<LatLonDto>> recordingPath(int max) async {
+    if (recording == null) return [];
+    final skip = recordingPoints.length - max;
+    return recordingPoints.sublist(skip > 0 ? skip : 0);
+  }
 
   /// When set, [getTrack] and [deleteTrack] wait for it: a call still in
   /// flight, as a delete of a 2M-point track is.

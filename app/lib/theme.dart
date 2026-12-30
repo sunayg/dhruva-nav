@@ -299,6 +299,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sideChartFloor,
     required this.sidebarShortBelow,
     required this.instrumentFloor,
+    required this.followLineWidth,
     required this.panelWidth,
     required this.jobChipWidth,
     required this.draftStripMin,
@@ -425,6 +426,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideChartFloor: 160,
     sidebarShortBelow: 560,
     instrumentFloor: 80,
+    followLineWidth: 360,
     panelWidth: 420,
     jobChipWidth: 340,
     draftStripMin: 56,
@@ -435,7 +437,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     dashOff: 8,
     editCancelWidth: 110,
     editDoneWidth: 140,
-    editTextMaxScreenFraction: 0.2,
+    editTextMaxScreenFraction: 0.13,
     legendSwatchGap: 4,
     legendBarWidth: 190,
     markStaff: 26,
@@ -551,6 +553,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideChartFloor: 128,
     sidebarShortBelow: 480,
     instrumentFloor: 72,
+    followLineWidth: 300,
     panelWidth: 360,
     jobChipWidth: 300,
     draftStripMin: 40,
@@ -561,7 +564,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     dashOff: 6,
     editCancelWidth: 110,
     editDoneWidth: 140,
-    editTextMaxScreenFraction: 0.2,
+    editTextMaxScreenFraction: 0.13,
     legendSwatchGap: 4,
     legendBarWidth: 190,
     markStaff: 24,
@@ -821,6 +824,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The strips come first: the instruments then scroll in what is left.
   final double instrumentFloor;
 
+  /// The follow line's width, left of the numbers on a wide window.
+  final double followLineWidth;
+
   /// Plugins: the width of a plugin panel beside the chart, the least
   /// height of the drafts strip and of a plugin notice.
   final double panelWidth;
@@ -847,7 +853,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double editDoneWidth;
 
   /// The most of the screen's height the edit bar's text above those
-  /// buttons takes; more (large text) scrolls, so the chart keeps its room.
+  /// buttons takes, but never under [bigButton] and [gap]; more (large text) scrolls,
+  /// so the chart keeps its room.
   final double editTextMaxScreenFraction;
 
   /// A field legend: the gap between a colour box and its number.

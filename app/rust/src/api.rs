@@ -3763,6 +3763,23 @@ impl DhruvaEngine {
         self.engine.active_route().map(Into::into)
     }
 
+    /// Index of the followed route's next point, with or without a fix.
+    #[frb(sync)]
+    pub fn active_route_next(&self) -> Option<u32> {
+        self.engine
+            .active_route_next()
+            .map(|i| u32::try_from(i).unwrap_or(u32::MAX))
+    }
+
+    /// Make point `to` of the followed route the next one. Refused when
+    /// route `route` or its next point `from` is no longer what is
+    /// followed, and during a MOB. Not sync: it writes the safety file.
+    pub fn go_to_route_point(&self, route: String, from: u32, to: u32) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .go_to_route_point(parse_id(&route)?, from as usize, to as usize)?)
+    }
+
     #[frb(sync)]
     pub fn follow_status(&self) -> Option<FollowStatusDto> {
         self.engine.follow_status().map(Into::into)
@@ -3782,6 +3799,17 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn recording_track(&self) -> Option<String> {
         self.engine.recording_track().map(|id| id.to_string())
+    }
+
+    /// The newest `max` points of the track being recorded, oldest first;
+    /// empty when none records. Not sync: it reads the main file.
+    pub fn recording_path(&self, max: u32) -> Result<Vec<LatLonDto>, BridgeError> {
+        Ok(self
+            .engine
+            .recording_path(max as usize)?
+            .into_iter()
+            .map(Into::into)
+            .collect())
     }
 
     pub fn get_track(&self, id: String) -> Result<TrackDto, BridgeError> {
@@ -7263,6 +7291,7 @@ mod tests {
         call!("discard_suspended_route", e.discard_suspended_route());
         call!("deactivate_route", e.deactivate_route());
         call!("active_route_id", e.active_route_id());
+        call!("active_route_next", e.active_route_next());
         call!("follow_status", e.follow_status());
         call!("stop_track", e.stop_track());
         call!("recording_track", e.recording_track());

@@ -5374,6 +5374,63 @@ impl Engine {
         Ok(())
     }
 
+    /// Make point `to` of the followed route `route` the next one ("Skip",
+    /// and its Undo). `from` is the next point the caller saw: the call is
+    /// refused if that, or the route, has changed, and during a MOB. It is
+    /// saved at once, so a restart keeps it.
+    pub fn go_to_route_point(&self, route: Uuid, from: usize, to: usize) -> Result<()> {
+        // The variation takes the model lock, so it is worked out before
+        // `core` is taken for good.
+        let now = (self.inner.clock)();
+        let var = self
+            .last_fix()
+            .filter(usable_for_nav)
+            .map(|f| self.inner.variation_for_fix(&f, now));
+        let mut core = lock_core(&self.inner.core);
+        core.rebase(now);
+        let refused = |why: &str| Err(EngineError::InvalidInput(why.into()));
+        // First: a MOB suspends the follower.
+        if core.mob.is_active() {
+            return refused("Clear the MOB first");
+        }
+        let Some(f) = core.follower.as_mut().filter(|f| f.route_id() == route) else {
+            return refused("This route is not being followed");
+        };
+        if f.next_index() != from {
+            return refused("The next point has changed");
+        }
+        if to >= f.route().points.len() {
+            return refused("No such point");
+        }
+        f.go_to(to);
+        core.follow_touched = true;
+        core.follow_status = None;
+        // The status from the last fix, if it is good enough and not old:
+        // an old one is where the boat was, and must not count as an
+        // arrival. Else it comes with the next fix.
+        let old = core.position_is_old(now);
+        let fix = core.last_fix.clone().filter(|f| !old && usable_for_nav(f));
+        match fix {
+            Some(fix) => {
+                let sog_kn = core.motion.current().sog_kn;
+                self.inner
+                    .follow_fix(&mut core, &fix, sog_kn, var.flatten(), now);
+            }
+            None => self.inner.emit(EngineEvent::Follow(None)),
+        }
+        // After the fix, which may have set the first leg's start.
+        save_follow(&mut core, now);
+        Ok(())
+    }
+
+    /// Index of the followed route's next point, with or without a fix.
+    pub fn active_route_next(&self) -> Option<usize> {
+        lock_core(&self.inner.core)
+            .follower
+            .as_ref()
+            .map(RouteFollower::next_index)
+    }
+
     // Man overboard.
 
     /// Press MOB. Never fails and never waits for the store: the new state
@@ -5862,6 +5919,18 @@ impl Engine {
     pub fn get_track(&self, id: Uuid) -> Result<Track> {
         self.inner.tracks.flush(TRACK_READ_WAIT);
         self.inner.aux.get()?.get_track(id)
+    }
+
+    /// The newest `max` points of the track being recorded, oldest first;
+    /// empty when none records. Reads on the second connection: `core` is
+    /// not held. Points queued before the call are written first (for up to
+    /// a second).
+    pub fn recording_path(&self, max: usize) -> Result<Vec<LatLon>> {
+        let Some(id) = self.recording_track() else {
+            return Ok(Vec::new());
+        };
+        self.inner.tracks.flush(TRACK_READ_WAIT);
+        self.inner.aux.get()?.newest_track_points(id, max)
     }
 
     /// Reads on the second connection: `core` is not held. Points queued
@@ -8054,27 +8123,41 @@ impl Inner {
         if mob_active || !usable_for_nav(&fix) {
             return;
         }
-        if let Some(f) = core.follower.as_mut() {
-            let mut st = f.update(&fix, shown.sog_kn);
-            st.var = var;
-            if st.finished {
-                // Arrived at the last point: following ends here, in memory
-                // and in the safety file, so a restart does not bring the
-                // route back (issue #142). The arrival is sent once.
-                core.follow_touched = true;
-                core.follower = None;
-                core.follow_status = None;
-                core.follow_note = None;
-                core.follow_last = None;
-                reconcile_follow(core, now);
-            } else {
-                core.follow_status = Some(st.clone());
-            }
-            self.emit(EngineEvent::Follow(Some(st)));
-            self.send_gps_request(core);
-        }
+        self.follow_fix(core, &fix, shown.sog_kn, var, now);
         save_follow(core, now);
         record_track_point(core, &self.tracks, &fix);
+    }
+
+    /// Give `fix` to the route follower, if any, and send what it says.
+    /// The caller saves the progress (`save_follow`).
+    fn follow_fix(
+        &self,
+        core: &mut Core,
+        fix: &PositionFix,
+        eta_sog_kn: Option<f64>,
+        var: Option<Variation>,
+        now: DateTime<Utc>,
+    ) {
+        let Some(f) = core.follower.as_mut() else {
+            return;
+        };
+        let mut st = f.update(fix, eta_sog_kn);
+        st.var = var;
+        if st.finished {
+            // Arrived at the last point: following ends here, in memory
+            // and in the safety file, so a restart does not bring the
+            // route back (issue #142). The arrival is sent once.
+            core.follow_touched = true;
+            core.follower = None;
+            core.follow_status = None;
+            core.follow_note = None;
+            core.follow_last = None;
+            reconcile_follow(core, now);
+        } else {
+            core.follow_status = Some(st.clone());
+        }
+        self.emit(EngineEvent::Follow(Some(st)));
+        self.send_gps_request(core);
     }
 
     /// Start the MOB track if none records and the MOB is active. The track

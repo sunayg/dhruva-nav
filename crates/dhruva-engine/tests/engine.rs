@@ -4645,6 +4645,75 @@ fn delete_track_of_the_recording_stops_it_and_removes_it() {
     assert_eq!(e.recording_track(), None);
 }
 
+// The recording's newest points, for the line behind the boat.
+
+/// Record `n` points going north from `start()`, one every 11 s.
+fn record_north(e: &Engine, clock: &FakeClock, n: u32) -> Vec<LatLon> {
+    (0..n)
+        .map(|i| {
+            clock.advance(11);
+            let pos = dhruva_core::destination(start(), 0.0, 0.01 * f64::from(i + 1));
+            e.push_fix(fix_at(pos, clock));
+            pos
+        })
+        .collect()
+}
+
+#[test]
+fn recording_path_is_the_newest_points_in_order() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let id = e.start_track("Sail").unwrap();
+    let pushed = record_north(&e, &clock, 6);
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    assert_eq!(e.recording_path(3).unwrap(), pushed[3..]);
+    assert_eq!(e.recording_path(6).unwrap(), pushed);
+    assert_eq!(e.recording_path(usize::MAX).unwrap(), pushed);
+    assert!(e.recording_path(0).unwrap().is_empty());
+    // A track from an older version has its first points in the old table.
+    let old = [
+        dhruva_core::destination(start(), 180.0, 0.02),
+        dhruva_core::destination(start(), 180.0, 0.01),
+    ];
+    let c = rusqlite::Connection::open(dir.path().join("data").join("dhruva.sqlite")).unwrap();
+    for p in old {
+        c.execute(
+            "INSERT INTO track_points (track_id, lat, lon, time) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![id.to_string(), p.lat, p.lon, "2026-12-19T00:00:00Z"],
+        )
+        .unwrap();
+    }
+    let all: Vec<LatLon> = old.iter().chain(&pushed).copied().collect();
+    assert_eq!(e.recording_path(100).unwrap(), all);
+    assert_eq!(e.recording_path(7).unwrap(), all[1..]);
+    assert_eq!(e.recording_path(2).unwrap(), pushed[4..]);
+}
+
+#[test]
+fn recording_path_is_empty_when_nothing_records() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert!(e.recording_path(10).unwrap().is_empty());
+    e.start_track("Sail").unwrap();
+    assert!(e.recording_path(10).unwrap().is_empty(), "no point yet");
+    record_north(&e, &clock, 2);
+    e.stop_track().unwrap();
+    assert!(e.recording_path(10).unwrap().is_empty());
+}
+
+#[test]
+fn recording_path_includes_queued_points() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.start_track("Sail").unwrap();
+    // No `flush_tracks`: the call writes what is queued first.
+    let pushed = record_north(&e, &clock, 20);
+    assert_eq!(e.recording_path(100).unwrap(), pushed);
+}
+
 #[test]
 fn background_backfill_fills_old_tracks() {
     let dir = TempDir::new().unwrap();

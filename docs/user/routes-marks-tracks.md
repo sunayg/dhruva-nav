@@ -25,14 +25,15 @@ round badge with the count. Tap it to zoom in.
 
 1. Open **Menu → New route**. The chart says `Tap the chart to add
    points`.
-2. Tap the chart for each point. Points are named WP1, WP2, … and the bar
-   at the bottom shows the last leg's distance and bearing.
-3. Drag a point to move it. Tap a point for **Delete point**.
-4. Tap **Done** to save, or **Cancel** to leave. Dhruva asks before it
-   throws away a route of two or more points.
+2. Tap the chart for each point. The bar at the bottom shows the total
+   length, the number of points and the last leg.
+3. Drag a point to move it. Tap a point to pick it, then **Delete**.
+4. **Undo** takes back the last change: a point added, moved or deleted.
+5. Tap **Done** to save, or **Cancel** to leave. Dhruva asks before it
+   throws away a change.
 
-On a laptop the bar is in the sidebar: the route's points with their legs,
-**Undo point** (takes off the last point), **Cancel** and **Done**.
+On a laptop the same is in the sidebar, with the list of points and their
+legs. After **Done** the saved route is shown on the chart.
 
 A new route is named "Route" with the date. Route points are copies of
 positions: moving or deleting a mark never changes a route.
@@ -42,7 +43,9 @@ positions: moving or deleting a mark never changes a route.
 **Menu → Routes** lists your routes with their length and number of
 points. Tap a route to see its legs, each with distance and bearing, and:
 
-- **Activate**: start following it (see [Following a route](following.md));
+- **Follow**: start following it (see [Following a route](following.md));
+- **Show** (on a phone): draw it on the chart, dashed, with **Close** and
+  **Follow** under it. On a laptop the route you tap is drawn at once;
 - **Edit**: change it on the chart;
 - **Export**: save it as a GPX file;
 - **Delete**.
@@ -51,11 +54,13 @@ points. Tap a route to see its legs, each with distance and bearing, and:
 
 A track records where the boat went.
 
-- **Menu → Start recording** starts a track named "Track" with the date.
+- **Menu → Start track** starts a track named "Track" with the date.
   A point is kept each time the boat has moved 10 m or 10 seconds have
   passed, whichever comes first, and only from positions better than
   100 m accuracy.
-- **Menu → Stop recording** ends it.
+- While it records, the chart shows **Recording** at the top left and the
+  path behind the boat as a dotted line. Tap **Recording** to open Tracks.
+- **Menu → Stop track** ends it.
 - A MOB press starts a track if none is recording.
 
 **Menu → Tracks** lists the tracks. For each: **Show on chart** (or

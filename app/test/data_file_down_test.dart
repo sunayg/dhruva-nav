@@ -24,6 +24,13 @@ const _down = DataStoreErrorDto(
   cause: DataStoreCauseDto.inUse,
 );
 
+const _fix = PositionFixDto(
+  pos: LatLonDto(lat: 18.9, lon: 72.8),
+  accuracyM: 5,
+  timeMs: 0,
+  source: FixSourceDto.device,
+);
+
 const _engineError = BridgeError(kind: BridgeErrorKind.store, message: _reason);
 
 /// The data calls fail as the engine's do while the file is down, or with
@@ -146,6 +153,8 @@ void main() {
   testWidgets('an_action_says_only_not_available', (tester) async {
     api.dataStoreErrorValue = _down;
     await pumpApp(tester);
+    api.emitFix(_fix); // Start track needs a position
+    await tester.pump();
     await menu(tester, 'menuTrack');
     expect(find.widgetWithText(SnackBar, 'Not available'), findsOneWidget);
     expect(find.textContaining('database is locked'), findsNothing);
@@ -160,6 +169,8 @@ void main() {
       kind: BridgeErrorKind.store,
       message: 'disk full',
     );
+    api.emitFix(_fix); // Start track needs a position
+    await tester.pump();
     await menu(tester, 'menuTrack');
     expect(find.widgetWithText(SnackBar, 'disk full'), findsOneWidget);
   });
