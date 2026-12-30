@@ -3584,6 +3584,13 @@ impl DhruvaEngine {
         Ok(self.engine.move_mob_mark(parse_id(&id)?, to.into())?)
     }
 
+    /// Take back the last move of a MOB mark. A mark first placed by hand
+    /// goes back to pending.
+    #[frb(sync)]
+    pub fn undo_mob_move(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.undo_mob_move(parse_id(&id)?)?)
+    }
+
     /// Why the main data file cannot be used, or `None` while it is open.
     #[frb(sync)]
     pub fn data_store_error(&self) -> Option<DataStoreErrorDto> {
@@ -6912,6 +6919,14 @@ mod tests {
             kind(e.move_mob_mark("nope".into(), LatLonDto { lat: 1.0, lon: 1.0 })),
             BridgeErrorKind::InvalidInput
         );
+        assert_eq!(
+            kind(e.undo_mob_move("nope".into())),
+            BridgeErrorKind::InvalidInput
+        );
+        assert_eq!(
+            kind(e.undo_mob_move(Uuid::new_v4().to_string())),
+            BridgeErrorKind::NotFound
+        );
         // A well-formed id of no mark is not found.
         assert_eq!(
             kind(e.set_mob_target(Uuid::new_v4().to_string())),
@@ -7067,6 +7082,7 @@ mod tests {
         call!("silence_mob", e.silence_mob());
         call!("set_mob_target", e.set_mob_target("none".into()));
         call!("move_mob_mark", e.move_mob_mark("none".into(), a()));
+        call!("undo_mob_move", e.undo_mob_move("none".into()));
         call!("data_store_error", e.data_store_error());
         call!("plugin_panel", e.plugin_panel("a.b".into(), "main".into()));
         call!("plugin_panels", e.plugin_panels());
