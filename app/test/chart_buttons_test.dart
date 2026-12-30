@@ -746,6 +746,98 @@ void main() {
     expect(api.pluginShown(_id), isTrue);
   });
 
+  group('what the plugin draws', () {
+    // Round the view the tests open on, and a place well away from it.
+    const here = LatLng(18.92, 72.83);
+    const away = LatLng(41.5, -71.5);
+    const drawn = [GeoBoxDto(south: 18.8, west: 72.7, north: 19.0, east: 72.9)];
+
+    Future<void> move(WidgetTester tester, LatLng to, [double zoom = 9]) async {
+      final map = tester.widget<FlutterMap>(find.byType(FlutterMap));
+      map.mapController!.move(to, zoom);
+      await settle(tester);
+    }
+
+    void layerChanged() => api.emitPluginEvent(
+      const PluginEventDto(
+        kind: PluginEventKind.layerChanged,
+        plugin: _id,
+        layer: 'ring',
+        extensions: [],
+        names: [],
+      ),
+    );
+
+    List<ChartButtonDto> three() => [
+      button('list', [text('5 routes')], opens: _list),
+      button('again', [text('Read again')]),
+      button('old', [text('Too old')], level: PluginLevelDto.warning),
+    ];
+
+    eachVariant('its buttons go when the chart leaves it, and come back; a '
+        'warning stays', (tester, v) async {
+      api.drawnByPlugin[_id] = drawn;
+      api.chartButtonList = three();
+      await start(tester, v);
+      expect(chip('list'), findsOneWidget);
+      expect(chip('again'), findsOneWidget);
+      await move(tester, away);
+      expect(chip('list'), findsNothing);
+      expect(chip('again'), findsNothing);
+      expect(chip('old').hitTestable(), findsOneWidget);
+      await move(tester, here);
+      expect(chip('list'), findsOneWidget);
+      expect(chip('again'), findsOneWidget);
+    });
+
+    eachVariant('a plugin that draws nothing keeps them', (tester, v) async {
+      api.chartButtonList = three();
+      await start(tester, v);
+      await move(tester, away);
+      expect(chip('list'), findsOneWidget);
+      expect(chip('again'), findsOneWidget);
+    });
+
+    eachVariant('they follow a change of the layers', (tester, v) async {
+      api.chartButtonList = three();
+      await start(tester, v);
+      await move(tester, away);
+      api.drawnByPlugin[_id] = drawn;
+      layerChanged();
+      await settle(tester);
+      expect(chip('list'), findsNothing);
+      api.drawnByPlugin.clear();
+      layerChanged();
+      await settle(tester);
+      expect(chip('list'), findsOneWidget);
+    });
+
+    eachVariant('they stay when it cannot be told', (tester, v) async {
+      api.drawnByPlugin[_id] = drawn;
+      api.pluginInViewError = StateError('no');
+      api.chartButtonList = three();
+      await start(tester, v);
+      await move(tester, away);
+      expect(chip('list'), findsOneWidget);
+    });
+
+    eachVariant('a view past the date line is asked as it is', (
+      tester,
+      v,
+    ) async {
+      api.drawnByPlugin[_id] = const [
+        GeoBoxDto(south: -1, west: -180, north: 1, east: -179.5),
+      ];
+      api.chartButtonList = three();
+      await start(tester, v);
+      // The middle is just short of 180; the chart runs on past it.
+      await move(tester, const LatLng(0, 179.9), 6);
+      expect(chip('list'), findsOneWidget);
+      await move(tester, const LatLng(0, 160), 6);
+      expect(chip('list'), findsNothing);
+    });
+  });
+
   eachVariant('a tap outside everything shown offers the outside-only button', (
     tester,
     v,

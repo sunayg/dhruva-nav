@@ -2349,6 +2349,10 @@ class FakeEngineApi extends EngineApi {
   /// Every [pluginUi] call.
   final uiActions =
       <({String plugin, String panel, String node, UiActionDto action})>[];
+
+  /// Every [pluginPressSave] call.
+  final saveActions =
+      <({String plugin, String panel, String node, String label})>[];
   List<PluginLayerInfoDto> pluginLayerList = [];
 
   /// Time-based layers: the features each shows and when, by (plugin,
@@ -2623,6 +2627,20 @@ class FakeEngineApi extends EngineApi {
       throw _plugErr(BridgeErrorKind.invalidInput, 'plugin is not running');
     }
     uiActions.add((plugin: id, panel: panel, node: node, action: a));
+  }
+
+  @override
+  Future<void> pluginPressSave(
+    String id,
+    String panel,
+    String node,
+    String label,
+  ) async {
+    final p = _plugin(id);
+    if (p.state != PluginStateDto.running) {
+      throw _plugErr(BridgeErrorKind.invalidInput, 'plugin is not running');
+    }
+    saveActions.add((plugin: id, panel: panel, node: node, label: label));
   }
 
   @override
@@ -2949,6 +2967,37 @@ class FakeEngineApi extends EngineApi {
       ? const []
       : shownAreasByPlugin[plugin] ?? const [];
 
+  /// Where each plugin's layers draw. A plugin with none here and no
+  /// [shownAreasByPlugin] draws nothing.
+  Map<String, List<GeoBoxDto>> drawnByPlugin = {};
+
+  /// What [pluginInView] throws, when set.
+  Object? pluginInViewError;
+
+  /// Like the engine, for boxes that do not cross the date line.
+  @override
+  bool pluginInView(
+    String plugin,
+    double west,
+    double south,
+    double east,
+    double north,
+  ) {
+    if (pluginInViewError case final e?) throw e;
+    final drawn = [...?drawnByPlugin[plugin], ...shownAreas(plugin)];
+    return drawn.isEmpty ||
+        drawn.any(
+          (b) =>
+              b.south <= north &&
+              b.north >= south &&
+              const [
+                -360,
+                0,
+                360,
+              ].any((turn) => b.west + turn <= east && b.east + turn >= west),
+        );
+  }
+
   /// What [fieldGaps] gives for a time.
   List<FieldGapDto> Function(int timeMs) fieldGapsAt = (_) => const [];
 
@@ -3013,6 +3062,37 @@ class FakeEngineApi extends EngineApi {
     approvedDrafts.add(id);
     approvedHashes[id] = Uint8List.fromList(hash);
     _draftsChanged();
+  }
+
+  /// The drafts [savePressedDraft] saved and [undoSavedDraft] took back.
+  final savedDrafts = <String>[];
+  final undoneDrafts = <String>[];
+
+  /// What the next [savePressedDraft] or [undoSavedDraft] throws.
+  BridgeError? savePressedError;
+  BridgeError? undoSavedError;
+
+  /// The fake does not check the press's mark: the engine does.
+  @override
+  Future<void> savePressedDraft(String id) async {
+    if (savePressedError case final e?) {
+      _draftsChanged();
+      throw e;
+    }
+    final i = draftList.indexWhere((d) => d.id == id);
+    if (i < 0) throw _plugErr(BridgeErrorKind.notFound, 'no such draft');
+    draftList = List.of(draftList)..removeAt(i);
+    savedDrafts.add(id);
+    _draftsChanged();
+  }
+
+  @override
+  Future<void> undoSavedDraft(String id) async {
+    if (undoSavedError case final e?) throw e;
+    if (savedDrafts.lastOrNull != id || undoneDrafts.contains(id)) {
+      throw _plugErr(BridgeErrorKind.notFound, 'no such draft');
+    }
+    undoneDrafts.add(id);
   }
 
   @override

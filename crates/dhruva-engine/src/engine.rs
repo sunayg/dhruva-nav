@@ -5417,6 +5417,42 @@ impl Engine {
         Ok(())
     }
 
+    /// Delete the route only if the data file holds it exactly as `saved`
+    /// and it is neither followed nor suspended by the MOB. Unlike
+    /// [`Engine::delete_route`] this never stops following.
+    pub(crate) fn delete_route_as_saved(&self, saved: &Route) -> Result<()> {
+        let in_use = || {
+            let core = lock_core(&self.inner.core);
+            [&core.follower, &core.suspended]
+                .into_iter()
+                .flatten()
+                .any(|f| f.route_id() == saved.id)
+        };
+        let followed = || EngineError::InvalidInput("This route is being followed.".into());
+        if in_use() {
+            return Err(followed());
+        }
+        {
+            // `data` is held across the look and the delete, so no save
+            // comes between them, and let go before `core` is taken.
+            let mut data = lock_data(&self.inner.data);
+            let store = data.store()?;
+            match store.get_route(saved.id) {
+                Ok(now) if now == *saved => store.delete_route(saved.id)?,
+                Ok(_) | Err(EngineError::NotFound) => {
+                    return Err(EngineError::InvalidInput("This route was changed.".into()));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        // Following began while the file was busy: the route goes back.
+        if in_use() {
+            self.save_route(saved)?;
+            return Err(followed());
+        }
+        Ok(())
+    }
+
     /// Under `core`: if route `id` is followed (or suspended by the MOB),
     /// delete its saved follow state and drop it. If the safety file cannot
     /// be written nothing changes and the delete fails.

@@ -73,6 +73,7 @@ use dhruva_s52::{
 use super::lock;
 use super::services::{LOG_LINES_PER_SECOND, LogGate, strip_text};
 use super::validate::{MAX_DETAILS_CHARS, MAX_LABEL_CHARS};
+use super::view_box::ViewBox;
 
 /// Engine-side plugin data, all plugins together (spec §6.6).
 #[cfg(not(target_os = "android"))]
@@ -291,7 +292,11 @@ fn feature_mem(f: &Feature) -> usize {
         Geometry::Polygon { points, .. } => points.len() * size_of::<LatLon>(),
         Geometry::Text { text, .. } => text.len(),
     };
-    size_of::<Feature>() + strings + geometry + index_entries(f) * INDEX_ENTRY_BYTES
+    size_of::<Feature>()
+        + size_of::<ViewBox>()
+        + strings
+        + geometry
+        + index_entries(f) * INDEX_ENTRY_BYTES
 }
 
 /// What a time range costs a time-based layer: the range itself and its
@@ -365,6 +370,11 @@ pub(crate) fn thin_steps(mut v: Vec<i64>) -> Vec<i64> {
 struct Stored {
     version: u64,
     features: Vec<Feature>,
+    /// The box of each feature, made once when the layer is stored: asked
+    /// for on every move of the chart.
+    boxes: Vec<ViewBox>,
+    /// The box round them all: the early "no". `None` for no features.
+    all: Option<ViewBox>,
     /// Empty (a plain layer) or one range for each feature.
     times: Vec<TimeRange>,
     /// The distinct `from` times of `times`, for the time bar.
@@ -649,6 +659,29 @@ impl Layers {
             .is_some_and(|s| s.offered)
     }
 
+    /// Whether a feature in any layer of `plugin` touches `view`, whatever
+    /// its time and whether or not its layer is switched on. `None`: its
+    /// layers hold no feature.
+    pub(crate) fn in_view(&self, plugin: &str, view: &ViewBox) -> Option<bool> {
+        let live: Vec<Arc<Stored>> = lock(&self.inner)
+            .slots
+            .iter()
+            .filter(|((p, _), _)| p == plugin)
+            .filter_map(|(_, s)| s.live.clone())
+            .collect();
+        let mut any = false;
+        for layer in &live {
+            let Some(all) = layer.all else {
+                continue;
+            };
+            any = true;
+            if all.touches(view) && layer.boxes.iter().any(|b| b.touches(view)) {
+                return Some(true);
+            }
+        }
+        any.then_some(false)
+    }
+
     /// The distinct `from` times of a time-based layer (at most
     /// [`MAX_TIME_STEPS`], sorted): what the time bar steps through. Empty
     /// for a plain layer or one that is not there.
@@ -774,7 +807,10 @@ impl Layers {
         mem: usize,
     ) -> Arc<Stored> {
         self.hooks.alive.fetch_add(1, Ordering::Relaxed);
+        let boxes: Vec<ViewBox> = features.iter().filter_map(box_of).collect();
         Arc::new(Stored {
+            all: boxes.iter().copied().reduce(ViewBox::with),
+            boxes,
             version: self.version.fetch_add(1, Ordering::Relaxed),
             steps: time_steps(&times),
             edges: OnceLock::new(),
@@ -1577,6 +1613,16 @@ fn anchor_of(g: &Geometry) -> Option<&LatLon> {
     match g {
         Geometry::Point { at, .. } | Geometry::Text { at, .. } => Some(at),
         _ => None,
+    }
+}
+
+/// The box of a feature. A point or a text is its anchor: none has a
+/// radius of its own on the ground.
+fn box_of(f: &Feature) -> Option<ViewBox> {
+    let at = |p: &LatLon| (p.lat_deg, p.lon_deg);
+    match anchor_of(&f.geometry) {
+        Some(a) => ViewBox::around([at(a)]),
+        None => ViewBox::around(points_of(&f.geometry).map(at)),
     }
 }
 
