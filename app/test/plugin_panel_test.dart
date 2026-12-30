@@ -1166,19 +1166,36 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(layerSwitch), findsNothing, reason: 'folded');
       await tapKey(tester, layers);
-      tester
-          .widget<Slider>(
-            find.descendant(
-              of: find.byKey(opacity),
-              matching: find.byType(Slider),
-            ),
-          )
-          .onChangeEnd!(0.5);
+      // The slider runs 10% to 100%; letting go saves.
+      final slider = tester.widget<Slider>(
+        find.descendant(of: find.byKey(opacity), matching: find.byType(Slider)),
+      );
+      expect((slider.min, slider.max), (0.1, 1.0));
+      slider.onChangeEnd!(0.5);
       await tester.pumpAndSettle();
       expect(api.pluginLayerList.single.opacity, 0.5);
       await tapKey(tester, layerSwitch);
       expect(api.pluginLayerList.single.on_, isFalse);
       expect(find.byKey(opacity), findsNothing);
+    });
+
+    testWidgets('a layer of a stopped plugin says (stopped)', (tester) async {
+      api.pluginLayerList = const [
+        PluginLayerInfoDto(
+          plugin: ringsId,
+          layer: 'ring',
+          name: 'Ring',
+          on_: true,
+          opacity: 1,
+          stopped: true,
+          timed: false,
+          timeState: 0,
+        ),
+      ];
+      await pumpPage(tester, variants.first, Scaffold(body: view()));
+      await tester.pumpAndSettle();
+      await tapKey(tester, layers);
+      expect(find.text('Ring (stopped)'), findsOneWidget);
     });
 
     testWidgets('Settings only with a form, and it opens the form', (

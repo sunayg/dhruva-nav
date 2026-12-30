@@ -33,7 +33,6 @@ import '../routes/shown_route_bar.dart';
 import '../routes/leg_text.dart';
 import '../settings/gps_settings_page.dart';
 import '../settings/chart_import_controller.dart';
-import '../settings/my_charts_page.dart';
 import '../settings/chart_view.dart';
 import '../settings/colours.dart';
 import '../settings/s52_settings_store.dart' show s52StripText;
@@ -1072,9 +1071,6 @@ class _ChartScreenState extends State<ChartScreen> {
       centre: centre,
       bounds: bounds,
       zoom: zoom,
-      tidePrefs: _tidePrefs,
-      chartTime: _chartTime,
-      mode: widget.mode,
       getCharts: widget.downloads != null,
       onUp: _panelUp,
     );
@@ -1082,10 +1078,6 @@ class _ChartScreenState extends State<ChartScreen> {
     setState(_readSwitched);
     if (choice == getChartsChoice) {
       _openGetCharts(centre);
-      return;
-    }
-    if (choice == chartSettingsChoice) {
-      unawaited(_openChartSettings(context));
       return;
     }
     // Switches may have changed there: say if charts show only closer in.
@@ -1097,20 +1089,16 @@ class _ChartScreenState extends State<ChartScreen> {
   Future<void> _openChartsPlace() async {
     await openPlace<void>(
       context,
-      (page) => DhruvaPage(
+      (_) => DhruvaPage(
         api: widget.api,
         title: 'Charts on screen',
         child: ChartsPanel(
           api: widget.api,
           camera: _cameraNote,
-          tidePrefs: _tidePrefs,
-          chartTime: _chartTime,
-          mode: widget.mode,
           onUp: _panelUp,
           onGetCharts: widget.downloads == null
               ? null
               : () => _openGetCharts(_cameraNote.value.center),
-          onChartSettings: () => _openChartSettings(page),
         ),
       ),
     );
@@ -1126,9 +1114,6 @@ class _ChartScreenState extends State<ChartScreen> {
       if (mounted) _panels.value += up ? 1 : -1;
     });
   }
-
-  Future<void> _openChartSettings(BuildContext from) =>
-      openPlace<void>(from, (page) => MyChartsPage(deps: _settingsDeps()));
 
   /// The engine is asked about the card this long after the chart moves.
   static const _cardAfter = Duration(milliseconds: 300);

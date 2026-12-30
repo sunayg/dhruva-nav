@@ -308,12 +308,12 @@ void main() {
           }
         }
 
-        testWidgets('from_chart_settings_$at', (tester) async {
+        testWidgets('from_my_charts_$at', (tester) async {
           platform();
           api.card = ChartCardKind.noCharts;
           await pump(tester, size: wide, ui: ui);
-          await tapKey(tester, 'menuPlace_charts');
-          await tapKey(tester, 'chartSettingsRow');
+          await tapKey(tester, 'menuPlace_settings');
+          await tapKey(tester, 'settingsRow_charts');
           expect(_card, findsOneWidget);
           await tapKey(tester, 'getChartsButton');
           expect(find.byType(GetChartsScreen), findsOneWidget);

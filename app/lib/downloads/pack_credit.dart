@@ -131,7 +131,7 @@ class CreditLine extends StatelessWidget {
 /// The credit on a phone, or beside a folded sidebar: shown when [text]
 /// first appears or changes, gone after 5 s or at the first [mapMoved] (a
 /// pan or zoom by the user). It then takes no room on the chart; the
-/// credits stay in the Layers sheet and in About. Nothing while [text] is
+/// credits stay in Settings, in My charts and About. Nothing while [text] is
 /// null.
 class FadingCredit extends StatefulWidget {
   const FadingCredit({super.key, required this.text, required this.mapMoved});

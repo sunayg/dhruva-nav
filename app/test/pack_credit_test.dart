@@ -27,6 +27,8 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'fakes/test_view.dart';
 import 'plugins/weather_support.dart' show stepsFrom;
 
+import 'helpers/open_settings_row.dart';
+
 class _MemStore implements TidePrefsStore {
   @override
   Future<void> save(TidePrefs prefs) async {}
@@ -344,15 +346,18 @@ void main() {
           expect(line, findsNothing);
           expect(find.byKey(const Key('creditInfo')), findsNothing);
           expect(tester.getRect(chip), button);
-          // Still to be found, in the Layers sheet.
-          await tester.tap(find.byKey(const Key('groupButton')));
+          // Still to be found, in Settings, My charts.
+          await tester.tap(find.byKey(const Key('menuButton')));
           await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('menuPlace_settings')));
+          await tester.pumpAndSettle();
+          await openSettingsRow(tester, 'charts');
           await tester.scrollUntilVisible(
             find.text(notForNavigation),
             200,
             scrollable: find
                 .descendant(
-                  of: find.byKey(const Key('groupSheet')),
+                  of: find.byKey(const Key('myChartsPage')),
                   matching: find.byType(Scrollable),
                 )
                 .first,

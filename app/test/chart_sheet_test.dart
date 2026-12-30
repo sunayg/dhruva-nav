@@ -5,8 +5,6 @@ import 'dart:async';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_sheet.dart';
-import 'package:dhruva/settings/my_charts_page.dart';
-import 'package:dhruva/settings/settings_summary.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
@@ -20,9 +18,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'fakes/test_view.dart';
+import 'helpers/open_settings_row.dart';
 import 'helpers/set_colour_mode.dart';
 import 'plugin_ui_support.dart' show installInto, manifestOf, offerOf, ringsId;
-import 'plugins/weather_support.dart' as w;
 
 /// "Charts here" from [base], with what was switched off, as the engine does.
 class _Api extends FakeEngineApi {
@@ -166,7 +164,6 @@ void main() {
     ColourModeDto mode = ColourModeDto.day,
     Size size = const Size(400, 900),
     VoidCallback? onGetCharts,
-    Future<void> Function()? onChartSettings,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -177,13 +174,7 @@ void main() {
       MaterialApp(
         theme: DhruvaTheme.of(mode, density: density),
         home: Scaffold(
-          body: ChartsPanel(
-            api: api,
-            camera: camera,
-            tidePrefs: prefs,
-            onGetCharts: onGetCharts,
-            onChartSettings: onChartSettings ?? () async {},
-          ),
+          body: ChartsPanel(api: api, camera: camera, onGetCharts: onGetCharts),
         ),
       ),
     );
@@ -443,202 +434,6 @@ void main() {
     });
   }
 
-  group('the rows kept at the foot', () {
-    const sizes = [UiSize.comfortable, UiSize.compact];
-    double floor(UiSize ui) => ui == UiSize.compact ? 44 : 48;
-    UiDensity densityOf(UiSize ui) =>
-        ui == UiSize.compact ? UiDensity.compact : UiDensity.comfortable;
-    setUp(() => api.base = []);
-
-    for (final ui in sizes) {
-      for (final ui in sizes) {
-        testWidgets(
-          'Charts has one switch per plugin with something to show ${ui.name}',
-          (tester) async {
-            const weather = 'org.example.buoys';
-            await installInto(
-              api,
-              offerOf(
-                manifest: manifestOf(id: weather, name: 'Buoys'),
-              ),
-            );
-            await installInto(api, offerOf(manifest: manifestOf()));
-            await pumpPanel(tester, density: densityOf(ui));
-            await tester.pump();
-            final theSwitch = find.byKey(const Key('pluginShown_$weather'));
-            // Nothing to show yet, from either.
-            expect(theSwitch, findsNothing);
-            api.fieldLayerList = [w.windLayer()];
-            api.emitFieldsChanged();
-            await tester.pump();
-            await tester.pump();
-            await tester.scrollUntilVisible(
-              theSwitch,
-              100,
-              scrollable: find.byType(Scrollable).first,
-            );
-            expect(tester.widget<Switch>(theSwitch).value, isTrue);
-            expect(find.byKey(const Key('pluginShown_$ringsId')), findsNothing);
-
-            await tester.tap(theSwitch);
-            await tester.pump();
-            await tester.pump();
-            expect(api.pluginShown(weather), isFalse);
-            expect(tester.widget<Switch>(theSwitch).value, isFalse);
-            // Off, it keeps its row: that is how it comes back.
-            await tester.tap(theSwitch);
-            await tester.pump();
-            await tester.pump();
-            expect(api.pluginShown(weather), isTrue);
-          },
-        );
-      }
-
-      for (final linux in [false, true]) {
-        final at = '${ui.name}${linux ? '_linux' : ''}';
-        const more = Key('pluginLayersMore');
-        const rings = Key('pluginLayer_${ringsId}_ring');
-
-        Future<void> pumpLayers(
-          WidgetTester tester,
-          List<PluginLayerInfoDto> layers,
-        ) async {
-          if (linux) {
-            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-          }
-          await installInto(
-            api,
-            offerOf(manifest: manifestOf(name: 'Harbour tools')),
-          );
-          api.pluginLayerList = layers;
-          await pumpPanel(tester, density: densityOf(ui));
-          await tester.pumpAndSettle();
-        }
-
-        testWidgets('plugin_layers_are_under_More_$at', (tester) async {
-          await pumpLayers(tester, [rangeRings()]);
-          expect(find.byKey(const Key('pluginShown_$ringsId')), findsOneWidget);
-          expect(find.byKey(more), findsOneWidget);
-          expect(find.text('More'), findsOneWidget);
-          expect(find.byIcon(Icons.expand_more), findsOneWidget);
-          expect(find.byKey(rings), findsNothing);
-          expect(
-            tester.getSize(find.byKey(more)).height,
-            greaterThanOrEqualTo(floor(ui)),
-          );
-          // At the end of Layers, under the plugin's one switch.
-          expect(
-            tester.getTopLeft(find.byKey(more)).dy,
-            greaterThan(
-              tester
-                  .getTopLeft(find.byKey(const Key('pluginShown_$ringsId')))
-                  .dy,
-            ),
-          );
-          await tester.tap(find.byKey(more));
-          await tester.pumpAndSettle();
-          expect(find.byKey(rings), findsOneWidget);
-          expect(find.byIcon(Icons.expand_less), findsOneWidget);
-          expect(
-            tester.getTopLeft(find.byKey(rings)).dy,
-            greaterThan(tester.getTopLeft(find.byKey(more)).dy),
-          );
-          await tester.tap(find.byKey(more));
-          await tester.pumpAndSettle();
-          expect(find.byKey(rings), findsNothing);
-          debugDefaultTargetPlatformOverride = null;
-        });
-
-        testWidgets('no_More_without_layer_rows_$at', (tester) async {
-          await pumpLayers(tester, const []);
-          expect(find.byKey(more), findsNothing);
-          debugDefaultTargetPlatformOverride = null;
-        });
-
-        testWidgets('a_plugin_switched_off_has_no_layers_$at', (tester) async {
-          await pumpLayers(tester, [rangeRings()]);
-          await tester.tap(find.byKey(more));
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('pluginShown_$ringsId')));
-          await tester.pumpAndSettle();
-          expect(find.byKey(rings), findsNothing);
-          expect(find.byKey(more), findsNothing);
-          // On again: they are back.
-          await tester.tap(find.byKey(const Key('pluginShown_$ringsId')));
-          await tester.pumpAndSettle();
-          expect(find.byKey(rings), findsOneWidget);
-          debugDefaultTargetPlatformOverride = null;
-        });
-
-        testWidgets('a_stopped_plugin_says_so_at_its_switch_$at', (
-          tester,
-        ) async {
-          await pumpLayers(tester, [rangeRings(stopped: true)]);
-          expect(
-            find.descendant(
-              of: find.byKey(const Key('pluginShownRow_$ringsId')),
-              matching: find.text('Harbour tools (stopped)'),
-            ),
-            findsOneWidget,
-          );
-          await tester.tap(find.byKey(more));
-          await tester.pumpAndSettle();
-          expect(find.text('Range rings (stopped)'), findsOneWidget);
-          debugDefaultTargetPlatformOverride = null;
-        });
-
-        testWidgets('a_layer_with_no_plugin_info_is_under_More_$at', (
-          tester,
-        ) async {
-          if (linux) {
-            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-          }
-          api.pluginLayerList = [rangeRings()];
-          await pumpPanel(tester, density: densityOf(ui));
-          await tester.pumpAndSettle();
-          expect(find.byKey(const Key('pluginShown_$ringsId')), findsNothing);
-          await tester.tap(find.byKey(more));
-          await tester.pumpAndSettle();
-          expect(find.byKey(rings), findsOneWidget);
-          debugDefaultTargetPlatformOverride = null;
-        });
-      }
-    }
-    for (final ui in sizes) {
-      testWidgets('chart_settings_row_says_the_depth_${ui.name}', (
-        tester,
-      ) async {
-        var opened = 0;
-        await pumpPanel(
-          tester,
-          density: densityOf(ui),
-          onChartSettings: () async {
-            opened++;
-            // Changed on the page: the row is read again on return.
-            api.s52RestoreErrorText = 'bad';
-          },
-        );
-        final row = find.byKey(const Key('chartSettingsRow'));
-        final line = depthsLine(api.s52Settings());
-        expect(
-          find.descendant(of: row, matching: find.text(line)),
-          findsOneWidget,
-        );
-        await tester.tap(row);
-        await tester.pumpAndSettle();
-        expect(opened, 1);
-        final warning = find.descendant(
-          of: row,
-          matching: find.text('Back to the defaults. Check them.'),
-        );
-        expect(
-          tester.widget<Text>(warning).style?.color,
-          Theme.of(tester.element(row)).extension<DhruvaColors>()!.warning,
-        );
-      });
-    }
-  });
-
   // The app: the card on the map and the two notices.
   final button = find.byKey(const Key('groupButton'));
   final card = find.byKey(const Key('hiddenChartsCard'));
@@ -741,36 +536,70 @@ void main() {
     });
   }
 
-  testWidgets('the foot keeps Tides and Chart settings', (tester) async {
-    await installInto(api, offerOf(manifest: manifestOf()));
-    api.pluginLayerList = [
-      const PluginLayerInfoDto(
-        plugin: ringsId,
-        layer: 'ring',
-        name: 'Range rings',
-        on_: true,
-        opacity: 1,
-        stopped: false,
-        timed: false,
-        timeState: 0,
-      ),
-    ];
-    await pumpApp(tester, UiSize.comfortable, size: const Size(400, 2000));
-    await tester.tap(button);
-    await tester.pumpAndSettle();
-    expect(find.text('Charts on screen'), findsOneWidget);
-    expect(find.byKey(const Key('tidesLayerSwitch')), findsOneWidget);
-    expect(find.byKey(const Key('pluginShown_$ringsId')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('pluginLayersMore')));
-    await tester.pumpAndSettle();
-    expect(
-      find.byKey(const Key('pluginLayer_${ringsId}_ring')),
-      findsOneWidget,
-    );
-    await tester.tap(find.byKey(const Key('chartSettingsRow')));
-    await tester.pumpAndSettle();
-    expect(find.byType(MyChartsPage), findsOneWidget);
-  });
+  for (final density in UiDensity.values) {
+    testWidgets('it holds only the folders: nothing else ${density.name}', (
+      tester,
+    ) async {
+      await installInto(api, offerOf(manifest: manifestOf()));
+      api
+        ..pluginLayerList = [rangeRings(stopped: true)]
+        ..installed = [
+          const InstalledPackDto(
+            folder: '/c/harbour',
+            sourceId: 'osm-kap',
+            packId: 'p',
+            attribution: '© OpenStreetMap contributors',
+            licence: 'CC BY-SA 2.0',
+          ),
+        ];
+      await pumpPanel(tester, density: density, size: const Size(400, 2000));
+      expect(row('/c/harbour'), findsOneWidget);
+      expect(find.byType(Switch), findsNWidgets(2));
+      expect(find.byType(Slider), findsNothing);
+      for (final words in [
+        'Tides',
+        'Layers',
+        'More',
+        'Range rings',
+        'Chart settings',
+        'Chart credits',
+        'OpenStreetMap',
+      ]) {
+        expect(find.textContaining(words), findsNothing, reason: words);
+      }
+    });
+  }
+
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final (name, size) in [
+      ('phone', const Size(400, 900)),
+      ('wide', const Size(1280, 800)),
+    ]) {
+      testWidgets('My charts, Show: the chart with the panel open '
+          '$name ${ui.name}', (tester) async {
+        api.dirs = ['/c/sea'];
+        api.chartList = [here('/c/sea/s.kap').info];
+        await pumpApp(tester, ui, size: size);
+        await tester.pumpAndSettle();
+        // Wide, the menu is already there beside the chart.
+        if (name == 'phone') {
+          await tester.tap(find.byKey(const Key('menuButton')));
+          await tester.pumpAndSettle();
+        }
+        await tester.tap(find.byKey(const Key('menuPlace_settings')));
+        await tester.pumpAndSettle();
+        await openSettingsRow(tester, 'charts');
+        await tester.tap(find.byKey(const Key('setRow0')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('showSet')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('chartFolderPage')), findsNothing);
+        expect(find.byKey(const Key('myChartsPage')), findsNothing);
+        expect(find.text('Charts on screen'), findsOneWidget);
+        expect(find.byKey(const Key('groupSheet')), findsOneWidget);
+      });
+    }
+  }
 
   testWidgets('night: the card has no white', (tester) async {
     api.switchedOff.addAll([for (final c in api.base) c.info.path]);
