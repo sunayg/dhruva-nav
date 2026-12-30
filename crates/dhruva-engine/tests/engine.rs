@@ -4766,6 +4766,12 @@ fn delete_track_of_the_recording_stops_it_and_removes_it() {
 
 // The recording's newest points, for the line behind the boat.
 
+/// Where the points of `recording_path` are.
+fn positions(e: &Engine, max: usize) -> Vec<LatLon> {
+    let path = e.recording_path(max).unwrap();
+    path.iter().map(|p| p.pos).collect()
+}
+
 /// Record `n` points going north from `start()`, one every 11 s.
 fn record_north(e: &Engine, clock: &FakeClock, n: u32) -> Vec<LatLon> {
     (0..n)
@@ -4786,9 +4792,9 @@ fn recording_path_is_the_newest_points_in_order() {
     let id = e.start_track("Sail").unwrap();
     let pushed = record_north(&e, &clock, 6);
     assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
-    assert_eq!(e.recording_path(3).unwrap(), pushed[3..]);
-    assert_eq!(e.recording_path(6).unwrap(), pushed);
-    assert_eq!(e.recording_path(usize::MAX).unwrap(), pushed);
+    assert_eq!(positions(&e, 3), pushed[3..]);
+    assert_eq!(positions(&e, 6), pushed);
+    assert_eq!(positions(&e, usize::MAX), pushed);
     assert!(e.recording_path(0).unwrap().is_empty());
     // A track from an older version has its first points in the old table.
     let old = [
@@ -4804,9 +4810,9 @@ fn recording_path_is_the_newest_points_in_order() {
         .unwrap();
     }
     let all: Vec<LatLon> = old.iter().chain(&pushed).copied().collect();
-    assert_eq!(e.recording_path(100).unwrap(), all);
-    assert_eq!(e.recording_path(7).unwrap(), all[1..]);
-    assert_eq!(e.recording_path(2).unwrap(), pushed[4..]);
+    assert_eq!(positions(&e, 100), all);
+    assert_eq!(positions(&e, 7), all[1..]);
+    assert_eq!(positions(&e, 2), pushed[4..]);
 }
 
 #[test]
@@ -4830,7 +4836,7 @@ fn recording_path_includes_queued_points() {
     e.start_track("Sail").unwrap();
     // No `flush_tracks`: the call writes what is queued first.
     let pushed = record_north(&e, &clock, 20);
-    assert_eq!(e.recording_path(100).unwrap(), pushed);
+    assert_eq!(positions(&e, 100), pushed);
 }
 
 #[test]
@@ -4843,7 +4849,8 @@ fn background_backfill_fills_old_tracks() {
         let mut pos = start();
         for _ in 0..3 {
             pos.lat += 1.0 / 60.0;
-            clock.advance(60);
+            // Not more than 30 s apart: no gap, so the length runs through.
+            clock.advance(30);
             e.push_fix(fix_at(pos, &clock));
         }
         e.stop_track().unwrap();

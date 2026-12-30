@@ -654,6 +654,23 @@ class ShownRouteLayer extends StatelessWidget {
   }
 }
 
+/// The lines of a track: one for each segment, so that a gap stays a gap. A
+/// segment of one point draws nothing.
+List<List<LatLng>> trackLines(List<TrackPointDto> points) {
+  final lines = <List<LatLng>>[];
+  var from = 0;
+  for (var i = 1; i <= points.length; i++) {
+    if (i < points.length && points[i].segment == points[from].segment) {
+      continue;
+    }
+    if (i - from > 1) {
+      lines.add([for (var j = from; j < i; j++) toLatLng(points[j].pos)]);
+    }
+    from = i;
+  }
+  return lines;
+}
+
 /// A recorded track shown on the chart.
 class TrackLayer extends StatelessWidget {
   const TrackLayer({super.key, required this.track});
@@ -663,15 +680,17 @@ class TrackLayer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    if (track.points.length < 2) return const SizedBox.shrink();
+    final lines = trackLines(track.points);
+    if (lines.isEmpty) return const SizedBox.shrink();
     return PolylineLayer(
       polylines: [
-        Polyline(
-          points: [for (final p in track.points) toLatLng(p.pos)],
-          strokeWidth: 4,
-          color: scheme.outline,
-          pattern: StrokePattern.dotted(),
-        ),
+        for (final line in lines)
+          Polyline(
+            points: line,
+            strokeWidth: 4,
+            color: scheme.outline,
+            pattern: StrokePattern.dotted(),
+          ),
       ],
     );
   }

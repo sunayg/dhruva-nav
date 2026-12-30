@@ -693,6 +693,9 @@ struct Core {
     fix_meter: FixIntervalMeter,
     /// When `last_fix` was received (the engine's clock).
     last_fix_at: Option<DateTime<Utc>>,
+    /// When a fix that a track could record last came (the engine's clock),
+    /// whether or not one was recording: see [`Engine::recording_paused`].
+    last_recordable_at: Option<DateTime<Utc>>,
     /// `PositionOld` went out for this loss.
     position_old_sent: bool,
     /// The latest fix from a device (not the simulator) and when it was
@@ -788,6 +791,7 @@ impl Core {
                 *received_at -= step;
             }
             self.last_fix_at = self.last_fix_at.map(|t| t - step);
+            self.last_recordable_at = self.last_recordable_at.map(|t| t - step);
             self.mob_next_save_retry = self.mob_next_save_retry.map(|t| t - step);
             self.follow_next_retry = self.follow_next_retry.map(|t| t - step);
         }
@@ -2696,6 +2700,7 @@ impl Engine {
                 gps_sent: None,
                 fix_meter: FixIntervalMeter::new(),
                 last_fix_at: None,
+                last_recordable_at: None,
                 position_old_sent: false,
                 last_device_fix: None,
                 clock_seen: opened_at,
@@ -5059,6 +5064,7 @@ impl Engine {
         {
             core.last_fix = None;
             core.last_fix_at = None;
+            core.last_recordable_at = None;
             core.position_old_sent = false;
             // So the screen reads `last_fix` again and drops the boat.
             self.inner.emit(EngineEvent::PositionOld);
@@ -5354,6 +5360,25 @@ impl Engine {
         // `data` is let go before `core` is taken.
         refresh_suspended_route(&self.inner, r);
         Ok(())
+    }
+
+    /// Give a route a new name, trimmed; a blank one is refused. A followed
+    /// or MOB-suspended copy takes the name and keeps its points and its
+    /// place. `data` is never held with `core`.
+    pub fn rename_route(&self, id: Uuid, name: &str) -> Result<()> {
+        let name = new_name(name)?;
+        lock_data(&self.inner.data)
+            .store()?
+            .rename_route(id, name)?;
+        rename_route_copies(&self.inner, id, name);
+        Ok(())
+    }
+
+    /// A name for a new route from `from` to `to`: after the marks within
+    /// 0.25 nm of its ends, else `fallback`, with a number if it is taken.
+    /// Reads on the second connection.
+    pub fn suggest_route_name(&self, from: LatLon, to: LatLon, fallback: &str) -> Result<String> {
+        self.inner.aux.get()?.suggest_route_name(from, to, fallback)
     }
 
     /// Reads on the second connection: `core` is not held.
@@ -6043,12 +6068,34 @@ impl Engine {
     /// empty when none records. Reads on the second connection: `core` is
     /// not held. Points queued before the call are written first (for up to
     /// a second).
-    pub fn recording_path(&self, max: usize) -> Result<Vec<LatLon>> {
+    pub fn recording_path(&self, max: usize) -> Result<Vec<TrackPoint>> {
         let Some(id) = self.recording_track() else {
             return Ok(Vec::new());
         };
         self.inner.tracks.flush(TRACK_READ_WAIT);
         self.inner.aux.get()?.newest_track_points(id, max)
+    }
+
+    /// A track records, but no fix it could record has come for
+    /// [`POSITION_OLD_AFTER`], or none at all: no GPS, or too poor a GPS.
+    pub fn recording_paused(&self) -> bool {
+        let mut core = lock_core(&self.inner.core);
+        // Read under the lock, so it is never behind `clock_seen`.
+        let now = (self.inner.clock)();
+        core.rebase(now);
+        core.recording.is_some()
+            && core
+                .last_recordable_at
+                .is_none_or(|t| now - t >= POSITION_OLD_AFTER)
+    }
+
+    /// Give a track a new name, trimmed; a blank one is refused. Recording
+    /// goes on. Points and tracks still queued are written first (for up to
+    /// a second), so a track that has only just started is found.
+    pub fn rename_track(&self, id: Uuid, name: &str) -> Result<()> {
+        let name = new_name(name)?;
+        self.inner.tracks.flush(TRACK_READ_WAIT);
+        self.inner.aux.get()?.rename_track(id, name)
     }
 
     /// Reads on the second connection: `core` is not held. Points queued
@@ -8218,7 +8265,7 @@ impl Inner {
                     self.send_mob(core, now, false);
                 }
                 if usable {
-                    record_track_point(core, &self.tracks, &fix);
+                    record_track_point(core, &self.tracks, &fix, now);
                 }
             }
         }
@@ -8243,7 +8290,7 @@ impl Inner {
         }
         self.follow_fix(core, &fix, shown.sog_kn, var, now);
         save_follow(core, now);
-        record_track_point(core, &self.tracks, &fix);
+        record_track_point(core, &self.tracks, &fix, now);
     }
 
     /// Give `fix` to the route follower, if any, and send what it says.
@@ -8904,7 +8951,7 @@ fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRe
                 }
             }
             Some(f) => {
-                out.note = Some(format!("Following {} (restored)", f.route_name()));
+                out.note = Some(restored_note(f.route_name()));
                 out.last = serde_json::to_string(&f.saved()).ok();
                 out.follower = Some(f);
             }
@@ -8940,6 +8987,55 @@ fn refresh_suspended_route(inner: &Inner, r: &Route) {
     // The MOB view names the suspended route.
     let now = (inner.clock)();
     inner.send_mob(&mut core, now, false);
+}
+
+/// The followed and the suspended copy of route `id` take its new name, in
+/// memory, in the safety file and where plugins and the MOB view read it.
+/// Their points and progress are not touched. Under `core`; a failed write
+/// is retried by the tick.
+fn rename_route_copies(inner: &Inner, id: Uuid, name: &str) {
+    let mut core = lock_core(&inner.core);
+    let now = (inner.clock)();
+    let mut note_changed = false;
+    if let Some(f) = core.follower.as_mut().filter(|f| f.route_id() == id) {
+        let old = f.route_name().to_string();
+        f.rename(name);
+        let info = active_info(f.route());
+        if core.follow_note.as_deref() == Some(restored_note(&old).as_str()) {
+            core.follow_note = Some(restored_note(name));
+            note_changed = true;
+        }
+        core.follow_touched = true;
+        save_follow(&mut core, now);
+        inner.nav_pub.set_active(Some(info));
+    }
+    if let Some(f) = core.suspended.as_mut().filter(|f| f.route_id() == id) {
+        f.rename(name);
+        let info = active_info(f.route());
+        core.follow_touched = true;
+        reconcile_follow(&mut core, now);
+        inner.nav_pub.set_suspended(Some(info));
+        // The MOB view names the suspended route.
+        inner.send_mob(&mut core, now, false);
+    }
+    drop(core);
+    if note_changed {
+        // The app reads the note again on this event.
+        inner.emit(EngineEvent::DataChanged);
+    }
+}
+
+/// The note on a followed route that came back after a restart.
+fn restored_note(name: &str) -> String {
+    format!("Following {name} (restored)")
+}
+
+/// A new name from the person: trimmed, and not blank.
+fn new_name(name: &str) -> Result<&str> {
+    match name.trim() {
+        "" => Err(EngineError::InvalidInput("Enter a name".into())),
+        name => Ok(name),
+    }
 }
 
 /// After main is open: the route a MOB suspended takes the points main has
@@ -9156,8 +9252,10 @@ fn track_gone(core: &mut Core, q: &TrackQueue) {
 
 /// Queue a point for the recording track. Called with `core` held: it only
 /// takes the queue's lock, never the file. A point the full queue refuses is
-/// dropped (the queue counts and logs it).
-fn record_track_point(core: &mut Core, q: &TrackQueue, fix: &PositionFix) {
+/// dropped (the queue counts and logs it). Called for every fix that can be
+/// recorded, so `now` is noted also when no track records.
+fn record_track_point(core: &mut Core, q: &TrackQueue, fix: &PositionFix, now: DateTime<Utc>) {
+    core.last_recordable_at = Some(now);
     track_gone(core, q);
     let Some(rec) = core.recording.as_mut() else {
         return;

@@ -160,7 +160,10 @@ void main() {
     // West to east, in the order tapped.
     expect(pts[0].pos.lon, lessThan(pts[1].pos.lon));
     expect(pts[1].pos.lon, lessThan(pts[2].pos.lon));
-    expect(api.savedRoutes.single.name, startsWith('Route 20'));
+    expect(
+      api.savedRoutes.single.name,
+      matches(r'^Route \d{1,2} [A-Z][a-z]{2} \d\d:\d\d$'),
+    );
   });
 
   testWidgets('sidebar_edit_list_stays_put_unless_a_point_is_added', (
@@ -904,7 +907,10 @@ void main() {
     await openMenuItem(tester, 'Start track');
 
     expect(api.startedTracks, hasLength(1));
-    expect(api.startedTracks.single, startsWith('Track 20'));
+    expect(
+      api.startedTracks.single,
+      matches(r'^Track \d{1,2} [A-Z][a-z]{2} \d\d:\d\d$'),
+    );
   });
 
   testWidgets('delete_track_asks_first', (tester) async {
@@ -2824,6 +2830,35 @@ void main() {
           expect(style(1).fontWeight, FontWeight.w700);
           expect(style(2).fontWeight, isNot(FontWeight.w700));
           expect(style(2).color, isNot(grey));
+        });
+
+        testWidgets('no_leg_is_bold_on_the_way_to_the_first_point_$where', (
+          tester,
+        ) async {
+          await start(tester);
+          api.activeNext = 0;
+          await routesPage(tester);
+          final grey = Theme.of(
+            tester.element(find.byKey(const Key('leg_r1_0'))),
+          ).extension<DhruvaColors>()!.stale;
+          for (var i = 0; i < 3; i++) {
+            final style = tester
+                .widget<Text>(find.byKey(Key('leg_r1_$i')))
+                .style!;
+            expect(style.fontWeight, isNot(FontWeight.w700), reason: 'leg $i');
+            expect(style.color, isNot(grey), reason: 'leg $i');
+          }
+          // On the way to the second point, the first leg is being sailed.
+          api.activeNext = 1;
+          api.emit(const EngineEventDto(kind: EngineEventKind.follow));
+          await tester.pumpAndSettle();
+          expect(
+            tester
+                .widget<Text>(find.byKey(const Key('leg_r1_0')))
+                .style!
+                .fontWeight,
+            FontWeight.w700,
+          );
         });
       }
     }

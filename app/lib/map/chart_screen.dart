@@ -94,6 +94,7 @@ import 'cm93_offset_sheet.dart';
 import 'engine_tile_provider.dart';
 import 'group_button.dart';
 import 'map_buttons.dart';
+import 'message_bar.dart';
 import 'main_menu.dart';
 import 'overlays.dart';
 import 'place_mark_panel.dart';
@@ -365,7 +366,22 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The GPS went off or came back, or the simulator started or stopped,
   /// maybe with no engine event: what is drawn from [_old] is built again.
   void _onGpsChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    _readRecordingState();
+  }
+
+  /// What the recording is doing, for its chip and the Tracks page. It
+  /// notifies only when that changes.
+  final _recordingState = ValueNotifier(RecordingState.recording);
+
+  void _readRecordingState() {
+    _recordingState.value = _isRecording()
+        ? recordingState(
+            noPosition: _noPosition,
+            paused: widget.api.recordingPaused(),
+          )
+        : RecordingState.recording;
   }
 
   /// The smoothed speed and course the engine shows. Null until the engine
@@ -510,6 +526,11 @@ class _ChartScreenState extends State<ChartScreen> {
   double _barsHeight = 0;
   double _panelHeight = 0;
 
+  /// The time bar's height and the chart's size, as last laid out, to place
+  /// a message.
+  double _timeBarHeight = 0;
+  Size? _chartSize;
+
   /// How much shorter the chart is while placing than it was before.
   final _lift = ValueNotifier<double>(0);
 
@@ -587,7 +608,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The newest point [_shownTrack] had, when it is the one recording: the
   /// live line goes on from there.
-  LatLonDto? _shownUpTo;
+  TrackPointDto? _shownUpTo;
 
   /// A saved route chosen to be looked at: drawn dashed. One at a time.
   RouteDto? _shownRoute;
@@ -1164,7 +1185,7 @@ class _ChartScreenState extends State<ChartScreen> {
   );
 
   /// When the map shows no chart of the active group, say why: charts
-  /// drawn only closer in (with their folder's outline and "Zoom to"),
+  /// drawn only closer in (with their folder's outline and "Zoom"),
   /// charts switched off (with "Switch on"), or no chart here at all
   /// (unless [quietWhenNothing]). With [nameGroup] (a key switch, which
   /// shows no group button text) the zoom-in and switched-off messages
@@ -1205,10 +1226,7 @@ class _ChartScreenState extends State<ChartScreen> {
               ? '$_groupName: zoom in to see your charts'
               : 'Zoom in to see your charts',
           duration: const Duration(seconds: 10),
-          action: (
-            label: 'Zoom to ${folder.name}',
-            onPressed: () => _zoomTo(area, why.zoom),
-          ),
+          action: (label: 'Zoom', onPressed: () => _zoomTo(area, why.zoom)),
         ).closed.then((_) {
           if (_folderOutline.value == area) _folderOutline.value = null;
         });
@@ -1222,9 +1240,7 @@ class _ChartScreenState extends State<ChartScreen> {
               : 'Your charts here are switched off',
           duration: const Duration(seconds: 10),
           action: (
-            label: folders.length == 1
-                ? 'Switch ${folders.single.name} on'
-                : 'Switch them on',
+            label: 'Switch on',
             onPressed: () => _switchFoldersOn(folders),
           ),
         );
@@ -1347,9 +1363,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _say('Could not read the marks: ${errorText(e)}');
   }
 
-  /// Show [message] at the bottom of the map. An [action] is a button
-  /// under the text, right-aligned; a long label is cut short with "…"
-  /// rather than pushed off the screen (a SnackBarAction never wraps).
+  /// Show [message] at the bottom of the map: one slim line, the [action]
+  /// button beside the words (see [MessageLine]).
   ScaffoldFeatureController<SnackBar, SnackBarClosedReason> _say(
     String message, {
     Duration? duration,
@@ -1360,62 +1375,108 @@ class _ChartScreenState extends State<ChartScreen> {
     _undoTimer?.cancel();
     _undoMessage = null;
     final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
-    final Widget content;
-    if (action == null) {
-      content = Text(message);
-    } else {
-      final sizes = DhruvaSizes.of(context);
-      final colour = Theme.of(context).snackBarTheme.actionTextColor;
-      content = Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(message),
-          Align(
-            alignment: AlignmentDirectional.centerEnd,
-            child: TextButton(
-              key: const Key('messageAction'),
-              style: TextButton.styleFrom(
-                foregroundColor: colour,
-                minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-              ),
-              onPressed: () {
-                messenger.hideCurrentSnackBar(
-                  reason: SnackBarClosedReason.action,
-                );
-                action.onPressed();
-              },
-              child: Text(
-                action.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-          ),
-        ],
-      );
-    }
-    // No message covers the red button: it stops short of its column. (On
-    // wide, MOB is in the sidebar, outside the chart.)
     final sizes = DhruvaSizes.of(context);
-    final clearOfMob = widget.mob.active && !isWide(context);
-    // Nor the shown route's Close and Follow: it sits above their bar.
-    final lift = _shownBarUp ? _barsHeight : 0.0;
+    final place = _messagePlace(message, action?.label);
+    final padding = MessageLine.barPadding(sizes, action: action != null);
     return messenger.showSnackBar(
       SnackBar(
-        margin: clearOfMob
-            ? EdgeInsets.fromLTRB(
-                sizes.gap,
-                0,
-                MapButtons.inset(context) + sizes.mobButton + sizes.gapSmall,
-                sizes.gap + lift,
-              )
-            : lift > 0
-            ? EdgeInsets.fromLTRB(sizes.gap, 0, sizes.gap, sizes.gap + lift)
-            : null,
-        content: content,
+        margin: place?.margin,
+        padding: padding,
+        content: MessageLine(
+          text: message,
+          maxHeight: place?.maxHeight ?? double.infinity,
+          action: action == null
+              ? null
+              : (
+                  label: action.label,
+                  onPressed: () {
+                    messenger.hideCurrentSnackBar(
+                      reason: SnackBarClosedReason.action,
+                    );
+                    action.onPressed();
+                  },
+                ),
+        ),
         duration: duration ?? const Duration(seconds: 4),
       ),
+    );
+  }
+
+  /// Where a message goes, from the chart as it is now: clear of the map
+  /// buttons, above what lies along the chart's foot, and never off the
+  /// screen. Null before the chart is laid out.
+  ({EdgeInsets margin, double maxHeight})? _messagePlace(
+    String message,
+    String? label,
+  ) {
+    final body = _bodyKey.currentContext;
+    final page = body?.size;
+    if (body == null || page == null) return null;
+    final sizes = DhruvaSizes.of(context);
+    final wide = isWide(context);
+    final chart = _chartSize ?? page;
+    final inset = MapButtons.inset(context);
+    final pad = MediaQuery.paddingOf(body);
+    final noButtons =
+        wide ||
+        _viewArea?.frame != null ||
+        (_short != null && _placePick == null && _areaEdit == null);
+    final buttons = noButtons
+        ? 0.0
+        : _edit != null || _placing
+        ? sizes.mobButton
+        : MapButtons.widthFor(
+            sizes,
+            chart.height - inset - pad.vertical,
+            chart.width - inset - pad.horizontal,
+          );
+    final padding = MessageLine.barPadding(sizes, action: label != null);
+    // A panel beside the chart is not the chart.
+    final panel = math.max(0.0, page.width - chart.width);
+    final full = page.width - pad.horizontal - panel - sizes.gap;
+    var width = math.max(
+      0.0,
+      full - (buttons > 0 ? inset + buttons + sizes.gapSmall : sizes.gap),
+    );
+    if (wide) {
+      final needed =
+          MessageLine.measure(body, message, label).naturalWidth +
+          padding.horizontal;
+      width = math.min(width, math.min(needed, sizes.messageMaxWidth));
+    }
+    final shape = MessageLine.measure(
+      body,
+      message,
+      label,
+      width: math.max(0.0, width - padding.horizontal),
+    );
+    // What lies under the chart: the time bar and whichever bar is up.
+    final barUp =
+        !_placing &&
+        (_areaEdit != null ||
+            _placePick != null ||
+            _shownBarUp ||
+            (_edit != null && !(wide && !_sidebarTooNarrow)));
+    final below = _timeBarHeight + (barUp ? _barsHeight : 0.0);
+    final maxHeight = math.max(
+      page.height - below - sizes.gap,
+      math.min(2 * sizes.button, page.height),
+    );
+    final height = math.min(shape.height, maxHeight);
+    var bottom = below + sizes.gap;
+    // The plugins' buttons and the credit at the chart's bottom left: the
+    // first to be covered on a chart too low for both.
+    final corner = _bottomLeftHeight.value;
+    final above = below + corner + 2 * sizes.gapSmall;
+    if (corner > 0 && above + height <= page.height) bottom = above;
+    return (
+      margin: EdgeInsets.fromLTRB(
+        sizes.gap,
+        0,
+        math.max(0.0, page.width - pad.horizontal - sizes.gap - width),
+        math.max(0.0, math.min(bottom, page.height - height)),
+      ),
+      maxHeight: maxHeight,
     );
   }
 
@@ -1491,6 +1552,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _credit.dispose();
     unawaited(_userMoved.close());
     _menuTick.dispose();
+    _recordingState.dispose();
     _activeNote.dispose();
     _cameraNote.dispose();
     _ownSidebarFolded.dispose();
@@ -3725,10 +3787,43 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  /// The edit Done is saving: Done pressed again saves it once.
+  RouteEdit? _saving;
+
   Future<void> _finishEdit() async {
     final edit = _edit;
-    if (edit == null) return;
-    final route = edit.toRoute(DateTime.now());
+    if (edit == null || identical(_saving, edit)) return;
+    _saving = edit;
+    try {
+      await _saveEdit(edit);
+    } finally {
+      if (identical(_saving, edit)) _saving = null;
+    }
+  }
+
+  /// A new route under the engine's name for it, after the marks at its
+  /// ends. It keeps its own if the engine cannot say.
+  Future<RouteDto> _named(RouteDto route) async {
+    try {
+      final name = await widget.api.suggestRouteName(
+        route.points.first.pos,
+        route.points.last.pos,
+        route.name,
+      );
+      return RouteDto(id: route.id, name: name, points: route.points);
+    } catch (e) {
+      debugPrint('Could not suggest a route name: $e');
+      return route;
+    }
+  }
+
+  Future<void> _saveEdit(RouteEdit edit) async {
+    var route = edit.toRoute(DateTime.now());
+    if (edit.isNew && route.points.isNotEmpty) {
+      route = await _named(route);
+      // Cancelled, or the screen went, while the engine was asked.
+      if (!mounted || !identical(_edit, edit)) return;
+    }
     if (!await _tryAsync(() => widget.api.saveRoute(route))) return;
     // The engine follows its own copy of the route: after editing the
     // active route, hand it the new points.
@@ -3740,13 +3835,15 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     if (!mounted) return;
     if (stillActive) _routeRead++;
+    // Cancelled while it was being saved: that has closed the edit already.
+    final open = identical(_edit, edit);
     setState(() {
-      _edit = null;
+      if (open) _edit = null;
       if (stillActive) _activeRoute = route;
     });
     // Refused: the engine may still follow its copy of the old points.
     if (wasActive && !stillActive) _showFollowed();
-    edit.dispose();
+    if (open) edit.dispose();
     // The saved route is shown, unless it is the one being followed (which
     // is drawn already).
     if (wasActive) {
@@ -3956,6 +4053,18 @@ class _ChartScreenState extends State<ChartScreen> {
     _showFollowed();
   }
 
+  /// A route has a new name. The followed one is read from the engine
+  /// again, which sends no event for a rename; following goes on.
+  void _routeRenamed(String id, String name) {
+    if (!mounted) return;
+    if (_shownRoute case final r? when r.id == id) {
+      setState(
+        () => _shownRoute = RouteDto(id: id, name: name, points: r.points),
+      );
+    }
+    if (_activeRoute?.id == id) unawaited(_readActiveRoute());
+  }
+
   // Tracks.
 
   bool _isRecording() {
@@ -3966,7 +4075,9 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// Ask which track records; a new one has its path read once.
+  /// Ask which track records, and whether it is paused; a new one has its
+  /// path read once. Told on each fix and old position (the menu's tick), on
+  /// a MOB and when recording starts or stops.
   void _syncRecording() {
     String? id;
     try {
@@ -3975,6 +4086,7 @@ class _ChartScreenState extends State<ChartScreen> {
       id = null;
     }
     unawaited(_liveTrack.sync(id));
+    _readRecordingState();
   }
 
   Future<void> _toggleRecording() async {
@@ -3984,7 +4096,7 @@ class _ChartScreenState extends State<ChartScreen> {
       // The button is off; the GPS dropped since it was drawn.
       _say('Start track needs GPS.');
     } else {
-      final name = 'Track ${dateStamp(DateTime.now())}';
+      final name = 'Track ${stampText(DateTime.now())}';
       if (await _tryAsync(() => widget.api.startTrack(name))) {
         _say('Recording $name');
       }
@@ -4840,6 +4952,7 @@ class _ChartScreenState extends State<ChartScreen> {
             _startEdit();
           },
           onRouteDeleted: _routeDeleted,
+          onRenamed: _routeRenamed,
           changes: _menuTick,
           readActiveId: () => _activeRoute?.id,
           // The page closes itself (or stays) as its own button decides.
@@ -4861,6 +4974,7 @@ class _ChartScreenState extends State<ChartScreen> {
           shownId: _shownTrack?.id,
           onToggleTrack: _toggleRecording,
           noPosition: () => _noPosition,
+          recordingState: _recordingState,
           changes: Listenable.merge([
             _menuTick,
             widget.gpsOff,
@@ -4868,6 +4982,17 @@ class _ChartScreenState extends State<ChartScreen> {
           ]),
           onRecordingMaybeChanged: () => _menuTick.value++,
           onPreview: _fitBounds,
+          onRenamed: (id, name) {
+            final shown = _shownTrack;
+            if (!mounted || shown == null || shown.id != id) return;
+            setState(
+              () => _shownTrack = TrackDto(
+                id: id,
+                name: name,
+                points: shown.points,
+              ),
+            );
+          },
           onShow: (track) {
             setState(() {
               _shownTrack = track;
@@ -4963,7 +5088,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// Away while a MOB point is placed, and on a chart too low for it.
   Widget _recordingChip(double height) => ListenableBuilder(
-    listenable: Listenable.merge([_liveTrack, widget.mob]),
+    listenable: Listenable.merge([_liveTrack, widget.mob, _recordingState]),
     builder: (context, _) {
       final sizes = DhruvaSizes.of(context);
       if (_liveTrack.recordingId == null ||
@@ -4975,6 +5100,8 @@ class _ChartScreenState extends State<ChartScreen> {
         padding: EdgeInsets.only(bottom: sizes.gapSmall),
         child: RecordingChip(
           key: const Key('recordingChip'),
+          state: _recordingState.value,
+          maxHeight: height - sizes.gap,
           onTap: _openTracks,
         ),
       );
@@ -5532,6 +5659,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             return Positioned.fill(
                               child: LayoutBuilder(
                                 builder: (context, box) {
+                                  _chartSize = box.biggest;
                                   // The map buttons' box: the chart less
                                   // their inset and the safe area (as laid
                                   // out below). None on wide.
@@ -5681,16 +5809,21 @@ class _ChartScreenState extends State<ChartScreen> {
                   // may not be now, and that must stay in view.
                   // While an area is chosen it steps aside (see
                   // [_timeBarAside]).
-                  ListenableBuilder(
-                    listenable: Listenable.merge([_tidePrefs, _chartTime]),
-                    builder: (context, _) => _viewArea != null && _timeBarAside
-                        ? const SizedBox.shrink()
-                        : TimeBar(
-                            key: _timeBarKey,
-                            controller: _chartTime,
-                            units: PanelUnits.fromPrefs(_tidePrefs.value),
-                            onGap: _openPanelOf,
-                          ),
+                  MeasureProbe(
+                    measure: (box) => box.size.height,
+                    onMeasured: (h) => _timeBarHeight = h,
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge([_tidePrefs, _chartTime]),
+                      builder: (context, _) =>
+                          _viewArea != null && _timeBarAside
+                          ? const SizedBox.shrink()
+                          : TimeBar(
+                              key: _timeBarKey,
+                              controller: _chartTime,
+                              units: PanelUnits.fromPrefs(_tidePrefs.value),
+                              onGap: _openPanelOf,
+                            ),
+                    ),
                   ),
                   // The panel for placing takes the chart: these wait.
                   MeasureProbe(

@@ -1012,11 +1012,16 @@ impl From<RouteSummary> for RouteSummaryDto {
     }
 }
 
+/// `#[frb]` here lets the fields carry `#[frb(default = ..)]`.
+#[frb]
 #[derive(Debug, Clone)]
 pub struct TrackPointDto {
     pub pos: LatLonDto,
     /// `None` for an imported point without a time.
     pub time_ms: Option<i64>,
+    /// Points of one segment are joined; there is a gap between segments.
+    #[frb(default = 0)]
+    pub segment: u32,
 }
 
 impl From<TrackPoint> for TrackPointDto {
@@ -1024,6 +1029,7 @@ impl From<TrackPoint> for TrackPointDto {
         TrackPointDto {
             pos: p.pos.into(),
             time_ms: p.time.map(|t| t.timestamp_millis()),
+            segment: p.segment,
         }
     }
 }
@@ -3410,6 +3416,25 @@ impl DhruvaEngine {
         Ok(self.engine.delete_route(parse_id(&id)?)?)
     }
 
+    /// Give a route a new name (trimmed; blank is refused). A followed
+    /// route keeps its place. Not sync: it writes to disk.
+    pub fn rename_route(&self, id: String, name: String) -> Result<(), BridgeError> {
+        Ok(self.engine.rename_route(parse_id(&id)?, &name)?)
+    }
+
+    /// A name for a new route, after the marks at its ends, else
+    /// `fallback`; with a number if it is taken. Not sync.
+    pub fn suggest_route_name(
+        &self,
+        from: LatLonDto,
+        to: LatLonDto,
+        fallback: String,
+    ) -> Result<String, BridgeError> {
+        Ok(self
+            .engine
+            .suggest_route_name(from.into(), to.into(), &fallback)?)
+    }
+
     pub fn activate_route(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.activate_route(parse_id(&id)?)?)
     }
@@ -3853,13 +3878,26 @@ impl DhruvaEngine {
 
     /// The newest `max` points of the track being recorded, oldest first;
     /// empty when none records. Not sync: it reads the main file.
-    pub fn recording_path(&self, max: u32) -> Result<Vec<LatLonDto>, BridgeError> {
+    pub fn recording_path(&self, max: u32) -> Result<Vec<TrackPointDto>, BridgeError> {
         Ok(self
             .engine
             .recording_path(max as usize)?
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    /// A track records, but no fix it could record has come for 15 s, or
+    /// none at all.
+    #[frb(sync)]
+    pub fn recording_paused(&self) -> bool {
+        self.engine.recording_paused()
+    }
+
+    /// Give a track a new name (trimmed; blank is refused). Recording goes
+    /// on. Not sync: it writes to disk.
+    pub fn rename_track(&self, id: String, name: String) -> Result<(), BridgeError> {
+        Ok(self.engine.rename_track(parse_id(&id)?, &name)?)
     }
 
     pub fn get_track(&self, id: String) -> Result<TrackDto, BridgeError> {
