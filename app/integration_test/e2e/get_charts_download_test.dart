@@ -22,11 +22,11 @@ void main() {
       await s.openSettingsPage('charts');
       await s.scrollSettingsTo(find.byKey(const Key('getChartsButton')));
       await s.tapKey('getChartsButton');
-      await s.tapKey(packDownloadKey);
+      await s.tapKey(packRowKey);
     });
     late DateTime tapped;
     await s.step('start the download', () async {
-      // Download, or Use mobile data when the emulator's network is
+      // Download, by its other key when the emulator's network is
       // metered. Enabled once the size check (a HEAD) is done.
       final start = find.byWidgetPredicate(
         (w) =>
@@ -66,7 +66,7 @@ void main() {
       );
     });
     await s.step('Show on chart', () async {
-      await s.tapKey('details${s.job()!.id}');
+      // The Download page is still open.
       await s.tapKey('showOnChartButton');
       await s.waitForShare('the pack on the chart', packMagenta, 0.05);
     });

@@ -19,13 +19,13 @@ Future<void> tapFolderMenu(
   await tester.pump();
 }
 
-/// "+ Add folder" (Linux), then "Choose a folder" (or [how], e.g.
-/// 'typePathButton'): the picker or the path box opens.
+/// "Add files" (Linux), then "Folder" (or [how], e.g. 'typePathButton'): the
+/// picker or the path box opens.
 Future<void> tapAddFolder(
   WidgetTester tester, {
   String how = 'chooseFolderButton',
 }) async {
-  final add = find.byKey(const Key('addFolderButton'));
+  final add = find.byKey(const Key('addFilesButton'));
   await tester.ensureVisible(add);
   await tester.pump();
   await tester.tap(add);

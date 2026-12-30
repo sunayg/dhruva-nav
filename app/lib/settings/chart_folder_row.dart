@@ -17,14 +17,13 @@ class FolderAction {
   final VoidCallback onSelected;
 }
 
-/// One row of Settings › Charts › Folders: a name, a grey line under it
-/// (how many charts, where from, how big) and a ⋯ with what can be done to the folder.
+/// A folder on the Charts page that can only be imported or removed: its
+/// name and a ⋯ with what can be done.
 class ChartFolderRow extends StatelessWidget {
   const ChartFolderRow({
     super.key,
     required this.menuKey,
     required this.title,
-    this.lines = const [],
     required this.actions,
     this.enabled = true,
   });
@@ -33,8 +32,6 @@ class ChartFolderRow extends StatelessWidget {
   final Key menuKey;
   final String title;
 
-  /// Grey lines under the title: how many charts, where from, how big.
-  final List<String> lines;
   final List<FolderAction> actions;
 
   /// False while the charts are being read: the menu stays shut.
@@ -55,16 +52,7 @@ class ChartFolderRow extends StatelessWidget {
         ),
         child: Row(
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(title, style: theme.textTheme.titleLarge),
-                  for (final line in lines)
-                    Text(line, style: theme.textTheme.bodyLarge),
-                ],
-              ),
-            ),
+            Expanded(child: Text(title, style: theme.textTheme.titleLarge)),
             SizedBox(
               width: sizes.button,
               height: sizes.button,

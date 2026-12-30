@@ -45,9 +45,10 @@ transfer carries no Dhruva data; copy the files yourself there.
 
 ## The one network use: the chart downloader
 
-Dhruva can download free charts. This is the only time the app uses the
-internet. It happens only when you tap for it: Refresh list, opening a
-chart pack (to check its size), Download, Resume, or Check for updates.
+Dhruva can download charts. This is the only time the app uses the
+internet. It happens only when you tap for it: Refresh, opening a chart
+pack's page (to check its size), Download, Resume, Check updates, or
+Update.
 Dhruva does not use the internet at start-up, on a timer or in the
 background on its own. Alarms, the anchor watch, MOB, route following and
 the chart work with no internet at all.

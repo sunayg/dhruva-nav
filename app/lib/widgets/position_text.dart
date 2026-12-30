@@ -15,7 +15,9 @@ String _dm(double v, String pos, String neg, int degDigits, int decimals) {
     m = 0;
   }
   final dd = d.toString().padLeft(degDigits, '0');
-  final mm = m.toStringAsFixed(decimals).padLeft(3 + decimals, '0');
+  // Two digits of minutes, then the point and the decimals if any.
+  final width = decimals == 0 ? 2 : 3 + decimals;
+  final mm = m.toStringAsFixed(decimals).padLeft(width, '0');
   return "$dd°$mm′ ${v < 0 ? neg : pos}";
 }
 

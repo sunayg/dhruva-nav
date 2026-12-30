@@ -100,9 +100,7 @@ void main() {
     // A press on the last item reaches this page's own scroll area: no
     // strip, banner or button is over it. (A label inside a text field is
     // not itself pressable, so the scroll area is what is looked for.)
-    final viewport = tester.renderObject(
-      find.descendant(of: scroll.first, matching: find.byType(Viewport)),
-    );
+    final viewport = tester.renderObject(scroll.first);
     final hit = tester.hitTestOnBinding(r.center);
     expect(
       hit.path.any((h) => identical(h.target, viewport)),
@@ -136,14 +134,14 @@ void main() {
         await check(tester, view, 'list');
       });
 
-      testWidgets('settings_charts_vector_page_reaches_its_end_$at', (
+      testWidgets('settings_charts_depths_page_reaches_its_end_$at', (
         tester,
       ) async {
         await up(tester, view, linux: linux);
         await openSettingsRow(tester, 'charts');
-        final vector = find.byKey(const Key('vectorChartsButton'));
+        final depths = find.byKey(const Key('depthsRow'));
         await tester.scrollUntilVisible(
-          vector,
+          depths,
           100,
           scrollable: find
               .descendant(
@@ -153,10 +151,10 @@ void main() {
               .first,
         );
         await tester.pumpAndSettle();
-        await tester.tap(vector);
+        await tester.tap(depths);
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('vectorChartsPage')), findsOneWidget);
-        await check(tester, view, 'vector charts');
+        expect(find.byKey(const Key('depthsPage')), findsOneWidget);
+        await check(tester, view, 'depths');
       });
 
       testWidgets('settings_gps_page_with_simulator_reaches_its_end_$at', (
@@ -330,7 +328,12 @@ void main() {
               matching: find.byType(Scrollable),
             )
             .first;
-        for (final k in ['usbLine', 'rescanButton', 'rebuildChartListButton']) {
+        for (final k in [
+          'addFilesButton',
+          'setRow0',
+          'depthsRow',
+          'detailRow',
+        ]) {
           await tester.scrollUntilVisible(
             find.byKey(Key(k)),
             100,
@@ -339,12 +342,6 @@ void main() {
           expect(find.byKey(Key(k)), findsOneWidget, reason: k);
         }
         await check(tester, view, 'android charts');
-        expect(
-          find.text(
-            'Uninstalling Dhruva deletes imported charts. Keep your originals.',
-          ),
-          findsOneWidget,
-        );
       });
 
       for (final row in settingsPageKeys.keys) {
