@@ -103,7 +103,11 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     // The engine scans in the background after it opens: subscribe first,
     // then read (as the chart screen does).
     _sub = _api.events().listen((e) {
-      if (e.kind == EngineEventKind.chartsChanged) unawaited(_load());
+      // The depths are in the data file: it may be lost, or open later.
+      if (e.kind == EngineEventKind.chartsChanged ||
+          e.kind == EngineEventKind.dataStore) {
+        unawaited(_load());
+      }
     });
     unawaited(_load());
     if (_deps.downloads case final downloads?) {

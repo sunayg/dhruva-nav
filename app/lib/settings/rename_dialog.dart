@@ -3,11 +3,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 
 /// Asks for a folder's new name, starting from [name]; pops with it (blank
 /// for the folder's own name again), or null on Cancel.
 Future<String?> askFolderName(BuildContext context, String name) =>
-    showDialog<String>(
+    showClearDialog<String>(
       context: context,
       builder: (context) => _RenameDialog(name: name),
     );

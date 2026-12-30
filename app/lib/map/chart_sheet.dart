@@ -164,7 +164,10 @@ class _ChartsPanelState extends State<ChartsPanel> {
     _read();
     unawaited(_loadPlugins());
     _sub = widget.api.events().listen((e) {
-      if (e.kind == EngineEventKind.chartsChanged && mounted) {
+      // The safety depth is in the data file: it may be lost, or open later.
+      if ((e.kind == EngineEventKind.chartsChanged ||
+              e.kind == EngineEventKind.dataStore) &&
+          mounted) {
         setState(_read);
       }
       final k = e.plugin?.kind;

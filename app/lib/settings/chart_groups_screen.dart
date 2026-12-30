@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/quiet_row.dart' show MainButton;
 import 'chart_group_edit_screen.dart';
@@ -322,7 +323,7 @@ Future<bool> askGroupName(
   String okLabel = 'OK',
   String? hint,
 }) async =>
-    await showDialog<bool>(
+    await showClearDialog<bool>(
       context: context,
       builder: (_) => _GroupNameDialog(
         title: title,
@@ -381,6 +382,7 @@ class _GroupNameDialogState extends State<_GroupNameDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: Text(widget.title),
     content: TextField(
       key: const Key('nameField'),

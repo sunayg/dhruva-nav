@@ -19,6 +19,7 @@ import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/segments.dart';
 import 'download_widgets.dart';
@@ -452,9 +453,10 @@ class _DownloadScreenState extends State<DownloadScreen> {
     (String, String) no,
     (String, String) yes,
   ) async {
-    final answer = await showDialog<bool>(
+    final answer = await showClearDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
+        scrollable: true,
         title: Text(title),
         content: Text(body),
         actions: [

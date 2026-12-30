@@ -6,6 +6,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 
 /// What the person chose to add.
 enum AddFiles { folder, files, typePath }
@@ -19,7 +20,7 @@ Future<AddFiles?> askAddFiles(
   BuildContext context, {
   required bool android,
   String? chartsDir,
-}) => showDialog<AddFiles>(
+}) => showClearDialog<AddFiles>(
   context: context,
   builder: (dialog) {
     final sizes = DhruvaSizes.of(dialog);
@@ -106,7 +107,7 @@ Future<AddFiles?> askAddFiles(
 Future<String?> askFolderPath(
   BuildContext context, {
   required bool pickerMissing,
-}) => showDialog<String>(
+}) => showClearDialog<String>(
   context: context,
   builder: (_) => _TypePathDialog(pickerMissing: pickerMissing),
 );

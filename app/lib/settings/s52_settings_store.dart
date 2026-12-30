@@ -39,7 +39,11 @@ class S52SettingsStore extends ChangeNotifier {
     // Subscribe first, then read: another device may change the settings
     // while a page is open.
     _sub = api.events().listen((e) {
-      if (e.kind == EngineEventKind.chartsChanged) _refresh();
+      // The depths are in the data file: it may be lost, or open later.
+      if (e.kind == EngineEventKind.chartsChanged ||
+          e.kind == EngineEventKind.dataStore) {
+        _refresh();
+      }
     });
     try {
       _saved = api.s52Settings();

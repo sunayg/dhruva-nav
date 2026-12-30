@@ -19,6 +19,7 @@ import 'package:path_provider/path_provider.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart' show errorText;
 import '../widgets/dhruva_sheet.dart';
 import 'gpx_import_sheet.dart';
@@ -470,9 +471,10 @@ Future<bool> _confirmBigExport(
   BuildContext context,
   GpxExportCheckDto check,
 ) async {
-  final ok = await showDialog<bool>(
+  final ok = await showClearDialog<bool>(
     context: context,
     builder: (dialog) => AlertDialog(
+      scrollable: true,
       title: const Text('Very large export'),
       content: Text(
         'This export holds ${groupThousands(check.points)} track points. Dhruva '

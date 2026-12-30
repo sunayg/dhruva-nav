@@ -70,6 +70,7 @@ import '../widgets/data_store_strip.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../widgets/position_panel.dart';
+import '../widgets/position_text.dart';
 import '../widgets/page_strips.dart';
 import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
@@ -307,6 +308,27 @@ class _ChartScreenState extends State<ChartScreen> {
   bool _bandsFailed = false;
 
   PositionFixDto? _fix;
+
+  /// The engine's word that no fix has come for too long. Ask [_old], which
+  /// also knows of a device GPS that is off.
+  bool _positionOld = false;
+
+  /// [_fix] is the last known place, not where the boat is now.
+  bool get _old =>
+      _fix != null &&
+      markHereBlockedReason(
+            fix: _fix,
+            old: _positionOld,
+            gpsOff: widget.gpsOff?.value,
+            simulating: widget.api.simulating.value,
+          ) !=
+          null;
+
+  /// The GPS went off or came back, or the simulator started or stopped,
+  /// maybe with no engine event: what is drawn from [_old] is built again.
+  void _onGpsChanged() {
+    if (mounted) setState(() {});
+  }
 
   /// The smoothed speed and course the engine shows. Null until the engine
   /// has said: the strip and the boat then use the raw fix.
@@ -551,6 +573,8 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.mob.addListener(_alarmEndsPick);
     widget.watch.addListener(_checkViewArea);
     _chartTime.addListener(_live.changed);
+    widget.gpsOff?.addListener(_onGpsChanged);
+    widget.api.simulating.addListener(_onGpsChanged);
     widget.mob.addListener(_checkViewArea);
     _notices = NoticeCenter(
       api: widget.api,
@@ -606,6 +630,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readDrafts();
     _readJobs();
     _fix = widget.api.lastFix();
+    _positionOld = widget.api.positionIsOld();
     _shown = _motionOrNull(widget.api.lastMotion());
     _follow = widget.api.followStatus();
     _readMagnetic();
@@ -1117,6 +1142,8 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.mob.removeListener(_alarmEndsPick);
     widget.watch.removeListener(_checkViewArea);
     _chartTime.removeListener(_live.changed);
+    widget.gpsOff?.removeListener(_onGpsChanged);
+    widget.api.simulating.removeListener(_onGpsChanged);
     _live.dispose();
     widget.mob.removeListener(_checkViewArea);
     _viewArea?.controller.dispose();
@@ -1138,6 +1165,7 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!mounted) return;
     switch (e.kind) {
       case EngineEventKind.fix:
+      case EngineEventKind.positionOld:
       case EngineEventKind.dataChanged:
       case EngineEventKind.dataStore:
         _menuTick.value++;
@@ -1150,12 +1178,25 @@ class _ChartScreenState extends State<ChartScreen> {
         if (f == null) return;
         setState(() {
           _fix = f;
+          _positionOld = false;
           _live.changed();
           _shown = e.shown;
           _var = e.var_;
           _cogMag = e.cogMagDeg;
         });
         if (_following) _centreOn(f);
+      case EngineEventKind.positionOld:
+        setState(() {
+          // None after a stopped simulator: nothing is left to show.
+          _fix = widget.api.lastFix();
+          _shown = _motionOrNull(widget.api.lastMotion());
+          _positionOld = _fix != null;
+          if (_fix == null) {
+            _var = null;
+            _cogMag = null;
+          }
+          _live.changed();
+        });
       case EngineEventKind.follow:
         setState(() {
           _follow = e.follow;
@@ -1193,7 +1234,11 @@ class _ChartScreenState extends State<ChartScreen> {
         _reloadMarks();
         _sayDataNotices();
       case EngineEventKind.dataStore:
-        setState(() => _dataStoreError = e.dataStore);
+        setState(() {
+          _dataStoreError = e.dataStore;
+          // The chart depths are in the same file.
+          _readS52RestoreError();
+        });
         if (e.dataStore == null) _reloadMarks();
         _sayDataNotices();
       case EngineEventKind.tidesChanged:
@@ -1957,6 +2002,7 @@ class _ChartScreenState extends State<ChartScreen> {
       fix: fix,
       gpsOff: widget.gpsOff?.value,
       simulating: widget.api.simulating.value,
+      old: widget.api.positionIsOld(),
     );
     if (blocked != null || fix == null) {
       _say(blocked ?? 'No GPS position');
@@ -2143,7 +2189,7 @@ class _ChartScreenState extends State<ChartScreen> {
     showDhruvaSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
-        child: PositionPanel(fix: f, var_: shown, model: _model),
+        child: PositionPanel(fix: f, var_: shown, model: _model, old: _old),
       ),
     );
   }
@@ -2581,6 +2627,7 @@ class _ChartScreenState extends State<ChartScreen> {
         fix: widget.api.lastFix(),
         gpsOff: widget.gpsOff?.value,
         simulating: widget.api.simulating.value,
+        old: _positionOld,
       );
       return MainMenu(
         mode: widget.modeListenable.value,
@@ -3406,7 +3453,8 @@ class _ChartScreenState extends State<ChartScreen> {
                       _try(() => widget.api.pluginCancelJob(j.plugin, j.job)),
                   onDismiss: (j) =>
                       _try(() => widget.api.pluginDismissJob(j.plugin, j.job)),
-                  below: _fix == null ? null : _readout(),
+                  // No range and bearing from where the boat was.
+                  below: _fix == null || _old ? null : _readout(),
                 ),
               ),
             ),
@@ -3487,7 +3535,11 @@ class _ChartScreenState extends State<ChartScreen> {
     if (widget.watch.soundMayBeOn) SoundMayBeOnStrip(watch: widget.watch),
     if (widget.watch.soundPlayerWarning case final why?)
       SoundPlayerStrip(text: why),
-    if (widget.gpsOff?.value case final why?) GpsOffBanner(why: why),
+    // A quiet GPS gives no reason: say when the last position came.
+    if (widget.gpsOff?.value case final why?)
+      GpsOffBanner(why: why)
+    else if (_old)
+      GpsOffBanner.lastAt(formatFixTime(_fix!.timeMs)),
     if (widget.watch.restoreError != null)
       RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
     if (_s52RestoreError != null) S52RestoreStrip(onOpen: _openDepths),
@@ -3505,12 +3557,12 @@ class _ChartScreenState extends State<ChartScreen> {
   ];
 
   /// The chart-only strips' state the app was last told of.
-  (String?, DataStoreErrorDto?)? _toldStrips;
+  (String?, DataStoreErrorDto?, int?)? _toldStrips;
 
   /// Tells the app when a strip only the chart knows of came or went, so
   /// the copy above a page follows.
   void _tellStrips() {
-    final now = (_s52RestoreError, _dataStoreError);
+    final now = (_s52RestoreError, _dataStoreError, _old ? _fix!.timeMs : null);
     if (_toldStrips == now) return;
     _toldStrips = now;
     widget.strips?.changed();
@@ -3568,6 +3620,8 @@ class _ChartScreenState extends State<ChartScreen> {
                     variation: _var,
                     model: _model,
                     onPositionTap: _openPositionPanel,
+                    // With no position, a route's numbers are old ones too.
+                    old: _old || _fix == null,
                   ),
                 ),
               ),
@@ -3826,7 +3880,11 @@ class _ChartScreenState extends State<ChartScreen> {
                                   ),
                                 if (_areaEdit != null)
                                   AreaEditLayer(edit: _areaEdit!),
-                                BoatLayer(fix: _fix, cogDeg: _boatCogDeg),
+                                BoatLayer(
+                                  fix: _fix,
+                                  cogDeg: _boatCogDeg,
+                                  old: _old,
+                                ),
                                 if (_tapped.lastOrNull case final spot?)
                                   MarkerLayer(
                                     markers: [
@@ -3976,6 +4034,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             child: SafeArea(
                               child: MapButtons(
                                 following: _following,
+                                old: _old,
                                 onGroup: _openGroups,
                                 groupMarked: _chartsSwitched,
                                 onMenu: _openMenu,
@@ -4009,6 +4068,11 @@ class _ChartScreenState extends State<ChartScreen> {
                           ),
                         _PickMode(
                           mob: widget.mob,
+                          mobAt: wide
+                              ? _MobAt.sidebar
+                              : _edit != null
+                              ? _MobAt.alone
+                              : _MobAt.buttons,
                           onPlace: _placePicked,
                           onCancel: widget.mob.cancelPlacing,
                         ),
@@ -4108,6 +4172,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 onMob: widget.mob.press,
                 onCentre: _onCentrePressed,
                 following: _following,
+                old: _old,
                 menu: _menu(choose: (then) => then(), showCharts: true),
                 // Editing a route shows the sidebar, folded or not (that is
                 // not saved).
@@ -4497,12 +4562,18 @@ class S52RestoreStrip extends StatelessWidget {
   }
 }
 
-/// No device GPS (location off, permission refused, stream failed): the
-/// boat position and the anchor watch get nothing from this device.
+/// No GPS. Either the device's own is off (location off, permission
+/// refused, stream failed: the boat position and the anchor watch get
+/// nothing from this device), or positions just stopped coming.
 class GpsOffBanner extends StatelessWidget {
-  const GpsOffBanner({super.key, required this.why});
+  const GpsOffBanner({super.key, required String why})
+    : text = 'NO DEVICE GPS — $why';
 
-  final String why;
+  /// The last position came at [time].
+  const GpsOffBanner.lastAt(String time, {super.key})
+    : text = 'NO GPS POSITION — last one at $time';
+
+  final String text;
 
   @override
   Widget build(BuildContext context) {
@@ -4530,7 +4601,7 @@ class GpsOffBanner extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                'NO DEVICE GPS — $why',
+                text,
                 style: theme.textTheme.titleMedium?.copyWith(
                   color: scheme.primary,
                   fontWeight: FontWeight.w800,
@@ -4747,18 +4818,47 @@ class _PlacePick {
   }
 }
 
+/// Where the chart page's MOB button is while picking.
+enum _MobAt {
+  /// Beside the chart, in the sidebar: nothing to keep clear of.
+  sidebar,
+
+  /// First of the map buttons.
+  buttons,
+
+  /// By itself in the bottom corner (route editing).
+  alone,
+}
+
+/// One look of the pick bar: its words and sizes.
+typedef _PickForm = ({
+  String text,
+  double top,
+  double side,
+  double pad,
+  double button,
+});
+
 /// Picking a point for a MOB mark: a cross at the map centre and a bar with
 /// "Place here" and "Cancel". Move the chart under the cross, then place.
+///
+/// The bar never covers MOB, and keeps off the cross: it goes left of MOB's
+/// column where it would reach it, and takes a shorter form where the chart
+/// is too low for the long one.
 class _PickMode extends StatelessWidget {
   const _PickMode({
     required this.mob,
+    required this.mobAt,
     required this.onPlace,
     required this.onCancel,
   });
 
   final MobWatch mob;
+  final _MobAt mobAt;
   final VoidCallback onPlace;
   final VoidCallback onCancel;
+
+  static const _placeLabel = 'Place here';
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -4766,100 +4866,233 @@ class _PickMode extends StatelessWidget {
     builder: (context, _) {
       final id = mob.placingId;
       if (id == null) return const SizedBox.shrink();
-      final theme = Theme.of(context);
-      final colors = theme.extension<DhruvaColors>()!;
+      final colors = Theme.of(context).extension<DhruvaColors>()!;
       final sizes = DhruvaSizes.of(context);
       final number = mob.state.marks
           .where((m) => m.id == id)
           .map((m) => m.number)
           .firstOrNull;
       return Positioned.fill(
-        child: Stack(
-          children: [
-            Center(
-              child: IgnorePointer(
-                child: SizedBox(
-                  key: const Key('pickCrosshair'),
-                  width: sizes.mobButton,
-                  height: sizes.mobButton,
-                  child: CustomPaint(
-                    painter: _CrossPainter(
-                      color: colors.mob,
-                      width: sizes.noteBorder * 1.5,
+        child: LayoutBuilder(
+          builder: (context, box) => Stack(
+            children: [
+              Center(
+                child: IgnorePointer(
+                  child: SizedBox(
+                    key: const Key('pickCrosshair'),
+                    width: sizes.mobButton,
+                    height: sizes.mobButton,
+                    child: CustomPaint(
+                      painter: _CrossPainter(
+                        color: colors.mob,
+                        width: sizes.noteBorder * 1.5,
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
-            Positioned(
-              top: sizes.gap,
-              left: sizes.gap,
-              right: sizes.gap,
-              child: SafeArea(
-                child: Material(
-                  key: const Key('pickBar'),
-                  color: colors.panel,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                    side: BorderSide(
-                      color: theme.colorScheme.onSurface,
-                      width: sizes.noteBorder,
-                    ),
-                  ),
-                  child: Padding(
-                    padding: EdgeInsets.all(sizes.gap),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Text(
-                          'Move the chart so the cross is on the spot'
-                          '${number == null ? '' : ' for MOB $number'}.',
-                          style: theme.textTheme.titleMedium,
-                        ),
-                        SizedBox(height: sizes.gap),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: FilledButton(
-                                key: const Key('pickPlaceButton'),
-                                style: FilledButton.styleFrom(
-                                  minimumSize: Size(
-                                    sizes.buttonMinWidth,
-                                    sizes.bigButton,
-                                  ),
-                                ),
-                                onPressed: onPlace,
-                                child: const Text('Place here'),
-                              ),
-                            ),
-                            SizedBox(width: sizes.gap),
-                            Expanded(
-                              child: OutlinedButton(
-                                key: const Key('pickCancelButton'),
-                                style: OutlinedButton.styleFrom(
-                                  minimumSize: Size(
-                                    sizes.buttonMinWidth,
-                                    sizes.bigButton,
-                                  ),
-                                ),
-                                onPressed: onCancel,
-                                child: const Text('Cancel'),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
+              _placed(context, box.biggest, number),
+            ],
+          ),
         ),
       );
     },
   );
+
+  /// The bar, in the first form and place that clear MOB and the cross.
+  Widget _placed(BuildContext context, Size chart, int? number) {
+    final sizes = DhruvaSizes.of(context);
+    final pad = MediaQuery.paddingOf(context);
+    final inset = MapButtons.inset(context);
+    final long = (
+      text:
+          'Move the chart so the cross is on the spot'
+          '${number == null ? '' : ' for MOB $number'}.',
+      top: sizes.gap,
+      side: sizes.gap,
+      pad: sizes.gap,
+      button: sizes.bigButton,
+    );
+    final short = (
+      text: 'Put the cross on the spot',
+      top: sizes.shortGap,
+      side: sizes.gapSmall,
+      pad: sizes.shortPad,
+      button: sizes.tapFloor,
+    );
+    // All measured inside the safe area, as the bar is laid out.
+    final width = chart.width - pad.horizontal;
+    final height = chart.height - pad.vertical;
+    final crossTop = chart.height / 2 - sizes.mobButton / 2 - pad.top;
+    // The map buttons' box, and MOB's top in it.
+    final buttonsHeight = height - inset;
+    final mobTop = switch (mobAt) {
+      _MobAt.sidebar => double.infinity,
+      _MobAt.alone => buttonsHeight - sizes.mobButton,
+      _MobAt.buttons => MapButtons.mobTop(sizes, buttonsHeight),
+    };
+
+    // The room kept at the right when the bar goes beside MOB: every map
+    // button's column if the bar still has room, else MOB's alone.
+    double beside(_PickForm f) {
+      if (mobAt == _MobAt.sidebar) return f.side;
+      final least = 2 * sizes.buttonMinWidth + 3 * f.pad;
+      var buttons = mobAt == _MobAt.alone
+          ? sizes.mobButton
+          : MapButtons.widthFor(sizes, buttonsHeight, width - inset);
+      if (width - f.side - inset - buttons - sizes.gapSmall < least) {
+        buttons = sizes.mobButton;
+      }
+      return inset + buttons + sizes.gapSmall;
+    }
+
+    bool fits(_PickForm f, double right, {required bool clearsMob}) {
+      final bottom = f.top + _height(context, f, width - f.side - right);
+      return bottom <= crossTop &&
+          (clearsMob || bottom <= mobTop - sizes.gapSmall);
+    }
+
+    var form = short;
+    var right = beside(short);
+    var full = false;
+    for (final f in [long, short]) {
+      if (fits(f, f.side, clearsMob: false)) {
+        (form, right, full) = (f, f.side, true);
+        break;
+      }
+      if (fits(f, beside(f), clearsMob: mobAt != _MobAt.sidebar)) {
+        (form, right, full) = (f, beside(f), false);
+        break;
+      }
+    }
+    return Positioned(
+      top: form.top,
+      left: form.side,
+      right: right,
+      // Above MOB the bar may not grow down to it, however big the text.
+      bottom: full && mobTop.isFinite
+          ? pad.vertical + height - mobTop + sizes.gapSmall
+          : form.side,
+      child: SafeArea(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: _bar(context, form),
+        ),
+      ),
+    );
+  }
+
+  /// The height of [text] set in [style] at [width].
+  static double _textHeight(
+    BuildContext context,
+    String text,
+    TextStyle? style,
+    double width,
+  ) {
+    final painter = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    )..layout(maxWidth: math.max(0, width));
+    final height = painter.height;
+    painter.dispose();
+    return height;
+  }
+
+  /// About how tall the bar's buttons are, with its padding, in [form] at
+  /// [width].
+  double _buttonsHeight(BuildContext context, _PickForm form, double width) {
+    final sizes = DhruvaSizes.of(context);
+    // Big text wraps the button's words and makes it taller.
+    final label = _textHeight(
+      context,
+      _placeLabel,
+      Theme.of(context).textTheme.labelLarge,
+      (width - 3 * form.pad) / 2 - 2 * sizes.gapSmall,
+    );
+    return 2 * form.pad + math.max(form.button, label + 2 * form.pad);
+  }
+
+  /// About how tall the bar is in [form] at [width].
+  double _height(BuildContext context, _PickForm form, double width) =>
+      _buttonsHeight(context, form, width) +
+      form.pad +
+      _textHeight(
+        context,
+        form.text,
+        Theme.of(context).textTheme.titleMedium,
+        width - 2 * form.pad,
+      );
+
+  Widget _bar(BuildContext context, _PickForm form) {
+    final theme = Theme.of(context);
+    final colors = theme.extension<DhruvaColors>()!;
+    final sizes = DhruvaSizes.of(context);
+    final size = Size(sizes.buttonMinWidth, form.button);
+    // Little padding at the sides, so the words stay on one line where the
+    // bar is narrow beside MOB.
+    final padding = EdgeInsets.symmetric(horizontal: sizes.gapSmall);
+    final words = Text(form.text, style: theme.textTheme.titleMedium);
+    final buttons = Row(
+      children: [
+        Expanded(
+          child: FilledButton(
+            key: const Key('pickPlaceButton'),
+            style: FilledButton.styleFrom(minimumSize: size, padding: padding),
+            onPressed: onPlace,
+            child: const Text(_placeLabel),
+          ),
+        ),
+        SizedBox(width: form.pad),
+        Expanded(
+          child: OutlinedButton(
+            key: const Key('pickCancelButton'),
+            style: OutlinedButton.styleFrom(
+              minimumSize: size,
+              padding: padding,
+            ),
+            onPressed: onCancel,
+            child: const Text('Cancel'),
+          ),
+        ),
+      ],
+    );
+    return Material(
+      key: const Key('pickBar'),
+      color: colors.panel,
+      clipBehavior: Clip.antiAlias,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(
+          color: theme.colorScheme.onSurface,
+          width: sizes.noteBorder,
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          Widget column(List<Widget> children) => Padding(
+            padding: EdgeInsets.all(form.pad),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: children,
+            ),
+          );
+          final gap = SizedBox(height: form.pad);
+          // A chart too low even for the buttons (huge text): all of it
+          // scrolls, buttons first. Otherwise only the words give way.
+          if (box.maxHeight < _buttonsHeight(context, form, box.maxWidth)) {
+            return SingleChildScrollView(child: column([buttons, gap, words]));
+          }
+          return column([
+            Flexible(child: SingleChildScrollView(child: words)),
+            gap,
+            buttons,
+          ]);
+        },
+      ),
+    );
+  }
 }
 
 class _CrossPainter extends CustomPainter {

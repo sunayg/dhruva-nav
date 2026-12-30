@@ -1362,6 +1362,8 @@ impl From<MobClearReport> for MobClearReportDto {
 pub enum EngineEventKind {
     Fix,
     Anchor,
+    /// The displayed position is old; read `last_fix` again.
+    PositionOld,
     /// `follow` is `None` when no route is followed (or no usable fix yet).
     Follow,
     ChartsChanged,
@@ -1551,6 +1553,7 @@ impl From<EngineEvent> for EngineEventDto {
                 d.fix = Some(f.into());
                 d.shown = Some(shown.into());
             }
+            EngineEvent::PositionOld => d.kind = EngineEventKind::PositionOld,
             EngineEvent::Anchor(s) => {
                 d.kind = EngineEventKind::Anchor;
                 d.anchor = Some(s.into());
@@ -3023,6 +3026,12 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn last_fix(&self) -> Option<PositionFixDto> {
         self.engine.last_fix().map(Into::into)
+    }
+
+    /// Whether `last_fix` is too old to be where the boat is now.
+    #[frb(sync)]
+    pub fn position_is_old(&self) -> bool {
+        self.engine.position_is_old()
     }
 
     /// The smoothed speed and course shown with the last fix.
@@ -7023,6 +7032,7 @@ mod tests {
         );
         call!("set_simulator", e.set_simulator(None));
         call!("last_fix", e.last_fix());
+        call!("position_is_old", e.position_is_old());
         call!("boat_gps", e.boat_gps());
         call!("set_boat_gps", e.set_boat_gps(true));
         call!("variation_at", e.variation_at(10.0, 20.0));
@@ -7315,6 +7325,8 @@ mod tests {
 
     #[test]
     fn tides_changed_has_its_own_event_kind() {
+        let d = EngineEventDto::from(EngineEvent::PositionOld);
+        assert_eq!(d.kind, EngineEventKind::PositionOld);
         let d = EngineEventDto::from(EngineEvent::TidesChanged);
         assert_eq!(d.kind, EngineEventKind::TidesChanged);
         assert!(d.fix.is_none() && d.anchor.is_none() && d.follow.is_none());

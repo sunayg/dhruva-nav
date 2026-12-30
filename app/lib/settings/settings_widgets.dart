@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 
 /// A boxed message on a Settings page.
 Widget settingsNotice(ThemeData theme, String text, {Key? key}) => Container(
@@ -105,7 +106,7 @@ Future<bool> settingsConfirm(
   String cancelLabel = 'Cancel',
   Key cancelKey = const Key('confirmCancel'),
 }) async {
-  final ok = await showDialog<bool>(
+  final ok = await showClearDialog<bool>(
     context: context,
     builder: (dialog) => AlertDialog(
       // Large text on a small phone.

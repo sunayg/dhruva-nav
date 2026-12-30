@@ -332,6 +332,9 @@ abstract class EngineApi {
   void setSimulator(SimConfigDto? cfg);
   PositionFixDto? lastFix();
 
+  /// Whether [lastFix] is too old to be where the boat is now.
+  bool positionIsOld();
+
   /// The smoothed speed and course shown with the last fix.
   MotionDto lastMotion();
 
@@ -1150,6 +1153,9 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   PositionFixDto? lastFix() => _engine.lastFix();
+
+  @override
+  bool positionIsOld() => _engine.positionIsOld();
 
   @override
   MotionDto lastMotion() => _engine.lastMotion();
