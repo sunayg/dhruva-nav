@@ -5552,6 +5552,9 @@ pub enum PluginEventKind {
     /// `draft`: a plugin made it right after a person's press, so its sheet
     /// may open at once.
     DraftFromPress,
+    /// `draft`: a route a person's press said yes to; call
+    /// `save_pressed_draft`. No `draftsChanged` comes with it.
+    DraftToSave,
     /// `plugin`, `req`, `title`, `extensions`: show a file picker and
     /// answer with `plugin_file_picked`.
     PickFile,
@@ -5683,6 +5686,10 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
             E::DraftsChanged => d.kind = PluginEventKind::DraftsChanged,
             E::DraftFromPress { draft } => {
                 d.kind = PluginEventKind::DraftFromPress;
+                d.draft = Some(draft.to_string());
+            }
+            E::DraftToSave { draft } => {
+                d.kind = PluginEventKind::DraftToSave;
                 d.draft = Some(draft.to_string());
             }
             E::ChartButtonsChanged => d.kind = PluginEventKind::ChartButtonsChanged,
@@ -6201,6 +6208,20 @@ impl DhruvaEngine {
         Ok(self.engine.plugin_ui(&id, &panel, &node, action)?)
     }
 
+    /// A person pressed a panel button with the hint `saves` = `route`;
+    /// `label` is what the app showed on it. Refused as `plugin_ui` is.
+    pub fn plugin_press_save(
+        &self,
+        plugin: String,
+        panel: String,
+        node: String,
+        label: String,
+    ) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .plugin_press_save(&plugin, &panel, &node, &label)?)
+    }
+
     /// Every plugin layer, for the rows under Layers. Reads the plugin
     /// database, so it is async.
     pub fn plugin_layers(&self) -> Result<Vec<PluginLayerInfoDto>, BridgeError> {
@@ -6606,6 +6627,22 @@ impl DhruvaEngine {
             .collect()
     }
 
+    /// Whether anything `plugin` draws touches the view, or it draws
+    /// nothing. `west` to `east` run eastwards and may pass 180. A quick
+    /// read, for every move of the chart.
+    #[frb(sync)]
+    pub fn plugin_in_view(
+        &self,
+        plugin: String,
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+    ) -> bool {
+        self.engine
+            .plugin_in_view(&plugin, west, south, east, north)
+    }
+
     /// The drafts waiting for a yes, newest first, without their points
     /// (`point_count` says how many). A quick read, so it stays sync.
     #[frb(sync)]
@@ -6632,6 +6669,18 @@ impl DhruvaEngine {
     pub fn approve_draft(&self, id: String, hash: Vec<u8>) -> Result<(), BridgeError> {
         let hash = hash_of_draft(hash)?;
         Ok(self.engine.approve_draft(parse_id(&id)?, hash)?)
+    }
+
+    /// Save the route of a `draftToSave` event. If it fails the draft waits
+    /// in `drafts()` for the person's approval.
+    pub fn save_pressed_draft(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.save_pressed_draft(parse_id(&id)?)?)
+    }
+
+    /// Take back the last route `save_pressed_draft` saved. Refused
+    /// (`invalidInput`) if it is followed or was changed.
+    pub fn undo_saved_draft(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.undo_saved_draft(parse_id(&id)?)?)
     }
 
     #[frb(sync)]
@@ -8233,6 +8282,9 @@ mod tests {
             .plugin
             .unwrap();
         assert_eq!(p.kind, PluginEventKind::DraftFromPress);
+        assert_eq!(p.draft, Some(id.to_string()));
+        let p = ev(PluginEvent::DraftToSave { draft: id }).plugin.unwrap();
+        assert_eq!(p.kind, PluginEventKind::DraftToSave);
         assert_eq!(p.draft, Some(id.to_string()));
         let p = ev(PluginEvent::PickFile {
             plugin: "a.b".into(),

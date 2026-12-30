@@ -453,6 +453,23 @@ impl Panels {
         node: &str,
         action: &UiAction,
     ) -> Result<(), ActionError> {
+        self.check_press(plugin, panel, node, action, None)
+            .map(|_| ())
+    }
+
+    /// [`Panels::check_action`] for a press the app says was on a button
+    /// that saves a route, showing `shown`. Ok(true) only if the node as it
+    /// is now is that button: a `Button` with the hint `saves` = `route`
+    /// whose label is `shown` and says Save ([`says_save`]). Both are
+    /// looked at under one lock: a plugin may change its tree at any time.
+    pub fn check_press(
+        &self,
+        plugin: &str,
+        panel: &str,
+        node: &str,
+        action: &UiAction,
+        shown: Option<&str>,
+    ) -> Result<bool, ActionError> {
         let g = lock(&self.m);
         let e = g
             .get(&(plugin.to_string(), panel.to_string()))
@@ -472,12 +489,26 @@ impl Panels {
         // greyed control is.
         if let (UiKind::Rows { rows, .. }, UiAction::PickRow(id)) = (&n.kind, action) {
             return match rows.iter().any(|r| r.id == *id) {
-                true => Ok(()),
+                true => Ok(false),
                 false => Err(ActionError::Off),
             };
         }
-        action_fits(&n.kind, action).map_err(ActionError::Misfit)
+        action_fits(&n.kind, action).map_err(ActionError::Misfit)?;
+        Ok(match (&n.kind, action, shown) {
+            (UiKind::Button { label, .. }, UiAction::Press, Some(shown)) => {
+                label == shown
+                    && says_save(label)
+                    && n.hints.iter().any(|(k, v)| k == "saves" && v == "route")
+            }
+            _ => false,
+        })
     }
+}
+
+/// A label whose first word is "Save", exactly: what a person reads before
+/// a press that saves without asking again.
+fn says_save(label: &str) -> bool {
+    label == "Save" || label.starts_with("Save ")
 }
 
 /// Why `plugin_ui` refused an action.

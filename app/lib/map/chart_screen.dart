@@ -69,6 +69,7 @@ import '../plugins/panel_view.dart';
 import '../plugins/view_area.dart';
 import '../plugins/panel_widgets.dart' show canPickPlace;
 import '../plugins/place_drag.dart';
+import '../plugins/place_fields.dart';
 import '../plugins/place_pick.dart';
 import '../plugins/plugin_file_pick.dart';
 import '../plugins/plugin_layer.dart';
@@ -253,7 +254,8 @@ class _ChartScreenState extends State<ChartScreen> {
   final _timeBarKey = GlobalKey();
 
   /// The chart time and the field layers: the time bar, the field
-  /// layers on the chart and the plugin layers follow it.
+  /// layers on the chart, the plugin layers, the tides and a tapped place
+  /// follow it.
   late final ChartTimeController _chartTime = ChartTimeController(
     api: widget.api,
     place: () {
@@ -328,6 +330,7 @@ class _ChartScreenState extends State<ChartScreen> {
   late final TideStationsController _tides = TideStationsController(
     api: widget.api,
     prefs: _tidePrefs,
+    at: _chartTime.chosen,
   );
 
   /// Bumped when the chart set or the S-52 settings change (the engine
@@ -1466,6 +1469,9 @@ class _ChartScreenState extends State<ChartScreen> {
     _lifecycle?.dispose();
     _openedSub?.cancel();
     _tides.dispose();
+    for (final f in _placeFields) {
+      f.dispose();
+    }
     _chartTime.dispose();
     _dangerMarks.dispose();
     for (final t in _shownChips.values) {
@@ -1657,6 +1663,11 @@ class _ChartScreenState extends State<ChartScreen> {
         if (k == PluginEventKind.draftFromPress) {
           if (e.plugin?.draft case final id?) _openPressedDraft(id);
         }
+        if (k == PluginEventKind.draftToSave) {
+          if (e.plugin?.draft case final id?) {
+            unawaited(_savePressedDraft(id));
+          }
+        }
         if (k == PluginEventKind.noticeOver) {
           if (e.plugin?.req case final id?) _notices.over(id.toInt());
         }
@@ -1777,8 +1788,31 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
+  /// Does anything [plugin] draws touch the chart in view? True also if
+  /// it draws nothing, and while that cannot be told.
+  bool _drawsInView(String plugin) {
+    if (!_mapReady) return true;
+    try {
+      final cam = _map.camera;
+      final v = cam.visibleBounds;
+      // Not the bounds' own longitudes, which end at 180° (#225).
+      final lons = lonsUnder(cam, Offset.zero & cam.nonRotatedSize);
+      return widget.api.pluginInView(
+        plugin,
+        lons.west,
+        v.south,
+        lons.east,
+        v.north,
+      );
+    } catch (e) {
+      debugPrint('Could not read what is in view: $e');
+      return true;
+    }
+  }
+
   /// Whether the time bar may go while an area is chosen: the fields go
-  /// then, and nothing else on the chart may follow a time that is not now.
+  /// then, and nothing else on the chart may follow a time that is not now
+  /// (the tide markers go too where they would).
   bool get _timeBarAside => _chartTime.time.isNow || !_chartTime.timedPlugin;
 
   /// Something else has the chart: its buttons make way.
@@ -1967,10 +2001,14 @@ class _ChartScreenState extends State<ChartScreen> {
             : _chartTime.fields
                   .where((l) => l.on_ && l.wash && fieldInRange(l, t))
                   .firstOrNull;
+        // Asked once a plugin. Its button goes with what it draws, but
+        // one that has to be seen stays.
+        final inView = <String, bool>{};
         final buttons = [
           for (final b in _chartButtons)
             if ((!b.outsideOnly || _midOutside(b.plugin)) &&
-                (!low || ChartButtons.mustBeSeen(b)))
+                (ChartButtons.mustBeSeen(b) ||
+                    (!low && (inView[b.plugin] ??= _drawsInView(b.plugin)))))
               b,
         ];
         if (low && buttons.isEmpty) return alone;
@@ -2142,21 +2180,38 @@ class _ChartScreenState extends State<ChartScreen> {
       _say('Approved');
       return;
     }
+    _sayRouteSaved('Open', () {
+      // A mode that took the chart since keeps it.
+      if (!mounted || _edit != null || _areaEdit != null) return;
+      if (_placePick != null) return;
+      _openRoutes();
+    });
+  }
+
+  void _sayRouteSaved(String label, VoidCallback onPressed) {
     // A plugin's panel as a sheet would hide the message and its button.
     _removeSheet?.call();
     _say(
       'Route saved',
       duration: const Duration(seconds: 8),
-      action: (
-        label: 'Open',
-        onPressed: () {
-          // A mode that took the chart since keeps it.
-          if (!mounted || _edit != null || _areaEdit != null) return;
-          if (_placePick != null) return;
-          _openRoutes();
-        },
-      ),
+      action: (label: label, onPressed: onPressed),
     );
+  }
+
+  /// The person's press on a plugin's button already said yes to this
+  /// route: it is saved wherever they are by now, with Undo.
+  Future<void> _savePressedDraft(String id) async {
+    if (await _tryAsync(() => widget.api.savePressedDraft(id))) {
+      _sayRouteSaved(
+        'Undo',
+        () => unawaited(_tryAsync(() => widget.api.undoSavedDraft(id))),
+      );
+    } else {
+      // It waits in the strip for Approve, with no event of its own. A
+      // plugin's panel as a sheet would hide the strip and the reason.
+      _removeSheet?.call();
+      _readDrafts();
+    }
   }
 
   /// The panels the Menu lists and the names of their plugins. The newest
@@ -2823,6 +2878,7 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           prefs: _tidePrefs,
           id: id,
+          at: _chartTime.chosen,
           onCovers: onCovers,
           openSide: (id) {
             _finishPlace(null, reopen: false);
@@ -3446,20 +3502,38 @@ class _ChartScreenState extends State<ChartScreen> {
         return;
       }
     }
-    // What the shown fields say there, at the chart time. A failure leaves
-    // them out; the objects are shown as ever.
-    var fields = <(String, FieldBlock)>[];
-    try {
-      fields = [
+    // What the shown fields say there, at the chart time, read again when it
+    // moves. A failure leaves them out; the objects are shown as ever.
+    final fields = PlaceFields(
+      read: () async => [
         for (final b in fieldBlocks(
           await widget.api.fieldsAt(at.latitude, at.longitude),
           PanelUnits.fromPrefs(_tidePrefs.value),
         ))
           (_pluginNames[b.plugin] ?? b.plugin, b),
-      ];
-    } catch (e) {
-      debugPrint('fieldsAt failed: $e');
+      ],
+      follow: _chartTime,
+    );
+    _placeFields.add(fields);
+    try {
+      await _openObjectsSheet(at, found, fields, stale: stale, info: info);
+    } finally {
+      _placeFields.remove(fields);
+      fields.dispose();
     }
+  }
+
+  /// The places whose fields are being read: the sheets open and on the way.
+  final _placeFields = <PlaceFields>{};
+
+  Future<void> _openObjectsSheet(
+    LatLng at,
+    ObjectsAtDto found,
+    PlaceFields fields, {
+    required bool Function() stale,
+    OpenPlaceMenu? info,
+  }) async {
+    await fields.refresh();
     if (stale() || !mounted) return;
     // "Nothing here yet: get it", where the tap is outside all a plugin
     // shows.
@@ -3471,7 +3545,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final places = info == null ? _placeButtons() : const <PlaceButtonDto>[];
     if (!hasChartObjectsSheet(
       found,
-      fields: fields,
+      fields: fields.blocks.value,
       offers: offers.isNotEmpty,
       places: places.isNotEmpty,
     )) {
@@ -3489,7 +3563,7 @@ class _ChartScreenState extends State<ChartScreen> {
         radius: sizes.pickRadius,
         cellPx: sizes.clusterCellPx,
       );
-      if (!mounted || seq != _pickSeq || _edit != null) return;
+      if (stale() || !mounted) return;
     }
     // Marked while the sheet is open, however it closes.
     final spot = info?.spot ?? TapSpot(at);
@@ -3498,7 +3572,7 @@ class _ChartScreenState extends State<ChartScreen> {
       context,
       found,
       onCovers: (sheet) => _uncover(spot, sheet),
-      fields: fields,
+      fields: fields.blocks,
       places: places,
       place: place,
       onPlace: (b) {
@@ -5137,6 +5211,7 @@ class _ChartScreenState extends State<ChartScreen> {
                     prefs: _tidePrefs,
                     stationId: _tidePanelId,
                     onClose: () => setState(() => _tidePanelId = null),
+                    at: _chartTime.chosen,
                     sidePanel: _pluginSidePanel,
                     child: Stack(
                       children: [
@@ -5295,16 +5370,31 @@ class _ChartScreenState extends State<ChartScreen> {
                                   ),
                                   // While a place is picked, a tap on a station
                                   // or a mark is a pick, not a way to open it.
-                                  IgnorePointer(
-                                    ignoring:
-                                        _placing ||
-                                        _placePick != null ||
-                                        _viewArea != null,
-                                    child: TideStationsLayer(
-                                      controller: _tides,
-                                      onTap: _openStation,
+                                  // Tide markers show the chart time: with an
+                                  // area chosen, they go too where the bar
+                                  // steps aside from a time that is not now.
+                                  if (_viewArea == null)
+                                    IgnorePointer(
+                                      ignoring: _placing || _placePick != null,
+                                      child: TideStationsLayer(
+                                        controller: _tides,
+                                        onTap: _openStation,
+                                      ),
+                                    )
+                                  else
+                                    ListenableBuilder(
+                                      listenable: _chartTime,
+                                      builder: (context, _) =>
+                                          _timeBarAside &&
+                                              !_chartTime.time.isNow
+                                          ? const SizedBox.shrink()
+                                          : IgnorePointer(
+                                              child: TideStationsLayer(
+                                                controller: _tides,
+                                                onTap: _openStation,
+                                              ),
+                                            ),
                                     ),
-                                  ),
                                   IgnorePointer(
                                     ignoring:
                                         _placing ||

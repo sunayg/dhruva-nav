@@ -66,6 +66,42 @@ void main() {
     },
   );
 
+  group('the chosen time', () {
+    test('is null at now and follows every move', () async {
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      final seen = <int?>[];
+      controller.chosen.addListener(() => seen.add(controller.chosen.value));
+      expect(controller.chosen.value, isNull);
+      controller.seek(w.nowMs + 3 * w.hourMs);
+      expect(controller.chosen.value, w.nowMs + 3 * w.hourMs);
+      controller.now();
+      await Future<void>.delayed(Duration.zero);
+      expect(seen, [w.nowMs + 3 * w.hourMs, null]);
+    });
+
+    test('is read at the start', () {
+      api.chartTimeMs = w.nowMs + w.hourMs;
+      final c = ChartTimeController(api: api, nowMs: () => w.nowMs);
+      addTearDown(c.dispose);
+      addTearDown(controller.dispose);
+      expect(c.chosen.value, w.nowMs + w.hourMs);
+    });
+
+    test('is never a later time once nothing moves with time', () async {
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      final seen = <int?>[];
+      controller.chosen.addListener(() => seen.add(controller.chosen.value));
+      // Set behind the controller's back, and the forecast goes off.
+      api.chartTimeMs = w.nowMs + w.hourMs;
+      api.fieldLayerList = [w.windLayer(on: false)];
+      await controller.refresh();
+      expect(seen, isEmpty);
+      expect(controller.time.isNow, isTrue);
+    });
+  });
+
   group('the bar', () {
     eachVariant('shows now, then not now in the caution colour', (
       tester,

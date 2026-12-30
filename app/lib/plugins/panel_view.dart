@@ -243,7 +243,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
   }
 
-  Future<void> _act(String node, UiActionDto a) async {
+  Future<void> _act(String node, UiActionDto a, {String? saves}) async {
     widget.onActed?.call();
     try {
       if (widget.viewArea case final view?) {
@@ -251,7 +251,16 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         await view.flush();
         view.acted();
       }
-      await widget.api.pluginUi(widget.plugin, widget.panel, node, a);
+      if (saves == null) {
+        await widget.api.pluginUi(widget.plugin, widget.panel, node, a);
+      } else {
+        await widget.api.pluginPressSave(
+          widget.plugin,
+          widget.panel,
+          node,
+          saves,
+        );
+      }
       if (mounted && _error != null) setState(() => _error = null);
     } on BridgeError catch (e) {
       if (!mounted) return;

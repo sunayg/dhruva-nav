@@ -622,6 +622,15 @@ abstract class EngineApi {
 
   /// A person acted in a panel widget.
   Future<void> pluginUi(String id, String panel, String node, UiActionDto a);
+
+  /// A person pressed a panel button that says it saves a route (hint
+  /// `saves`), showing [label]. The engine decides whether it counts.
+  Future<void> pluginPressSave(
+    String id,
+    String panel,
+    String node,
+    String label,
+  );
   Future<List<PluginLayerInfoDto>> pluginLayers();
 
   /// One tile of a plugin layer as a draw list whose colour ids index
@@ -763,6 +772,16 @@ abstract class EngineApi {
   /// The boxes of the fields a plugin has on the chart.
   List<GeoBoxDto> shownAreas(String plugin);
 
+  /// Whether anything [plugin] draws on the chart touches the view, or it
+  /// draws nothing. [west] to [east] run eastwards and may pass 180.
+  bool pluginInView(
+    String plugin,
+    double west,
+    double south,
+    double east,
+    double north,
+  );
+
   /// The plugins whose shown fields have no data at [timeMs] for a place.
   List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs);
 
@@ -776,6 +795,12 @@ abstract class EngineApi {
 
   /// Apply a draft; [hash] is the [DraftDto.hash] the person saw.
   Future<void> approveDraft(String id, Uint8List hash);
+
+  /// Save the route of a draftToSave event.
+  Future<void> savePressedDraft(String id);
+
+  /// Take back the last route [savePressedDraft] saved.
+  Future<void> undoSavedDraft(String id);
   void dismissDraft(String id);
 
   /// The person picked a file for a plugin that asked ([req] of the
@@ -1503,6 +1528,19 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> pluginUi(String id, String panel, String node, UiActionDto a) =>
       _engine.pluginUi(id: id, panel: panel, node: node, action: a);
+
+  @override
+  Future<void> pluginPressSave(
+    String id,
+    String panel,
+    String node,
+    String label,
+  ) => _engine.pluginPressSave(
+    plugin: id,
+    panel: panel,
+    node: node,
+    label: label,
+  );
   @override
   List<PluginPanelInfoDto> pluginPanels() => _engine.pluginPanels();
 
@@ -1678,6 +1716,21 @@ class BridgeEngineApi extends EngineApi {
   @override
   List<GeoBoxDto> shownAreas(String plugin) =>
       _engine.shownAreas(plugin: plugin);
+
+  @override
+  bool pluginInView(
+    String plugin,
+    double west,
+    double south,
+    double east,
+    double north,
+  ) => _engine.pluginInView(
+    plugin: plugin,
+    west: west,
+    south: south,
+    east: east,
+    north: north,
+  );
   @override
   List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs) =>
       _engine.fieldGaps(lat: lat, lon: lon, timeMs: timeMs);
@@ -1689,6 +1742,12 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> approveDraft(String id, Uint8List hash) =>
       _engine.approveDraft(id: id, hash: hash);
+
+  @override
+  Future<void> savePressedDraft(String id) => _engine.savePressedDraft(id: id);
+
+  @override
+  Future<void> undoSavedDraft(String id) => _engine.undoSavedDraft(id: id);
   @override
   void dismissDraft(String id) => _engine.dismissDraft(id: id);
   @override

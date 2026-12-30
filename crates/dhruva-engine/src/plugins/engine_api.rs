@@ -13,6 +13,7 @@ use dhruva_plugin_protocol::{
 use super::StoppedPanel;
 use super::jobs::JobView;
 use super::panels::ActionError;
+use super::view_box::ViewBox;
 use super::{
     InstallOffer, NoticeView, PluginEvent, PluginInfo, PluginLayerInfo, PluginState, PluginStore,
     PluginsStatus, UI_QUEUE_MAX, files, install, services,
@@ -270,6 +271,41 @@ impl Engine {
             .map_or_else(Vec::new, |m| m.fields().shown_areas(plugin, at))
     }
 
+    /// Whether anything `plugin` draws on the chart touches the view, or it
+    /// draws nothing: what its chart buttons are shown by. It draws the
+    /// features of its layers, whatever their time and whether the person
+    /// switched a layer off (a button may be the way back), and its fields
+    /// ([`Engine::shown_areas`]). The view runs east from `west_deg` to
+    /// `east_deg`, which may pass 180 (or be under `west_deg`, across the
+    /// date line). True for a view that says nothing. Cheap: called on
+    /// every move of the chart.
+    pub fn plugin_in_view(
+        &self,
+        plugin: &str,
+        west_deg: f64,
+        south_deg: f64,
+        east_deg: f64,
+        north_deg: f64,
+    ) -> bool {
+        let Some(view) = ViewBox::new(west_deg, south_deg, east_deg, north_deg) else {
+            return true;
+        };
+        let Some(m) = self.plugin_manager() else {
+            return true;
+        };
+        let areas = self.shown_areas(plugin);
+        let field_in_view = areas.iter().any(|a| {
+            // A box of bad numbers hides nothing.
+            ViewBox::new(a.west_deg, a.south_deg, a.east_deg, a.north_deg)
+                .is_none_or(|a| a.touches(&view))
+        });
+        field_in_view
+            || match m.shared.layers.in_view(plugin, &view) {
+                Some(in_view) => in_view,
+                None => areas.is_empty(),
+            }
+    }
+
     /// The buttons running plugins put on the chart, by plugin, each in the
     /// order its plugin gave them. The app asks when it gets
     /// `PluginEvent::ChartButtonsChanged`.
@@ -297,7 +333,7 @@ impl Engine {
             return Ok(());
         }
         let panel = super::chart_buttons::BUTTONS_PANEL;
-        self.queue_ui(plugin, panel, id, UiAction::Press)
+        self.queue_ui(plugin, panel, id, UiAction::Press, false)
     }
 
     /// The buttons running plugins have on a tapped place: by plugin name,
@@ -353,11 +389,18 @@ impl Engine {
             name,
         };
         let panel = super::place_buttons::PLACE_PANEL;
-        self.queue_ui(plugin, panel, command, UiAction::SetPosition(place))
+        self.queue_ui(plugin, panel, command, UiAction::SetPosition(place), false)
     }
 
     /// One thing a person did, for the plugin to hear in its turn.
-    fn queue_ui(&self, id: &str, panel: &str, node: &str, action: UiAction) -> Result<()> {
+    fn queue_ui(
+        &self,
+        id: &str,
+        panel: &str,
+        node: &str,
+        action: UiAction,
+        saves: bool,
+    ) -> Result<()> {
         let m = self.plugin_mgr()?;
         {
             let mut ui = super::lock(&m.shared.ui);
@@ -365,7 +408,12 @@ impl Engine {
             if q.len() >= UI_QUEUE_MAX {
                 return Err(EngineError::InvalidInput("plugin busy".into()));
             }
-            q.push_back((panel.to_string(), node.to_string(), action));
+            q.push_back(super::UiCall {
+                panel: panel.to_string(),
+                node: node.to_string(),
+                action,
+                saves,
+            });
         }
         m.shared.inbox.wake();
         Ok(())
@@ -376,19 +424,47 @@ impl Engine {
     /// not running, the panel or node is not there, the action does not fit
     /// the widget, or the plugin has 64 waiting ("plugin busy").
     pub fn plugin_ui(&self, id: &str, panel: &str, node: &str, action: UiAction) -> Result<()> {
+        self.act_in_panel(id, panel, node, action, None)
+    }
+
+    /// A person pressed a button that says it saves a route (hint `saves` =
+    /// `route`), and `label` is what the app showed on it. It is checked and
+    /// sent as [`Engine::plugin_ui`] with `Press`. It counts as a press that
+    /// saves only if the button as it is now has the hint, has that label
+    /// and the label's first word is "Save"; otherwise it is an ordinary
+    /// press. A route the plugin proposes while it hears of a press that
+    /// saves is saved without a second yes (`PluginEvent::DraftToSave`).
+    pub fn plugin_press_save(
+        &self,
+        plugin: &str,
+        panel: &str,
+        node: &str,
+        label: &str,
+    ) -> Result<()> {
+        self.act_in_panel(plugin, panel, node, UiAction::Press, Some(label))
+    }
+
+    fn act_in_panel(
+        &self,
+        id: &str,
+        panel: &str,
+        node: &str,
+        action: UiAction,
+        shown: Option<&str>,
+    ) -> Result<()> {
         let m = self.plugin_mgr()?;
         match super::lock(&m.shared.states).get(id) {
             Some(PluginState::Running) => {}
             Some(_) => return Err(EngineError::InvalidInput("plugin is not running".into())),
             None => return Err(EngineError::NotFound),
         }
-        match m.shared.panels.check_action(id, panel, node, &action) {
-            Ok(()) => {}
+        let saves = match m.shared.panels.check_press(id, panel, node, &action, shown) {
+            Ok(saves) => saves,
             Err(ActionError::Off) => return Ok(()),
             Err(ActionError::NoPanel | ActionError::NoNode) => return Err(EngineError::NotFound),
             Err(ActionError::Misfit(why)) => return Err(EngineError::InvalidInput(why.into())),
-        }
-        self.queue_ui(id, panel, node, action)
+        };
+        self.queue_ui(id, panel, node, action, saves)
     }
 
     /// The row a tap on the chart at `at` means, if any: a list of a running
