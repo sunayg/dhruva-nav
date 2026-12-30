@@ -13487,10 +13487,25 @@ impl SseDecode for crate::api::MobClearReportDto {
         let mut var_saved = <u32>::sse_decode(deserializer);
         let mut var_skipped = <Vec<u32>>::sse_decode(deserializer);
         let mut var_resumeRouteName = <Option<String>>::sse_decode(deserializer);
+        let mut var_track = <crate::api::MobClearTrackDto>::sse_decode(deserializer);
         return crate::api::MobClearReportDto {
             saved: var_saved,
             skipped: var_skipped,
             resume_route_name: var_resumeRouteName,
+            track: var_track,
+        };
+    }
+}
+
+impl SseDecode for crate::api::MobClearTrackDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::MobClearTrackDto::None,
+            1 => crate::api::MobClearTrackDto::Saved,
+            2 => crate::api::MobClearTrackDto::NotYet,
+            _ => unreachable!("Invalid variant for MobClearTrackDto: {}", inner),
         };
     }
 }
@@ -17649,6 +17664,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::MobClearReportDto {
             self.saved.into_into_dart().into_dart(),
             self.skipped.into_into_dart().into_dart(),
             self.resume_route_name.into_into_dart().into_dart(),
+            self.track.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -17658,6 +17674,25 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::MobClearReportDto>
     for crate::api::MobClearReportDto
 {
     fn into_into_dart(self) -> crate::api::MobClearReportDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::MobClearTrackDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::None => 0.into_dart(),
+            Self::Saved => 1.into_dart(),
+            Self::NotYet => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::MobClearTrackDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::MobClearTrackDto>
+    for crate::api::MobClearTrackDto
+{
+    fn into_into_dart(self) -> crate::api::MobClearTrackDto {
         self
     }
 }
@@ -21054,6 +21089,24 @@ impl SseEncode for crate::api::MobClearReportDto {
         <u32>::sse_encode(self.saved, serializer);
         <Vec<u32>>::sse_encode(self.skipped, serializer);
         <Option<String>>::sse_encode(self.resume_route_name, serializer);
+        <crate::api::MobClearTrackDto>::sse_encode(self.track, serializer);
+    }
+}
+
+impl SseEncode for crate::api::MobClearTrackDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::MobClearTrackDto::None => 0,
+                crate::api::MobClearTrackDto::Saved => 1,
+                crate::api::MobClearTrackDto::NotYet => 2,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 

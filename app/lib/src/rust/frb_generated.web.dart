@@ -654,6 +654,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobClearReportDto dco_decode_mob_clear_report_dto(dynamic raw);
 
   @protected
+  MobClearTrackDto dco_decode_mob_clear_track_dto(dynamic raw);
+
+  @protected
   MobGuidanceDto dco_decode_mob_guidance_dto(dynamic raw);
 
   @protected
@@ -1878,6 +1881,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobClearReportDto sse_decode_mob_clear_report_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  MobClearTrackDto sse_decode_mob_clear_track_dto(SseDeserializer deserializer);
 
   @protected
   MobGuidanceDto sse_decode_mob_guidance_dto(SseDeserializer deserializer);
@@ -3476,6 +3482,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_mob_clear_report_dto(
     MobClearReportDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mob_clear_track_dto(
+    MobClearTrackDto self,
     SseSerializer serializer,
   );
 

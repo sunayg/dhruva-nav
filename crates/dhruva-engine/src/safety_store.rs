@@ -32,6 +32,8 @@ pub(crate) const KEY_BOAT_GPS: &str = "boat_gps";
 pub(crate) const KEY_MOB: &str = "mob";
 /// A copy of an unreadable `mob` value, made before any MOB write.
 pub(crate) const KEY_MOB_UNREADABLE: &str = "mob_unreadable";
+/// The track that records while the MOB is active (`engine::MobTrack`).
+pub(crate) const KEY_MOB_TRACK: &str = "mob_track";
 pub(crate) const KEY_FOLLOW: &str = "follow";
 pub(crate) const KEY_FOLLOW_SUSPENDED: &str = "follow_suspended";
 /// `meta` key: the safety state was lost (the file was missing or damaged)
@@ -40,7 +42,7 @@ pub(crate) const KEY_FOLLOW_SUSPENDED: &str = "follow_suspended";
 pub(crate) const META_LOST: &str = "lost";
 
 /// True for the names that live in the safety store (and nowhere else):
-/// the six keys and `mob_unreadable_N` for N from 2 to 99.
+/// the seven keys and `mob_unreadable_N` for N from 2 to 99.
 pub(crate) fn is_safety_key(key: &str) -> bool {
     if matches!(
         key,
@@ -48,6 +50,7 @@ pub(crate) fn is_safety_key(key: &str) -> bool {
             | KEY_BOAT_GPS
             | KEY_MOB
             | KEY_MOB_UNREADABLE
+            | KEY_MOB_TRACK
             | KEY_FOLLOW
             | KEY_FOLLOW_SUSPENDED
     ) {
