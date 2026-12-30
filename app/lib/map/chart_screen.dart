@@ -1473,10 +1473,21 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
-  /// Bottom left of the chart: the colour scale and the plugins' buttons.
-  /// A chart too low for them has only the buttons that have to be seen (a
-  /// warning, or one for a place its plugin shows nothing of).
-  Widget _chartControls(double width, double height) {
+  /// Keeps the credit's state as it moves between its two places.
+  final _creditKey = GlobalKey();
+
+  Widget _creditMark({Widget? beside}) => ValueListenableBuilder<String?>(
+    key: _creditKey,
+    valueListenable: _credit,
+    builder: (context, text, _) =>
+        FadingCredit(text: text, mapMoved: _userMoved.stream, beside: beside),
+  );
+
+  /// Bottom left of the chart: the colour scale, with the [credit]'s (i) in
+  /// its row, and the plugins' buttons. A chart too low for them has only
+  /// the buttons that have to be seen (a warning, or one for a place its
+  /// plugin shows nothing of). With no scale the (i) sits above the buttons.
+  Widget _chartControls(double width, double height, {required bool credit}) {
     final sizes = DhruvaSizes.of(context);
     final low = height < sizes.chartButtonsFloor;
     return ListenableBuilder(
@@ -1488,7 +1499,8 @@ class _ChartScreenState extends State<ChartScreen> {
         _tidePrefs,
       ]),
       builder: (context, _) {
-        if (_chartButtonsHidden) return const SizedBox.shrink();
+        final alone = credit ? _creditMark() : const SizedBox.shrink();
+        if (_chartButtonsHidden) return alone;
         final t = _chartTime.time.utcMs;
         final shaded = low
             ? null
@@ -1501,29 +1513,46 @@ class _ChartScreenState extends State<ChartScreen> {
                 (!low || ChartButtons.mustBeSeen(b)))
               b,
         ];
-        if (low && buttons.isEmpty) return const SizedBox.shrink();
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (shaded != null) ...[
-              FieldScale(
+        if (low && buttons.isEmpty) return alone;
+        final scale = shaded == null
+            ? null
+            : FieldScale(
                 api: widget.api,
                 layer: shaded,
                 mode: widget.mode,
                 units: PanelUnits.fromPrefs(_tidePrefs.value),
-              ),
-              SizedBox(height: sizes.gapSmall),
-            ],
-            _withBearings(
-              (mode) => ChartButtons(
-                buttons: buttons,
-                width: width,
-                cells: (plugin) => _buttonCells(plugin, mode),
-                onPress: (b) => unawaited(_pressChartButton(b)),
+              );
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (scale == null) alone,
+            // More of them than the chart is high scroll; the chart still
+            // drags between them.
+            Flexible(
+              child: SingleChildScrollView(
+                reverse: true,
+                hitTestBehavior: HitTestBehavior.deferToChild,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (scale != null) ...[
+                      credit ? _creditMark(beside: scale) : scale,
+                      SizedBox(height: sizes.gapSmall),
+                    ],
+                    _withBearings(
+                      (mode) => ChartButtons(
+                        buttons: buttons,
+                        width: width,
+                        cells: (plugin) => _buttonCells(plugin, mode),
+                        onPress: (b) => unawaited(_pressChartButton(b)),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
-            SizedBox(height: sizes.gapSmall),
           ],
         );
       },
@@ -4073,8 +4102,8 @@ class _ChartScreenState extends State<ChartScreen> {
                             ),
                           ),
                         ),
-                        // Bottom left: the plugins' buttons, and under
-                        // them the credit. Licences (CC BY-SA,
+                        // Bottom left: the plugins' buttons and the
+                        // credit. Licences (CC BY-SA,
                         // ODbL) need it seen: it ends short of the map
                         // buttons' real width, every column included. On
                         // wide it sits in the sidebar, and over the chart
@@ -4122,43 +4151,17 @@ class _ChartScreenState extends State<ChartScreen> {
                                       right: false,
                                       child: Align(
                                         alignment: Alignment.bottomLeft,
-                                        child: Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            // More of them than the chart
-                                            // is high scroll; the chart
-                                            // still drags between them.
-                                            Flexible(
-                                              child: SingleChildScrollView(
-                                                reverse: true,
-                                                hitTestBehavior: HitTestBehavior
-                                                    .deferToChild,
-                                                child: _chartControls(
-                                                  box.maxWidth -
-                                                      sizes.gapSmall -
-                                                      (wide
-                                                          ? sizes.gapSmall
-                                                          : inset +
-                                                                pad.right +
-                                                                buttons +
-                                                                sizes.gapSmall),
-                                                  box.maxHeight,
-                                                ),
-                                              ),
-                                            ),
-                                            if (credit)
-                                              ValueListenableBuilder<String?>(
-                                                valueListenable: _credit,
-                                                builder: (context, text, _) =>
-                                                    FadingCredit(
-                                                      text: text,
-                                                      mapMoved:
-                                                          _userMoved.stream,
-                                                    ),
-                                              ),
-                                          ],
+                                        child: _chartControls(
+                                          box.maxWidth -
+                                              sizes.gapSmall -
+                                              (wide
+                                                  ? sizes.gapSmall
+                                                  : inset +
+                                                        pad.right +
+                                                        buttons +
+                                                        sizes.gapSmall),
+                                          box.maxHeight,
+                                          credit: credit,
                                         ),
                                       ),
                                     ),
@@ -4508,6 +4511,9 @@ class _SafetyStripsState extends State<_SafetyStrips> {
             context: context,
             removeTop: strips.isNotEmpty && !beside,
             removeLeft: strips.isNotEmpty && beside,
+            // The instrument strip under the page takes the phone's bar:
+            // nothing above it keeps clear of the bar a second time.
+            removeBottom: true,
             child: page,
           ),
         ),
