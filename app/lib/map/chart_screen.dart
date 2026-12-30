@@ -3469,6 +3469,18 @@ class _ChartScreenState extends State<ChartScreen> {
     _showFollowed();
   }
 
+  /// A route has a new name. The followed one is read from the engine
+  /// again, which sends no event for a rename; following goes on.
+  void _routeRenamed(String id, String name) {
+    if (!mounted) return;
+    if (_shownRoute case final r? when r.id == id) {
+      setState(
+        () => _shownRoute = RouteDto(id: id, name: name, points: r.points),
+      );
+    }
+    if (_activeRoute?.id == id) unawaited(_readActiveRoute());
+  }
+
   // Tracks.
 
   bool _isRecording() {
@@ -4346,6 +4358,7 @@ class _ChartScreenState extends State<ChartScreen> {
             _startEdit();
           },
           onRouteDeleted: _routeDeleted,
+          onRenamed: _routeRenamed,
           changes: _menuTick,
           readActiveId: () => _activeRoute?.id,
           // The page closes itself (or stays) as its own button decides.
@@ -4374,6 +4387,17 @@ class _ChartScreenState extends State<ChartScreen> {
           ]),
           onRecordingMaybeChanged: () => _menuTick.value++,
           onPreview: _fitBounds,
+          onRenamed: (id, name) {
+            final shown = _shownTrack;
+            if (!mounted || shown == null || shown.id != id) return;
+            setState(
+              () => _shownTrack = TrackDto(
+                id: id,
+                name: name,
+                points: shown.points,
+              ),
+            );
+          },
           onShow: (track) {
             setState(() {
               _shownTrack = track;

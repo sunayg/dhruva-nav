@@ -21,7 +21,7 @@ String durationText(int ms) {
 }
 
 /// Recorded tracks as quiet rows: name, length and time; a row opens to its
-/// buttons (Show on chart, Export; Delete under ⋯). The top button starts
+/// buttons (Show on chart, Export; Rename and Delete under ⋯). The top button starts
 /// and stops recording; the track being recorded sits first, tagged.
 class TracksScreen extends StatefulWidget {
   const TracksScreen({
@@ -38,7 +38,11 @@ class TracksScreen extends StatefulWidget {
     this.files,
     this.onShowBounds,
     this.onPreview,
+    this.onRenamed,
   });
+
+  /// A track has a new name: what the chart shows of it takes it.
+  final void Function(String id, String name)? onRenamed;
 
   /// The files GPX needs; the real ones when null.
   final GpxFiles? files;
@@ -229,6 +233,24 @@ class _TracksScreenState extends State<TracksScreen> {
     }
   }
 
+  /// Recording goes on.
+  Future<void> _rename(TrackSummaryDto t) async {
+    final name = (await askText(
+      context,
+      title: 'Rename track',
+      initial: t.name,
+    ))?.trim();
+    if (name == null || name.isEmpty || name == t.name || !mounted) return;
+    try {
+      await widget.api.renameTrack(t.id, name);
+    } on BridgeError catch (e) {
+      if (mounted) setState(() => _error = actionErrorText(widget.api, e));
+      return;
+    }
+    widget.onRenamed?.call(t.id, name);
+    if (mounted) await _read();
+  }
+
   Future<void> _delete(TrackSummaryDto t) async {
     final recording = t.id == _recording;
     final ok = await confirmDelete(
@@ -388,6 +410,11 @@ class _TracksScreenState extends State<TracksScreen> {
               ),
             ],
             more: [
+              QuietAction(
+                key: Key('rename_${t.id}'),
+                label: 'Rename',
+                onPressed: () => _rename(t),
+              ),
               QuietAction(
                 key: Key('delete_${t.id}'),
                 label: 'Delete',
