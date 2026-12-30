@@ -24,6 +24,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'plugin_ui_support.dart';
+import 'helpers/menu_pages.dart';
 
 const _plugin = 'org.example.area';
 
@@ -222,7 +223,7 @@ void main() {
       expect(
         find.descendant(
           of: item,
-          matching: find.text('Move the chart to choose the area: 90 × 120 nm'),
+          matching: find.text('Move the chart to set the area: 90 × 120 nm'),
         ),
         findsOneWidget,
       );
@@ -558,11 +559,7 @@ void main() {
     testWidgets('starting a route edit closes it', (tester) async {
       await open(tester, size: const Size(1400, 800));
       api.uiActions.clear();
-      final row = find.byKey(const Key('menuNewRoute'));
-      await tester.ensureVisible(row);
-      await tester.pumpAndSettle();
-      await tester.tap(row);
-      await tester.pumpAndSettle();
+      await newRouteFromMenu(tester);
       expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
       expect(find.byKey(const Key('doneButton')), findsOneWidget);
       expect(sent(), isEmpty);

@@ -323,8 +323,9 @@ void main() {
       await start(tester);
       await tester.tap(find.byKey(const Key('menuButton')));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.byKey(const Key('menuNewRoute')));
-      await tester.tap(find.byKey(const Key('menuNewRoute')));
+      await tester.tap(find.byKey(const Key('menuPlace_routes')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('newRouteButton')));
       await tester.pumpAndSettle();
       await holdAt(tester, middle(tester), PointerDeviceKind.touch);
       await rightClick(tester, middle(tester));
@@ -356,8 +357,9 @@ void main() {
       await rightClick(tester, middle(tester));
       await tester.tap(find.byKey(const Key('menuButton')));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.byKey(const Key('menuNewRoute')));
-      await tester.tap(find.byKey(const Key('menuNewRoute')));
+      await tester.tap(find.byKey(const Key('menuPlace_routes')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('newRouteButton')));
       await tester.pumpAndSettle();
       answer.complete(_water);
       await tester.pumpAndSettle();
@@ -462,7 +464,7 @@ void main() {
         expect(find.byKey(const Key('cancelEditButton')), findsOneWidget);
         expect(find.textContaining('1 point'), findsOneWidget);
         // The chart does not follow the boat away while drawing.
-        expect(find.byTooltip('Following boat'), findsNothing);
+        expect(find.byTooltip('Centred on boat'), findsNothing);
       });
 
       testWidgets('Info is the tap\'s sheet without plugin buttons ($look)', (
@@ -546,7 +548,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(menu, findsNothing);
         expect(marker, findsNothing);
-        expect(find.byTooltip('Following boat'), findsOneWidget);
+        expect(find.byTooltip('Centred on boat'), findsOneWidget);
       });
 
       testWidgets('an alarm closes it ($look)', (tester) async {
@@ -707,8 +709,8 @@ void main() {
         expect(menu, findsNothing);
         expect(
           size.width > 1000
-              ? find.text('Following boat')
-              : find.byTooltip('Following boat'),
+              ? find.text('Centred on boat')
+              : find.byTooltip('Centred on boat'),
           findsOneWidget,
         );
       });
@@ -1086,6 +1088,272 @@ void main() {
       await tapWith(tester, PointerDeviceKind.touch, const Offset(0, -100));
       expect(touch, findsNothing);
       expect(shown, 0);
+    });
+  });
+
+  group('hold on the boat', () {
+    const at = LatLonDto(lat: 18.92, lon: 72.83);
+    const old = 'GPS is old: a mark goes where you held.';
+    const markKey = Key('placeAddMark');
+
+    PositionFixDto boat([LatLonDto pos = at]) =>
+        PositionFixDto(pos: pos, timeMs: 0, source: FixSourceDto.device);
+
+    Future<void> begin(
+      WidgetTester tester, {
+      Size size = const Size(800, 1000),
+      UiSize uiSize = UiSize.comfortable,
+      ColourModeDto mode = ColourModeDto.day,
+      LatLonDto pos = at,
+    }) async {
+      await start(tester, size: size, uiSize: uiSize, mode: mode);
+      api.emitFix(boat(pos));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> press(WidgetTester tester, Key key) async {
+      await tester.ensureVisible(find.byKey(key));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(key));
+      await tester.pumpAndSettle();
+    }
+
+    Finder inMenu(Finder f) => find.descendant(of: menu, matching: f);
+
+    for (final size in [const Size(412, 860), const Size(800, 1000)]) {
+      testWidgets('is titled Your boat, with its position ($size)', (
+        tester,
+      ) async {
+        api.placeButtonList = [_place];
+        await begin(tester, size: size);
+        await holdAt(
+          tester,
+          middle(tester) + const Offset(16, 10),
+          PointerDeviceKind.touch,
+        );
+        expect(find.text('Your boat'), findsOneWidget);
+        expect(inMenu(find.text(placePositionText(at))), findsOneWidget);
+        expect(find.byKey(const Key('markAway')), findsNothing);
+        expect(find.byKey(markKey), findsOneWidget);
+        expect(find.byKey(const Key('placeNewRoute')), findsOneWidget);
+        expect(find.byKey(const Key('placeInfo')), findsOneWidget);
+        expect(find.byKey(const Key('placeGoTo')), findsNothing);
+        expect(find.byKey(_placeKey), findsOneWidget);
+        expect(marker, findsOneWidget);
+        expect(find.text(old), findsNothing);
+      });
+
+      testWidgets('Add mark keeps the place held as the boat moves ($size)', (
+        tester,
+      ) async {
+        await begin(tester, size: size);
+        await holdAt(tester, middle(tester), PointerDeviceKind.touch);
+        api.emitFix(boat(const LatLonDto(lat: 18.93, lon: 72.84)));
+        await tester.pumpAndSettle();
+        await press(tester, markKey);
+        expect(menu, findsNothing);
+        expect(api.waypoints.single.pos, at);
+        expect(api.waypoints.single.name, startsWith('Mark '));
+        expect(
+          find.text('${api.waypoints.single.name} dropped'),
+          findsOneWidget,
+        );
+      });
+    }
+
+    testWidgets('New route starts at the boat', (tester) async {
+      await begin(tester);
+      await holdAt(
+        tester,
+        middle(tester) + const Offset(18, -10),
+        PointerDeviceKind.touch,
+      );
+      api.emitFix(boat(const LatLonDto(lat: 18.93, lon: 72.84)));
+      await tester.pumpAndSettle();
+      await press(tester, const Key('placeNewRoute'));
+      await press(tester, const Key('doneButton'));
+      expect(api.savedRoutes.single.points.single.pos, at);
+    });
+
+    testWidgets('Info says where the boat was', (tester) async {
+      await begin(tester, size: const Size(412, 860));
+      await holdAt(tester, middle(tester), PointerDeviceKind.touch);
+      await press(tester, const Key('placeInfo'));
+      expect(menu, findsNothing);
+      expect(find.text('Your boat'), findsOneWidget);
+      expect(find.text(placePositionText(at)), findsWidgets);
+      expect(api.objectsAtRequests, isNotEmpty);
+    });
+
+    testWidgets('the chart\'s cautions still show', (tester) async {
+      api.objectsAtResult = const ObjectsAtDto(
+        cell: CellSummaryDto(
+          name: 'US5NY1BE',
+          edition: 3,
+          update: 2,
+          issueDate: '20260101',
+          scale: 22000,
+          warning: 'Cancelled cell',
+        ),
+        objects: [],
+      );
+      await begin(tester);
+      await holdAt(tester, middle(tester), PointerDeviceKind.touch);
+      expect(find.byKey(const Key('placeWarning')), findsOneWidget);
+    });
+
+    testWidgets('a right click on Linux does the same', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      try {
+        await begin(tester, uiSize: UiSize.compact);
+        await rightClick(tester, middle(tester) + const Offset(-15, 8));
+        expect(find.text('Your boat'), findsOneWidget);
+        await press(tester, markKey);
+        expect(api.waypoints.single.pos, at);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    testWidgets('a mouse hold on the boat does nothing', (tester) async {
+      await begin(tester);
+      await holdAt(tester, middle(tester), PointerDeviceKind.mouse);
+      expect(menu, findsNothing);
+      expect(api.waypoints, isEmpty);
+    });
+
+    testWidgets('further off is an ordinary hold', (tester) async {
+      await begin(tester);
+      await holdAt(
+        tester,
+        middle(tester) + const Offset(40, 0),
+        PointerDeviceKind.touch,
+      );
+      expect(menu, findsOneWidget);
+      expect(find.text('Your boat'), findsNothing);
+      expect(find.byKey(const Key('placeGoTo')), findsOneWidget);
+    });
+
+    testWidgets('an old position does not snap, and says so', (tester) async {
+      await begin(tester);
+      api.emitPositionOld();
+      await tester.pumpAndSettle();
+      await holdAt(
+        tester,
+        middle(tester) + const Offset(16, 10),
+        PointerDeviceKind.touch,
+      );
+      expect(find.text('Your boat'), findsNothing);
+      expect(inMenu(find.text(old)), findsOneWidget);
+      expect(find.byKey(const Key('placeGoTo')), findsOneWidget);
+      await press(tester, markKey);
+      expect(api.waypoints.single.pos, isNot(at));
+    });
+
+    testWidgets('an old position, held further off, has no line', (
+      tester,
+    ) async {
+      await begin(tester);
+      api.emitPositionOld();
+      await tester.pumpAndSettle();
+      await holdAt(
+        tester,
+        middle(tester) + const Offset(60, 0),
+        PointerDeviceKind.touch,
+      );
+      expect(menu, findsOneWidget);
+      expect(find.text(old), findsNothing);
+    });
+
+    testWidgets('the boat wins over a mark under it; a tap opens the mark', (
+      tester,
+    ) async {
+      api.waypoints.add(const WaypointDto(id: 'm', name: 'Old Quay', pos: at));
+      await begin(tester);
+      await holdAt(tester, middle(tester), PointerDeviceKind.touch);
+      expect(find.byKey(const Key('markGoTo')), findsNothing);
+      expect(find.text('Your boat'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await rightClick(tester, middle(tester));
+      expect(find.byKey(const Key('markGoTo')), findsNothing);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      await tapAt(tester, middle(tester) - const Offset(0, 4));
+      expect(find.byKey(const Key('markGoTo')), findsOneWidget);
+    });
+
+    testWidgets('across the 180th meridian', (tester) async {
+      const east = LatLonDto(lat: 18.92, lon: 179.99999);
+      await begin(tester, pos: east);
+      // Past the meridian, where longitudes are -180 and up.
+      await holdAt(
+        tester,
+        middle(tester) + const Offset(16, 0),
+        PointerDeviceKind.touch,
+      );
+      expect(find.text('Your boat'), findsOneWidget);
+      await press(tester, markKey);
+      expect(api.waypoints.single.pos, east);
+    });
+
+    testWidgets('an alarm starting while the engine answers opens nothing', (
+      tester,
+    ) async {
+      await begin(tester);
+      final answer = Completer<ObjectsAtDto>();
+      api.onObjectsAt = (_, _) => answer.future;
+      await rightClick(tester, middle(tester));
+      api.emitMob(_mobUp);
+      await tester.pumpAndSettle();
+      answer.complete(_water);
+      await tester.pumpAndSettle();
+      expect(menu, findsNothing);
+      expect(marker, findsNothing);
+    });
+
+    for (final uiSize in [UiSize.compact, UiSize.comfortable]) {
+      for (final size in [
+        const Size(360, 640),
+        const Size(640, 360),
+        const Size(1280, 800),
+      ]) {
+        testWidgets('fits with large text (${uiSize.name}, $size)', (
+          tester,
+        ) async {
+          final restore = ignoreInstrumentOverflow();
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          try {
+            await begin(tester, size: size, uiSize: uiSize);
+            await holdAt(tester, middle(tester), PointerDeviceKind.touch);
+            // Larger once it is open: at 200 % the instrument strip leaves a
+            // small screen almost no chart to hold.
+            tester.platformDispatcher.textScaleFactorTestValue = 2;
+            await tester.pumpAndSettle();
+            expect(menu, findsOneWidget);
+            expect(tester.takeException(), isNull);
+            await press(tester, markKey);
+            expect(api.waypoints.single.pos, at);
+          } finally {
+            restore();
+          }
+        });
+      }
+    }
+
+    testWidgets('has no white at night', (tester) async {
+      await begin(
+        tester,
+        size: const Size(412, 860),
+        mode: ColourModeDto.night,
+      );
+      await holdAt(tester, middle(tester), PointerDeviceKind.touch);
+      const white = Color(0xFFFFFFFF);
+      for (final t in tester.widgetList<RichText>(
+        inMenu(find.byType(RichText)),
+      )) {
+        expect(t.text.style?.color, isNot(white), reason: t.text.toPlainText());
+      }
     });
   });
 }

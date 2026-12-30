@@ -135,7 +135,7 @@ class _MarksScreenState extends State<MarksScreen> {
       });
     } catch (e) {
       if (!mounted || generation != _generation) return;
-      setState(() => _error = 'Could not read the marks: ${errorText(e)}');
+      setState(() => _error = failedText('Could not read the marks', e));
     } finally {
       if (generation == _generation) _loading = false;
     }
@@ -221,6 +221,26 @@ class _MarksScreenState extends State<MarksScreen> {
     final top = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (!_down)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              sizes.pagePad,
+              sizes.gapSmall,
+              sizes.pagePad,
+              0,
+            ),
+            child: Text(
+              // A mouse hold does nothing on the chart.
+              defaultTargetPlatform == TargetPlatform.linux
+                  ? 'Right click the boat or the chart to add one.'
+                  : 'Hold the boat or the chart to add one.',
+              key: const Key('marksHow'),
+              style: text.bodyMedium?.copyWith(
+                color: Theme.of(context).colorScheme.onSurface
+                    .withValues(alpha: 0.7),
+              ),
+            ),
+          ),
         if (_error != null && !_down)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
@@ -280,21 +300,7 @@ class _MarksScreenState extends State<MarksScreen> {
             // Scrolls, for large text on a short screen.
             : SingleChildScrollView(
                 padding: EdgeInsets.all(sizes.pagePad),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('No marks yet', style: text.titleLarge),
-                    SizedBox(height: sizes.gapSmall),
-                    Text(
-                      // A mouse hold does nothing on the chart.
-                      defaultTargetPlatform == TargetPlatform.linux
-                          ? 'Right click the chart to add one.'
-                          : 'Press and hold the chart to add one.',
-                      textAlign: TextAlign.center,
-                      style: text.bodyLarge,
-                    ),
-                  ],
-                ),
+                child: Text('No marks yet', style: text.titleLarge),
               ),
         controller: _scroll,
         padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),

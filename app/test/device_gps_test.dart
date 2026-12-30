@@ -432,6 +432,22 @@ void main() {
       );
     });
 
+    test('unavailable_says_no_gps', () {
+      expect(gpsOffWords(GpsOff.unavailable, linux: false), (
+        title: 'NO GPS',
+        detail: "Can't get location",
+        button: 'Turn on',
+      ));
+      expect(gpsOffSentence(GpsOff.unavailable), "Can't get location.");
+      // The others, and Linux, are as before.
+      expect(gpsOffSentence(GpsOff.notAllowed), 'GPS is off.');
+      expect(gpsOffWords(GpsOff.notAllowed, linux: false).title, 'GPS is off');
+      expect(
+        gpsOffWords(GpsOff.unavailable, linux: true).title,
+        'No GPS found',
+      );
+    });
+
     test('one_button_for_each_kind', () {
       String? button(GpsOff k, {bool linux = false}) =>
           gpsOffWords(k, linux: linux).button;

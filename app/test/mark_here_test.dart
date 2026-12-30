@@ -5,6 +5,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/marks/mark_here.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -57,7 +58,7 @@ void main() {
     setUp(() => api = FakeEngineApi());
     tearDown(() => api.close());
 
-    Future<void> openMenu(
+    Future<void> openApp(
       WidgetTester tester, {
       ValueListenable<GpsOff?>? gpsOff,
     }) async {
@@ -68,18 +69,35 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
 
-    Future<void> tapMenu(WidgetTester tester) async {
-      await tester.tap(find.byKey(const Key('menuButton')));
+    Future<void> fix(WidgetTester tester) async {
+      api.emitFix(_fix());
       await tester.pumpAndSettle();
     }
 
-    testWidgets('mark_here_saves_at_fix', (tester) async {
-      await openMenu(tester);
-      api.emitFix(_fix());
-      await tester.pump(const Duration(milliseconds: 100));
-      await tapMenu(tester);
-      await tester.tap(find.byKey(const Key('menuMarkHere')));
+    /// A finger held [off] from the middle of the chart, where the boat is.
+    Future<void> hold(WidgetTester tester, [Offset off = Offset.zero]) async {
+      final g = await tester.startGesture(
+        tester.getCenter(find.byType(FlutterMap)) + off,
+      );
+      await tester.pump(const Duration(milliseconds: 700));
+      await g.up();
       await tester.pumpAndSettle();
+    }
+
+    Future<void> addMark(WidgetTester tester) async {
+      await tester.tap(find.byKey(const Key('placeAddMark')));
+      await tester.pumpAndSettle();
+    }
+
+    const old = 'GPS is old: a mark goes where you held.';
+
+    testWidgets('mark_here_saves_at_fix', (tester) async {
+      await openApp(tester);
+      await fix(tester);
+      // The finger is off by some pixels: the mark is still at the fix.
+      await hold(tester, const Offset(14, -12));
+      expect(find.text('Your boat'), findsOneWidget);
+      await addMark(tester);
 
       expect(api.savedWaypoints, hasLength(1));
       final w = api.savedWaypoints.single;
@@ -89,44 +107,42 @@ void main() {
         w.name,
         matches(RegExp(r'^Mark \d{1,2} [A-Z][a-z]{2} \d\d:\d\d$')),
       );
-      expect(find.byKey(const Key('menuMarkHere')), findsNothing);
+      expect(find.byKey(const Key('placeMenu')), findsNothing);
       expect(find.text('${w.name} dropped'), findsOneWidget);
       expect(find.text('Undo'), findsOneWidget);
     });
 
     testWidgets('mark_here_undo_deletes_it', (tester) async {
-      await openMenu(tester);
-      api.emitFix(_fix());
-      await tester.pump(const Duration(milliseconds: 100));
-      await tapMenu(tester);
-      await tester.tap(find.byKey(const Key('menuMarkHere')));
-      await tester.pumpAndSettle();
+      await openApp(tester);
+      await fix(tester);
+      await hold(tester);
+      await addMark(tester);
       final id = api.savedWaypoints.single.id;
       await tester.tap(find.byKey(const Key('messageAction')));
       await tester.pumpAndSettle();
       expect(api.deletedWaypoints, [id]);
     });
 
-    testWidgets('mark_here_disabled_without_fix', (tester) async {
-      await openMenu(tester);
-      await tapMenu(tester);
-      expect(find.text('Mark here and Start track need GPS.'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('menuMarkHere')));
-      await tester.pumpAndSettle();
+    testWidgets('no_boat_without_a_fix', (tester) async {
+      await openApp(tester);
+      await hold(tester);
+      expect(find.text('Your boat'), findsNothing);
+      expect(find.text(old), findsNothing);
       expect(api.savedWaypoints, isEmpty);
-      expect(find.byKey(const Key('menuMarkHere')), findsOneWidget);
     });
 
-    testWidgets('mark_here_disabled_when_gps_off', (tester) async {
+    testWidgets('no_snap_when_gps_off', (tester) async {
       final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
-      await openMenu(tester, gpsOff: off);
-      api.emitFix(_fix());
-      await tester.pump(const Duration(milliseconds: 100));
-      await tapMenu(tester);
-      expect(find.text('Mark here and Start track need GPS.'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('menuMarkHere')));
-      await tester.pumpAndSettle();
-      expect(api.savedWaypoints, isEmpty);
+      await openApp(tester, gpsOff: off);
+      await fix(tester);
+      await hold(tester, const Offset(14, -12));
+      expect(find.text('Your boat'), findsNothing);
+      expect(find.text(old), findsOneWidget);
+      await addMark(tester);
+      // Where the finger was, never the old place.
+      final w = api.waypoints.single;
+      expect(w.pos.lat, isNot(18.92));
+      expect(w.pos.lon, isNot(72.83));
     });
 
     testWidgets('mark_here_works_while_simulating_with_gps_off', (
@@ -134,29 +150,27 @@ void main() {
     ) async {
       final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
       api.simulating.value = true;
-      await openMenu(tester, gpsOff: off);
-      api.emitFix(_fix());
-      await tester.pump(const Duration(milliseconds: 100));
-      await tapMenu(tester);
-      expect(find.byKey(const Key('menuNeedsGps')), findsNothing);
-      await tester.tap(find.byKey(const Key('menuMarkHere')));
-      await tester.pumpAndSettle();
-      expect(api.savedWaypoints, hasLength(1));
+      await openApp(tester, gpsOff: off);
+      await fix(tester);
+      await hold(tester);
+      expect(find.text(old), findsNothing);
+      await addMark(tester);
+      expect(api.savedWaypoints.single.pos.lat, 18.92);
     });
 
-    testWidgets('mark_here_rechecks_when_gps_drops_with_menu_open', (
+    // The position is the one of the hold, which was current then.
+    testWidgets('gps_drop_with_the_menu_open_keeps_the_held_place', (
       tester,
     ) async {
       final off = ValueNotifier<GpsOff?>(null);
-      await openMenu(tester, gpsOff: off);
-      api.emitFix(_fix());
-      await tester.pump(const Duration(milliseconds: 100));
-      await tapMenu(tester);
+      await openApp(tester, gpsOff: off);
+      await fix(tester);
+      await hold(tester);
       off.value = GpsOff.locationOff;
-      await tester.tap(find.byKey(const Key('menuMarkHere')));
       await tester.pumpAndSettle();
-      expect(api.savedWaypoints, isEmpty);
-      expect(find.text('GPS position is out of date'), findsOneWidget);
+      await addMark(tester);
+      expect(api.savedWaypoints.single.pos.lat, 18.92);
+      expect(api.savedWaypoints.single.pos.lon, 72.83);
     });
   });
 }

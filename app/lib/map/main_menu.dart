@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The chart's menu: big action buttons, the Day | Dusk | Night choice, and
-/// one row for each place.
+/// The chart's menu: one row for each place, and the colour choice (Auto |
+/// Day | Dusk | Night) at the bottom.
 library;
 
 import 'dart:math' as math;
@@ -13,30 +13,16 @@ import '../theme.dart';
 import '../widgets/segments.dart';
 
 /// A place the menu opens.
-enum MenuPlace { charts, marks, routes, tracks, settings }
+enum MenuPlace { charts, routes, tracks, marks, anchor, settings }
 
-/// A row the menu shows after its own places: one per panel a plugin
-/// offers. [id] keys the row (`menuExtra_<id>`).
-typedef MenuExtra = ({String id, String label, VoidCallback onTap});
-
-/// How the Drop anchor button shows.
-enum AnchorButton { hidden, needsBoatGps, ready, armed }
-
-/// The state of the anchor button. Not allowed on this device: hidden. A
-/// watch already armed: armed. Without a boat GPS (or when that is not
-/// known): needs one. Otherwise ready.
-AnchorButton anchorButtonFor({
-  required bool allowedHere,
-  required bool? boatGps,
-  required bool armed,
-}) {
-  if (!allowedHere) return AnchorButton.hidden;
-  if (armed) return AnchorButton.armed;
-  if (boatGps != true) return AnchorButton.needsBoatGps;
-  return AnchorButton.ready;
-}
-
-const needsBoatGpsText = 'Needs a boat GPS (Settings › GPS)';
+/// A row the menu shows among its own places: one per panel a plugin
+/// offers. [id] keys the row (`menuExtra_<id>`); [icon] is the plugin's.
+typedef MenuExtra = ({
+  String id,
+  String label,
+  IconData icon,
+  VoidCallback onTap,
+});
 
 class MainMenu extends StatelessWidget {
   const MainMenu({
@@ -44,182 +30,135 @@ class MainMenu extends StatelessWidget {
     required this.mode,
     required this.onSetMode,
     required this.recording,
-    required this.onMarkHere,
-    this.noPosition = false,
-    required this.onToggleTrack,
-    required this.onNewRoute,
-    required this.anchor,
-    required this.onAnchor,
+    required this.showAnchor,
+    required this.anchorArmed,
     required this.showCharts,
     required this.onPlace,
     this.extras = const [],
+    this.auto = false,
+    this.hand,
+    this.onFollowSun,
+    this.colourLine,
   });
+
+  /// As [MenuColours].
+  final bool auto;
+  final ColourModeDto? hand;
+  final VoidCallback? onFollowSun;
+  final String? colourLine;
 
   final ColourModeDto mode;
   final ValueChanged<ColourModeDto> onSetMode;
   final bool recording;
 
-  /// Null: no Mark here button.
-  final VoidCallback? onMarkHere;
-
-  /// No current position: Mark here and Start track are off, with one line
-  /// under the buttons that says why. A recording can still be stopped.
-  final bool noPosition;
-  final VoidCallback onToggleTrack;
-  final VoidCallback onNewRoute;
-  final AnchorButton anchor;
-  final VoidCallback onAnchor;
+  /// Whether an Anchor row shows: only where the watch may run. It is never
+  /// off; the page itself asks for what it needs.
+  final bool showAnchor;
+  final bool anchorArmed;
 
   /// Whether a Charts row shows (wide windows).
   final bool showCharts;
   final ValueChanged<MenuPlace> onPlace;
 
-  /// Rows after Settings (plugin panels), in this order.
+  /// Rows before Settings (plugin panels), in this order.
   final List<MenuExtra> extras;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    final scheme = theme.colorScheme;
     // The theme's red (night red in Night), not the scheme's error colour.
-    final red = theme.extension<DhruvaColors>()?.mob ?? scheme.error;
-    final grey = scheme.onSurface.withValues(alpha: 0.7);
-
-    final actions = <_Action>[
-      if (onMarkHere != null)
-        _Action(
-          const Key('menuMarkHere'),
-          Icons.add_location_alt,
-          'Mark here',
-          noPosition ? null : onMarkHere,
-        ),
-      _Action(
-        const Key('menuTrack'),
-        recording ? Icons.stop_circle : Icons.timeline,
-        recording ? 'Stop track' : 'Start track',
-        noPosition && !recording ? null : onToggleTrack,
-        dot: recording ? _dot(const Key('trackDot'), red, sizes) : null,
-      ),
-      _Action(const Key('menuNewRoute'), Icons.route, 'New route', onNewRoute),
-      if (anchor != AnchorButton.hidden)
-        _Action(
-          const Key('menuAnchor'),
-          Icons.anchor,
-          anchor == AnchorButton.armed ? 'Anchor watch on' : 'Drop anchor',
-          anchor == AnchorButton.needsBoatGps ? null : onAnchor,
-          note: anchor == AnchorButton.needsBoatGps ? needsBoatGpsText : null,
-        ),
-    ];
-
-    final shown = [
-      if (showCharts) (MenuPlace.charts, Icons.map, 'Charts'),
-      (MenuPlace.marks, Icons.place, 'Marks'),
-      (MenuPlace.routes, Icons.route, 'Routes'),
-      (MenuPlace.tracks, Icons.timeline, 'Tracks'),
-      (MenuPlace.settings, Icons.settings, 'Settings'),
-    ];
-
-    /// The place rows in a menu [width] wide. Where a word would break, the
-    /// arrows go first, then the icons.
-    List<Widget> places(double width) {
-      final word = _longestWord(context, [
-        for (final (_, _, label) in shown) label,
-        for (final x in extras) x.label,
-      ]);
-      // A picture and the gap beside it.
-      final picture = sizes.icon + sizes.gapSmall;
-      final room = width - 2 * sizes.gapSmall;
-      final arrow = word <= room - 2 * picture;
-      final icon = arrow || word <= room - picture;
-
-      Widget row(
-        String key,
-        IconData leading,
-        String label,
-        VoidCallback onTap, {
-        Widget? dot,
-      }) => ListTile(
-        key: Key(key),
-        // Close-set, so a narrow sheet still has room for the word.
-        contentPadding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
-        horizontalTitleGap: sizes.gapSmall,
-        minLeadingWidth: 0,
-        leading: icon ? Icon(leading) : null,
-        title: Text(label),
-        trailing: dot == null && !arrow
-            ? null
-            : Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (dot != null) ...[
-                    dot,
-                    if (arrow) SizedBox(width: sizes.gapSmall),
-                  ],
-                  if (arrow) const Icon(Icons.chevron_right),
-                ],
-              ),
-        onTap: onTap,
-      );
-
-      return [
-        for (final (p, leading, label) in shown)
-          row(
-            'menuPlace_${p.name}',
-            leading,
-            label,
-            () => onPlace(p),
-            dot: p == MenuPlace.tracks && recording
-                ? _dot(const Key('tracksDot'), red, sizes)
-                : null,
-          ),
-        for (final x in extras)
-          row('menuExtra_${x.id}', Icons.extension, x.label, x.onTap),
-      ];
-    }
-
-    // On a short screen (a phone held sideways) the place rows come first:
-    // the sheet scrolls, and they must be in view when it opens.
-    final short = MediaQuery.sizeOf(context).height < sizes.shortScreen;
+    final red = theme.extension<DhruvaColors>()?.mob ?? theme.colorScheme.error;
 
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.all(sizes.gapSmall),
         child: LayoutBuilder(
           builder: (context, box) {
-            final rows = places(box.maxWidth);
+            // Where a word would break, the arrows go first, then the icons.
+            final word = _longestWord(context);
+            // A picture and the gap beside it.
+            final picture = sizes.icon + sizes.gapSmall;
+            final room = box.maxWidth - 2 * sizes.gapSmall;
+            final arrow = word <= room - 2 * picture;
+            final pictures = arrow || word <= room - picture;
+
+            Widget row(
+              Key key,
+              IconData icon,
+              String label,
+              VoidCallback onTap, {
+              String? subtitle,
+              Widget? dot,
+            }) => ListTile(
+              key: key,
+              // Close-set, so a narrow sheet still has room for the word.
+              contentPadding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+              horizontalTitleGap: sizes.gapSmall,
+              minLeadingWidth: 0,
+              leading: pictures ? Icon(icon) : null,
+              title: Text(label),
+              subtitle: subtitle == null ? null : Text(subtitle),
+              trailing: dot == null && !arrow
+                  ? null
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        ?dot,
+                        if (dot != null && arrow)
+                          SizedBox(width: sizes.gapSmall),
+                        if (arrow) const Icon(Icons.chevron_right),
+                      ],
+                    ),
+              onTap: onTap,
+            );
+
+            Widget place(
+              MenuPlace p,
+              IconData icon, {
+              String? subtitle,
+              Widget? dot,
+            }) => row(
+              Key('menuPlace_${p.name}'),
+              icon,
+              _labels[p]!,
+              () => onPlace(p),
+              subtitle: subtitle,
+              dot: dot,
+            );
+
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (short) ...rows,
-                if (short) SizedBox(height: sizes.gapSmall),
-                _ActionButtons(actions),
-                if (noPosition && (onMarkHere != null || !recording))
-                  Padding(
-                    padding: EdgeInsets.only(top: sizes.gapSmall),
-                    child: Text(
-                      onMarkHere == null
-                          ? 'Start track needs GPS.'
-                          : recording
-                          ? 'Mark here needs GPS.'
-                          : 'Mark here and Start track need GPS.',
-                      key: const Key('menuNeedsGps'),
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodyMedium?.copyWith(color: grey),
-                    ),
-                  ),
-                SizedBox(height: sizes.gapSmall * 2),
-                Segments<ColourModeDto>(
-                  value: mode,
-                  choices: const [
-                    (ColourModeDto.day, 'colourChoice_day', 'Day'),
-                    (ColourModeDto.dusk, 'colourChoice_dusk', 'Dusk'),
-                    (ColourModeDto.night, 'colourChoice_night', 'Night'),
-                  ],
-                  onChanged: onSetMode,
+                if (showCharts) place(MenuPlace.charts, Icons.map),
+                place(MenuPlace.routes, Icons.route),
+                place(
+                  MenuPlace.tracks,
+                  Icons.timeline,
+                  dot: recording
+                      ? _dot(const Key('tracksDot'), red, sizes)
+                      : null,
                 ),
-                if (!short) ...[SizedBox(height: sizes.gapSmall), ...rows],
+                place(MenuPlace.marks, Icons.place),
+                if (showAnchor)
+                  place(
+                    MenuPlace.anchor,
+                    Icons.anchor,
+                    subtitle: anchorArmed ? 'Watch on' : null,
+                  ),
+                for (final x in extras)
+                  row(Key('menuExtra_${x.id}'), x.icon, x.label, x.onTap),
+                place(MenuPlace.settings, Icons.settings),
+                SizedBox(height: sizes.gapSmall),
+                MenuColours(
+                  mode: mode,
+                  onSetMode: onSetMode,
+                  auto: auto,
+                  hand: hand,
+                  onFollowSun: onFollowSun,
+                  line: colourLine,
+                ),
               ],
             );
           },
@@ -228,13 +167,28 @@ class MainMenu extends StatelessWidget {
     );
   }
 
-  /// The width of the longest word in [labels], as a row shows them.
-  double _longestWord(BuildContext context, List<String> labels) {
+  static const _labels = {
+    MenuPlace.charts: 'Charts',
+    MenuPlace.routes: 'Routes',
+    MenuPlace.tracks: 'Tracks',
+    MenuPlace.marks: 'Marks',
+    MenuPlace.anchor: 'Anchor',
+    MenuPlace.settings: 'Settings',
+  };
+
+  /// The width of the longest word the rows show.
+  double _longestWord(BuildContext context) {
     final style =
         ListTileTheme.of(context).titleTextStyle ??
         Theme.of(context).textTheme.bodyLarge;
     var width = 0.0;
-    for (final label in labels) {
+    for (final label in [
+      for (final MapEntry(:key, :value) in _labels.entries)
+        if ((key != MenuPlace.charts || showCharts) &&
+            (key != MenuPlace.anchor || showAnchor))
+          value,
+      for (final x in extras) x.label,
+    ]) {
       final painter = TextPainter(
         text: TextSpan(text: label, style: style),
         textDirection: Directionality.of(context),
@@ -254,189 +208,64 @@ class MainMenu extends StatelessWidget {
   );
 }
 
-/// One of the menu's action buttons.
-class _Action {
-  const _Action(
-    this.key,
-    this.icon,
-    this.label,
-    this.onTap, {
-    this.note,
-    this.dot,
+/// The colour choice at the bottom of the menu, and with Auto on the line
+/// that says what shows and until when.
+class MenuColours extends StatelessWidget {
+  const MenuColours({
+    super.key,
+    required this.mode,
+    required this.onSetMode,
+    this.auto = false,
+    this.hand,
+    this.onFollowSun,
+    this.line,
   });
 
-  final Key key;
-  final IconData icon;
-  final String label;
-  final VoidCallback? onTap;
+  final ColourModeDto mode;
+  final ValueChanged<ColourModeDto> onSetMode;
 
-  /// Why the button is off, under it.
-  final String? note;
-  final Widget? dot;
-}
+  /// Auto colours is on: an Auto choice comes first.
+  final bool auto;
 
-/// The action buttons. In one row, the icon over the label, where every
-/// label fits so in two lines at most with no word broken. Else (large
-/// text, a very narrow window) they wrap, the icon beside the label, with
-/// as few buttons across as the labels need. A label is never cut.
-class _ActionButtons extends StatelessWidget {
-  const _ActionButtons(this.actions);
+  /// With [auto], the colour picked by hand; null for Auto.
+  final ColourModeDto? hand;
+  final VoidCallback? onFollowSun;
+  final String? line;
 
-  final List<_Action> actions;
+  static const _modes = [
+    (ColourModeDto.day, 'colourChoice_day', 'Day'),
+    (ColourModeDto.dusk, 'colourChoice_dusk', 'Dusk'),
+    (ColourModeDto.night, 'colourChoice_night', 'Night'),
+  ];
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, box) {
-      final theme = Theme.of(context);
-      final sizes = DhruvaSizes.of(context);
-      final gap = sizes.gapSmall;
-      final style =
-          theme.outlinedButtonTheme.style?.textStyle?.resolve({}) ??
-          theme.textTheme.labelLarge;
-      final scaler = MediaQuery.textScalerOf(context);
-
-      double widthOf(int cols) => (box.maxWidth - gap * (cols - 1)) / cols;
-
-      /// The height of the tallest label [room] wide, or null if one needs
-      /// more than two lines there, or a broken word.
-      double? labels(double Function(_Action) room) {
-        var height = 0.0;
-        var fits = true;
-        for (final a in actions) {
-          final painter = TextPainter(
-            text: TextSpan(text: a.label, style: style),
-            textDirection: Directionality.of(context),
-            textScaler: scaler,
-          )..layout();
-          final wide = room(a);
-          if (painter.minIntrinsicWidth > wide) fits = false;
-          painter.layout(maxWidth: wide > 0 ? wide : 0);
-          if (painter.computeLineMetrics().length > 2) fits = false;
-          if (painter.height > height) height = painter.height;
-          painter.dispose();
-        }
-        return fits ? height : null;
-      }
-
-      // Inside a button: its padding and its border.
-      final inside = 2 * gap + 2;
-      final n = actions.length;
-      final one = widthOf(n) >= sizes.menuSquareMinWidth
-          ? labels((_) => widthOf(n) - inside)
-          : null;
-      final stacked = one != null;
-
-      var cols = n;
-      var height = sizes.bigButton;
-      if (one != null) {
-        height = math.max(height, one + sizes.icon + gap + inside);
-      } else {
-        // As many across as fit at the least width; a single 3-and-1
-        // split is made 2-and-2.
-        cols = ((box.maxWidth + gap) / (sizes.menuButtonMinWidth + gap))
-            .floor()
-            .clamp(1, n);
-        if (cols == 3 && n == 4) cols = 2;
-        // What the icon (and the recording dot) take beside the label.
-        double room(_Action a) =>
-            widthOf(cols) -
-            inside -
-            sizes.icon -
-            gap -
-            (a.dot == null ? 0 : sizes.gapSmall * 2.5);
-        var text = labels(room);
-        while (text == null && cols > 1) {
-          cols--;
-          text = labels(room);
-        }
-        if (text != null) height = math.max(height, text + inside);
-      }
-
-      return Wrap(
-        spacing: gap,
-        runSpacing: gap,
-        children: [
-          for (final a in actions)
-            SizedBox(
-              width: widthOf(cols),
-              child: _button(context, a, stacked: stacked, height: height),
-            ),
-        ],
+  Widget build(BuildContext context) {
+    if (!auto) {
+      return Segments<ColourModeDto>(
+        value: mode,
+        choices: _modes,
+        onChanged: onSetMode,
       );
-    },
-  );
-
-  Widget _button(
-    BuildContext context,
-    _Action a, {
-    required bool stacked,
-    required double height,
-  }) {
-    final theme = Theme.of(context);
-    final sizes = DhruvaSizes.of(context);
-    final note = a.note;
-    final dot = a.dot;
-    final icon = Icon(a.icon, size: sizes.icon);
-    final label = Text(a.label, textAlign: TextAlign.center);
-    final mark = dot == null
-        ? icon
-        : Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              dot,
-              SizedBox(width: sizes.gapSmall),
-              icon,
-            ],
-          );
+    }
+    final text = line;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        OutlinedButton(
-          key: a.key,
-          onPressed: a.onTap,
-          style: OutlinedButton.styleFrom(
-            minimumSize: Size(sizes.tapFloor, height),
-            padding: EdgeInsets.symmetric(
-              horizontal: sizes.gapSmall,
-              vertical: sizes.shortGap,
-            ),
-            visualDensity: VisualDensity.standard,
-            shape: stacked
-                ? RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(sizes.gapLarge),
-                  )
-                : null,
-          ),
-          child: stacked
-              ? Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    mark,
-                    SizedBox(height: sizes.gapSmall),
-                    label,
-                  ],
-                )
-              : Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    mark,
-                    SizedBox(width: sizes.gapSmall),
-                    Flexible(child: label),
-                  ],
-                ),
+        Segments<ColourModeDto?>(
+          value: hand,
+          choices: const [(null, 'colourChoice_auto', 'Auto'), ..._modes],
+          onChanged: (m) => m == null ? onFollowSun?.call() : onSetMode(m),
         ),
-        if (note != null)
-          Padding(
-            padding: EdgeInsets.only(top: sizes.gapSmall),
-            child: Text(
-              note,
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodyMedium?.copyWith(
-                color: theme.colorScheme.onSurface.withValues(alpha: 0.7),
-              ),
-            ),
+        if (text != null) ...[
+          SizedBox(height: DhruvaSizes.of(context).gapSmall),
+          Text(
+            text,
+            key: const Key('menuColourLine'),
+            textAlign: TextAlign.center,
+            style: Theme.of(context).textTheme.bodyMedium,
           ),
+        ],
       ],
     );
   }

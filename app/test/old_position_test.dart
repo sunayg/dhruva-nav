@@ -164,10 +164,27 @@ void main() {
         Finder centre(String words) =>
             wide ? find.text(words) : find.byTooltip(words);
 
-        Future<void> openMenu(WidgetTester tester) async {
-          if (wide) return;
-          await tester.tap(find.byKey(const Key('menuButton')));
+        /// Holds [at] with a finger and looks at the menu: the boat's own,
+        /// or a place's with the line that the GPS is old, or neither.
+        Future<void> holdAndExpect(
+          WidgetTester tester,
+          Finder at, {
+          bool boat = false,
+          bool oldLine = false,
+        }) async {
+          final g = await tester.startGesture(tester.getCenter(at));
+          await tester.pump(const Duration(milliseconds: 700));
+          await g.up();
           await _settle(tester);
+          expect(find.byKey(const Key('placeMenu')), findsOneWidget);
+          expect(find.text('Your boat'), boat ? findsOneWidget : findsNothing);
+          expect(
+            find.text('GPS is old: a mark goes where you held.'),
+            oldLine ? findsOneWidget : findsNothing,
+          );
+          await tester.binding.handlePopRoute();
+          await _settle(tester);
+          expect(find.byKey(const Key('placeMenu')), findsNothing);
         }
 
         void expectLive(WidgetTester tester) {
@@ -178,7 +195,7 @@ void main() {
           expect(_lastPos, findsNothing);
           expect(_strip, findsNothing);
           expect(find.byIcon(Icons.gps_off), findsNothing);
-          expect(centre('Following boat'), findsOneWidget);
+          expect(centre('Centred on boat'), findsOneWidget);
         }
 
         void expectOld(WidgetTester tester) {
@@ -190,7 +207,7 @@ void main() {
           expect(_oldBoat, findsOneWidget);
           expect(_boat, findsNothing);
           expect(centre('Last position'), findsOneWidget);
-          expect(centre('Following boat'), findsNothing);
+          expect(centre('Centred on boat'), findsNothing);
           expect(_readout, findsNothing);
           expect(_strip, findsOneWidget);
         }
@@ -216,32 +233,25 @@ void main() {
           await tester.pump();
           expect(_readout, findsNothing);
 
-          await openMenu(tester);
-          expect(find.byKey(const Key('menuNeedsGps')), findsOneWidget);
-          await tester.tap(find.byKey(const Key('menuMarkHere')));
-          await _settle(tester);
+          // Nothing snaps to the old boat.
+          await holdAndExpect(tester, _oldBoat, oldLine: true);
           expect(api.savedWaypoints, isEmpty);
 
           gpsOff.value = null;
           await _settle(tester);
           expect(_boat, findsOneWidget);
-          expect(find.byKey(const Key('menuNeedsGps')), findsNothing);
+          await holdAndExpect(tester, _boat, boat: true);
         });
 
         run('quiet_gps_and_recovery', (tester) async {
           await pump(tester);
           api.emitFix(_fix());
           await _settle(tester);
-          await openMenu(tester);
-          expect(find.byKey(const Key('menuNeedsGps')), findsNothing);
+          await holdAndExpect(tester, _boat, boat: true);
 
           api.emitPositionOld();
           await _settle(tester);
-          expect(find.byKey(const Key('menuNeedsGps')), findsOneWidget);
-          if (!wide) {
-            await tester.binding.handlePopRoute();
-            await _settle(tester);
-          }
+          await holdAndExpect(tester, _oldBoat, oldLine: true);
           expectOld(tester);
           expect(_noPosition, findsOneWidget);
 
@@ -295,7 +305,7 @@ void main() {
           expect(_boat, findsOneWidget);
           expect(_oldBoat, findsNothing);
           expect(_lastPos, findsNothing);
-          expect(centre('Following boat'), findsOneWidget);
+          expect(centre('Centred on boat'), findsOneWidget);
           expect(_noPosition, findsNothing);
 
           // Stopping it takes the pretend position away.
@@ -310,8 +320,7 @@ void main() {
           expect(_lastPos, findsNothing);
           expect(_noPosition, findsNothing);
           expect(centre('No position'), findsOneWidget);
-          await openMenu(tester);
-          expect(find.byKey(const Key('menuNeedsGps')), findsOneWidget);
+          await holdAndExpect(tester, find.byType(FlutterMap));
         });
 
         run('following_a_route', (tester) async {

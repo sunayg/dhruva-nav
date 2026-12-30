@@ -9,7 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
-import '../widgets/dhruva_page.dart' show errorText;
+import '../widgets/dhruva_page.dart' show failedText;
 
 /// The most an area can be moved on one axis, in metres.
 const cm93OffsetLimitM = 10000;
@@ -189,7 +189,7 @@ class _Cm93OffsetSheetState extends State<Cm93OffsetSheet> {
       if (!mounted) return;
       setState(() {
         _saving = false;
-        _error = 'Could not save: ${errorText(e)}';
+        _error = failedText('Could not save', e);
       });
       return;
     }

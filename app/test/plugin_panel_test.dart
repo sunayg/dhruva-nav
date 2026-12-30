@@ -25,6 +25,7 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'plugins/weather_support.dart' as w;
 import 'plugin_ui_support.dart';
+import 'helpers/menu_pages.dart';
 
 const _panel = 'main';
 
@@ -1177,18 +1178,19 @@ void main() {
       expect(find.text('Range rings has stopped'), findsNothing);
     });
 
-    testWidgets(
-      'menu lists plugin panels below built-in rows, by plugin name',
-      (tester) async {
-        await pumpChart(tester, const Size(800, 1400), UiSize.compact);
-        await tester.tap(find.byKey(const Key('menuButton')));
-        await tester.pumpAndSettle();
-        final settings = tester.getTopLeft(find.text('Settings')).dy;
-        final plugin = tester.getTopLeft(find.text('Range rings')).dy;
-        expect(plugin, greaterThan(settings));
-        expect(find.text('Rings panel'), findsNothing);
-      },
-    );
+    testWidgets('menu lists plugin panels above Settings, by plugin name', (
+      tester,
+    ) async {
+      await pumpChart(tester, const Size(800, 1400), UiSize.compact);
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      final settings = tester.getTopLeft(find.text('Settings')).dy;
+      final plugin = tester.getTopLeft(find.text('Range rings')).dy;
+      final anchor = tester.getTopLeft(find.text('Anchor')).dy;
+      expect(plugin, greaterThan(anchor));
+      expect(plugin, lessThan(settings));
+      expect(find.text('Rings panel'), findsNothing);
+    });
 
     testWidgets('a wide screen opens the panel beside the chart', (
       tester,
@@ -1473,7 +1475,7 @@ void main() {
       // The panel is open beside the chart; then a route edit starts.
       await tapInMenu(tester, panelRowKey);
       await tester.pumpAndSettle();
-      await tapInMenu(tester, const Key('menuNewRoute'));
+      await newRouteFromMenu(tester);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('doneButton')), findsOneWidget);
       await tester.tap(find.byKey(const Key('areaDraw_a')));
@@ -1496,7 +1498,7 @@ void main() {
       await tester.tap(find.byKey(const Key('areaDraw_a')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('areaCorner0')), findsOneWidget);
-      await tapInMenu(tester, const Key('menuNewRoute'));
+      await newRouteFromMenu(tester);
       await tester.pumpAndSettle();
       // Still drawing the area, and no route edit began.
       expect(find.byKey(const Key('areaCorner0')), findsOneWidget);

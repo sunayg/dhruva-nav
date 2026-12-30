@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `plugin_state_dto`, `quantity_dto`, `source_entries`, `sources_dto`, `start_field_tile`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -118,7 +118,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// is downloaded.
   Future<List<PackUpdateDto>> checkUpdates();
 
-  Future<MobClearReportDto> clearMob();
+  /// Clear the MOB, keeping its marks. `utc_offset_min` is the device's
+  /// offset from UTC (east positive), for the saved marks' local-time
+  /// names.
+  Future<MobClearReportDto> clearMob({required int utcOffsetMin});
 
   /// The outline of the CM93 area `key` with the offset (`east_m`,
   /// `north_m`) applied; null when the area is not known. Async: it may
@@ -128,6 +131,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double eastM,
     required double northM,
   });
+
+  /// Which colours to show now. Keeps no state: the app keeps the hand
+  /// choice and the saved place from the answer.
+  ColoursNowDto coloursNow({required ColoursAskDto ask});
 
   /// Save a hand-made copy of an automatic group. An unknown id is
   /// InvalidInput.
@@ -1743,6 +1750,112 @@ class Cm93AreaDto {
 
 enum ColourModeDto { day, dusk, night }
 
+/// Where the sun was worked out for: the boat now, the last known place, or
+/// nowhere yet.
+enum ColourPlaceDto { current, last, none }
+
+class ColoursAskDto {
+  /// Auto colours is on.
+  final bool auto;
+  final HandColourDto? hand;
+
+  /// The colours on screen now.
+  final ColourModeDto shown;
+
+  /// The `save_place` of an earlier answer.
+  final LatLonDto? savedPlace;
+
+  /// An anchor alarm or MOB alarm screen is up.
+  final bool alarmUp;
+
+  const ColoursAskDto({
+    required this.auto,
+    this.hand,
+    required this.shown,
+    this.savedPlace,
+    required this.alarmUp,
+  });
+
+  @override
+  int get hashCode =>
+      auto.hashCode ^
+      hand.hashCode ^
+      shown.hashCode ^
+      savedPlace.hashCode ^
+      alarmUp.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ColoursAskDto &&
+          runtimeType == other.runtimeType &&
+          auto == other.auto &&
+          hand == other.hand &&
+          shown == other.shown &&
+          savedPlace == other.savedPlace &&
+          alarmUp == other.alarmUp;
+}
+
+class ColoursNowDto {
+  /// The colours to show.
+  final ColourModeDto mode;
+
+  /// The hand choice to keep; `None` when there is none any more.
+  final HandColourDto? hand;
+
+  /// When the colours next change or the hand choice ends.
+  final PlatformInt64? nextMs;
+
+  /// What happens then; `None` also for the 24 hour end.
+  final SunEventDto? next;
+  final ColourPlaceDto place;
+
+  /// A brighter change waits for the alarm screen to close.
+  final bool waiting;
+
+  /// The place to keep, when there is a new one (else keep the old).
+  final LatLonDto? savePlace;
+
+  /// Ask again after this long (1 s to 60 s).
+  final int checkInMs;
+
+  const ColoursNowDto({
+    required this.mode,
+    this.hand,
+    this.nextMs,
+    this.next,
+    required this.place,
+    required this.waiting,
+    this.savePlace,
+    required this.checkInMs,
+  });
+
+  @override
+  int get hashCode =>
+      mode.hashCode ^
+      hand.hashCode ^
+      nextMs.hashCode ^
+      next.hashCode ^
+      place.hashCode ^
+      waiting.hashCode ^
+      savePlace.hashCode ^
+      checkInMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ColoursNowDto &&
+          runtimeType == other.runtimeType &&
+          mode == other.mode &&
+          hand == other.hand &&
+          nextMs == other.nextMs &&
+          next == other.next &&
+          place == other.place &&
+          waiting == other.waiting &&
+          savePlace == other.savePlace &&
+          checkInMs == other.checkInMs;
+}
+
 /// Which kind of thing keeps the main data file closed.
 enum DataStoreCauseDto {
   /// The first try at opening it has not ended.
@@ -2823,6 +2936,26 @@ enum GroupNoticeKind {
   unreadable,
 }
 
+/// A colour picked by hand, and when it gives way to Auto again (`None`
+/// until there is a place to work that out from).
+class HandColourDto {
+  final ColourModeDto mode;
+  final PlatformInt64? endsMs;
+
+  const HandColourDto({required this.mode, this.endsMs});
+
+  @override
+  int get hashCode => mode.hashCode ^ endsMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HandColourDto &&
+          runtimeType == other.runtimeType &&
+          mode == other.mode &&
+          endsMs == other.endsMs;
+}
+
 /// How import `id` ended. At most one of `done` and `cancelled` is true; with
 /// neither it stopped and can resume (`why` names the file and the problem
 /// when it failed; none for a stop the user or Android asked for).
@@ -3354,16 +3487,21 @@ class MobClearReportDto {
   final int saved;
   final Uint32List skipped;
   final String? resumeRouteName;
+  final MobClearTrackDto track;
 
   const MobClearReportDto({
     required this.saved,
     required this.skipped,
     this.resumeRouteName,
+    required this.track,
   });
 
   @override
   int get hashCode =>
-      saved.hashCode ^ skipped.hashCode ^ resumeRouteName.hashCode;
+      saved.hashCode ^
+      skipped.hashCode ^
+      resumeRouteName.hashCode ^
+      track.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3372,7 +3510,20 @@ class MobClearReportDto {
           runtimeType == other.runtimeType &&
           saved == other.saved &&
           skipped == other.skipped &&
-          resumeRouteName == other.resumeRouteName;
+          resumeRouteName == other.resumeRouteName &&
+          track == other.track;
+}
+
+/// The man overboard track that Clear stopped.
+enum MobClearTrackDto {
+  /// Nothing to say: no such track was stopped, or it has no points.
+  none,
+
+  /// Stopped, and saved.
+  saved,
+
+  /// Stopped; not all of it is saved yet.
+  notYet,
 }
 
 class MobGuidanceDto {
@@ -4171,6 +4322,9 @@ enum PluginHostDto {
 class PluginInfoDto {
   final String id;
   final String name;
+
+  /// The icon name the plugin asks for; the app may not know it.
+  final String? icon;
   final String version;
   final String author;
   final String licence;
@@ -4191,6 +4345,7 @@ class PluginInfoDto {
   const PluginInfoDto({
     required this.id,
     required this.name,
+    this.icon,
     required this.version,
     required this.author,
     required this.licence,
@@ -4211,6 +4366,7 @@ class PluginInfoDto {
   int get hashCode =>
       id.hashCode ^
       name.hashCode ^
+      icon.hashCode ^
       version.hashCode ^
       author.hashCode ^
       licence.hashCode ^
@@ -4233,6 +4389,7 @@ class PluginInfoDto {
           runtimeType == other.runtimeType &&
           id == other.id &&
           name == other.name &&
+          icon == other.icon &&
           version == other.version &&
           author == other.author &&
           licence == other.licence &&
@@ -4375,6 +4532,9 @@ enum PluginLevelDto { info, warning }
 class PluginManifestDto {
   final String id;
   final String name;
+
+  /// The icon name the plugin asks for; the app may not know it.
+  final String? icon;
   final String version;
 
   /// The plugin API it was written for.
@@ -4396,6 +4556,7 @@ class PluginManifestDto {
   const PluginManifestDto({
     required this.id,
     required this.name,
+    this.icon,
     required this.version,
     required this.api,
     required this.author,
@@ -4412,6 +4573,7 @@ class PluginManifestDto {
   int get hashCode =>
       id.hashCode ^
       name.hashCode ^
+      icon.hashCode ^
       version.hashCode ^
       api.hashCode ^
       author.hashCode ^
@@ -4430,6 +4592,7 @@ class PluginManifestDto {
           runtimeType == other.runtimeType &&
           id == other.id &&
           name == other.name &&
+          icon == other.icon &&
           version == other.version &&
           api == other.api &&
           author == other.author &&
@@ -5145,6 +5308,8 @@ class SourceEntryDto {
 
 /// What kind of charts a source gives.
 enum SourceFormatDto { kap, mbtiles, s57, shapefile, pmtiles }
+
+enum SunEventDto { firstLight, sunrise, sunset, dark }
 
 enum TextStyleDto { body, caption, heading, warning }
 

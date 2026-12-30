@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The draft sheet: what a plugin proposes, with Approve and Dismiss. The
+/// The draft sheet: what a plugin proposes, with Save and Discard. The
 /// sheet keeps the draft it opened with and approves exactly that one (by
 /// its hash); if the plugin changed it meanwhile, the engine refuses and
 /// the person is told. While the sheet is open the draft is drawn on the
@@ -128,7 +128,7 @@ class DraftSheetBody extends StatelessWidget {
                     minimumSize: Size(sizes.buttonMinWidth, sizes.button),
                   ),
                   onPressed: busy ? null : onApprove,
-                  child: const Text('Approve'),
+                  child: const Text('Save'),
                 ),
               ),
               SizedBox(width: sizes.gap),
@@ -139,7 +139,7 @@ class DraftSheetBody extends StatelessWidget {
                     minimumSize: Size(sizes.buttonMinWidth, sizes.button),
                   ),
                   onPressed: busy ? null : onDismiss,
-                  child: const Text('Dismiss'),
+                  child: const Text('Discard'),
                 ),
               ),
             ],

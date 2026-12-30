@@ -352,6 +352,11 @@ abstract class EngineApi {
   /// Whether [lastFix] is too old to be where the boat is now.
   bool positionIsOld();
 
+  /// Which colours to show now. The engine keeps no state for this: keep the
+  /// `hand` choice and `savePlace` of the answer, and ask again after
+  /// `checkInMs`.
+  ColoursNowDto coloursNow(ColoursAskDto ask);
+
   /// The smoothed speed and course shown with the last fix.
   MotionDto lastMotion();
 
@@ -492,7 +497,10 @@ abstract class EngineApi {
 
   /// A note about a followed route that came back after a restart.
   String? followNote();
-  Future<MobClearReportDto> clearMob();
+
+  /// Clear the MOB, keeping its marks. [utcOffsetMin] is the device's offset
+  /// from UTC (east positive): the saved marks are named in local time.
+  Future<MobClearReportDto> clearMob(int utcOffsetMin);
   void resumeSuspendedRoute();
   void discardSuspendedRoute();
 
@@ -1276,6 +1284,9 @@ class BridgeEngineApi extends EngineApi {
   bool positionIsOld() => _engine.positionIsOld();
 
   @override
+  ColoursNowDto coloursNow(ColoursAskDto ask) => _engine.coloursNow(ask: ask);
+
+  @override
   MotionDto lastMotion() => _engine.lastMotion();
 
   @override
@@ -1409,7 +1420,8 @@ class BridgeEngineApi extends EngineApi {
   @override
   String? followNote() => _engine.followNote();
   @override
-  Future<MobClearReportDto> clearMob() => _engine.clearMob();
+  Future<MobClearReportDto> clearMob(int utcOffsetMin) =>
+      _engine.clearMob(utcOffsetMin: utcOffsetMin);
   @override
   void resumeSuspendedRoute() => _engine.resumeSuspendedRoute();
   @override

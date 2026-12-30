@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
+import 'plugin_icon.dart';
 import 'plugin_widgets.dart';
 import 'schema_form.dart';
 
@@ -128,6 +129,7 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
     return DhruvaPage(
       api: _api,
       title: p?.name ?? 'Plugin',
+      icon: p == null ? null : pluginIcon(p.icon),
       child: SingleChildScrollView(
         padding: EdgeInsets.all(sizes.pagePad),
         child: Column(
@@ -156,10 +158,12 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
                 style: detail,
               ),
               if (p.memoryBytes > 0)
-                Text('Memory in use: ${mib(p.memoryBytes)}', style: detail),
+                Text(
+                  'Memory in use: ${megabytes(p.memoryBytes)}',
+                  style: detail,
+                ),
               Text(
-                'Storage: ${mib(p.storageUsedBytes)} of '
-                '${mib(p.storageBytes)}',
+                storageLine(p.storageUsedBytes, p.storageBytes),
                 style: detail,
               ),
               const PluginHeading('Permissions'),

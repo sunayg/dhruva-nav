@@ -69,8 +69,6 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('menuButton')));
     await tester.pumpAndSettle();
-    // The menu is narrow beside the strips: the row may need a scroll (the
-    // test font draws each letter a full em wide).
     await tester.ensureVisible(find.text('Settings'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Settings'));

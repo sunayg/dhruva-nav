@@ -15,7 +15,7 @@ import '../gps/gps_off.dart';
 import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
-import '../widgets/dhruva_page.dart' show confirmDelete, errorText;
+import '../widgets/dhruva_page.dart' show confirmDelete, failedText;
 import '../widgets/simulator_banner.dart';
 import 'hold_detector.dart';
 import 'mob_button.dart';
@@ -53,8 +53,34 @@ class MobOverlay extends StatefulWidget {
 }
 
 class _MobOverlayState extends State<MobOverlay> {
-  /// What the last clear said, until the crew has answered it.
+  /// What the last clear said, until the crew has answered it. A man
+  /// overboard drops it for good: the engine keeps the paused route and
+  /// offers it again at the next clear.
   MobClearReportDto? _report;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.mob.addListener(_dropReport);
+  }
+
+  @override
+  void didUpdateWidget(MobOverlay old) {
+    super.didUpdateWidget(old);
+    if (old.mob == widget.mob) return;
+    old.mob.removeListener(_dropReport);
+    widget.mob.addListener(_dropReport);
+  }
+
+  @override
+  void dispose() {
+    widget.mob.removeListener(_dropReport);
+    super.dispose();
+  }
+
+  void _dropReport() {
+    if (widget.mob.active) _report = null;
+  }
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -74,7 +100,11 @@ class _MobOverlayState extends State<MobOverlay> {
                 onPlaceByHand: widget.onPlaceByHand,
                 onChart: widget.onChart,
                 gpsOff: widget.gpsOff,
-                onCleared: (r) => setState(() => _report = r),
+                // The MOB screen may be gone by now: this State is not.
+                onCleared: (r) {
+                  // A press while the clear was pending: too late to say it.
+                  if (!widget.mob.active) setState(() => _report = r);
+                },
               ),
             ),
           ),
@@ -82,7 +112,9 @@ class _MobOverlayState extends State<MobOverlay> {
       }
       final report = _report;
       if (report != null &&
-          (report.resumeRouteName != null || report.skipped.isNotEmpty)) {
+          (report.resumeRouteName != null ||
+              report.skipped.isNotEmpty ||
+              report.track != MobClearTrackDto.none)) {
         return _ClearedPanel(
           mob: widget.mob,
           report: report,
@@ -153,6 +185,12 @@ class _Look {
     side: BorderSide(color: colors.alarmButtonText, width: sizes.noteBorder),
     textStyle: text.titleLarge!.copyWith(fontWeight: FontWeight.w900),
   );
+}
+
+/// A short, wide screen, where [_Frame] has two columns.
+bool _isWideFrame(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return size.width > size.height && isShortScreen(context);
 }
 
 /// The frame all MOB screens share: banner, border, a scrolling body.
@@ -389,8 +427,7 @@ class _MobScreenState extends State<MobScreen> {
     final cause = mobAlarmCause(mob);
     // A sound that may still be on keeps Silence on the screen.
     final sounding = cause != null || mob.soundMayBeOn;
-    final size = MediaQuery.sizeOf(context);
-    final wide = size.width > size.height && isShortScreen(context);
+    final wide = _isWideFrame(context);
     final title = Text('MAN OVERBOARD', style: look.title);
     // The hold button for a second mark: at the top, far from Silence,
     // Chart and Clear, and it never scrolls away.
@@ -504,7 +541,7 @@ class _MobScreenState extends State<MobScreen> {
     final gpsOff = mob.api.simulating.value && !s.simulatorNote
         ? null
         : widget.gpsOff?.value;
-    final repeated = mobCauseNotice(cause);
+    final repeated = mobCauseNotice(cause, s);
     Widget note(String text, {Key? key}) => Padding(
       padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
       child: Text(text, key: key, style: look.notice),
@@ -539,7 +576,10 @@ class _MobScreenState extends State<MobScreen> {
         SizedBox(height: look.sizes.gap),
       ],
       if (toPlace != null) ...[
-        note(mobNoPositionReason(gpsOff, mobMarkAgeS(s, toPlace))),
+        // With GPS lost and no old position, the notice (or the block) has
+        // said it. Why the GPS is off is still told.
+        if (gpsOff != null || !mobGpsLostWithNoPosition(s))
+          note(mobNoPositionReason(gpsOff, mobMarkAgeS(s, toPlace))),
         Padding(
           padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
           child: Text(
@@ -859,8 +899,9 @@ class _ClearButton extends StatelessWidget {
   }
 }
 
-/// After a clear that worked: say what was not saved, and offer the route
-/// back. It stays until answered, so a route is never dropped by accident.
+/// After a clear that worked: say what became of the MOB track and what
+/// was not saved, and offer the route back. It stays until answered, so a
+/// route is never dropped by accident, or until the next man overboard.
 class _ClearedPanel extends StatefulWidget {
   const _ClearedPanel({
     required this.mob,
@@ -883,7 +924,7 @@ class _ClearedPanelState extends State<_ClearedPanel> {
     try {
       call();
     } catch (e) {
-      setState(() => _error = 'Could not $what: ${errorText(e)}');
+      setState(() => _error = failedText('Could not $what', e));
       return;
     }
     widget.onDone();
@@ -895,6 +936,11 @@ class _ClearedPanelState extends State<_ClearedPanel> {
     final api = widget.mob.api;
     final route = widget.report.resumeRouteName;
     final skipped = widget.report.skipped;
+    final track = switch (widget.report.track) {
+      MobClearTrackDto.none => null,
+      MobClearTrackDto.saved => 'Track saved',
+      MobClearTrackDto.notYet => 'Track not saved yet',
+    };
     Widget button(
       Key key,
       String label,
@@ -915,8 +961,17 @@ class _ClearedPanelState extends State<_ClearedPanel> {
     return _Frame(
       key: const Key('mobClearedPanel'),
       api: api,
+      wide: _isWideFrame(context),
+      header: Text('MOB cleared', style: look.title),
+      // The next man overboard needs no answer first. Where the MOB screen
+      // has it. No tooltip: there is no Overlay above this panel.
+      corner: MobButton(onPressed: widget.mob.press, tooltip: false),
       children: [
-        Text('MOB cleared', style: look.title),
+        if (track != null)
+          Padding(
+            padding: EdgeInsets.only(top: look.sizes.gapLarge),
+            child: Text(track, style: look.notice),
+          ),
         if (skipped.isNotEmpty)
           Padding(
             padding: EdgeInsets.only(top: look.sizes.gapLarge),

@@ -19,6 +19,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'fakes/test_view.dart';
+import 'helpers/menu_pages.dart';
 
 class _Api extends FakeEngineApi {
   /// When set, [suggestRouteName] waits for it.
@@ -113,7 +114,7 @@ void main() {
   }
 
   Future<void> drawRoute(WidgetTester tester) async {
-    await fromMenu(tester, 'menuNewRoute');
+    await newRouteFromMenu(tester);
     await tapChart(tester, const Offset(-100, -150));
     await tapChart(tester, const Offset(0, -100));
     await tapChart(tester, const Offset(100, -50));
@@ -216,7 +217,7 @@ void main() {
         ),
       );
       await settle(tester);
-      await fromMenu(tester, 'menuTrack');
+      await toggleTrackFromMenu(tester);
       expect(api.startedTracks.single, matches(_stamped));
       expect(api.startedTracks.single, startsWith('Track '));
     });

@@ -375,7 +375,7 @@ fn renaming_the_route_a_mob_suspended() {
     let e = open(config(d.path(), &clock));
     assert_eq!(suspended(e.mob_state()).as_deref(), Some("New"));
     assert_eq!(e.active_route_id(), None);
-    e.clear_mob().unwrap();
+    e.clear_mob(0).unwrap();
     e.resume_suspended_route().unwrap();
     assert_eq!(e.active_route().unwrap().name, "New");
     assert_eq!(e.active_route_next(), Some(2));

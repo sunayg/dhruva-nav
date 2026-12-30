@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "list_version": 2,
+ "list_version": 3,
  "as_of": "2026-12-23",
  "sources": [
   {
@@ -1536,7 +1536,7 @@
    "packs": [
     {
      "id": "gshhg-all",
-     "name": "World coastline, all levels",
+     "name": "World coastline",
      "url": "https://www.soest.hawaii.edu/pwessel/gshhg/gshhg-shp-2.3.7.zip",
      "bytes": 149157845,
      "unpacked_bytes": 298315690,

@@ -1089,6 +1089,26 @@ class FakeEngineApi extends EngineApi {
   @override
   bool positionIsOld() => positionOld && fix != null;
 
+  /// Every question put to [coloursNow], in order.
+  final coloursAsks = <ColoursAskDto>[];
+
+  /// The answer of [coloursNow]. The fake works out no sun: left null, it
+  /// keeps the hand choice, or else what is shown, with no place.
+  ColoursNowDto Function(ColoursAskDto ask)? coloursAnswer;
+
+  @override
+  ColoursNowDto coloursNow(ColoursAskDto ask) {
+    coloursAsks.add(ask);
+    return coloursAnswer?.call(ask) ??
+        ColoursNowDto(
+          mode: ask.hand?.mode ?? ask.shown,
+          hand: ask.hand,
+          place: ColourPlaceDto.none,
+          waiting: false,
+          checkInMs: 60000,
+        );
+  }
+
   @override
   PositionFixDto? lastFix() {
     calls.add('lastFix');
@@ -1698,6 +1718,12 @@ class FakeEngineApi extends EngineApi {
   /// While set, [clearMob] waits for it to complete (a slow engine).
   Completer<void>? clearMobGate;
 
+  /// What [clearMob] says about the man overboard track.
+  MobClearTrackDto clearMobTrack = MobClearTrackDto.none;
+
+  /// The device offset from UTC given to the last [clearMob].
+  int? clearMobUtcOffsetMin;
+
   /// When set, [markMob] throws it (the engine cannot really fail here).
   Object? markMobError;
 
@@ -2000,8 +2026,9 @@ class FakeEngineApi extends EngineApi {
   /// Fails with [clearMobError] if set (the MOB then stays active). Else
   /// every mark with a position is saved, and the MOB goes inactive.
   @override
-  Future<MobClearReportDto> clearMob() async {
+  Future<MobClearReportDto> clearMob(int utcOffsetMin) async {
     mobCalls.add('clearMob');
+    clearMobUtcOffsetMin = utcOffsetMin;
     // A test can hold the call open to see the screen while it is pending.
     final gate = clearMobGate;
     if (gate != null) await gate.future;
@@ -2042,6 +2069,7 @@ class FakeEngineApi extends EngineApi {
       saved: saved,
       skipped: Uint32List.fromList(skipped),
       resumeRouteName: route,
+      track: clearMobTrack,
     );
   }
 
@@ -2538,6 +2566,7 @@ class FakeEngineApi extends EngineApi {
     _plugins[m.id] = _FakePlugin(
       id: m.id,
       name: m.name,
+      icon: m.icon,
       version: m.version,
       author: m.author,
       licence: m.licence,
@@ -3224,6 +3253,7 @@ class _FakePlugin {
   _FakePlugin({
     required this.id,
     required this.name,
+    required this.icon,
     required this.version,
     required this.author,
     required this.licence,
@@ -3237,6 +3267,7 @@ class _FakePlugin {
 
   final String id;
   final String name;
+  final String? icon;
   final String version;
   final String author;
   final String licence;
@@ -3254,6 +3285,7 @@ class _FakePlugin {
   PluginInfoDto dto() => PluginInfoDto(
     id: id,
     name: name,
+    icon: icon,
     version: version,
     author: author,
     licence: licence,

@@ -16,8 +16,9 @@
 //! - A draft never changes once made. It carries a hash of what the app shows
 //!   (the data, the engine's summary, the note and the source name); approve
 //!   with another hash is refused, and the hash is checked again first.
-//! - The summary is written here, from the data. Whatever text the plugin
-//!   adds is the `note`, plain text of at most 300 characters, shown quoted.
+//! - The summary is written here, from the data and the source's name
+//!   (cleaned and cut as a route name is). Whatever text the plugin adds is
+//!   the `note`, plain text of at most 300 characters, shown quoted.
 //! - Ids are the engine's. A plugin cannot choose the id of a route, a mark
 //!   or a track, so approving can never overwrite one that exists.
 //! - At most 20 drafts per source, 24 hours each, kept in memory only, and
@@ -101,7 +102,7 @@ pub struct Draft {
     pub data: DraftData,
     /// Plugin text, at most 300 characters, shown quoted.
     pub note: Option<String>,
-    /// Written by the engine from `data`.
+    /// Written by the engine from `data` and the source name.
     pub summary: String,
     pub created_ms: i64,
     /// Covers the data, summary, note and source name.
@@ -260,21 +261,22 @@ fn path_nm(points: impl IntoIterator<Item = LatLon>) -> f64 {
     total
 }
 
-/// The summary the person reads, from the data alone.
-pub fn summarise(data: &DraftData) -> String {
+/// The sentence the person reads: what is proposed and by whom. The source
+/// name comes from the plugin, so it is cleaned and cut as any name is: it
+/// cannot push the facts after it off the screen.
+pub fn summarise(data: &DraftData, source_name: &str) -> String {
+    let from = summary_name(&clean_name(source_name, "a plugin"));
     match data {
         DraftData::NewRoute(r) => format!(
-            "New route \"{}\", {} {}, {:.1} nm",
-            summary_name(&r.name),
+            "New route from {from}: {} {}, {:.1} nm",
             r.points.len().saturating_sub(1),
             if r.points.len() == 2 { "leg" } else { "legs" },
             path_nm(r.points.iter().map(|p| p.pos))
         ),
-        DraftData::NewMarks(m) if m.len() == 1 => "1 new mark".to_string(),
-        DraftData::NewMarks(m) => format!("{} new marks", m.len()),
+        DraftData::NewMarks(m) if m.len() == 1 => format!("1 new mark from {from}"),
+        DraftData::NewMarks(m) => format!("{} new marks from {from}", m.len()),
         DraftData::NewTrack(t) => format!(
-            "New track \"{}\", {:.1} nm",
-            summary_name(&t.name),
+            "New track from {from}: {:.1} nm",
             crate::store::track_length_nm(&t.points)
         ),
     }
@@ -616,7 +618,7 @@ impl Drafts {
         note: Option<String>,
     ) -> std::result::Result<Draft, AddError> {
         let created_ms = self.now().timestamp_millis();
-        let summary = summarise(&data);
+        let summary = summarise(&data, &source_name);
         let bytes = estimated_bytes(&data, note.as_deref(), &summary);
         let hash = hash_of(&source, &source_name, &data, &note, &summary);
         let mut g = lock(&self.m);

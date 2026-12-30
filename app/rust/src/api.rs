@@ -18,12 +18,13 @@ use dhruva_engine::import_job::{self, JobEnd};
 use dhruva_engine::places::{self, Place};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartCard, ChartHere, ChartHereState, ChartObject,
-    ChartProblem, Cm93AreaInfo, DataStoreCause, DataStoreError, DoneCounts, DownloadJob, Engine,
-    EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus, GroupNotice, ImportState,
-    InstalledPack, JobPhase, MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState,
-    ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy,
-    PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation,
-    VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
+    ChartProblem, Cm93AreaInfo, ColoursAsk, ColoursNow, DataStoreCause, DataStoreError, DoneCounts,
+    DownloadJob, Engine, EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus,
+    GroupNotice, HandColour, ImportState, InstalledPack, JobPhase, MarkItem, MarkView, MobCause,
+    MobClearReport, MobClearTrack, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX,
+    ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PlaceFrom, PositionFix, Prim, Route,
+    RouteSummary, SimConfig, SunEvent, Track, TrackPoint, TrackSummary, Variation, VariationSource,
+    ViewArea, ViewCoverage, Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -187,6 +188,126 @@ impl From<ColourModeDto> for ColourMode {
             ColourModeDto::Day => ColourMode::Day,
             ColourModeDto::Dusk => ColourMode::Dusk,
             ColourModeDto::Night => ColourMode::Night,
+        }
+    }
+}
+
+impl From<ColourMode> for ColourModeDto {
+    fn from(m: ColourMode) -> Self {
+        match m {
+            ColourMode::Day => ColourModeDto::Day,
+            ColourMode::Dusk => ColourModeDto::Dusk,
+            ColourMode::Night => ColourModeDto::Night,
+        }
+    }
+}
+
+// Auto colours. See `Engine::colours`.
+
+/// A colour picked by hand, and when it gives way to Auto again (`None`
+/// until there is a place to work that out from).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandColourDto {
+    pub mode: ColourModeDto,
+    pub ends_ms: Option<i64>,
+}
+
+impl From<HandColourDto> for HandColour {
+    fn from(h: HandColourDto) -> Self {
+        HandColour {
+            mode: h.mode.into(),
+            // A saved time that is no time has passed.
+            ends: h
+                .ends_ms
+                .map(|ms| from_ms(ms).unwrap_or(DateTime::<Utc>::MIN_UTC)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SunEventDto {
+    FirstLight,
+    Sunrise,
+    Sunset,
+    Dark,
+}
+
+/// Where the sun was worked out for: the boat now, the last known place, or
+/// nowhere yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColourPlaceDto {
+    Current,
+    Last,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColoursAskDto {
+    /// Auto colours is on.
+    pub auto: bool,
+    pub hand: Option<HandColourDto>,
+    /// The colours on screen now.
+    pub shown: ColourModeDto,
+    /// The `save_place` of an earlier answer.
+    pub saved_place: Option<LatLonDto>,
+    /// An anchor alarm or MOB alarm screen is up.
+    pub alarm_up: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColoursNowDto {
+    /// The colours to show.
+    pub mode: ColourModeDto,
+    /// The hand choice to keep; `None` when there is none any more.
+    pub hand: Option<HandColourDto>,
+    /// When the colours next change or the hand choice ends.
+    pub next_ms: Option<i64>,
+    /// What happens then; `None` also for the 24 hour end.
+    pub next: Option<SunEventDto>,
+    pub place: ColourPlaceDto,
+    /// A brighter change waits for the alarm screen to close.
+    pub waiting: bool,
+    /// The place to keep, when there is a new one (else keep the old).
+    pub save_place: Option<LatLonDto>,
+    /// Ask again after this long (1 s to 60 s).
+    pub check_in_ms: u32,
+}
+
+impl From<ColoursAskDto> for ColoursAsk {
+    fn from(a: ColoursAskDto) -> Self {
+        ColoursAsk {
+            auto: a.auto,
+            hand: a.hand.map(Into::into),
+            shown: a.shown.into(),
+            saved_place: a.saved_place.map(Into::into),
+            alarm_up: a.alarm_up,
+        }
+    }
+}
+
+impl From<ColoursNow> for ColoursNowDto {
+    fn from(n: ColoursNow) -> Self {
+        ColoursNowDto {
+            mode: n.mode.into(),
+            hand: n.hand.map(|h| HandColourDto {
+                mode: h.mode.into(),
+                ends_ms: h.ends.map(|t| t.timestamp_millis()),
+            }),
+            next_ms: n.next_at.map(|t| t.timestamp_millis()),
+            next: n.next_event.map(|e| match e {
+                SunEvent::FirstLight => SunEventDto::FirstLight,
+                SunEvent::Sunrise => SunEventDto::Sunrise,
+                SunEvent::Sunset => SunEventDto::Sunset,
+                SunEvent::Dark => SunEventDto::Dark,
+            }),
+            place: match n.place {
+                PlaceFrom::Current => ColourPlaceDto::Current,
+                PlaceFrom::Last => ColourPlaceDto::Last,
+                PlaceFrom::None => ColourPlaceDto::None,
+            },
+            waiting: n.waiting,
+            save_place: n.save_place.map(Into::into),
+            check_in_ms: u32::try_from(n.check_in.num_milliseconds()).unwrap_or(1_000),
         }
     }
 }
@@ -1310,6 +1431,28 @@ pub struct MobClearReportDto {
     pub saved: u32,
     pub skipped: Vec<u32>,
     pub resume_route_name: Option<String>,
+    pub track: MobClearTrackDto,
+}
+
+/// The man overboard track that Clear stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobClearTrackDto {
+    /// Nothing to say: no such track was stopped, or it has no points.
+    None,
+    /// Stopped, and saved.
+    Saved,
+    /// Stopped; not all of it is saved yet.
+    NotYet,
+}
+
+impl From<MobClearTrack> for MobClearTrackDto {
+    fn from(t: MobClearTrack) -> Self {
+        match t {
+            MobClearTrack::None => MobClearTrackDto::None,
+            MobClearTrack::Saved => MobClearTrackDto::Saved,
+            MobClearTrack::NotYet => MobClearTrackDto::NotYet,
+        }
+    }
 }
 
 impl From<MobCause> for MobCauseDto {
@@ -1423,6 +1566,7 @@ impl From<MobClearReport> for MobClearReportDto {
             saved: u32::try_from(r.saved.len()).unwrap_or(u32::MAX),
             skipped: r.skipped,
             resume_route_name: r.resume_route.map(|(_, name)| name),
+            track: r.track.into(),
         }
     }
 }
@@ -3211,6 +3355,13 @@ impl DhruvaEngine {
         self.engine.position_is_old()
     }
 
+    /// Which colours to show now. Keeps no state: the app keeps the hand
+    /// choice and the saved place from the answer.
+    #[frb(sync)]
+    pub fn colours_now(&self, ask: ColoursAskDto) -> ColoursNowDto {
+        self.engine.colours(&ask.into()).into()
+    }
+
     /// The smoothed speed and course shown with the last fix.
     #[frb(sync)]
     pub fn last_motion(&self) -> MotionDto {
@@ -3854,8 +4005,11 @@ impl DhruvaEngine {
         self.engine.mob_restore_error()
     }
 
-    pub fn clear_mob(&self) -> Result<MobClearReportDto, BridgeError> {
-        Ok(self.engine.clear_mob()?.into())
+    /// Clear the MOB, keeping its marks. `utc_offset_min` is the device's
+    /// offset from UTC (east positive), for the saved marks' local-time
+    /// names.
+    pub fn clear_mob(&self, utc_offset_min: i32) -> Result<MobClearReportDto, BridgeError> {
+        Ok(self.engine.clear_mob(utc_offset_min)?.into())
     }
 
     #[frb(sync)]
@@ -4409,6 +4563,8 @@ pub struct PluginPermissionDto {
 pub struct PluginInfoDto {
     pub id: String,
     pub name: String,
+    /// The icon name the plugin asks for; the app may not know it.
+    pub icon: Option<String>,
     pub version: String,
     pub author: String,
     pub licence: String,
@@ -4445,6 +4601,7 @@ impl From<dhruva_engine::PluginInfo> for PluginInfoDto {
         PluginInfoDto {
             id: i.id,
             name: i.name,
+            icon: i.icon,
             version: i.version,
             author: i.author,
             licence: i.licence,
@@ -4494,6 +4651,8 @@ pub enum TrustDto {
 pub struct PluginManifestDto {
     pub id: String,
     pub name: String,
+    /// The icon name the plugin asks for; the app may not know it.
+    pub icon: Option<String>,
     pub version: String,
     /// The plugin API it was written for.
     pub api: String,
@@ -4557,6 +4716,7 @@ impl From<dhruva_engine::InstallOffer> for InstallOfferDto {
             manifest: PluginManifestDto {
                 id: m.id,
                 name: m.name,
+                icon: m.icon,
                 version: m.version.to_string(),
                 api: m.api.to_string(),
                 author: m.author,
@@ -6815,6 +6975,20 @@ mod tests {
     use super::*;
     use dhruva_engine::{CauseState, MobActive};
 
+    #[test]
+    fn a_saved_hand_time_that_is_no_time_has_passed() {
+        let hand = |ends_ms| {
+            HandColour::from(HandColourDto {
+                mode: ColourModeDto::Night,
+                ends_ms,
+            })
+            .ends
+        };
+        assert_eq!(hand(Some(i64::MAX)), Some(DateTime::<Utc>::MIN_UTC));
+        assert_eq!(hand(None), None);
+        assert_eq!(hand(Some(0)), DateTime::from_timestamp_millis(0));
+    }
+
     fn waypoint(name: &str, lat: f64) -> dhruva_engine::model::Waypoint {
         dhruva_engine::model::Waypoint {
             id: Uuid::new_v4(),
@@ -7334,7 +7508,15 @@ mod tests {
             saved: vec![Uuid::new_v4(), Uuid::new_v4()],
             skipped: vec![3],
             resume_route: Some((Uuid::new_v4(), "Home".into())),
+            track: MobClearTrack::Saved,
         });
+        assert_eq!(r.track, MobClearTrackDto::Saved);
+        for (from, to) in [
+            (MobClearTrack::None, MobClearTrackDto::None),
+            (MobClearTrack::NotYet, MobClearTrackDto::NotYet),
+        ] {
+            assert_eq!(MobClearTrackDto::from(from), to);
+        }
         assert_eq!(r.saved, 2);
         assert_eq!(r.skipped, vec![3]);
         assert_eq!(r.resume_route_name.as_deref(), Some("Home"));
@@ -7406,7 +7588,7 @@ mod tests {
         assert_eq!(d.marks[0].pos, None, "no fix yet: the mark is pending");
         assert!(e.mob_state().active);
         e.silence_mob();
-        let r = e.clear_mob().unwrap();
+        let r = e.clear_mob(0).unwrap();
         assert_eq!(r.skipped, vec![1]);
         assert!(!e.mob_state().active);
         assert_eq!(e.mob_restore_error(), None);
@@ -8393,6 +8575,7 @@ mod tests {
         let info = dhruva_engine::PluginInfo {
             id: "a.b".into(),
             name: "Rings".into(),
+            icon: Some("wind".into()),
             version: "1.2.3".into(),
             author: "Me".into(),
             licence: "MIT".into(),
@@ -8416,6 +8599,7 @@ mod tests {
         assert!(!d.permissions[0].granted);
         assert_eq!(d.host, PluginHostDto::Other);
         assert!(d.notices_muted);
+        assert_eq!(d.icon.as_deref(), Some("wind"));
 
         let manifest = dhruva_engine::plugins::package::Manifest {
             id: "a.b".into(),
@@ -8426,6 +8610,7 @@ mod tests {
             licence: "MIT".into(),
             source: None,
             description: "Rings".into(),
+            icon: Some("fork".into()),
             permissions: vec![(proto::Permission::Position, "Where you are".into())],
             hosts: vec![
                 HostRule::Exact("api.example.org".into()),
@@ -8456,6 +8641,7 @@ mod tests {
         assert_eq!(d.storage_raised_from_bytes, None);
         assert_eq!(d.key_fingerprint, None);
         assert_eq!(d.manifest.version, "1.2.3");
+        assert_eq!(d.manifest.icon.as_deref(), Some("fork"));
         assert!(d.position_and_network);
 
         // A draft hash is exactly 32 bytes.

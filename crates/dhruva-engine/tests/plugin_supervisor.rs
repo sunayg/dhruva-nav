@@ -505,7 +505,8 @@ fn five_unclear_deaths_turn_all_plugins_off() {
     for id in [A, B] {
         r.wait_state(id, |s| matches!(s, PluginState::TurnedOff { .. }));
     }
-    assert!(r.engine.plugins_status().notice.is_some());
+    // Told just after the last plugin is marked as off.
+    wait_until("notice", || r.engine.plugins_status().notice.is_some());
     r.advance(2000);
     assert_eq!(r.launcher.launches(), 5);
     // Unclear deaths are nobody's fault.
@@ -831,7 +832,8 @@ fn start_check_three_deaths_while_loading_starts_all_off() {
     for id in [A, B] {
         r.wait_state(id, |s| matches!(s, PluginState::TurnedOff { .. }));
     }
-    assert!(r.engine.plugins_status().notice.is_some());
+    // Told just after the last plugin is marked as off.
+    wait_until("notice", || r.engine.plugins_status().notice.is_some());
     r.advance(2000);
     assert_eq!(r.launcher.launches(), 3);
     // Two plugins were loading each time: nobody is struck.

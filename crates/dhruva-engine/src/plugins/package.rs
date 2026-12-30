@@ -182,6 +182,9 @@ pub struct Manifest {
     pub licence: String,
     pub source: Option<String>,
     pub description: String,
+    /// The name of an icon for the plugin: 1 to 32 of a-z, 0-9 and `-`, a
+    /// letter first. Only the app knows which names it can draw.
+    pub icon: Option<String>,
     /// Sorted by permission name; each with the plugin's reason.
     pub permissions: Vec<(Permission, String)>,
     /// Host names (HTTPS on port 443 only; there is no plain HTTP).
@@ -527,6 +530,15 @@ fn open_reader<R: Read + Seek>(mut file: R, len: u64) -> Result<Package, Package
         return Err(PackageError::Missing(MANIFEST.into()));
     }
     let manifest_bytes = read(&mut zip, MANIFEST, MAX_MANIFEST_BYTES)?;
+    // The API version before the strict read: a plugin of another version
+    // may hold things this build does not know, and it is not broken.
+    if let Some(api) = read_api(&manifest_bytes) {
+        match api_fit(&api) {
+            ApiFit::Fits => {}
+            ApiFit::Older => return Err(PackageError::ApiTooOld),
+            ApiFit::Newer => return Err(PackageError::ApiTooNew(api)),
+        }
+    }
     let manifest = parse_manifest(&manifest_bytes)?;
 
     // Reserved ids and names are decided by `verify`: they are allowed only
@@ -579,12 +591,6 @@ fn open_reader<R: Read + Seek>(mut file: R, len: u64) -> Result<Package, Package
         }
     }
 
-    match api_fit(&manifest.api) {
-        ApiFit::Fits => {}
-        ApiFit::Older => return Err(PackageError::ApiTooOld),
-        ApiFit::Newer => return Err(PackageError::ApiTooNew(manifest.api.clone())),
-    }
-
     if !is_component(&files[WASM]) {
         return Err(PackageError::NotAPluginWasm);
     }
@@ -629,8 +635,21 @@ fn is_reserved_name(name: &str) -> bool {
     RESERVED_NAMES.contains(&folded_name(name).as_str())
 }
 
+/// Only `api`, whatever else the file holds. `None` if it cannot be read;
+/// the strict read then says why.
+fn read_api(bytes: &[u8]) -> Option<Version> {
+    #[derive(Deserialize)]
+    struct RawApi {
+        api: String,
+    }
+    let raw: RawApi = toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
+    Version::parse(&raw.api).ok()
+}
+
+/// Unknown top-level keys and tables are skipped, so that one added later
+/// does not shut out this build. A skipped key grants nothing. It must be
+/// safe to ignore; anything else needs a higher `api`.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawManifest {
     id: String,
     name: String,
@@ -641,6 +660,8 @@ struct RawManifest {
     source: Option<String>,
     #[serde(default)]
     description: String,
+    /// Any TOML type: a bad icon never refuses a package.
+    icon: Option<toml::Value>,
     #[serde(default)]
     permissions: BTreeMap<String, String>,
     network: Option<RawNetwork>,
@@ -692,6 +713,18 @@ fn valid_id(id: &str) -> bool {
                     c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_'
                 })
         })
+}
+
+/// The `icon` value if it has the shape of a name, else nothing.
+fn icon_name(v: toml::Value) -> Option<String> {
+    let toml::Value::String(s) = v else {
+        return None;
+    };
+    let ok = s.len() <= 32
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+    ok.then_some(s)
 }
 
 fn permission_from_name(n: &str) -> Option<Permission> {
@@ -831,6 +864,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
         licence: raw.licence,
         source: raw.source,
         description: raw.description,
+        icon: raw.icon.and_then(icon_name),
         permissions,
         hosts,
         memory_bytes: mem * 1024 * 1024,

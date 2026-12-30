@@ -23,7 +23,6 @@ import '../layout/sidebar.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
-import '../widgets/position_text.dart';
 import 'download_screen.dart';
 import 'download_widgets.dart';
 import 'downloads_controller.dart';
@@ -49,6 +48,23 @@ PackBoxDto _fitBox(PackBoxDto b) {
   );
 }
 
+/// The "All areas" sections: each heading and the sources under it. An
+/// official source is "NOAA, official"; sources that share a publisher go
+/// under its name; any other keeps its own.
+Map<String, Set<String>> _sourceSections(List<SourceDto> sources) {
+  final sections = <String, Set<String>>{};
+  for (final s in sources) {
+    final shared = sources.where((o) => o.publisher == s.publisher).length > 1;
+    final title = s.official
+        ? '${shortPublisher(s.publisher)}, official'
+        : shared
+        ? s.publisher
+        : s.name;
+    (sections[title] ??= {}).add(s.id);
+  }
+  return sections;
+}
+
 /// What a search lists: the packs with that name, then the chosen place and
 /// its packs not already listed. [covered]: some pack covers the place.
 typedef _Found = ({
@@ -58,9 +74,7 @@ typedef _Found = ({
   bool covered,
 });
 
-const offlineLine =
-    'No internet. This is the saved list. Your charts and alarms work as '
-    'usual.';
+const offlineLine = 'No internet. Your charts and alarms still work.';
 
 /// A pack's box on the chart while Get charts is open beside it: dashed
 /// when nothing of it is downloaded, solid when it is.
@@ -231,7 +245,6 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   ValueListenable<ColourModeDto> get _mode => widget.mode ?? _ownMode!;
   List<SourceDto> _sources = const [];
   List<ChartRegion> _regions = const [];
-  List<SourceDto> _unavailable = const [];
 
   /// Installed packs (source/pack).
   final _installed = <String>{};
@@ -358,8 +371,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       final r = regionsOf(sources);
       setState(() {
         _sources = sources;
-        _regions = r.regions;
-        _unavailable = r.unavailable;
+        _regions = r;
         _installed
           ..clear()
           ..addAll([for (final p in installed) '${p.sourceId}/${p.packId}']);
@@ -379,7 +391,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       final newer = await widget.api.refreshChartSources();
       if (!mounted) return;
       _offline = false;
-      _refreshNote = newer ? 'The list is up to date now.' : 'No newer list.';
+      _refreshNote = newer ? 'List updated.' : 'Already up to date.';
       await _loadLocal();
     } on BridgeError catch (e) {
       if (!mounted) return;
@@ -589,30 +601,30 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     ];
 
     /// The title of the mode, a quiet line under it and the other mode.
-    Widget header(String title, Key lineKey, String line, Widget other) =>
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            sizes.pagePad,
-            sizes.gap,
-            sizes.pagePad,
-            0,
+    Widget header(
+      String title,
+      Key? lineKey,
+      String? line,
+      Widget other,
+    ) => Padding(
+      padding: EdgeInsets.fromLTRB(sizes.pagePad, sizes.gap, sizes.pagePad, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: bold),
+                if (line != null)
+                  Text(line, key: lineKey, style: theme.textTheme.bodyMedium),
+              ],
+            ),
           ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title, style: bold),
-                    Text(line, key: lineKey, style: theme.textTheme.bodyMedium),
-                  ],
-                ),
-              ),
-              SizedBox(width: sizes.gapSmall),
-              other,
-            ],
-          ),
-        );
+          SizedBox(width: sizes.gapSmall),
+          other,
+        ],
+      ),
+    );
     Widget modeButton(Key key, String text, {required bool all}) => TextButton(
       key: key,
       style: TextButton.styleFrom(
@@ -679,12 +691,14 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           modeButton(const Key('thisAreaButton'), 'This area', all: false),
         ),
       );
-      for (final s in _sources) {
+      for (final MapEntry(key: title, value: ids) in _sourceSections(
+        _sources,
+      ).entries) {
         final theirs = [
           for (final r in _regions)
-            if (r.source.id == s.id) r,
+            if (ids.contains(r.source.id)) r,
         ]..sort((a, b) => a.title.compareTo(b.title));
-        listed.addAll(section(s.name, theirs));
+        listed.addAll(section(title, theirs));
       }
     } else {
       final inView = regionsIn(_regions, view);
@@ -708,37 +722,30 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       if (many) local = nearestFirst(local, view);
       final covering = [...local, ...bigger];
       rows = [...covering, ...world, ...unknown];
-      final lat = formatLat((view.north + view.south) / 2, decimals: 0);
-      final lon = formatLon(view.longitudeCenter, decimals: 0);
       listed.addAll([
         header(
-          'In this area',
-          const Key('areaLine'),
-          '$lat, $lon',
+          'This area',
+          null,
+          null,
           modeButton(const Key('allAreasButton'), 'All areas', all: true),
         ),
         // Nothing is said about an area before the list has been read.
         if (_regions.isNotEmpty && covering.isEmpty)
           words(
             const Key('noPacksHere'),
-            'No charts to download for this area. Move the '
-            '${_side ? 'chart' : 'map'}, or use Add files for charts you '
-            'have.',
+            'No charts to download here. Move the '
+            '${_side ? 'chart' : 'map'} or add your own files.',
           )
         else if (covering.isNotEmpty &&
             !covering.any((r) => r.forms.any((f) => f.source.official)))
-          words(
-            const Key('noOfficialHere'),
-            'No official charts to download for this area.',
-          ),
+          words(const Key('noOfficialHere'), 'No official charts to download.'),
         if (many)
           words(
             const Key('manyHere'),
             '${local.length} areas. Zoom in to see fewer.',
           ),
         for (final r in local) row(r),
-        ...section('Bigger areas', bigger),
-        ...section('Whole world', world),
+        ...section('Bigger areas', [...bigger, ...world]),
         ...section('Area not known', unknown),
       ]);
     }
@@ -785,7 +792,6 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
             style: theme.textTheme.bodyMedium,
           ),
         ),
-      ..._unavailableRows(context),
     ];
 
     final top = Column(
@@ -861,7 +867,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
             child: date == null
                 ? const SizedBox.shrink()
                 : Text(
-                    'List from ${formatEdition(date)}',
+                    'Updated ${formatEdition(date)}',
                     key: const Key('listDate'),
                     style: theme.textTheme.bodyMedium,
                   ),
@@ -878,54 +884,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       ),
     );
   }
-
-  /// Sources that need a newer Dhruva, last.
-  List<Widget> _unavailableRows(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    final theme = Theme.of(context);
-    return [
-      for (final s in _unavailable)
-        Padding(
-          key: Key('unavailable_${s.id}'),
-          padding: EdgeInsets.symmetric(
-            horizontal: sizes.pagePad,
-            vertical: sizes.gapSmall,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                s.name,
-                style: theme.textTheme.titleSmall?.copyWith(
-                  color: theme.disabledColor,
-                ),
-              ),
-              Text(
-                'Needs a newer Dhruva',
-                style: theme.textTheme.titleMedium?.copyWith(
-                  color: theme.disabledColor,
-                ),
-              ),
-              Text(
-                '${_formatName(s.format)} · ${s.licence}',
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: theme.disabledColor,
-                ),
-              ),
-            ],
-          ),
-        ),
-    ];
-  }
 }
-
-String _formatName(SourceFormatDto f) => switch (f) {
-  SourceFormatDto.kap => 'KAP',
-  SourceFormatDto.mbtiles => 'MBTiles',
-  SourceFormatDto.s57 => 'S-57',
-  SourceFormatDto.shapefile => 'Shapefile',
-  SourceFormatDto.pmtiles => 'PMTiles',
-};
 
 /// One other place a search found: a tap shows it.
 class _PlaceRow extends StatelessWidget {
@@ -1023,7 +982,9 @@ class _RegionTile extends StatelessWidget {
                     children: [
                       Text(region.title, style: theme.textTheme.titleMedium),
                       Text(
-                        sourceLine(source),
+                        source.planningOnly
+                            ? 'Planning only'
+                            : sourceLine(source),
                         style: theme.textTheme.bodyMedium,
                       ),
                     ],

@@ -217,7 +217,7 @@ class _ChartGroupEditScreenState extends State<ChartGroupEditScreen> {
     try {
       _tree = _Tree(_api.chartDirs(), _api.charts());
     } catch (e) {
-      _error = 'Could not read the charts: ${errorText(e)}';
+      _error = failedText('Could not read the charts', e);
     }
   }
 
@@ -274,7 +274,7 @@ class _ChartGroupEditScreenState extends State<ChartGroupEditScreen> {
       } catch (e) {
         _saving = false;
         if (mounted) {
-          setState(() => _error = 'Could not save the group: ${errorText(e)}');
+          setState(() => _error = failedText('Could not save the group', e));
         }
         return;
       }

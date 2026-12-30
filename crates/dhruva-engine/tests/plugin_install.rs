@@ -1064,6 +1064,30 @@ fn crash_after_commit_rolls_forward() {
     assert!(!f.join("plugin.wasm.new").exists());
 }
 
+/// The offer and the installed row carry the icon name. An update that
+/// changes it asks for nothing new.
+#[test]
+fn an_icon_is_passed_on_and_changing_it_asks_nothing() {
+    let r = Rig::new();
+    let extra = |icon: &str| format!("{icon}[permissions]\nposition = \"Draws rings\"\n");
+    let o = update_offer(&r, &extra("icon = \"wind\"\n"), &extra("icon = \"fork\"\n"));
+    assert_eq!(o.manifest.icon.as_deref(), Some("fork"));
+    assert_eq!(r.engine.plugins()[0].icon.as_deref(), Some("wind"));
+    assert!(!o.widens());
+    assert!(o.new_permissions.is_empty() && o.new_hosts.is_empty());
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    assert_eq!(r.engine.plugins()[0].icon.as_deref(), Some("fork"));
+
+    // An update without one: no icon again.
+    let k = pkg::key(7);
+    let v3 = pkg::package(ID, "3.0.0", &wasm_v(3), &extra(""), Some(&k));
+    let o3 = r.inspect("v3.dhruvaplugin", &v3);
+    assert_eq!(o3.manifest.icon, None);
+    assert!(!o3.widens());
+    r.engine.plugin_install(o3.token, false, false).unwrap();
+    assert_eq!(r.engine.plugins()[0].icon, None);
+}
+
 #[test]
 fn plugins_lists_what_the_screen_needs() {
     let r = Rig::new();

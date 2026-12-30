@@ -264,13 +264,13 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
     super.dispose();
   }
 
-  /// Discard asks first; the stopped import is deleted only on "Discard".
+  /// Remove asks first; the stopped import is deleted only on "Remove".
   Future<void> _discard() async {
     final sure = await settingsConfirm(
       context,
-      title: 'Discard the ${formatBytes(_c.stoppedBytesDone)} copied so far?',
+      title: 'Remove the ${formatBytes(_c.stoppedBytesDone)} copied so far?',
       body: 'Your original files stay where they are.',
-      okLabel: 'Discard',
+      okLabel: 'Remove',
       okKey: const Key('discardConfirm'),
       cancelLabel: 'Keep',
       cancelKey: const Key('discardKeep'),
@@ -444,7 +444,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
                   textStyle: text.titleLarge,
                 ),
                 onPressed: () => unawaited(_discard()),
-                child: const Text('Discard'),
+                child: const Text('Remove'),
               ),
               SizedBox(height: sizes.gap),
               Text(

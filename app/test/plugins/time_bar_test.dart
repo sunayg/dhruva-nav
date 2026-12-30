@@ -23,6 +23,7 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import '../plugin_ui_support.dart';
 import 'weather_support.dart' as w;
+import '../helpers/menu_pages.dart';
 
 void main() {
   late FakeEngineApi api;
@@ -437,10 +438,7 @@ void main() {
             await tester.tap(menu);
             await tester.pumpAndSettle();
           }
-          await tester.ensureVisible(find.byKey(const Key('menuNewRoute')));
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('menuNewRoute')));
-          await tester.pumpAndSettle();
+          await newRouteFromMenu(tester);
           expect(find.byKey(const Key('doneButton')), findsOneWidget);
           // Play stopped: the time does not move on.
           final at = api.chartTimeMs;
@@ -539,7 +537,7 @@ void main() {
         // strip and "sound may be on" show.
         await tester.tap(find.byKey(const Key('menuButton')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byKey(const Key('menuAnchor')));
+        await tester.tap(find.byKey(const Key('menuPlace_anchor')));
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('dropAnchorButton')));
         await tester.pumpAndSettle();
@@ -761,10 +759,7 @@ void main() {
       final menu = find.byKey(const Key('menuButton')).hitTestable();
       await tester.tap(menu);
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.byKey(const Key('menuNewRoute')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menuNewRoute')));
-      await tester.pumpAndSettle();
+      await newRouteFromMenu(tester);
       expect(find.byKey(const Key('doneButton')), findsOneWidget);
       expect(line, findsOneWidget);
       expect(tester.takeException(), isNull);

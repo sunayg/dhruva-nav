@@ -91,7 +91,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
       _read();
     } catch (e) {
       if (mounted && gen == _gen) {
-        setState(() => _error = 'Could not read the charts: ${errorText(e)}');
+        setState(() => _error = failedText('Could not read the charts', e));
       }
     }
   }
@@ -143,21 +143,22 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
   Future<void> _remove(ChartSet set) async {
     final n = set.charts.length;
     final leave = n == 1 ? '1 chart leaves' : '$n charts leave';
-    final String after;
+    final String body;
     if (!set.isLibrary) {
-      after = 'The files stay where they are.';
+      body = '$leave the chart. The files stay where they are.';
+    } else if (set.sourceId != null) {
+      final size = formatBytes(set.bytes!.toInt());
+      body = 'Frees $size. You can download it again.';
     } else {
       final freed = '${formatBytes(set.bytes!.toInt())} is freed.';
-      after = set.sourceId != null
-          ? '$freed You can download them again.'
-          : set.library!.source != null
-          ? '$freed Your originals are not touched.'
-          : '$freed The files in this folder are deleted.';
+      body = set.library!.source != null
+          ? '$leave the chart. $freed Your originals are not touched.'
+          : '$leave the chart. $freed The files in this folder are deleted.';
     }
     final ok = await confirmDelete(
       context,
       title: 'Remove ${set.name}?',
-      body: '$leave the chart. $after',
+      body: body,
       confirmLabel: 'Remove',
     );
     if (!ok || !mounted) return;

@@ -194,6 +194,16 @@ List<Color> _coloursUnder(Element root) {
   return found;
 }
 
+/// The engine says "inactive" at once; the clear call answers 500 ms later.
+class _LateClearApi extends FakeEngineApi {
+  @override
+  Future<MobClearReportDto> clearMob(int utcOffsetMin) async {
+    final report = await super.clearMob(utcOffsetMin);
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    return report;
+  }
+}
+
 /// Load Flutter's own Roboto (the app's font on Android) for the tests that
 /// need real text widths.
 Future<void> loadRoboto() async {
@@ -633,6 +643,44 @@ void main() {
           await tester.pumpAndSettle();
           expect(api.mobCalls, ['clearMob', 'discardSuspendedRoute']);
           expect(find.textContaining('Resume '), findsNothing);
+        });
+
+        for (final (track, line) in [
+          (MobClearTrackDto.saved, 'Track saved'),
+          (MobClearTrackDto.notYet, 'Track not saved yet'),
+        ]) {
+          testWidgets('clear_says_${track.name}_for_the_track', (tester) async {
+            await app(tester);
+            await raiseQuiet(tester, _state());
+            api.clearMobTrack = track;
+            await holdClear(tester);
+            await tester.tap(find.text('Clear'));
+            await tester.pumpAndSettle();
+            expect(screen, findsNothing);
+            expect(find.text('MOB cleared'), findsOneWidget);
+            expect(find.text(line), findsOneWidget);
+            expect(
+              tester.getTopLeft(find.text(line)).dy,
+              greaterThan(tester.getTopLeft(find.text('MOB cleared')).dy),
+            );
+            // Nothing to decide: one OK.
+            expect(find.textContaining('Resume '), findsNothing);
+            await tester.tap(find.byKey(const Key('mobClearedOk')));
+            await tester.pumpAndSettle();
+            expect(find.text(line), findsNothing);
+          });
+        }
+
+        testWidgets('clear_says_nothing_of_a_track_it_did_not_stop', (
+          tester,
+        ) async {
+          await app(tester);
+          await raiseQuiet(tester, _state(suspendedRoute: 'Harbour run'));
+          await holdClear(tester);
+          await tester.tap(find.text('Clear'));
+          await tester.pumpAndSettle();
+          expect(find.text('MOB cleared'), findsOneWidget);
+          expect(find.textContaining('Track '), findsNothing);
         });
 
         testWidgets('clear_without_a_route_asks_nothing_more', (tester) async {
@@ -1637,6 +1685,127 @@ void main() {
           );
         });
 
+        group('gps lost says one thing', () {
+          const old = 'GPS LOST. Old position.';
+          const none = 'NO GPS. No position yet.';
+          const looking = 'No position yet. Looking for GPS.';
+          MobStateDto state(
+            MobMarkDto mark, {
+            bool sounding = false,
+            int elapsedS = 125,
+          }) => _state(
+            marks: [mark],
+            noGuidance: true,
+            causes: [
+              MobCauseDto(
+                kind: MobCauseKind.gpsLost,
+                acknowledged: !sounding,
+                sinceMs: 1,
+              ),
+            ],
+            sounding: sounding,
+            elapsedS: elapsedS,
+          );
+
+          testWidgets('with_a_mark_position', (tester) async {
+            await app(tester);
+            await raiseQuiet(tester, state(_mark(1)));
+            expect(inScreen(find.text(old)), findsOneWidget);
+            expect(find.text(none), findsNothing);
+            await toChart(tester);
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(inStrip(find.text(old)), findsOneWidget);
+            expect(find.text(none), findsNothing);
+          });
+
+          testWidgets('with_only_a_last_known_position', (tester) async {
+            await app(tester);
+            await raiseQuiet(
+              tester,
+              state(
+                _mark(1, pos: null, lastKnown: _markPos, lastKnownAgeS: 60),
+              ),
+            );
+            expect(inScreen(find.text(old)), findsOneWidget);
+            expect(inScreen(find.text(looking)), findsOneWidget);
+            expect(find.text(none), findsNothing);
+            await toChart(tester);
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(inStrip(find.text(old)), findsOneWidget);
+            expect(find.text(none), findsNothing);
+          });
+
+          testWidgets('with_neither', (tester) async {
+            await app(tester);
+            for (final (tick, elapsed) in [(1, 125), (2, 700)]) {
+              await raiseQuiet(
+                tester,
+                state(_mark(1, pos: null), elapsedS: elapsed + tick),
+              );
+              expect(inScreen(find.text(none)), findsOneWidget);
+              expect(find.text(old), findsNothing);
+              expect(inScreen(find.text(looking)), findsNothing);
+              expect(inScreen(find.text('No position.')), findsNothing);
+              expect(
+                inScreen(
+                  find.text(
+                    'Place the mark on the chart so Dhruva can point to it.',
+                  ),
+                ),
+                findsOneWidget,
+              );
+            }
+            await toChart(tester);
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(inStrip(find.text(none)), findsOneWidget);
+            expect(find.text(old), findsNothing);
+          });
+
+          testWidgets('with_neither_the_block_says_it_while_sounding', (
+            tester,
+          ) async {
+            await app(tester);
+            await raise(tester, state(_mark(1, pos: null), sounding: true));
+            expect(
+              tester
+                  .widget<Text>(
+                    inScreen(find.byKey(const Key('mobAlarmCause'))),
+                  )
+                  .data,
+              'GPS LOST',
+            );
+            expect(
+              inScreen(find.text('MOB 1 has no position yet.')),
+              findsOneWidget,
+            );
+            expect(find.text(looking), findsNothing);
+            expect(find.text(old), findsNothing);
+            expect(find.text(none), findsNothing);
+          });
+
+          testWidgets('with_neither_and_gps_off_keeps_the_reason', (
+            tester,
+          ) async {
+            final gpsOff = ValueNotifier<GpsOff?>(GpsOff.locationOff);
+            addTearDown(gpsOff.dispose);
+            await pumpApp(tester, run, mode: mode, gpsOff: gpsOff);
+            await raiseQuiet(tester, state(_mark(1, pos: null)));
+            expect(inScreen(find.text(none)), findsOneWidget);
+            expect(
+              inScreen(
+                find.text('No position. Location is off on this device.'),
+              ),
+              findsOneWidget,
+            );
+            gpsOff.value = GpsOff.unavailable;
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(
+              inScreen(find.text("No position. Can't get location.")),
+              findsOneWidget,
+            );
+          });
+        });
+
         // F.
         testWidgets('gps_lost_after_silence_shows_notice_and_dims', (
           tester,
@@ -1657,7 +1826,7 @@ void main() {
           await tester.tap(silence);
           await tester.pump(const Duration(milliseconds: 100));
           expect(api.mob.sounding, isFalse);
-          const lost = 'GPS LOST — numbers are from the last fix';
+          const lost = 'GPS LOST. Old position.';
           expect(inScreen(find.text(lost)), findsOneWidget);
           expect(
             tester.widget<Opacity>(find.byKey(const Key('mobFigures'))).opacity,
@@ -1858,6 +2027,7 @@ void main() {
 
           testWidgets('night_cleared_panel_has_no_white', (tester) async {
             await app(tester);
+            api.clearMobTrack = MobClearTrackDto.notYet;
             await raiseQuiet(
               tester,
               _state(
@@ -1872,6 +2042,7 @@ void main() {
             final panel = find.byKey(const Key('mobClearedPanel'));
             expect(panel, findsOneWidget);
             expect(find.text('Resume Harbour run?'), findsOneWidget);
+            expect(find.text('Track not saved yet'), findsOneWidget);
             final found = _coloursUnder(tester.element(panel));
             expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: '$found');
@@ -1918,6 +2089,171 @@ void main() {
             expect(found.where(_isWhite), isEmpty, reason: 'strip: $found');
           });
         }
+      });
+    }
+  }
+
+  // Everything the cleared panel can say at once, on a small phone.
+  for (final run in [_Run.comfortable, _Run.compact]) {
+    group('cleared panel at 360x640 (${run.name})', () {
+      setUpAll(loadRoboto);
+
+      testWidgets('track_skipped_and_route_fit', (tester) async {
+        const view = Size(360, 640);
+        await pumpApp(tester, run, view: view);
+        api.clearMobTrack = MobClearTrackDto.notYet;
+        await raiseQuiet(
+          tester,
+          _state(
+            suspendedRoute: 'Harbour run',
+            marks: [_mark(1), _mark(2, pos: null)],
+            targetId: 'm1',
+          ),
+        );
+        // On a phone Clear MOB can be below the fold of the column.
+        await tester.ensureVisible(clearHold);
+        await tester.pump();
+        await holdClear(tester);
+        await tester.tap(find.text('Clear'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        for (final f in [
+          find.text('MOB cleared'),
+          find.text('Track not saved yet'),
+          find.text('MOB 2 had no position and was not saved.'),
+          find.text('Resume Harbour run?'),
+          find.byKey(const Key('resumeRouteButton')),
+          find.byKey(const Key('notNowButton')),
+        ]) {
+          expect(f, findsOneWidget);
+          await tester.ensureVisible(f);
+          await tester.pump();
+          final r = tester.getRect(f);
+          expect(r.left, greaterThanOrEqualTo(0), reason: '$f $r');
+          expect(r.right, lessThanOrEqualTo(view.width), reason: '$f $r');
+          expect(r.bottom, lessThanOrEqualTo(view.height), reason: '$f $r');
+        }
+      });
+    });
+  }
+
+  // After Clear MOB: the next man overboard can be marked at once, and an old
+  // report never covers a new one.
+  for (final run in [_Run.comfortable, _Run.compact]) {
+    for (final view in const [Size(360, 640), Size(1280, 800)]) {
+      group('after clear (${run.name}, ${view.width.toInt()})', () {
+        setUpAll(loadRoboto);
+
+        final panel = find.byKey(const Key('mobClearedPanel'));
+        final button = find.byKey(const Key('mobButton'));
+        final inPanel = find.descendant(of: panel, matching: button);
+
+        /// Clear a MOB with everything the panel can say, up to the dialog's
+        /// answer. Returns where the MOB screen had its button.
+        Future<Rect> clear(WidgetTester tester) async {
+          api.clearMobTrack = MobClearTrackDto.saved;
+          await pumpApp(tester, run, view: view);
+          await raiseQuiet(
+            tester,
+            _state(
+              suspendedRoute: 'Harbour run',
+              marks: [_mark(1), _mark(2, pos: null)],
+              targetId: 'm1',
+            ),
+          );
+          final at = tester.getRect(inScreen(button));
+          await tester.ensureVisible(clearHold);
+          await tester.pump();
+          await holdClear(tester);
+          await tester.tap(find.text('Clear'));
+          await tester.pump(const Duration(milliseconds: 100));
+          await tester.pump(const Duration(milliseconds: 300));
+          return at;
+        }
+
+        Future<void> pressKey(WidgetTester tester) async {
+          await tester.sendKeyEvent(LogicalKeyboardKey.pause);
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        /// The new MOB, silenced, on to the chart: no old report there.
+        Future<void> chartShowsNoReport(WidgetTester tester) async {
+          expect(screen, findsOneWidget);
+          await toChart(tester);
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(api.mob.active, isTrue);
+          expect(strip, findsOneWidget);
+          expect(panel, findsNothing);
+          expect(find.text('MOB cleared'), findsNothing);
+        }
+
+        testWidgets('panel_has_the_mob_button_in_its_place', (tester) async {
+          final at = await clear(tester);
+          expect(panel, findsOneWidget);
+          expect(inPanel, findsOneWidget);
+          expect(tester.getRect(inPanel), at);
+          expect(inPanel.hitTestable(), findsOneWidget);
+          api.mobCalls.clear();
+          final g = await tester.startGesture(tester.getCenter(inPanel));
+          await tester.pump(mobHoldDuration);
+          await g.up();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(api.mobCalls, ['markMob']);
+          expect(panel, findsNothing);
+          await chartShowsNoReport(tester);
+        });
+
+        testWidgets('report_does_not_come_back_over_a_new_mob', (tester) async {
+          await clear(tester);
+          expect(panel, findsOneWidget);
+          await pressKey(tester);
+          expect(panel, findsNothing);
+          await chartShowsNoReport(tester);
+        });
+
+        testWidgets('report_after_the_inactive_event_still_shows', (
+          tester,
+        ) async {
+          api = _LateClearApi();
+          await clear(tester);
+          expect(screen, findsNothing);
+          expect(panel, findsNothing, reason: 'not answered yet');
+          await tester.pump(const Duration(milliseconds: 600));
+          expect(panel, findsOneWidget);
+          expect(find.text('Resume Harbour run?'), findsOneWidget);
+        });
+
+        testWidgets('report_that_arrives_during_a_new_mob_is_dropped', (
+          tester,
+        ) async {
+          api = _LateClearApi();
+          await clear(tester);
+          await pressKey(tester);
+          await tester.pump(const Duration(milliseconds: 600));
+          await chartShowsNoReport(tester);
+        });
+
+        testWidgets('panel_fits_at_200_percent_text', (tester) async {
+          tester.platformDispatcher.textScaleFactorTestValue = 2;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          final at = await clear(tester);
+          expect(tester.takeException(), isNull);
+          expect(panel, findsOneWidget);
+          expect(tester.getRect(inPanel), at);
+          for (final f in [
+            find.text('Track saved'),
+            find.text('MOB 2 had no position and was not saved.'),
+            find.byKey(const Key('notNowButton')),
+          ]) {
+            await tester.ensureVisible(f);
+            await tester.pump();
+            expect(f.hitTestable(), findsOneWidget);
+            expect(tester.takeException(), isNull);
+          }
+          // The button did not scroll away.
+          expect(tester.getRect(inPanel), at);
+          expect(inPanel.hitTestable(), findsOneWidget);
+        });
       });
     }
   }
@@ -2287,10 +2623,7 @@ void main() {
             'not saved',
             inStrip(find.text('MOB NOT SAVED — will be lost if Dhruva closes')),
           ),
-          (
-            'gps lost',
-            inStrip(find.text('GPS LOST — numbers are from the last fix')),
-          ),
+          ('gps lost', inStrip(find.text('GPS LOST. Old position.'))),
         ];
         for (final (what, f) in lines) {
           expect(f, findsOneWidget, reason: what);
@@ -2980,7 +3313,7 @@ void main() {
               for (final t in [
                 "MOB NOT MONITORED — Dhruva's engine stopped sending updates. Restart Dhruva.",
                 'MOB NOT SAVED — will be lost if Dhruva closes',
-                'GPS LOST — numbers are from the last fix',
+                'GPS LOST. Old position.',
               ])
                 (t, find.descendant(of: strip, matching: find.text(t))),
               (

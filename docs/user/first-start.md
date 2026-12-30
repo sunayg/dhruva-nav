@@ -8,12 +8,18 @@ Dhruva opens on the chart screen. The chart fills the screen. There is no
 menu bar:
 
 - **Buttons on the right**: the red MOB button first, then the chart group
-  button, **Menu**, the colour button (Day, Dusk, Night) and the centre
-  button (`Centre on boat` / `Following boat`).
+  button, **Menu** and the centre button (`Centre on boat` /
+  `Centred on boat`).
 - **Instruments along the bottom**: SOG (speed over ground, kn), COG
   (course over ground), POS (position). While you follow a route, DTW,
   BTW and XTE join them (see [Following a route](following.md)). Tap POS
   for the position panel.
+
+**Menu** has these rows: **Routes**, **Tracks**, **Marks**, **Anchor** (on
+Linux only), one for each plugin page, and **Settings**. On a wide window
+the menu is in the sidebar and has a **Charts** row first. At the bottom
+are **Auto**, **Day**, **Dusk** and **Night**, for the colours (see
+[Display](display.md#auto-day-dusk-and-night)).
 
 With no charts yet you see the built-in world base map: land outlines,
 enough to find your way round the globe but not for navigation. A card at
@@ -56,7 +62,7 @@ GPS`, or `GPS is off` (on Linux `No GPS found`). On Android the
 **Battery** row opens the battery settings: turn off battery optimisation
 for Dhruva there, so a track goes on with the screen off.
 
-Until there is a position, **Mark here** and **Start track** are off, and
+Until there is a position, **Start track** on the Tracks page is off, and
 the centre button reads `No position`.
 
 Until the first position arrives, the chart opens where you last left it.
@@ -77,8 +83,10 @@ stops showing the last one as if it were now:
 - The boat is a hollow ring with a `?`: the last known place.
 - The centre button reads `Last position`, with a no-GPS sign, and hovering
   shows no range and bearing.
-- **Mark here**, **Start track** and dropping the anchor at the boat wait
-  for a new position. A recording can always be stopped.
+- **Start track** and dropping the anchor at the boat wait for a new
+  position. A recording can always be stopped.
+- Holding the boat does not use its old position: a mark goes where you
+  held, and the small menu says `GPS is old: a mark goes where you held.`
 
 It all comes back with the next position.
 
