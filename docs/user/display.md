@@ -38,8 +38,9 @@ The line under them says what shows now and until when, such as
 - **Night**: red on black on every screen, with no white anywhere, to
   keep your night vision. On vector charts the water goes from near black
   (deep) to dark blue (shallow), drying areas are dark green and land is
-  dark brown, so you can tell them apart on a dimmed screen. Marks, lines
-  and text are brightened to stand out.
+  dark brown, so you can tell them apart on a dimmed screen. Places with no
+  depth data are dark grey. Marks, lines and text are brightened to stand
+  out.
 
 The colours apply to every screen and every chart.
 
