@@ -274,13 +274,7 @@ void main() {
           await _settle(tester);
           await tester.tap(place);
           await _settle(tester);
-          // Pressed by hand: on the shortest window the pick bar runs off the
-          // screen (chart_screen's, not this dialog's).
-          tester
-              .widget<ButtonStyleButton>(
-                find.byKey(const Key('pickPlaceButton')),
-              )
-              .onPressed!();
+          await tester.tap(find.byKey(const Key('pickPlaceButton')));
           await _settle(tester);
           await check(
             tester,
