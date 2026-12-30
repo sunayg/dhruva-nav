@@ -716,15 +716,11 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           await tester.tap(find.byKey(const Key('mobChartButton')));
           await tester.pump(const Duration(milliseconds: 100));
-          final live = tester.widget<CustomPaint>(
-            find.descendant(
-              of: find.byKey(const Key('mobMark_live1')),
-              matching: find.byWidgetPredicate(
-                (w) => w is CustomPaint && w.painter is MobSymbolPainter,
-              ),
-            ),
+          // The live mark is a red ring with a dot.
+          final live = tester.widget<Container>(
+            find.byKey(const Key('mobDot_live1')),
           );
-          final liveColour = (live.painter! as MobSymbolPainter).color;
+          final liveColour = (live.decoration! as BoxDecoration).color;
           expect(liveColour, colors.mob);
           // The imported and the old engine MOB marks: another glyph,
           // another colour (in Night `primary` is the MOB red, so not it).

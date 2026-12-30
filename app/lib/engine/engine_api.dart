@@ -435,6 +435,10 @@ abstract class EngineApi {
   void silenceMob();
   void setMobTarget(String id);
   void moveMobMark(String id, LatLonDto to);
+
+  /// Take back the last move of a mark. A mark first placed by hand goes
+  /// back to pending. Throws when there is nothing to take back.
+  void undoMobMove(String id);
   MobStateDto mobState();
   String? mobRestoreError();
 
@@ -1262,6 +1266,8 @@ class BridgeEngineApi extends EngineApi {
   @override
   void moveMobMark(String id, LatLonDto to) =>
       _engine.moveMobMark(id: id, to: to);
+  @override
+  void undoMobMove(String id) => _engine.undoMobMove(id: id);
   @override
   MobStateDto mobState() => _engine.mobState();
   @override
