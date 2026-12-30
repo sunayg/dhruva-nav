@@ -243,6 +243,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.chartCardMinWidth,
     required this.chartCardRadius,
     required this.chartCardBorder,
+    required this.placeMenuWidth,
     required this.chartButtonWidth,
     required this.chartButtonsFloor,
     required this.offsetLabelWidth,
@@ -372,6 +373,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     chartCardMinWidth: 160,
     chartCardRadius: 14,
     chartCardBorder: 2,
+    placeMenuWidth: 264,
     chartButtonWidth: 176,
     chartButtonsFloor: 420,
     offsetLabelWidth: 72,
@@ -501,6 +503,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     chartCardMinWidth: 140,
     chartCardRadius: 10,
     chartCardBorder: 2,
+    placeMenuWidth: 232,
     chartButtonWidth: 148,
     chartButtonsFloor: 360,
     offsetLabelWidth: 64,
@@ -689,6 +692,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double chartCardMinWidth;
   final double chartCardRadius;
   final double chartCardBorder;
+
+  /// The menu at the pointer on the chart.
+  final double placeMenuWidth;
 
   /// A button on the chart is this wide.
   final double chartButtonWidth;

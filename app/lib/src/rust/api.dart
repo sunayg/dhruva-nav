@@ -809,6 +809,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   S52SettingsDto s52Settings();
 
+  /// The colour ids (indexes into [`Self::s52_colours`], in fours) of
+  /// water shallower than the safety depth.
+  Uint16List s52ShallowColours();
+
   /// Every S-52 symbol, indexed by id.
   List<S52SymbolDto> s52Symbols();
 
@@ -1556,6 +1560,12 @@ class ChartObjectDto {
   /// A danger or a rule about the place: told whatever the tap was for.
   final bool notice;
 
+  /// A wreck, rock or obstruction whose depth the chart does not give.
+  final bool depthUnknown;
+
+  /// How it sits to the water ("Covers and uncovers"), if the chart says.
+  final String? waterLevel;
+
   const ChartObjectDto({
     required this.classAcronym,
     required this.className,
@@ -1568,6 +1578,8 @@ class ChartObjectDto {
     this.lightLines = const [],
     this.soundingM,
     this.notice = false,
+    this.depthUnknown = false,
+    this.waterLevel,
   });
 
   @override
@@ -1582,7 +1594,9 @@ class ChartObjectDto {
       kind.hashCode ^
       lightLines.hashCode ^
       soundingM.hashCode ^
-      notice.hashCode;
+      notice.hashCode ^
+      depthUnknown.hashCode ^
+      waterLevel.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1599,7 +1613,9 @@ class ChartObjectDto {
           kind == other.kind &&
           lightLines == other.lightLines &&
           soundingM == other.soundingM &&
-          notice == other.notice;
+          notice == other.notice &&
+          depthUnknown == other.depthUnknown &&
+          waterLevel == other.waterLevel;
 }
 
 /// The kind of a chart error (the engine's `ChartProblem`).
@@ -3622,6 +3638,10 @@ class ObjectsAtDto {
   /// water.
   final int? main;
 
+  /// The tap was on something drawn, not only land, a depth or the
+  /// chart's own metadata.
+  final bool onObject;
+
   /// The depth at the point, metres; null when the chart does not say.
   /// `depth_max_m` alone is null when only the least depth is known.
   final double? depthMinM;
@@ -3632,6 +3652,7 @@ class ObjectsAtDto {
     required this.objects,
     this.areas = const [],
     this.main,
+    this.onObject = false,
     this.depthMinM,
     this.depthMaxM,
   });
@@ -3642,6 +3663,7 @@ class ObjectsAtDto {
       objects.hashCode ^
       areas.hashCode ^
       main.hashCode ^
+      onObject.hashCode ^
       depthMinM.hashCode ^
       depthMaxM.hashCode;
 
@@ -3654,6 +3676,7 @@ class ObjectsAtDto {
           objects == other.objects &&
           areas == other.areas &&
           main == other.main &&
+          onObject == other.onObject &&
           depthMinM == other.depthMinM &&
           depthMaxM == other.depthMaxM;
 }
@@ -4765,6 +4788,9 @@ class S52SettingsDto {
   /// Light descriptions. Optional in Dart (default off).
   final bool showLightDescriptions;
 
+  /// Depth numbers below the detail All. Optional in Dart (default off).
+  final bool showSoundings;
+
   const S52SettingsDto({
     required this.shallowM,
     required this.safetyM,
@@ -4773,6 +4799,7 @@ class S52SettingsDto {
     required this.text,
     this.showNames = false,
     this.showLightDescriptions = false,
+    this.showSoundings = false,
   });
 
   @override
@@ -4783,7 +4810,8 @@ class S52SettingsDto {
       category.hashCode ^
       text.hashCode ^
       showNames.hashCode ^
-      showLightDescriptions.hashCode;
+      showLightDescriptions.hashCode ^
+      showSoundings.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -4796,7 +4824,8 @@ class S52SettingsDto {
           category == other.category &&
           text == other.text &&
           showNames == other.showNames &&
-          showLightDescriptions == other.showLightDescriptions;
+          showLightDescriptions == other.showLightDescriptions &&
+          showSoundings == other.showSoundings;
 }
 
 /// One symbol of the S-52 atlas. Its sprite is the rect `x, y, w, h` (atlas

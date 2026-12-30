@@ -11,6 +11,7 @@ import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/position_text.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
@@ -54,7 +55,12 @@ const _sizes = [
 
 void main() {
   late FakeEngineApi api;
-  setUp(() => api = FakeEngineApi()..placeButtonList = [_button]);
+  // A tap opens a sheet only for something drawn: here there is.
+  setUp(
+    () => api = FakeEngineApi()
+      ..placeButtonList = [_button]
+      ..objectsAtResult = const ObjectsAtDto(objects: [], onObject: true),
+  );
   tearDown(() => api.close());
 
   Future<void> start(WidgetTester tester, Variant v) async {
@@ -112,13 +118,24 @@ void main() {
         });
       }
 
-      both('empty water opens the sheet when a plugin has a place button', (
+      both('empty water: a plugin\'s place button is in the menu', (
         tester,
       ) async {
+        api.objectsAtResult = const ObjectsAtDto(objects: []);
         await start(tester, v);
         await tapAt(tester, middle(tester));
-        expect(find.byType(ChartObjectsSheet), findsOneWidget);
-        expect(find.widgetWithText(FilledButton, 'Go there'), findsOneWidget);
+        expect(find.byType(ChartObjectsSheet), findsNothing);
+        expect(find.byKey(_go), findsNothing);
+        await tester.tapAt(
+          middle(tester),
+          buttons: kSecondaryButton,
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(of: find.byKey(_go), matching: find.text('Go there')),
+          findsOneWidget,
+        );
         expect(find.text('Chart objects'), findsNothing);
         expect(
           tester.getSize(find.byKey(_go)).height,
@@ -128,6 +145,7 @@ void main() {
 
       both('empty water opens nothing when no plugin has one', (tester) async {
         api.placeButtonList = [];
+        api.objectsAtResult = const ObjectsAtDto(objects: []);
         await start(tester, v);
         await tapAt(tester, middle(tester));
         expect(find.byType(ChartObjectsSheet), findsNothing);
@@ -135,7 +153,11 @@ void main() {
 
       both('the buttons sit above the objects', (tester) async {
         api.placeButtonList = [_button, _second];
-        api.objectsAtResult = const ObjectsAtDto(cell: _cell, objects: [_buoy]);
+        api.objectsAtResult = const ObjectsAtDto(
+          cell: _cell,
+          objects: [_buoy],
+          onObject: true,
+        );
         await start(tester, v);
         await tapAt(tester, middle(tester));
         final first = tester.getRect(find.byKey(_go));
@@ -191,7 +213,11 @@ void main() {
 
       both('the sheet with place buttons is headed by the mark\'s name, its '
           'position under it', (tester) async {
-        api.objectsAtResult = const ObjectsAtDto(cell: _cell, objects: [_buoy]);
+        api.objectsAtResult = const ObjectsAtDto(
+          cell: _cell,
+          objects: [_buoy],
+          onObject: true,
+        );
         await start(tester, v);
         final at = middle(tester);
         final reach = DhruvaSizes.of(tester.element(find.byType(FlutterMap)))
@@ -232,7 +258,11 @@ void main() {
 
       both('with no place button the sheet is as it was', (tester) async {
         api.placeButtonList = [];
-        api.objectsAtResult = const ObjectsAtDto(cell: _cell, objects: [_buoy]);
+        api.objectsAtResult = const ObjectsAtDto(
+          cell: _cell,
+          objects: [_buoy],
+          onObject: true,
+        );
         await start(tester, v);
         await tapAt(tester, middle(tester));
         expect(find.byType(ChartObjectsSheet), findsOneWidget);

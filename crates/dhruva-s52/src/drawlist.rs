@@ -67,9 +67,9 @@
 //!   up to the next `ClipReset`.
 //! - `ClipReset`: clears every `ClipOut` before it; later items are drawn
 //!   unclipped until the next `ClipOut`.
-//! - `Clear`: not drawn. A part of the chart that marks a danger to the
-//!   hull (a rock, wreck or obstruction): what is laid over the chart (a
-//!   wind tint, a plugin's filled area) leaves it clear. One point is a disc
+//! - `Clear`: not drawn. A part of the chart that marks a danger, or an
+//!   aid to navigation: what is laid over the chart (a wind tint, a
+//!   plugin's filled area) leaves it clear. One point is a disc
 //!   of `radius_px`; more are a band `radius_px` to each side of the line
 //!   through them. Every `Clear` comes after all the other items.
 //! - `PatternMark`: one mark of a bitmap area pattern (FOULAR01, MARSHES1

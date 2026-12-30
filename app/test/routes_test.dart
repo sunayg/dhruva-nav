@@ -115,6 +115,8 @@ void main() {
   testWidgets('long_press_drops_mark', (tester) async {
     await pumpApp(tester);
     await tester.longPressAt(tester.getCenter(find.byType(FlutterMap)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('placeAddMark')));
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(api.savedWaypoints, hasLength(1));
@@ -128,6 +130,8 @@ void main() {
     await pumpApp(tester);
     api.listMarksPageGate = Completer<void>();
     await tester.longPressAt(tester.getCenter(find.byType(FlutterMap)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('placeAddMark')));
     await tester.pump(const Duration(milliseconds: 500));
     // While the mark number is being read, a route edit starts.
     await openMenuItem(tester, 'New route');
