@@ -11128,13 +11128,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobClearReportDto dco_decode_mob_clear_report_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return MobClearReportDto(
       saved: dco_decode_u_32(arr[0]),
       skipped: dco_decode_list_prim_u_32_strict(arr[1]),
       resumeRouteName: dco_decode_opt_String(arr[2]),
+      track: dco_decode_mob_clear_track_dto(arr[3]),
     );
+  }
+
+  @protected
+  MobClearTrackDto dco_decode_mob_clear_track_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return MobClearTrackDto.values[raw as int];
   }
 
   @protected
@@ -15004,11 +15011,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_saved = sse_decode_u_32(deserializer);
     var var_skipped = sse_decode_list_prim_u_32_strict(deserializer);
     var var_resumeRouteName = sse_decode_opt_String(deserializer);
+    var var_track = sse_decode_mob_clear_track_dto(deserializer);
     return MobClearReportDto(
       saved: var_saved,
       skipped: var_skipped,
       resumeRouteName: var_resumeRouteName,
+      track: var_track,
     );
+  }
+
+  @protected
+  MobClearTrackDto sse_decode_mob_clear_track_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return MobClearTrackDto.values[inner];
   }
 
   @protected
@@ -19199,6 +19217,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_32(self.saved, serializer);
     sse_encode_list_prim_u_32_strict(self.skipped, serializer);
     sse_encode_opt_String(self.resumeRouteName, serializer);
+    sse_encode_mob_clear_track_dto(self.track, serializer);
+  }
+
+  @protected
+  void sse_encode_mob_clear_track_dto(
+    MobClearTrackDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected

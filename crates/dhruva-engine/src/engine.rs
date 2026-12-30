@@ -595,6 +595,20 @@ pub struct MobClearReport {
     pub skipped: Vec<u32>,
     /// The route that was followed before the MOB: id and name.
     pub resume_route: Option<(Uuid, String)>,
+    /// What became of the track man overboard started.
+    pub track: MobClearTrack,
+}
+
+/// The man overboard track that `clear_mob` stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MobClearTrack {
+    /// Nothing to say: no such track was stopped, or it has no points.
+    #[default]
+    None,
+    /// It is stopped, and its points are in the main file.
+    Saved,
+    /// It is stopped; its points are not all in the main file yet.
+    NotYet,
 }
 
 /// Test hooks for `Engine::open_with_hooks`.
@@ -5749,9 +5763,13 @@ impl Engine {
     /// a note; one with neither is skipped and named in
     /// the report. If a step fails the MOB stays
     /// active and the error is returned. With no MOB active this does
-    /// nothing. The MOB track keeps recording. A route suspended by the MOB
-    /// is offered in the report and kept until `resume_suspended_route` or
-    /// `discard_suspended_route`.
+    /// nothing. A route suspended by the MOB is offered in the report and
+    /// kept until `resume_suspended_route` or `discard_suspended_route`.
+    ///
+    /// The track man overboard started stops and is kept, and a track it
+    /// displaced records again; a track the person started goes on. The
+    /// report says whether the stopped track is saved: finding out can take
+    /// up to a second after the MOB is cleared, and never fails the clear.
     ///
     /// `utc_offset_min` is the device's offset from UTC (east positive),
     /// used only for the saved marks' names (see [`mob_mark_name`]). No
@@ -5776,7 +5794,7 @@ impl Engine {
         // The time is read each time `core` is taken: main may have kept
         // the clear waiting, and a stale time would look like a clock step.
         let busy = || EngineError::InvalidInput("The MOB changed during Clear; try again".into());
-        let (mut core, plan, now) = 'tries: {
+        let (mut core, plan, now, track) = 'tries: {
             for _ in 0..CLEAR_TRIES {
                 let now = (self.inner.clock)();
                 let mut core = lock_core(&self.inner.core);
@@ -5822,16 +5840,21 @@ impl Engine {
                     .iter()
                     .map(|(k, v)| (k.as_str(), v.as_str()))
                     .collect();
-                core.safety.write(&set, &[KEY_MOB])?;
+                let track = write_clear(&mut core, &set, now)?;
                 // The old backup file goes only after that write, and only
                 // when this MOB came from it: a file never read (the safety
                 // file was locked) may hold a MOB nobody has seen. If it
                 // cannot go, the clear fails and the file stays, so the next
                 // Clear tries again.
                 if core.mob_sidecar_pending {
-                    mob_sidecar::remove(&core.mob_sidecar).map_err(|e| {
-                        EngineError::Store(format!("cannot remove the MOB backup file: {e}"))
-                    })?;
+                    if let Err(e) = mob_sidecar::remove(&core.mob_sidecar) {
+                        // The MOB stays: its track is written back as live.
+                        core.mob_track_dirty = core.mob_track.is_some();
+                        self.inner.save_mob_track(&mut core, now);
+                        return Err(EngineError::Store(format!(
+                            "cannot remove the MOB backup file: {e}"
+                        )));
+                    }
                     core.mob_sidecar_pending = false;
                 }
                 core.mob_gen += 1;
@@ -5843,7 +5866,7 @@ impl Engine {
                         Err(e) => eprintln!("dhruva: could not clear the lost marker: {e}"),
                     }
                 }
-                break 'tries (core, plan, now);
+                break 'tries (core, plan, now, track);
             }
             return Err(busy());
         };
@@ -5862,7 +5885,27 @@ impl Engine {
         core.mob_restore_error = None;
         core.mob_unreadable_json = None;
         core.mob_unreadable_copied = false;
+        let stopped = match track {
+            ClearTrack::Ours { id, written } => {
+                self.inner.end_mob_track(&mut core);
+                // Not written with the MOB: the tick tries again.
+                core.mob_track_dirty = !written;
+                Some(id)
+            }
+            // The person's live track carries on; an ended one is kept.
+            ClearTrack::NotOurs => {
+                if core.mob_track.as_ref().is_some_and(|t| !t.ended) {
+                    set_mob_track(&mut core, None);
+                }
+                None
+            }
+        };
         self.inner.send_mob(&mut core, now, true);
+        drop(core);
+        // The MOB is cleared: nothing below can fail the clear.
+        if let Some(id) = stopped {
+            report.track = self.inner.stopped_track(id);
+        }
         Ok(report)
     }
 
@@ -8410,11 +8453,26 @@ impl Inner {
             eprintln!("dhruva: could not save the MOB track (will retry): {e}");
         }
         core.mob_track_next_retry = Some(now + MOB_SAVE_RETRY);
-        let text = e.to_string();
-        if text.contains("locked") || text.contains("busy") {
+        if file_busy(&e) {
             return Err(e);
         }
         core.safety.write(set, &[])
+    }
+
+    /// Whether the stopped man overboard track `id` is saved. Waits up to
+    /// [`TRACK_READ_WAIT`] for its points; `core` is not held.
+    fn stopped_track(&self, id: Uuid) -> MobClearTrack {
+        if !self.tracks.flush(TRACK_READ_WAIT) {
+            return MobClearTrack::NotYet;
+        }
+        match self.aux.get().and_then(|s| s.newest_track_points(id, 1)) {
+            Ok(points) if points.is_empty() => MobClearTrack::None,
+            Ok(_) => MobClearTrack::Saved,
+            Err(e) => {
+                eprintln!("dhruva: could not read the MOB track: {e}");
+                MobClearTrack::NotYet
+            }
+        }
     }
 
     /// The MOB is active and was restored: go on with the track `stored` in
@@ -9516,6 +9574,63 @@ fn read_mob_track(store: &SafetyStore) -> Option<MobTrack> {
     serde_json::from_str(&json)
         .map_err(|e| eprintln!("dhruva: stored MOB track is unreadable ({e}): {json}"))
         .ok()
+}
+
+/// The safety file was locked by someone else: its wait is used up.
+fn file_busy(e: &EngineError) -> bool {
+    let text = e.to_string();
+    text.contains("locked") || text.contains("busy")
+}
+
+/// The track at a Clear.
+enum ClearTrack {
+    /// Man overboard's own track is recording: it ends with the MOB.
+    /// `written`: the safety file says so.
+    Ours { id: Uuid, written: bool },
+    /// The person's, stopped, or none: it goes on as it is.
+    NotOurs,
+}
+
+/// Take the MOB out of the safety file, and in the same write say what
+/// became of its track; `set` is written with it. The track alone never
+/// fails this: the MOB then goes without it.
+fn write_clear(core: &mut Core, set: &[(&str, &str)], now: DateTime<Utc>) -> Result<ClearTrack> {
+    let recording = core.recording.as_ref().map(|r| r.id);
+    let ours = core
+        .mob_track
+        .as_ref()
+        .filter(|t| t.ours && !t.ended && recording == Some(t.id));
+    let id = ours.map(|t| t.id);
+    let ended = ours.and_then(|t| {
+        MobTrack {
+            ended: true,
+            ..t.clone()
+        }
+        .json()
+    });
+    // An ended track's key stays: main may still name that track.
+    let keep = id.is_none() && core.mob_track.as_ref().is_some_and(|t| t.ended);
+    let mut with_track = set.to_vec();
+    let mut delete = vec![KEY_MOB];
+    if let Some(json) = &ended {
+        with_track.push((KEY_MOB_TRACK, json.as_str()));
+    } else if id.is_none() && !keep {
+        delete.push(KEY_MOB_TRACK);
+    }
+    let mut written = true;
+    if let Err(e) = core.safety.write(&with_track, &delete) {
+        if file_busy(&e) || keep {
+            return Err(e);
+        }
+        core.safety.write(set, &[KEY_MOB])?;
+        eprintln!("dhruva: could not save the MOB track (will retry): {e}");
+        core.mob_track_next_retry = Some(now + MOB_SAVE_RETRY);
+        written = false;
+    }
+    Ok(match id {
+        Some(id) => ClearTrack::Ours { id, written },
+        None => ClearTrack::NotOurs,
+    })
 }
 
 /// Replace `core.mob_track`, remembering an ended one.

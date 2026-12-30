@@ -635,6 +635,44 @@ void main() {
           expect(find.textContaining('Resume '), findsNothing);
         });
 
+        for (final (track, line) in [
+          (MobClearTrackDto.saved, 'Track saved'),
+          (MobClearTrackDto.notYet, 'Track not saved yet'),
+        ]) {
+          testWidgets('clear_says_${track.name}_for_the_track', (tester) async {
+            await app(tester);
+            await raiseQuiet(tester, _state());
+            api.clearMobTrack = track;
+            await holdClear(tester);
+            await tester.tap(find.text('Clear'));
+            await tester.pumpAndSettle();
+            expect(screen, findsNothing);
+            expect(find.text('MOB cleared'), findsOneWidget);
+            expect(find.text(line), findsOneWidget);
+            expect(
+              tester.getTopLeft(find.text(line)).dy,
+              greaterThan(tester.getTopLeft(find.text('MOB cleared')).dy),
+            );
+            // Nothing to decide: one OK.
+            expect(find.textContaining('Resume '), findsNothing);
+            await tester.tap(find.byKey(const Key('mobClearedOk')));
+            await tester.pumpAndSettle();
+            expect(find.text(line), findsNothing);
+          });
+        }
+
+        testWidgets('clear_says_nothing_of_a_track_it_did_not_stop', (
+          tester,
+        ) async {
+          await app(tester);
+          await raiseQuiet(tester, _state(suspendedRoute: 'Harbour run'));
+          await holdClear(tester);
+          await tester.tap(find.text('Clear'));
+          await tester.pumpAndSettle();
+          expect(find.text('MOB cleared'), findsOneWidget);
+          expect(find.textContaining('Track '), findsNothing);
+        });
+
         testWidgets('clear_without_a_route_asks_nothing_more', (tester) async {
           await app(tester);
           await raiseQuiet(tester, _state());
@@ -1979,6 +2017,7 @@ void main() {
 
           testWidgets('night_cleared_panel_has_no_white', (tester) async {
             await app(tester);
+            api.clearMobTrack = MobClearTrackDto.notYet;
             await raiseQuiet(
               tester,
               _state(
@@ -1993,6 +2032,7 @@ void main() {
             final panel = find.byKey(const Key('mobClearedPanel'));
             expect(panel, findsOneWidget);
             expect(find.text('Resume Harbour run?'), findsOneWidget);
+            expect(find.text('Track not saved yet'), findsOneWidget);
             final found = _coloursUnder(tester.element(panel));
             expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: '$found');
@@ -2041,6 +2081,50 @@ void main() {
         }
       });
     }
+  }
+
+  // Everything the cleared panel can say at once, on a small phone.
+  for (final run in [_Run.comfortable, _Run.compact]) {
+    group('cleared panel at 360x640 (${run.name})', () {
+      setUpAll(loadRoboto);
+
+      testWidgets('track_skipped_and_route_fit', (tester) async {
+        const view = Size(360, 640);
+        await pumpApp(tester, run, view: view);
+        api.clearMobTrack = MobClearTrackDto.notYet;
+        await raiseQuiet(
+          tester,
+          _state(
+            suspendedRoute: 'Harbour run',
+            marks: [_mark(1), _mark(2, pos: null)],
+            targetId: 'm1',
+          ),
+        );
+        // On a phone Clear MOB can be below the fold of the column.
+        await tester.ensureVisible(clearHold);
+        await tester.pump();
+        await holdClear(tester);
+        await tester.tap(find.text('Clear'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        for (final f in [
+          find.text('MOB cleared'),
+          find.text('Track not saved yet'),
+          find.text('MOB 2 had no position and was not saved.'),
+          find.text('Resume Harbour run?'),
+          find.byKey(const Key('resumeRouteButton')),
+          find.byKey(const Key('notNowButton')),
+        ]) {
+          expect(f, findsOneWidget);
+          await tester.ensureVisible(f);
+          await tester.pump();
+          final r = tester.getRect(f);
+          expect(r.left, greaterThanOrEqualTo(0), reason: '$f $r');
+          expect(r.right, lessThanOrEqualTo(view.width), reason: '$f $r');
+          expect(r.bottom, lessThanOrEqualTo(view.height), reason: '$f $r');
+        }
+      });
+    });
   }
 
   // The tap floor of a size: 48 px in Comfortable, 40 px in Compact.

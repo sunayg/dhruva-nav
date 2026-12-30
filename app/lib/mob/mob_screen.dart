@@ -82,7 +82,9 @@ class _MobOverlayState extends State<MobOverlay> {
       }
       final report = _report;
       if (report != null &&
-          (report.resumeRouteName != null || report.skipped.isNotEmpty)) {
+          (report.resumeRouteName != null ||
+              report.skipped.isNotEmpty ||
+              report.track != MobClearTrackDto.none)) {
         return _ClearedPanel(
           mob: widget.mob,
           report: report,
@@ -862,8 +864,8 @@ class _ClearButton extends StatelessWidget {
   }
 }
 
-/// After a clear that worked: say what was not saved, and offer the route
-/// back. It stays until answered, so a route is never dropped by accident.
+/// After a clear that worked: say what became of the MOB track and what
+/// was not saved, and offer the route back. It stays until answered, so a route is never dropped by accident.
 class _ClearedPanel extends StatefulWidget {
   const _ClearedPanel({
     required this.mob,
@@ -898,6 +900,11 @@ class _ClearedPanelState extends State<_ClearedPanel> {
     final api = widget.mob.api;
     final route = widget.report.resumeRouteName;
     final skipped = widget.report.skipped;
+    final track = switch (widget.report.track) {
+      MobClearTrackDto.none => null,
+      MobClearTrackDto.saved => 'Track saved',
+      MobClearTrackDto.notYet => 'Track not saved yet',
+    };
     Widget button(
       Key key,
       String label,
@@ -920,6 +927,11 @@ class _ClearedPanelState extends State<_ClearedPanel> {
       api: api,
       children: [
         Text('MOB cleared', style: look.title),
+        if (track != null)
+          Padding(
+            padding: EdgeInsets.only(top: look.sizes.gapLarge),
+            child: Text(track, style: look.notice),
+          ),
         if (skipped.isNotEmpty)
           Padding(
             padding: EdgeInsets.only(top: look.sizes.gapLarge),

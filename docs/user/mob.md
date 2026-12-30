@@ -22,7 +22,7 @@ When the ring is full:
 - Dhruva marks the position, from a GPS position no older than 30 seconds.
 - The alarm sounds and the full-screen MOB screen opens over every page.
 - A route you were following is paused (you can resume it later).
-- Track recording starts, if it was not on already.
+- Track recording starts, if it was not on already. **Clear** ends that track.
 
 The MOB uses this device's GPS. It does not need the Boat GPS setting, so
 a carried phone works too.
@@ -117,4 +117,8 @@ press. A mark
 still pending is saved at its last known position, with a note. A mark
 with no position at all is named in a note and not saved. If a route
 was paused by the MOB, Dhruva asks `Resume …?`, with the route's name: **Resume** or
-**Not now**. The track keeps recording until you stop it.
+**Not now**.
+
+Clearing also stops and saves the track that man overboard started, and Dhruva
+says `Track saved`, or `Track not saved yet` if the last of it is still being
+written. A track you were already recording, or started yourself, goes on.
