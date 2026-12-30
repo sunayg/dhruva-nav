@@ -9,16 +9,14 @@ import '../theme.dart';
 import '../widgets/auto_save_field.dart';
 import '../widgets/dhruva_page.dart' show errorText;
 import '../widgets/segments.dart';
+import 's52_settings_store.dart' show s52RestoreNotice;
+
+export 's52_settings_store.dart' show s52RestoreNotice;
 
 const shallowOrderError = "Shallow can't be deeper than safety";
 const safetyOrderError = 'Safety must be between shallow and deep';
 const deepOrderError = "Deep can't be shallower than safety";
 const depthNumberError = 'Depths must be numbers, in metres, like 2.5.';
-
-/// Shown when the saved S-52 settings could not be read on start.
-const s52RestoreNotice =
-    'Saved depth settings could not be read. Using defaults: check '
-    'Shallow, Safety and Deep.';
 
 /// The S-52 settings of vector charts: three depths (metres), the display
 /// category, text on or off, and buoy and beacon names and light
