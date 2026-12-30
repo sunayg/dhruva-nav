@@ -15,6 +15,7 @@ use std::sync::mpsc::Receiver;
 use dhruva_download::sources::{ArchiveKind, SourceList};
 use dhruva_download::test_support::{Server, archives};
 use dhruva_engine::downloads::{CommitStep, DownloadJob, JobPhase, StepAction};
+use dhruva_engine::import::SourceEntry;
 use dhruva_engine::{Engine, EngineError, EngineEvent, OpenHooks};
 use dl_support::*;
 
@@ -343,4 +344,35 @@ fn the_reason_survives_a_restart_and_goes_on_resume() {
     assert_eq!(job(&e, &id).failed_detail, None);
     assert!(job_json(&f.lib, &id).get("failed_detail").is_none());
     s.release();
+}
+
+/// It says what is wrong: there is no other reason to show.
+#[test]
+fn a_chart_import_is_running() {
+    let f = fx();
+    let (_s, l, _, _) = kap_fixture(&f);
+    let hooks = OpenHooks {
+        download_import_wait: Some(std::time::Duration::from_millis(100)),
+        ..Default::default()
+    };
+    let e = Engine::open_with_hooks(f.cfg(), hooks).unwrap();
+    assert!(e.wait_for_first_chart_scan(WAIT));
+    e.set_chart_sources_for_tests(Some(l));
+    let id = held(&e);
+    let files = vec![SourceEntry {
+        rel_path: "m.kap".into(),
+        size: 10,
+        modified_ms: 1,
+        doc: String::new(),
+    }];
+    let plan = e
+        .import_plan(&f.lib, "Mine", "content://tree/charts", files)
+        .unwrap();
+    let j = run(&e, &id);
+    assert_eq!(
+        j.phase,
+        JobPhase::Failed("A chart import is running".into())
+    );
+    assert_eq!(j.failed_detail, None);
+    e.import_abort(&plan.id);
 }

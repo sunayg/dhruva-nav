@@ -13,6 +13,9 @@ static DATA: &[u8] = include_bytes!("../data/places.tsv.z");
 
 /// A longer query names no place.
 const MAX_QUERY_BYTES: usize = 200;
+/// The towns at the head of the file (the largest) that are listed with the
+/// countries and waters, before smaller places.
+const LARGE_TOWNS: usize = 1000;
 /// With no comma, at most this many words are tried as "name, within".
 const MAX_SPLIT_WORDS: usize = 10;
 
@@ -77,7 +80,6 @@ pub struct Place {
     pub north_deg: f64,
 }
 
-/// In the order places of one rank are listed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Water,
@@ -218,13 +220,16 @@ struct Entry {
     /// usual names of a country, split by `|`), then the other names, split
     /// by `;` and ended by a newline.
     names: u32,
+    /// A country, a water or a large town.
+    notable: bool,
 }
 
 /// The list, unpacked and folded once.
 struct Index {
     text: String,
     folded: String,
-    /// Waters, countries, regions, then towns, each in file order.
+    /// In the order places of one rank are listed: countries, large towns,
+    /// waters, regions, then the other towns, each in file order.
     entries: Vec<Entry>,
     /// Countries by ISO code and regions by "iso.code": where their names
     /// are in `text`.
@@ -257,8 +262,9 @@ fn index() -> &'static Index {
         let text = unpack();
         let mut folded = String::new();
         let mut names = HashMap::new();
-        // One list per kind, in the order of `Kind`.
-        let mut by_kind: [Vec<Entry>; 4] = Default::default();
+        // In the order of `Index::entries`.
+        let mut groups: [Vec<Entry>; 5] = Default::default();
+        let mut towns = 0;
         let mut start = 0;
         for line in text.split_inclusive('\n') {
             let at = start;
@@ -273,9 +279,20 @@ fn index() -> &'static Index {
             if row.area.is_none() {
                 continue;
             }
-            by_kind[row.kind as usize].push(Entry {
+            if row.kind == Kind::Town {
+                towns += 1;
+            }
+            let group = match row.kind {
+                Kind::Country => 0,
+                Kind::Town if towns <= LARGE_TOWNS => 1,
+                Kind::Water => 2,
+                Kind::Region => 3,
+                Kind::Town => 4,
+            };
+            groups[group].push(Entry {
                 line: at as u32,
                 names: folded.len() as u32,
+                notable: group <= 2,
             });
             folded.push_str(&fold(row.name));
             // A country's usual names count as its name: "America" is the
@@ -298,7 +315,7 @@ fn index() -> &'static Index {
             folded.push('\n');
         }
         folded.shrink_to_fit();
-        let entries = by_kind.into_iter().flatten().collect();
+        let entries = groups.into_iter().flatten().collect();
         Index {
             text,
             folded,
@@ -338,8 +355,10 @@ impl Index {
             return Vec::new();
         }
         let q = q.as_bytes();
-        // Rank: how well it matched, a real name before an other name.
-        let mut hits: [Vec<&Entry>; 6] = Default::default();
+        // By rank: the whole name (a real one, then an other one), then the
+        // start of the name and the start of a later word of notable places,
+        // then the same of the rest; in each, a real name before an other.
+        let mut hits: [Vec<&Entry>; 10] = Default::default();
         for e in &self.entries {
             let names = &self.folded[e.names as usize..];
             let names = &names.as_bytes()[..names.find('\n').unwrap_or(names.len())];
@@ -347,7 +366,15 @@ impl Index {
                 .split(|&b| b == b';')
                 .enumerate()
                 .flat_map(|(i, group)| group.split(|&b| b == b'|').map(move |name| (i, name)))
-                .filter_map(|(i, name)| Some(matches(name, q)? * 2 + u8::from(i > 0)))
+                .filter_map(|(i, name)| {
+                    let how = matches(name, q)?;
+                    let tier = match how {
+                        WHOLE => 0,
+                        _ if e.notable => how,
+                        _ => how + 2,
+                    };
+                    Some(tier * 2 + u8::from(i > 0))
+                })
                 .min();
             if let Some(rank) = best {
                 hits[usize::from(rank)].push(e);
@@ -484,6 +511,33 @@ mod tests {
         assert_eq!(f[0].0, "Solent");
         let f = found("bay of b");
         assert_eq!(f[0].0, "Bay of Biscay", "{f:?}");
+    }
+
+    #[test]
+    fn countries_waters_and_large_towns_before_small_places() {
+        let in_six = |q: &str, name: &str| {
+            let f = found(q);
+            assert!(f.iter().any(|p| p.0 == name), "{q:?}: {f:?}");
+        };
+        // A short start: the large town, not the water of the same start.
+        assert_eq!(first("lon").0, "London", "{:?}", found("lon"));
+        in_six("par", "Paris");
+        // The start of a later word of a large town is found too.
+        in_six("york", "New York City");
+        assert_eq!(first("york").0, "York");
+        assert_eq!(first("solent"), pair("Solent", ""));
+        assert_eq!(first("bombay"), pair("Mumbai", "Maharashtra, India"));
+        assert_eq!(first("england"), pair("England", "United Kingdom"));
+        in_six("balt", "Baltic Sea");
+        in_six("balt", "Baltimore");
+        // Of two small towns of one name, the larger first.
+        let f = found("cowes");
+        let at = |part: &str| f.iter().position(|p| p.0 == "Cowes" && p.1.contains(part));
+        assert!(at("United Kingdom").is_some(), "{f:?}");
+        assert!(
+            at("United Kingdom") < at("Australia") || at("Australia").is_none(),
+            "{f:?}"
+        );
     }
 
     #[test]

@@ -46,8 +46,11 @@ The box says "Search a place" and searched only pack names.
   countries, and their regions.
 - `places::search(query, limit)` in the engine: case and accents do not
   matter; other names count ("Bombay"); "newport, wales" narrows by what is
-  after the comma. Order: whole name, start of the name, start of a word;
-  then waters, countries, regions and towns by size. No network.
+  after the comma. Countries, waters and the 1,000 largest towns are
+  "notable". Order: whole name; then start of the name and start of a later
+  word of notable places; then the same of the rest. A real name before an
+  other name, but an exact other name comes right after whole real names.
+  Among equals: countries, large towns, waters, regions, towns. No network.
 - Bridge: `search_places(query) -> Vec<PlaceDto>` (at most 6), `PlaceDto {
   name, within, area: PackBoxDto }`. A town's box is a point.
 - Get charts, with a search typed: packs with that name first, as now. Then

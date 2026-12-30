@@ -501,6 +501,8 @@ pub(crate) struct Downloads {
     later: Mutex<Vec<Vec<PathBuf>>>,
     /// Test hook: `OpenHooks::before_download_discard`.
     before_discard: Option<InstallPause>,
+    /// `IMPORT_WAIT`; a test hook shortens it.
+    import_wait: Duration,
     /// A network call a person started (size check, Download, Refresh
     /// list, Check for updates) is running. One at a time: they run on
     /// the app's shared worker threads, which also draw the chart.
@@ -553,6 +555,7 @@ impl Downloads {
             metered: AtomicBool::new(false),
             later: Mutex::new(later),
             before_discard: hooks.before_download_discard.clone(),
+            import_wait: hooks.download_import_wait.unwrap_or(IMPORT_WAIT),
             discards: Mutex::new(Vec::new()),
             net_busy: AtomicBool::new(false),
         }
@@ -2364,6 +2367,11 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
         remove_dir(&run.staging);
         fail(d, inner, id, NOT_MOVED, detail)
     };
+    // What is wrong, in plain words: there is no other reason to show.
+    let fail_saying = |why: String| {
+        remove_dir(&run.staging);
+        end(d, inner, id, JobPhase::Failed(why), None)
+    };
     if single.is_some() {
         remove_dir(&run.staging);
         if let Err(e) = fs::create_dir(&run.staging) {
@@ -2447,11 +2455,11 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
         match res {
             Commit::Done(swapped) => break swapped,
             Commit::Crashed => return Err(Stop::Ended),
-            Commit::Foreign => return fail_here(foreign_text(&f.dest_name)),
+            Commit::Foreign => return fail_saying(foreign_text(&f.dest_name)),
             Commit::Error(e) => return fail_here(e.to_string()),
             Commit::ImportOpen => {
-                if started.elapsed() >= IMPORT_WAIT {
-                    return fail_here("A chart import is running".into());
+                if started.elapsed() >= d.import_wait {
+                    return fail_saying("A chart import is running".into());
                 }
                 let st = lock(&d.state);
                 let st =
