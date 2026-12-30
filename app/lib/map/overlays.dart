@@ -14,7 +14,6 @@ import '../downloads/downloads_controller.dart' show crossingParts, outlineOf;
 import '../downloads/get_charts_screen.dart' show PackOutline;
 import '../engine/engine_api.dart';
 import 'mark_symbols.dart';
-import '../mob/mob_symbol.dart';
 import '../mob/mob_text.dart' show mobTarget;
 import '../mob/mob_watch.dart';
 import '../theme.dart';
@@ -669,15 +668,25 @@ Widget packOutlinesLayer(BuildContext context, List<PackOutline> outlines) {
   return PolylineLayer(key: const Key('chartPackOutlines'), polylines: lines);
 }
 
-/// The MOB marks, each with a ring, and a line from the boat to the target.
-/// Both come from the engine's MOB state, so the line and the numbers never
-/// mix a device fix with a simulator fix. A pending mark has no position and
-/// is not drawn (its last known position is never drawn as the mark).
+/// The MOB marks, each a ring with a dot and its name on the side away from
+/// the boat, and a line from the boat to the target. Both come from the
+/// engine's MOB state, so the line and the numbers never mix a device fix
+/// with a simulator fix. A pending mark has no position and is not drawn
+/// (its last known position is never drawn as the mark).
 class MobLayer extends StatelessWidget {
-  const MobLayer({super.key, required this.mob, required this.onTapMark});
+  const MobLayer({
+    super.key,
+    required this.mob,
+    required this.onTapMark,
+    this.boat,
+  });
 
   final MobWatch mob;
   final void Function(MobMarkDto mark) onTapMark;
+
+  /// The boat as the chart draws it, for the side of the names while there
+  /// is no guidance.
+  final LatLonDto? boat;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -685,20 +694,27 @@ class MobLayer extends StatelessWidget {
     builder: (context, _) {
       final s = mob.state;
       if (!s.active) return const SizedBox.shrink();
-      final colors = Theme.of(context).extension<DhruvaColors>()!;
+      final theme = Theme.of(context);
+      final colors = theme.extension<DhruvaColors>()!;
       final sizes = DhruvaSizes.of(context);
       final target = mobTarget(s);
-      final boat = s.guidance?.boat;
+      final guided = s.guidance?.boat;
       final targetPos = target?.pos;
+      final from = guided ?? boat;
+      // The name goes left of the mark when the boat is east of it (the
+      // short way round).
+      bool boatEast(LatLonDto pos) =>
+          from != null && ((from.lon - pos.lon + 540) % 360) - 180 > 0;
+      final labelWidth = sizes.mobButton * 3;
       return Stack(
         fit: StackFit.expand,
         children: [
-          if (boat != null && targetPos != null)
+          if (guided != null && targetPos != null)
             PolylineLayer(
               key: const Key('mobLine'),
               polylines: [
                 Polyline(
-                  points: [toLatLng(boat), toLatLng(targetPos)],
+                  points: [toLatLng(guided), toLatLng(targetPos)],
                   color: colors.mob,
                   strokeWidth: sizes.noteBorder * 2,
                 ),
@@ -707,7 +723,7 @@ class MobLayer extends StatelessWidget {
           MarkerLayer(
             markers: [
               for (final m in s.marks)
-                if (m.pos case final pos?)
+                if (m.pos case final pos?) ...[
                   Marker(
                     point: toLatLng(pos),
                     width: sizes.mobButton,
@@ -716,25 +732,72 @@ class MobLayer extends StatelessWidget {
                       key: Key('mobMark_${m.id}'),
                       behavior: HitTestBehavior.opaque,
                       onTap: () => onTapMark(m),
-                      child: Container(
-                        key: Key('mobRing_${m.id}'),
-                        padding: EdgeInsets.all(sizes.mobButton * 0.2),
-                        decoration: BoxDecoration(
-                          color: colors.panel,
-                          shape: BoxShape.circle,
-                          border: Border.all(
-                            color: colors.mob,
-                            width: m.id == target?.id
-                                ? sizes.noteBorder * 2
-                                : sizes.noteBorder,
+                      child: Center(
+                        child: Container(
+                          key: Key('mobRing_${m.id}'),
+                          width: sizes.mobButton / 2,
+                          height: sizes.mobButton / 2,
+                          alignment: Alignment.center,
+                          decoration: BoxDecoration(
+                            color: colors.panel,
+                            shape: BoxShape.circle,
+                            border: Border.all(
+                              color: colors.mob,
+                              width: m.id == target?.id
+                                  ? sizes.noteBorder * 2
+                                  : sizes.noteBorder,
+                            ),
                           ),
-                        ),
-                        child: CustomPaint(
-                          painter: MobSymbolPainter(colors.mob),
+                          child: Container(
+                            key: Key('mobDot_${m.id}'),
+                            width: sizes.mobButton / 6,
+                            height: sizes.mobButton / 6,
+                            decoration: BoxDecoration(
+                              color: colors.mob,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
                         ),
                       ),
                     ),
                   ),
+                  Marker(
+                    point: toLatLng(pos),
+                    width: labelWidth,
+                    height: sizes.mobButton,
+                    alignment: boatEast(pos)
+                        ? Alignment.centerLeft
+                        : Alignment.centerRight,
+                    child: IgnorePointer(
+                      child: Padding(
+                        // Clear of the ring.
+                        padding: EdgeInsets.symmetric(
+                          horizontal: sizes.mobButton / 4 + sizes.gapSmall,
+                        ),
+                        child: Align(
+                          key: Key('mobLabel_${m.id}'),
+                          alignment: boatEast(pos)
+                              ? Alignment.centerRight
+                              : Alignment.centerLeft,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: ColoredBox(
+                              color: colors.panel,
+                              child: Text(
+                                'MOB ${m.number}',
+                                maxLines: 1,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  color: colors.mob,
+                                  fontWeight: FontWeight.w900,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
             ],
           ),
         ],
