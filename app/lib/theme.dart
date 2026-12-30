@@ -196,6 +196,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mobNumeral,
     required this.mobArrow,
     required this.mobArrowSounding,
+    required this.mobArrowLarge,
     required this.mobFigure,
     required this.mobStripMaxHeight,
     required this.tideMarker,
@@ -304,6 +305,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobNumeral: 64,
     mobArrow: 140,
     mobArrowSounding: 112,
+    mobArrowLarge: 320,
     mobFigure: 48,
     mobStripMaxHeight: 280,
     tideMarker: 48,
@@ -412,6 +414,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobNumeral: 48,
     mobArrow: 140,
     mobArrowSounding: 96,
+    mobArrowLarge: 280,
     mobFigure: 40,
     mobStripMaxHeight: 200,
     tideMarker: 40,
@@ -597,6 +600,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The smaller arrow while the alarm sounds, so the figures and the
   /// alarm block fit on a phone.
   final double mobArrowSounding;
+
+  /// The MOB screen's arrow ring in a large window.
+  final double mobArrowLarge;
 
   /// The bearing and distance numbers on the MOB screen.
   final double mobFigure;
@@ -1032,6 +1038,11 @@ abstract final class DhruvaTheme {
     );
   }
 }
+
+/// From this size on, the MOB screen puts its arrow at the left and its
+/// figures at the right, both large.
+const double mobLargeMinWidth = 700;
+const double mobLargeMinHeight = 600;
 
 /// Below this screen height every safety strip uses compact type and gaps,
 /// so they all fit with room left for the chart.

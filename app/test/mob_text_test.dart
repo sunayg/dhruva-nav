@@ -451,4 +451,40 @@ void main() {
       ));
     });
   });
+
+  test('a_block_with_no_position_says_so', () {
+    MobStateDto none(int marks) => MobStateDto(
+      active: true,
+      marks: [
+        for (var i = 1; i <= marks; i++)
+          MobMarkDto(
+            id: 'mob-mark-$i',
+            number: i,
+            pressedAtMs: i,
+            placedByHand: false,
+            movedByHand: false,
+            simulated: false,
+          ),
+      ],
+      targetId: 'mob-mark-$marks',
+      causes: const [],
+      sounding: true,
+      elapsedS: 0,
+      tickSeq: 0,
+      restored: false,
+      simulatorNote: false,
+    );
+    expect(mobCauseText(MobAlarmCause.press, none(1)), (
+      title: 'MOB 1, NO POSITION',
+      line: 'Keep pointing at them.',
+    ));
+    expect(mobCauseText(MobAlarmCause.secondMark, none(2)), (
+      title: 'MOB 2, NO POSITION',
+      line: 'Keep pointing at them.',
+    ));
+    expect(mobCauseText(MobAlarmCause.gpsLost, none(1)), (
+      title: 'GPS LOST',
+      line: 'MOB 1 has no position yet.',
+    ));
+  });
 }

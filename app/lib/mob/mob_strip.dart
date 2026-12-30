@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The MOB strip: bearing, distance and elapsed time, and every note about
+/// The MOB strip: bearing, distance and time, or "No position" and Place
+/// mark, and every note about
 /// the MOB, across the top of the chart and above the anchor alarm screen.
 /// It joins the safety strips that never fold or hide. A tap brings the MOB
 /// screen back (Clear MOB is only there).
@@ -15,7 +16,7 @@ import 'package:material_ui/material_ui.dart';
 import '../anchor/alarm_service.dart' show alarmLimitation;
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
-import 'mob_screen.dart' show MobMark;
+import 'mob_screen.dart' show mobNumberText;
 import 'mob_text.dart';
 import 'mob_watch.dart';
 import '../widgets/side_strips.dart';
@@ -63,7 +64,6 @@ class MobStrip extends StatelessWidget {
     final fg = colors.alarmText;
     final s = mob.state;
     final target = mobTarget(s);
-    final g = s.guidance;
     final mode = bearings?.value ?? BearingMode.trueOnly;
     // A short screen: the numbers sit at their 40 px floor so they share a
     // row with the label.
@@ -79,86 +79,127 @@ class MobStrip extends StatelessWidget {
     final notice =
         (squeezed ? theme.textTheme.bodySmall! : theme.textTheme.titleSmall!)
             .copyWith(color: fg, fontWeight: FontWeight.w900);
-    final bearing = g == null
-        ? '—'
-        : switch (mode) {
-            BearingMode.both => mobBearingLines(g, mode).join(' / '),
-            _ => mobBearingLines(g, mode).first,
-          };
     final urgent = mobUrgentNotices(mob);
     final lines = [?alarmLimitation, ...mobOtherNotices(mob)];
     // Beside the pages the numbers are pinned in a short column, so they
     // keep their size (40-64 px, already large) whatever the text scale;
     // everything else follows the text scale.
     final numbersScaler = beside ? TextScaler.noScaling : null;
-    final figures = Wrap(
-      spacing: sizes.instrumentSpacing,
-      runSpacing: sizes.gapSmall,
-      crossAxisAlignment: WrapCrossAlignment.center,
+    final label =
+        (squeezed ? theme.textTheme.bodySmall! : theme.textTheme.titleSmall!)
+            .copyWith(color: fg, fontWeight: FontWeight.w700, height: 1.1);
+    final unit = theme.textTheme.titleSmall!;
+    final numberStyle = number.copyWith(
+      // Tight, so the three numbers share a row on a phone.
+      letterSpacing: -number.fontSize! * 0.04,
+    );
+    // A label above its number.
+    Widget cell(String name, String value) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            MobMark(color: fg, size: sizes.icon * 1.5),
-            SizedBox(width: sizes.gapSmall),
-            Text(
-              target == null ? 'MOB' : 'MOB ${target.number}',
-              style: theme.textTheme.titleMedium!.copyWith(
-                color: fg,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-          ],
-        ),
-        // Dimmed while GPS is lost: the last fix, not now.
-        Opacity(
-          key: const Key('mobStripFigures'),
-          opacity: mobGpsLost(s) ? mobDimOpacity : 1,
-          child: Wrap(
-            spacing: sizes.instrumentSpacing,
-            runSpacing: sizes.gapSmall,
-            children: [
-              Text(bearing, style: number, textScaler: numbersScaler),
-              Text(
-                g == null ? '—' : mobDistanceText(g.distanceNm),
-                style: number,
-                textScaler: numbersScaler,
-              ),
-              Text(
-                mobElapsedText(s.elapsedS),
-                style: number,
-                textScaler: numbersScaler,
-              ),
-            ],
-          ),
+        Text(name, style: label, textScaler: numbersScaler),
+        mobNumberText(
+          value,
+          style: numberStyle,
+          unitStyle: unit,
+          textScaler: numbersScaler,
         ),
       ],
     );
-    // "Place mark by hand" is a safety action (GPS lost): it is fixed
-    // under the numbers, whole, and never smaller than the tap floor.
-    final place = target != null && mobNeedsPlacing(s) && onPlaceByHand != null
-        ? Padding(
-            padding: EdgeInsets.only(
-              top: squeezed ? sizes.shortGap : sizes.gapSmall,
-            ),
-            child: OutlinedButton(
-              key: const Key('mobStripPlaceButton'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: fg,
-                side: BorderSide(color: fg, width: sizes.noteBorder),
-                minimumSize: Size(
-                  sizes.rowButton.width,
-                  math.max(sizes.rowButton.height, sizes.tapFloor),
-                ),
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                // Linux's compact density must not take 8 px off the floor.
-                visualDensity: VisualDensity.standard,
+    final name = target == null ? 'MOB' : 'MOB ${target.number}';
+    final positioned = target?.pos != null;
+    // A mark with no position has no bearing and no distance.
+    final g = positioned ? s.guidance : null;
+    // "Place mark" is a safety action (no position, so no arrow): it is in
+    // the numbers' own row, fixed, whole, and never under the tap floor.
+    // Not shown while the mark is being placed, but its room is kept: a
+    // strip that shrank would move the chart's MOB button.
+    final placeButton =
+        target != null && mobNeedsPlacing(s) && onPlaceByHand != null
+        ? OutlinedButton(
+            key: const Key('mobStripPlaceButton'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: fg,
+              side: BorderSide(color: fg, width: sizes.noteBorder),
+              padding: EdgeInsets.symmetric(horizontal: sizes.textButtonPadH),
+              minimumSize: Size(
+                sizes.rowButton.width,
+                math.max(sizes.rowButton.height, sizes.tapFloor),
               ),
-              onPressed: () => onPlaceByHand!(target.id),
-              child: const Text('Place mark by hand'),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              // Linux's compact density must not take 8 px off the floor.
+              visualDensity: VisualDensity.standard,
             ),
+            onPressed: () => onPlaceByHand!(target.id),
+            child: const Text('Place mark'),
           )
         : null;
+    final place = placeButton == null
+        ? null
+        : Visibility(
+            visible: mob.placingId == null,
+            maintainState: true,
+            maintainAnimation: true,
+            maintainSize: true,
+            child: placeButton,
+          );
+    // Dimmed while GPS is lost: the last fix, not now. The time is current.
+    final dim = mobGpsLost(s) ? mobDimOpacity : 1.0;
+    final bearing = g == null
+        ? null
+        : mobAtMark(s, stale: mob.monitorLost)
+        ? '—'
+        : switch (mode) {
+            BearingMode.both => mobBearingLines(g, mode).join(' / '),
+            _ => mobBearingLines(g, mode).first,
+          };
+    final time = mobElapsedText(s.elapsedS);
+    final figures = Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Expanded(
+          child: Wrap(
+            spacing: sizes.gapSmall,
+            runSpacing: sizes.gapSmall,
+            crossAxisAlignment: WrapCrossAlignment.end,
+            children: g != null
+                ? [
+                    Opacity(
+                      key: const Key('mobStripFigures'),
+                      opacity: dim,
+                      child: Wrap(
+                        spacing: sizes.gapSmall,
+                        runSpacing: sizes.gapSmall,
+                        children: [
+                          cell(name, bearing!),
+                          cell('Distance', mobDistanceText(g.distanceNm)),
+                        ],
+                      ),
+                    ),
+                    cell('Time', time),
+                  ]
+                : [
+                    KeyedSubtree(
+                      key: const Key('mobStripFigures'),
+                      child: cell('$name, time', time),
+                    ),
+                    Text(
+                      positioned ? 'No GPS' : 'No position',
+                      style: unit.copyWith(
+                        color: fg,
+                        fontWeight: FontWeight.w900,
+                      ),
+                      textScaler: numbersScaler,
+                    ),
+                    ?place,
+                  ],
+          ),
+        ),
+        // A tap on the strip opens the screen.
+        Icon(Icons.chevron_right, color: fg, size: sizes.icon),
+      ],
+    );
     final urgentLines = <Widget>[
       if (error != null) MobErrorStrip(why: error!, compact: squeezed),
       for (final l in urgent)
@@ -207,7 +248,6 @@ class MobStrip extends StatelessWidget {
             children: beside
                 ? [
                     figures,
-                    ?place,
                     // Only beside the pages may urgent lines scroll: on a
                     // 640 x 360 phone with every urgent line, keeping them
                     // all in view would leave the chart too narrow for the
@@ -245,7 +285,6 @@ class MobStrip extends StatelessWidget {
                     // [beside].
                     ...urgentLines,
                     figures,
-                    ?place,
                     // Only the other notes scroll. On a short screen that part is
                     // small, so the safety lines above keep their room.
                     ConstrainedBox(
