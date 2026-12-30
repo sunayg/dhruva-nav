@@ -89,6 +89,7 @@ Future<void> showTidePanel(
   required TidePrefsController prefs,
   required String id,
   required ValueChanged<String> openSide,
+  void Function(Rect sheet)? onCovers,
 }) {
   // Wide window: the panel opens in the sidebar, under a ‹ and the one MOB.
   final inSidebar = openSheetInSidebar<void>(
@@ -119,13 +120,16 @@ Future<void> showTidePanel(
       initialChildSize: 0.75,
       minChildSize: 0.4,
       maxChildSize: 1,
-      builder: (context, scroll) => TidePanel(
-        api: api,
-        stationId: id,
-        prefs: prefs,
-        scrollController: scroll,
-        mobInHeader: true,
-        onClose: () => Navigator.of(sheet).pop(),
+      builder: (context, scroll) => SheetCovers(
+        onCovers: onCovers,
+        child: TidePanel(
+          api: api,
+          stationId: id,
+          prefs: prefs,
+          scrollController: scroll,
+          mobInHeader: true,
+          onClose: () => Navigator.of(sheet).pop(),
+        ),
       ),
     ),
   );

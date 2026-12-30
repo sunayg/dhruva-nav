@@ -48,6 +48,7 @@ Future<String?> showChartSheet(
     ),
   );
   return showDhruvaSheet<String>(
+    title: 'Charts',
     bodyScrolls: true,
     context: context,
     isScrollControlled: true,

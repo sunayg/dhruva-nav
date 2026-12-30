@@ -38,6 +38,7 @@ Future<void> showChartObjectsSheet(
       MediaQuery.sizeOf(context).height *
       DhruvaSizes.of(context).sheetMaxScreenFraction;
   return showDhruvaSheet<void>(
+    title: cell != null && fields.isEmpty ? 'Chart objects' : null,
     bodyScrolls: true,
     // The chart stays as it is behind: the tapped spot is marked on it.
     barrierColor: const Color(0x00000000),
@@ -146,10 +147,12 @@ class ChartObjectsSheet extends StatelessWidget {
     ];
     final heading = <Widget>[
       if (cell != null) ...[
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Text('Chart objects', style: theme.textTheme.headlineSmall),
-        ),
+        // With no plugin values above, this is the sheet's own title.
+        if (fields.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Text('Chart objects', style: theme.textTheme.headlineSmall),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
           child: Text(

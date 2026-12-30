@@ -271,14 +271,27 @@ class _MarksScreenState extends State<MarksScreen> {
       ],
       child: TopThenList(
         top: top,
-        empty: Text(
-          _down
-              ? notAvailable
-              : _query.isEmpty
-              ? 'No marks yet'
-              : 'No marks found',
-          style: text.titleLarge,
-        ),
+        empty: _down || _query.isNotEmpty
+            ? Text(
+                _down ? notAvailable : 'No marks found',
+                style: text.titleLarge,
+              )
+            // Scrolls, for large text on a short screen.
+            : SingleChildScrollView(
+                padding: EdgeInsets.all(sizes.pagePad),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('No marks yet', style: text.titleLarge),
+                    SizedBox(height: sizes.gapSmall),
+                    Text(
+                      'Press and hold the chart to add one.',
+                      textAlign: TextAlign.center,
+                      style: text.bodyLarge,
+                    ),
+                  ],
+                ),
+              ),
         controller: _scroll,
         padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
         itemCount: _down ? 0 : _marks.length,

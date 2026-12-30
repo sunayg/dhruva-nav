@@ -405,6 +405,7 @@ Future<void> importGpx(
   BoundsDto? show;
   try {
     show = await showDhruvaSheet<BoundsDto>(
+      title: 'Import GPX',
       context: context,
       isScrollControlled: true,
       bodyScrolls: true,

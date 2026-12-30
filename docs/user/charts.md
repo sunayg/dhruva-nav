@@ -210,7 +210,9 @@ the most detailed one is drawn on top.
 ## What's on the chart
 
 Tap a vector chart to see the **Chart objects** under your finger: buoys,
-lights, depths, areas and their details.
+lights, depths, areas and their details. If that sheet would cover the spot
+you tapped, the chart moves so you can still see it. The same goes for a
+mark's sheet and a tide station's.
 
 A vector chart may carry a note:
 

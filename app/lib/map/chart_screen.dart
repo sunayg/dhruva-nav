@@ -24,6 +24,7 @@ import '../gpx/gpx_actions.dart';
 import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../layout/wide.dart';
+import '../routes/leg_text.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
 import '../settings/gps_settings_page.dart';
@@ -2115,9 +2116,23 @@ class _ChartScreenState extends State<ChartScreen> {
       pos: LatLonDto(lat: at.latitude, lon: at.longitude),
     );
     if (!await _tryAsync(() => widget.api.saveWaypoint(mark))) return;
+    if (!mounted) return;
     _reloadMarks();
-    _say('${mark.name} dropped');
+    _sayDropped(mark);
   }
+
+  /// A new mark's message, with an Undo that deletes exactly that mark.
+  void _sayDropped(WaypointDto mark) => _say(
+    '${mark.name} dropped',
+    duration: const Duration(seconds: 8),
+    action: (
+      label: 'Undo',
+      onPressed: () async {
+        if (!await _tryAsync(() => widget.api.deleteWaypoint(mark.id))) return;
+        if (mounted) _reloadMarks();
+      },
+    ),
+  );
 
   /// "Mark here": a mark at the boat's last fix, named from the local time,
   /// with an Undo that deletes exactly that mark.
@@ -2142,62 +2157,52 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!await _tryAsync(() => widget.api.saveWaypoint(mark))) return;
     if (!mounted) return;
     _reloadMarks();
-    _say(
-      '${mark.name} dropped',
-      duration: const Duration(seconds: 8),
-      action: (
-        label: 'Undo',
-        onPressed: () async {
-          if (!await _tryAsync(() => widget.api.deleteWaypoint(mark.id))) {
-            return;
-          }
-          if (mounted) _reloadMarks();
-        },
-      ),
-    );
+    _sayDropped(mark);
   }
 
   /// A MOB mark's sheet: where it is, and "Move mark here", which opens the
   /// chart pick mode (a cross at the map centre, "Place here" and "Cancel").
   void _openMobMark(MobMarkDto mark) {
     if (_edit != null) return;
-    showDhruvaSheet<void>(
-      bodyScrolls: true,
-      context: context,
-      builder: (sheet) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: DhruvaSizes.of(sheet).gapLarge * 1.5,
-              ),
-              child: Text(
-                'MOB ${mark.number}',
-                style: Theme.of(sheet).textTheme.headlineSmall,
-              ),
-            ),
-            if (mark.pos case final pos?)
-              Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: DhruvaSizes.of(sheet).gapLarge * 1.5,
+    Widget body(BuildContext sheet, void Function(Rect)? onCovers) =>
+        SheetCovers(
+          onCovers: onCovers,
+          child: SafeArea(
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                if (mark.pos case final pos?)
+                  Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: DhruvaSizes.of(sheet).gapLarge * 1.5,
+                    ),
+                    child: Text(
+                      mobPositionText(pos),
+                      style: Theme.of(sheet).textTheme.titleMedium,
+                    ),
+                  ),
+                ListTile(
+                  key: Key('mobMoveHere_${mark.id}'),
+                  leading: const Icon(Icons.pin_drop),
+                  title: const Text('Move mark here'),
+                  subtitle: const Text('Pick the new spot on the chart'),
+                  onTap: () {
+                    Navigator.of(sheet).pop();
+                    widget.mob.startPlacing(mark.id);
+                  },
                 ),
-                child: Text(
-                  mobPositionText(pos),
-                  style: Theme.of(sheet).textTheme.titleMedium,
-                ),
-              ),
-            ListTile(
-              key: Key('mobMoveHere_${mark.id}'),
-              leading: const Icon(Icons.pin_drop),
-              title: const Text('Move mark here'),
-              subtitle: const Text('Pick the new spot on the chart'),
-              onTap: () {
-                Navigator.of(sheet).pop();
-                widget.mob.startPlacing(mark.id);
-              },
+              ],
             ),
-          ],
+          ),
+        );
+    unawaited(
+      _sheetAbout(
+        mark.pos == null ? null : toLatLng(mark.pos!),
+        (onCovers) => showDhruvaSheet<void>(
+          title: 'MOB ${mark.number}',
+          bodyScrolls: true,
+          context: context,
+          builder: (sheet) => body(sheet, onCovers),
         ),
       ),
     );
@@ -2257,71 +2262,110 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _openMark(WaypointDto mark) {
     if (_edit != null) return;
-    showDhruvaSheet<void>(
-      bodyScrolls: true,
-      context: context,
-      builder: (sheet) => SafeArea(
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Text(
-                mark.name,
-                style: Theme.of(sheet).textTheme.headlineSmall,
+    unawaited(
+      _sheetAbout(
+        toLatLng(mark.pos),
+        (onCovers) => showDhruvaSheet<void>(
+          title: mark.name,
+          bodyScrolls: true,
+          context: context,
+          builder: (sheet) => SheetCovers(
+            onCovers: onCovers,
+            child: SafeArea(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: DhruvaSizes.of(sheet).gapLarge * 1.5,
+                    ),
+                    child: _fromTheBoat(mark),
+                  ),
+                  ListTile(
+                    key: const Key('markGoTo'),
+                    leading: const Icon(Icons.navigation),
+                    title: const Text('Go to'),
+                    onTap: () {
+                      Navigator.of(sheet).pop();
+                      _goTo(mark);
+                    },
+                  ),
+                  ListTile(
+                    key: const Key('markRename'),
+                    leading: const Icon(Icons.edit),
+                    title: const Text('Rename'),
+                    onTap: () {
+                      Navigator.of(sheet).pop();
+                      _renameMark(mark);
+                    },
+                  ),
+                  ListTile(
+                    key: const Key('markDelete'),
+                    leading: const Icon(Icons.delete),
+                    title: const Text('Delete'),
+                    onTap: () {
+                      Navigator.of(sheet).pop();
+                      _deleteMark(mark);
+                    },
+                  ),
+                ],
               ),
             ),
-            if (_markVar(mark) case final v?)
-              Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: DhruvaSizes.of(sheet).gapLarge * 1.5,
-                ),
-                child: Text(
-                  'Var ${formatVariation(v)}',
-                  key: const Key('markVar'),
-                  style: Theme.of(sheet).textTheme.titleMedium,
-                ),
-              ),
-            ListTile(
-              key: const Key('markGoTo'),
-              leading: const Icon(Icons.navigation),
-              title: const Text('Go to'),
-              onTap: () {
-                Navigator.of(sheet).pop();
-                _goTo(mark);
-              },
-            ),
-            ListTile(
-              key: const Key('markRename'),
-              leading: const Icon(Icons.edit),
-              title: const Text('Rename'),
-              onTap: () {
-                Navigator.of(sheet).pop();
-                _renameMark(mark);
-              },
-            ),
-            ListTile(
-              key: const Key('markDelete'),
-              leading: const Icon(Icons.delete),
-              title: const Text('Delete'),
-              onTap: () {
-                Navigator.of(sheet).pop();
-                _deleteMark(mark);
-              },
-            ),
-          ],
+          ),
         ),
       ),
     );
   }
 
-  /// The variation at a mark, or null if the engine cannot say.
-  double? _markVar(WaypointDto mark) {
-    try {
-      return widget.api.variationAt(mark.pos.lat, mark.pos.lon).varDeg;
-    } catch (_) {
-      return null;
-    }
+  /// A mark's distance and bearing from the boat, kept up to date while its
+  /// sheet is open. Without a current position it says so: an old one is
+  /// never measured from.
+  Widget _fromTheBoat(WaypointDto mark) => _withBearings(
+    (mode) => ListenableBuilder(
+      listenable: Listenable.merge([
+        _menuTick,
+        widget.gpsOff,
+        widget.api.simulating,
+      ]),
+      builder: (context, _) {
+        final boat = widget.api.lastFix()?.pos;
+        var text = 'Distance needs GPS';
+        if (boat != null && !_noPosition) {
+          final leg = legInfo(widget.api, boat, mark.pos, mode);
+          text =
+              '${InstrumentStrip.distance(leg.distanceNm)} nm, '
+              '${leg.label} from the boat';
+        }
+        return Text(
+          text,
+          key: const Key('markAway'),
+          style: Theme.of(context).textTheme.titleMedium,
+        );
+      },
+    ),
+  );
+
+  void _openStation(String id) {
+    final station = _tides.stations.where((s) => s.info.id == id).firstOrNull;
+    unawaited(
+      _sheetAbout(
+        station == null ? null : LatLng(station.info.lat, station.info.lon),
+        (onCovers) => showTidePanel(
+          context,
+          api: widget.api,
+          prefs: _tidePrefs,
+          id: id,
+          onCovers: onCovers,
+          openSide: (id) {
+            _finishPlace(null, reopen: false);
+            setState(() {
+              _pluginSide = null;
+              _tidePanelId = id;
+            });
+          },
+        ),
+      ),
+    );
   }
 
   void _openPositionPanel() {
@@ -2337,6 +2381,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     final shown = v;
     showDhruvaSheet<void>(
+      title: 'Position',
       context: context,
       builder: (sheet) => SafeArea(
         child: PositionPanel(fix: f, var_: shown, model: _model, old: _old),
@@ -2557,11 +2602,39 @@ class _ChartScreenState extends State<ChartScreen> {
     );
     await closed;
     if (!mounted) return;
+    _sheetClosed(spot);
+  }
+
+  /// A sheet about a spot on the chart has closed. The chart follows the
+  /// boat again if it stopped only to keep the spot in view, and nothing
+  /// else holds the chart now (a placement started from the sheet does).
+  void _sheetClosed(TapSpot spot) {
     setState(() {
       _tapped.remove(spot);
-      // Followed until the chart was moved out of the sheet's way.
-      if (spot.wasFollowing) _following = true;
+      if (spot.wasFollowing &&
+          !_placing &&
+          _edit == null &&
+          _areaEdit == null &&
+          _placePick == null &&
+          _viewArea == null) {
+        _following = true;
+      }
     });
+  }
+
+  /// Opens a sheet about the spot [at] with [open], which is given the
+  /// callback that says what the sheet covers: the chart moves so the spot
+  /// stays in view.
+  Future<void> _sheetAbout(
+    LatLng? at,
+    Future<void> Function(void Function(Rect sheet)? onCovers) open,
+  ) async {
+    if (at == null) return open(null);
+    // No ring: the chart draws the thing itself.
+    final spot = TapSpot(at, ringed: false);
+    _tapped.add(spot);
+    await open((sheet) => _uncover(spot, sheet));
+    if (mounted) _sheetClosed(spot);
   }
 
   /// Moves the chart up just enough to show [spot] above [sheet], if the
@@ -2590,6 +2663,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final edit = _edit;
     if (edit == null) return;
     final choice = await showDhruvaSheet<bool>(
+      title: 'Point ${i + 1}',
       context: context,
       builder: (sheet) => SafeArea(
         child: ListTile(
@@ -2834,6 +2908,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _openMenu() {
     showDhruvaSheet<void>(
+      title: 'Menu',
       bodyScrolls: true,
       context: context,
       isScrollControlled: true,
@@ -4024,19 +4099,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                       _viewArea != null,
                                   child: TideStationsLayer(
                                     controller: _tides,
-                                    onTap: (id) => showTidePanel(
-                                      context,
-                                      api: widget.api,
-                                      prefs: _tidePrefs,
-                                      id: id,
-                                      openSide: (id) {
-                                        _finishPlace(null, reopen: false);
-                                        setState(() {
-                                          _pluginSide = null;
-                                          _tidePanelId = id;
-                                        });
-                                      },
-                                    ),
+                                    onTap: _openStation,
                                   ),
                                 ),
                                 IgnorePointer(
@@ -4113,7 +4176,8 @@ class _ChartScreenState extends State<ChartScreen> {
                                   cogDeg: _boatCogDeg,
                                   old: _old,
                                 ),
-                                if (_tapped.lastOrNull case final spot?)
+                                if (_tapped.where((s) => s.ringed).lastOrNull
+                                    case final spot?)
                                   MarkerLayer(
                                     markers: [
                                       Marker(

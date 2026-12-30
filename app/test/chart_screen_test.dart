@@ -414,7 +414,7 @@ void main() {
         expect(find.text('044'), findsOneWidget);
       });
 
-      testWidgets('mark_sheet_shows_var_at_the_mark_$where', (tester) async {
+      testWidgets('mark_sheet_shows_distance_not_var_$where', (tester) async {
         api.fix = fixAt(18.92, 72.83);
         api.waypoints.add(
           WaypointDto(
@@ -434,7 +434,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         await tester.tap(find.byKey(const Key('mark_m1')));
         await tester.pumpAndSettle();
-        expect(find.text('Var 2°30′ E'), findsOneWidget);
+        expect(find.textContaining('from the boat'), findsOneWidget);
+        expect(find.textContaining('Var '), findsNothing);
       });
     }
   }
