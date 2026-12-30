@@ -21,8 +21,8 @@
 //!
 //! The file is a magic, a version, a checksum and the list (postcard).
 //! A file that is missing, damaged, of another version or too large is not
-//! used: the scan then opens every chart, as with no list. A list of
-//! version 1 (before folder fingerprints) is read without them. It is
+//! used: the scan then opens every chart, as with no list. A list of an
+//! older version is read without its KAPs and folder fingerprints. It is
 //! written beside and renamed into place, so a kill leaves the old list
 //! or the new.
 
@@ -42,8 +42,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"DHCLIST\0";
-const VERSION: u32 = 2;
-/// The version before folder fingerprints: still read.
+const VERSION: u32 = 3;
+/// Older lists: still read, but without their KAPs, whose scale may now be
+/// another (version 3 takes a wrong one from the picture), and without
+/// folder fingerprints, so the next scan opens those files again.
+const VERSION_2: u32 = 2;
+/// The version before folder fingerprints.
 const VERSION_1: u32 = 1;
 /// Most charts a list holds by default; a scan with more saves no list.
 pub const LIST_MAX_ENTRIES: usize = 200_000;
@@ -316,11 +320,19 @@ impl ListFile {
         }
         match version {
             VERSION => postcard::from_bytes(body).ok(),
+            VERSION_2 => {
+                let mut v2: ListFile = postcard::from_bytes(body).ok()?;
+                v2.folders = Vec::new();
+                v2.records.retain(|r| r.kind != ChartKind::Bsb);
+                Some(v2)
+            }
             VERSION_1 => {
                 let v1: ListFileV1 = postcard::from_bytes(body).ok()?;
+                let mut records = v1.records;
+                records.retain(|r| r.kind != ChartKind::Bsb);
                 Some(ListFile {
                     dirs: v1.dirs,
-                    records: v1.records,
+                    records,
                     errors: v1.errors,
                     folders: Vec::new(),
                     reader: String::new(),
@@ -582,6 +594,53 @@ mod tests {
         let read = ListFile::read(&path).expect("a version 1 list is read");
         assert_eq!(read.dirs, v1.dirs);
         assert_eq!(read.errors, v1.errors);
+        assert!(read.folders.is_empty());
+    }
+
+    /// A list saved before KAPs took their scale from the picture: its KAPs
+    /// (and the folder fingerprints that would skip them) are left out, so
+    /// the next scan reads them again.
+    #[test]
+    fn an_older_list_is_read_without_its_kaps() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("charts.list");
+        let record = |name: &str, kind| Record {
+            path: PathBuf::from(name),
+            name: name.into(),
+            kind,
+            bounds: Bounds {
+                south: 0.0,
+                west: 0.0,
+                north: 1.0,
+                east: 1.0,
+            },
+            scale: 100_000_000,
+            coverage: None,
+            min_draw_zoom: 0,
+            overlay: false,
+            coarsest_scale: 100_000_000,
+            opener: Opener::File,
+            stamps: Vec::new(),
+            issues: Vec::new(),
+        };
+        let old = ListFile {
+            dirs: vec![PathBuf::from("/charts")],
+            records: vec![
+                record("a.kap", ChartKind::Bsb),
+                record("b.000", ChartKind::Enc),
+            ],
+            errors: Vec::new(),
+            folders: vec![FolderPrint {
+                path: PathBuf::from("/charts"),
+                print: 1,
+                errors: Vec::new(),
+            }],
+            reader: "x".into(),
+        };
+        write_body(&path, VERSION_2, &postcard::to_stdvec(&old).unwrap()).unwrap();
+        let read = ListFile::read(&path).expect("a version 2 list is read");
+        let names: Vec<&str> = read.records.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["b.000"]);
         assert!(read.folders.is_empty());
     }
 

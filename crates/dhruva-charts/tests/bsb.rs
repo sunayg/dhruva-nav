@@ -80,12 +80,13 @@ fn decodes_pixels_round_trip() {
         north: 10.5,
         east: 70.5,
     };
-    write_bsb(&path, w, h, 3, &pal, &px, &corner_refs(w, h, b), 50_000);
+    // The scale the picture says (40 pixels over half a degree).
+    write_bsb(&path, w, h, 3, &pal, &px, &corner_refs(w, h, b), 5_000_000);
     let chart = BsbChart::open(&path).unwrap();
     check_all_pixels(&chart, w, h, &pal, &px);
     let info = chart.info();
     assert_eq!(info.kind, ChartKind::Bsb);
-    assert_eq!(info.scale, 50_000);
+    assert_eq!(info.scale, 5_000_000);
     assert_eq!(info.name, "Test Chart");
 }
 
@@ -132,7 +133,7 @@ fn mercator_refs_map_corners() {
         (400.0, 300.0, 12.10, 74.50),
         (0.0, 300.0, 12.10, 74.10),
     ];
-    write_bsb(&path, w, h, 2, &pal, &px, &refs, 25_000);
+    write_bsb(&path, w, h, 2, &pal, &px, &refs, 500_000);
     let chart = BsbChart::open(&path).unwrap();
     for r in &refs {
         let (x, y) = chart
@@ -547,7 +548,7 @@ fn chart_crossing_antimeridian() {
         (200.0, 100.0, -17.0, -179.0),
         (0.0, 100.0, -17.0, 179.0),
     ];
-    write_bsb(&path, w, h, 1, &pal, &px, &refs, 100_000);
+    write_bsb(&path, w, h, 1, &pal, &px, &refs, 5_000_000);
     let chart = BsbChart::open(&path).unwrap();
     let b = chart.info().bounds;
     assert!(b.west > b.east, "{b:?}");
@@ -674,4 +675,65 @@ fn image_wider_than_limit_is_rejected() {
             Ok(_) => panic!("{w}x{h} accepted"),
         }
     }
+}
+
+/// A KAP whose picture is `m_per_dot` metres per pixel, with `scale` in its
+/// header (`None`: no `SC` at all).
+fn scale_of_kap(m_per_dot: f64, scale: Option<u32>) -> u32 {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.kap");
+    let (w, h) = (200u32, 200u32);
+    // At the equator a degree is 60 nm on both axes.
+    let span = f64::from(w) * m_per_dot / (60.0 * 1852.0);
+    let half = span / 2.0;
+    let refs = corner_refs(
+        w,
+        h,
+        dhruva_core::Bounds {
+            south: -half,
+            west: 10.0,
+            north: half,
+            east: 10.0 + span,
+        },
+    );
+    let pal = palette(2);
+    let mut spec = Spec::new(w, h, 1, &pal, &[], &refs);
+    spec.uniform = Some(1);
+    spec.scale = scale.unwrap_or(987_654);
+    let mut bytes = bsb_bytes(&spec);
+    if scale.is_none() {
+        let at = bytes
+            .windows(10)
+            .position(|w| w == b"SC=987654,")
+            .expect("SC record");
+        // `XX` is not a key the reader knows.
+        bytes[at..at + 2].copy_from_slice(b"XX");
+    }
+    std::fs::write(&path, bytes).unwrap();
+    BsbChart::open(&path).unwrap().info().scale
+}
+
+/// `got` within 1 % of `want`.
+fn about(got: u32, want: u32) -> bool {
+    u64::from(got.abs_diff(want)) * 100 <= u64::from(want)
+}
+
+#[test]
+fn a_kap_without_a_scale_takes_it_from_its_picture() {
+    for header in [Some(0), None] {
+        let s = scale_of_kap(10.0, header);
+        assert!(about(s, 50_000), "{header:?}: {s}");
+    }
+}
+
+#[test]
+fn a_kap_keeps_a_scale_that_fits_its_picture() {
+    assert_eq!(scale_of_kap(5.0, Some(25_000)), 25_000);
+    assert_eq!(scale_of_kap(2.26, Some(25_000)), 25_000);
+}
+
+#[test]
+fn a_kap_scale_far_from_its_picture_is_replaced() {
+    let s = scale_of_kap(500.0, Some(1_000));
+    assert!(about(s, 2_500_000), "{s}");
 }
