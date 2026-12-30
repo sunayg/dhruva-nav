@@ -794,6 +794,10 @@ pub struct ObjectsAtDto {
     /// The index in `objects` of the one the tap was for; null in open
     /// water.
     pub main: Option<u32>,
+    /// The tap was on something drawn, not only land, a depth or the
+    /// chart's own metadata.
+    #[frb(default = false)]
+    pub on_object: bool,
     /// The depth at the point, metres; null when the chart does not say.
     /// `depth_max_m` alone is null when only the least depth is known.
     pub depth_min_m: Option<f64>,
@@ -807,6 +811,7 @@ impl From<ObjectsAt> for ObjectsAtDto {
             objects: o.objects.into_iter().map(Into::into).collect(),
             areas: o.areas.into_iter().map(Into::into).collect(),
             main: o.main.and_then(|i| u32::try_from(i).ok()),
+            on_object: o.on_object,
             depth_min_m: o.depth.map(|d| d.min_m),
             depth_max_m: o.depth.and_then(|d| d.max_m),
         }

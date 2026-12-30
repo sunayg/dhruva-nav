@@ -175,6 +175,12 @@ fn is_meta(class: &str) -> bool {
     ["M_", "C_", "$", "_"].iter().any(|p| class.starts_with(p))
 }
 
+/// Whether the tap was on something drawn: an object [`rank`] would choose,
+/// not land, a depth area or what the chart says about itself.
+pub(crate) fn on_object(objects: &[ChartObject]) -> bool {
+    objects.iter().any(|o| rank(o).is_some())
+}
+
 /// The index of the object the tap was for, and the depth there.
 pub(crate) fn main_and_depth(objects: &[ChartObject]) -> (Option<usize>, Option<DepthRange>) {
     let main = objects
@@ -511,6 +517,24 @@ mod tests {
     fn the_shallower_of_two_depth_areas_is_shown() {
         let objects = [depare(Some(5.0), Some(10.0)), depare(Some(2.0), None)];
         assert_eq!(main_and_depth(&objects).1, range(2.0, None));
+    }
+
+    #[test]
+    fn a_tap_on_something_drawn_is_on_an_object() {
+        let depth = depare(Some(5.0), Some(10.0));
+        assert!(on_object(&[object("BOYLAT", Prim::Point), depth.clone()]));
+        assert!(on_object(&[object("WRECKS", Prim::Area)]));
+        assert!(on_object(&[object("BRIDGE", Prim::Line)]));
+        for only in [
+            object("LNDARE", Prim::Area),
+            object("RESARE", Prim::Area),
+            object("M_QUAL", Prim::Area),
+            sounding(7.5),
+            depth,
+        ] {
+            assert!(!on_object(std::slice::from_ref(&only)), "{}", only.class);
+        }
+        assert!(!on_object(&[]));
     }
 
     #[test]

@@ -297,6 +297,7 @@ void main() {
         cell: _cell,
         objects: [_buoy],
         main: 0,
+        onObject: true,
       );
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1;
@@ -324,6 +325,7 @@ void main() {
         cell: _cell,
         objects: [_buoy],
         main: 0,
+        onObject: true,
       );
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1;

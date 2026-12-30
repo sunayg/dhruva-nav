@@ -4290,6 +4290,7 @@ mod vectors {
         let e = open_fx(&f);
         // The buoy has SCAMIN 22 000: shown at zoom 17.
         let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert!(o.on_object, "a buoy is drawn: {o:?}");
         let buoy = buoy_of(&o);
         assert_eq!(buoy.class_name, "Buoy, lateral");
         assert_eq!(buoy.prim, Prim::Point);
@@ -4446,6 +4447,7 @@ mod vectors {
             objects: Vec::new(),
             areas: Vec::new(),
             main: None,
+            on_object: false,
             depth: None,
         };
         assert_eq!(objects(&e, BUOY.0, BUOY.1, 17.0), empty);

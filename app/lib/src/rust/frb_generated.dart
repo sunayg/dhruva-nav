@@ -10788,15 +10788,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ObjectsAtDto dco_decode_objects_at_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return ObjectsAtDto(
       cell: dco_decode_opt_box_autoadd_cell_summary_dto(arr[0]),
       objects: dco_decode_list_chart_object_dto(arr[1]),
       areas: dco_decode_list_cm_93_area_dto(arr[2]),
       main: dco_decode_opt_box_autoadd_u_32(arr[3]),
-      depthMinM: dco_decode_opt_box_autoadd_f_64(arr[4]),
-      depthMaxM: dco_decode_opt_box_autoadd_f_64(arr[5]),
+      onObject: dco_decode_bool(arr[4]),
+      depthMinM: dco_decode_opt_box_autoadd_f_64(arr[5]),
+      depthMaxM: dco_decode_opt_box_autoadd_f_64(arr[6]),
     );
   }
 
@@ -14631,6 +14632,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_objects = sse_decode_list_chart_object_dto(deserializer);
     var var_areas = sse_decode_list_cm_93_area_dto(deserializer);
     var var_main = sse_decode_opt_box_autoadd_u_32(deserializer);
+    var var_onObject = sse_decode_bool(deserializer);
     var var_depthMinM = sse_decode_opt_box_autoadd_f_64(deserializer);
     var var_depthMaxM = sse_decode_opt_box_autoadd_f_64(deserializer);
     return ObjectsAtDto(
@@ -14638,6 +14640,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       objects: var_objects,
       areas: var_areas,
       main: var_main,
+      onObject: var_onObject,
       depthMinM: var_depthMinM,
       depthMaxM: var_depthMaxM,
     );
@@ -18710,6 +18713,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_chart_object_dto(self.objects, serializer);
     sse_encode_list_cm_93_area_dto(self.areas, serializer);
     sse_encode_opt_box_autoadd_u_32(self.main, serializer);
+    sse_encode_bool(self.onObject, serializer);
     sse_encode_opt_box_autoadd_f_64(self.depthMinM, serializer);
     sse_encode_opt_box_autoadd_f_64(self.depthMaxM, serializer);
   }

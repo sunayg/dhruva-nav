@@ -3618,6 +3618,10 @@ class ObjectsAtDto {
   /// water.
   final int? main;
 
+  /// The tap was on something drawn, not only land, a depth or the
+  /// chart's own metadata.
+  final bool onObject;
+
   /// The depth at the point, metres; null when the chart does not say.
   /// `depth_max_m` alone is null when only the least depth is known.
   final double? depthMinM;
@@ -3628,6 +3632,7 @@ class ObjectsAtDto {
     required this.objects,
     this.areas = const [],
     this.main,
+    this.onObject = false,
     this.depthMinM,
     this.depthMaxM,
   });
@@ -3638,6 +3643,7 @@ class ObjectsAtDto {
       objects.hashCode ^
       areas.hashCode ^
       main.hashCode ^
+      onObject.hashCode ^
       depthMinM.hashCode ^
       depthMaxM.hashCode;
 
@@ -3650,6 +3656,7 @@ class ObjectsAtDto {
           objects == other.objects &&
           areas == other.areas &&
           main == other.main &&
+          onObject == other.onObject &&
           depthMinM == other.depthMinM &&
           depthMaxM == other.depthMaxM;
 }
