@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 
 import '../alarm/alarm_hub.dart';
 import '../engine/engine_api.dart';
+import '../widgets/wrong_text.dart';
 import 'mob_text.dart';
 
 /// How long the MOB button is held before it marks.
@@ -51,13 +52,18 @@ const _inactive = MobStateDto(
 /// ": why" after what failed, only in the engine's own words. Any other
 /// exception (a panic, a platform error) goes to the log, never on screen.
 String _why(Object e) {
-  debugPrint('MOB watch: $e');
+  debugPrint('MOB watch: ${e is BridgeError ? '${e.kind.name}: ' : ''}$e');
   return switch (e) {
-    BridgeError(message: '') => ': engine error: ${e.kind.name}',
+    BridgeError(message: '') => '',
     BridgeError() => ': ${e.message}',
     _ => '',
   };
 }
+
+/// The whole line when the MOB state could not be read.
+String _unread(Object e) =>
+    'Could not read the MOB state${_why(e)}'
+    '${isWordlessError(e) ? '.' : ''}${wrongTail(e)}';
 
 /// The alarm's words for the lock screen and the notification, as
 /// "title\nbody". The cause is the engine's; this only picks the words.
@@ -235,14 +241,14 @@ class MobWatch extends ChangeNotifier {
     try {
       restoreError = _engineRestoreError = api.mobRestoreError();
     } catch (e) {
-      restoreError = 'Could not read the MOB state${_why(e)}';
+      restoreError = _unread(e);
     }
     try {
       _apply(api.mobState(), heard: true);
       stateRead = true;
     } catch (e) {
       // The MOB may be active but unseen: say so where the crew will see it.
-      final why = 'Could not read the MOB state${_why(e)}';
+      final why = _unread(e);
       restoreError ??= why;
       _notify();
     }
@@ -495,7 +501,7 @@ class MobWatch extends ChangeNotifier {
       api.silenceMob();
       error = null;
     } catch (e) {
-      error = 'Could not silence MOB${_why(e)}.';
+      error = 'Could not silence MOB${_why(e)}.${wrongTail(e)}';
     }
     // Read back first: the engine may have been sounding when the monitor
     // was lost, and this silence just ended that.
@@ -565,7 +571,7 @@ class MobWatch extends ChangeNotifier {
       _notify();
       return report;
     } catch (e) {
-      error = 'Could not clear MOB${_why(e)}. It is still on.';
+      error = 'Could not clear MOB${_why(e)}. It is still on.${wrongTail(e)}';
       clearing = false;
       _notify();
       return null;
@@ -577,7 +583,7 @@ class MobWatch extends ChangeNotifier {
       api.setMobTarget(id);
       error = null;
     } catch (e) {
-      error = 'Could not change the MOB target${_why(e)}.';
+      error = 'Could not change the MOB target${_why(e)}.${wrongTail(e)}';
     }
     _readBack();
     _notify();
@@ -588,7 +594,7 @@ class MobWatch extends ChangeNotifier {
     try {
       api.moveMobMark(id, to);
     } catch (e) {
-      return 'Could not move the mark${_why(e)}.';
+      return 'Could not move the mark${_why(e)}.${wrongTail(e)}';
     }
     _readBack();
     return null;
@@ -600,7 +606,7 @@ class MobWatch extends ChangeNotifier {
     try {
       api.undoMobMove(id);
     } catch (e) {
-      return 'Could not undo${_why(e)}.';
+      return 'Could not undo${_why(e)}.${wrongTail(e)}';
     }
     _readBack();
     return null;

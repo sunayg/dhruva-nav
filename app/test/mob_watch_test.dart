@@ -586,6 +586,49 @@ void main() {
     });
   });
 
+  group('a failed call with no words from the engine', () {
+    const silent = BridgeError(kind: BridgeErrorKind.store, message: '');
+
+    mobTest('press', (tester) async {
+      api.markMobError = silent;
+      watch.start();
+      watch.press();
+      await settle(tester);
+      expect(watch.error, 'MOB could not be marked. Press again.');
+    });
+
+    mobTest('silence_clear_move_and_undo', (tester) async {
+      watch.start();
+      watch.press();
+      await settle(tester);
+      api.silenceMobError = silent;
+      watch.silence();
+      await settle(tester);
+      expect(
+        watch.error,
+        'Could not silence MOB. Something went wrong. Try again.',
+      );
+      api.clearMobError = silent;
+      expect(await watch.clear(), isNull);
+      expect(
+        watch.error,
+        'Could not clear MOB. It is still on. Something went wrong. '
+        'Try again.',
+      );
+      expect(watch.active, isTrue);
+      api.moveMobMarkError = silent;
+      expect(
+        watch.moveMark('m1', const LatLonDto(lat: 1, lon: 2)),
+        'Could not move the mark. Something went wrong. Try again.',
+      );
+      api.undoMobMoveError = silent;
+      expect(
+        watch.undoMove('m1'),
+        'Could not undo. Something went wrong. Try again.',
+      );
+    });
+  });
+
   group('actions', () {
     mobTest('clear_returns_the_report_and_failure_is_null_with_text', (
       tester,

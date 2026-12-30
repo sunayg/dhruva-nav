@@ -210,10 +210,7 @@ void main() {
           expectChartCross(tester);
           expect(inStrip('GPS LOST'), findsOneWidget);
           expect(inStrip('MOB 1 has no position yet.'), findsOneWidget);
-          expect(
-            inStrip('GPS LOST — numbers are from the last fix'),
-            findsNothing,
-          );
+          expect(inStrip('GPS LOST. Old position.'), findsNothing);
           expectSilence(tester);
           expect(_mob, findsOneWidget);
           expect(tester.getRect(_mob), mob);

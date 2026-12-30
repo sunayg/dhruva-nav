@@ -1637,6 +1637,127 @@ void main() {
           );
         });
 
+        group('gps lost says one thing', () {
+          const old = 'GPS LOST. Old position.';
+          const none = 'NO GPS. No position yet.';
+          const looking = 'No position yet. Looking for GPS.';
+          MobStateDto state(
+            MobMarkDto mark, {
+            bool sounding = false,
+            int elapsedS = 125,
+          }) => _state(
+            marks: [mark],
+            noGuidance: true,
+            causes: [
+              MobCauseDto(
+                kind: MobCauseKind.gpsLost,
+                acknowledged: !sounding,
+                sinceMs: 1,
+              ),
+            ],
+            sounding: sounding,
+            elapsedS: elapsedS,
+          );
+
+          testWidgets('with_a_mark_position', (tester) async {
+            await app(tester);
+            await raiseQuiet(tester, state(_mark(1)));
+            expect(inScreen(find.text(old)), findsOneWidget);
+            expect(find.text(none), findsNothing);
+            await toChart(tester);
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(inStrip(find.text(old)), findsOneWidget);
+            expect(find.text(none), findsNothing);
+          });
+
+          testWidgets('with_only_a_last_known_position', (tester) async {
+            await app(tester);
+            await raiseQuiet(
+              tester,
+              state(
+                _mark(1, pos: null, lastKnown: _markPos, lastKnownAgeS: 60),
+              ),
+            );
+            expect(inScreen(find.text(old)), findsOneWidget);
+            expect(inScreen(find.text(looking)), findsOneWidget);
+            expect(find.text(none), findsNothing);
+            await toChart(tester);
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(inStrip(find.text(old)), findsOneWidget);
+            expect(find.text(none), findsNothing);
+          });
+
+          testWidgets('with_neither', (tester) async {
+            await app(tester);
+            for (final (tick, elapsed) in [(1, 125), (2, 700)]) {
+              await raiseQuiet(
+                tester,
+                state(_mark(1, pos: null), elapsedS: elapsed + tick),
+              );
+              expect(inScreen(find.text(none)), findsOneWidget);
+              expect(find.text(old), findsNothing);
+              expect(inScreen(find.text(looking)), findsNothing);
+              expect(inScreen(find.text('No position.')), findsNothing);
+              expect(
+                inScreen(
+                  find.text(
+                    'Place the mark on the chart so Dhruva can point to it.',
+                  ),
+                ),
+                findsOneWidget,
+              );
+            }
+            await toChart(tester);
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(inStrip(find.text(none)), findsOneWidget);
+            expect(find.text(old), findsNothing);
+          });
+
+          testWidgets('with_neither_the_block_says_it_while_sounding', (
+            tester,
+          ) async {
+            await app(tester);
+            await raise(tester, state(_mark(1, pos: null), sounding: true));
+            expect(
+              tester
+                  .widget<Text>(
+                    inScreen(find.byKey(const Key('mobAlarmCause'))),
+                  )
+                  .data,
+              'GPS LOST',
+            );
+            expect(
+              inScreen(find.text('MOB 1 has no position yet.')),
+              findsOneWidget,
+            );
+            expect(find.text(looking), findsNothing);
+            expect(find.text(old), findsNothing);
+            expect(find.text(none), findsNothing);
+          });
+
+          testWidgets('with_neither_and_gps_off_keeps_the_reason', (
+            tester,
+          ) async {
+            final gpsOff = ValueNotifier<GpsOff?>(GpsOff.locationOff);
+            addTearDown(gpsOff.dispose);
+            await pumpApp(tester, run, mode: mode, gpsOff: gpsOff);
+            await raiseQuiet(tester, state(_mark(1, pos: null)));
+            expect(inScreen(find.text(none)), findsOneWidget);
+            expect(
+              inScreen(
+                find.text('No position. Location is off on this device.'),
+              ),
+              findsOneWidget,
+            );
+            gpsOff.value = GpsOff.unavailable;
+            await tester.pump(const Duration(milliseconds: 100));
+            expect(
+              inScreen(find.text("No position. No GPS. Can't get location.")),
+              findsOneWidget,
+            );
+          });
+        });
+
         // F.
         testWidgets('gps_lost_after_silence_shows_notice_and_dims', (
           tester,
@@ -1657,7 +1778,7 @@ void main() {
           await tester.tap(silence);
           await tester.pump(const Duration(milliseconds: 100));
           expect(api.mob.sounding, isFalse);
-          const lost = 'GPS LOST — numbers are from the last fix';
+          const lost = 'GPS LOST. Old position.';
           expect(inScreen(find.text(lost)), findsOneWidget);
           expect(
             tester.widget<Opacity>(find.byKey(const Key('mobFigures'))).opacity,
@@ -2287,10 +2408,7 @@ void main() {
             'not saved',
             inStrip(find.text('MOB NOT SAVED — will be lost if Dhruva closes')),
           ),
-          (
-            'gps lost',
-            inStrip(find.text('GPS LOST — numbers are from the last fix')),
-          ),
+          ('gps lost', inStrip(find.text('GPS LOST. Old position.'))),
         ];
         for (final (what, f) in lines) {
           expect(f, findsOneWidget, reason: what);
@@ -2980,7 +3098,7 @@ void main() {
               for (final t in [
                 "MOB NOT MONITORED — Dhruva's engine stopped sending updates. Restart Dhruva.",
                 'MOB NOT SAVED — will be lost if Dhruva closes',
-                'GPS LOST — numbers are from the last fix',
+                'GPS LOST. Old position.',
               ])
                 (t, find.descendant(of: strip, matching: find.text(t))),
               (

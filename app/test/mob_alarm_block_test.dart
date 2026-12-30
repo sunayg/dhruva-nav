@@ -311,10 +311,7 @@ void main() {
           expect(chart, findsOneWidget);
           expect(tester.getSize(chart).height, 56);
           // The GPS-lost notice stays after Silence.
-          expect(
-            find.text('GPS LOST — numbers are from the last fix'),
-            findsOneWidget,
-          );
+          expect(find.text('GPS LOST. Old position.'), findsOneWidget);
           // The guidance screen: time, drift line, Clear.
           expect(find.text('Time'), findsOneWidget);
           expect(drift, findsOneWidget);
@@ -404,11 +401,10 @@ void main() {
           );
           await tester.pump(const Duration(milliseconds: 100));
           expect(tester.widget<Text>(causeTitle).data, 'MOB 2, NO POSITION');
-          expect(find.text(mobGpsLostText), findsOneWidget);
-          expect(
-            find.text('No position yet. Looking for GPS.'),
-            findsOneWidget,
-          );
+          // No mark position and no last known one: one message, not two.
+          expect(find.text('NO GPS. No position yet.'), findsOneWidget);
+          expect(find.text(mobGpsLostText), findsNothing);
+          expect(find.text('No position yet. Looking for GPS.'), findsNothing);
           expect(silence, findsOneWidget);
           expect(tester.takeException(), isNull);
         });
@@ -583,10 +579,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           await tester.tap(silence);
           await tester.pump(const Duration(milliseconds: 100));
-          expect(
-            find.text('GPS LOST — numbers are from the last fix'),
-            findsOneWidget,
-          );
+          expect(find.text('GPS LOST. Old position.'), findsOneWidget);
           final all = Offset.zero & view;
           for (final t in ['247°T', '0.42 nm']) {
             final r = tester.getRect(find.text(t));
