@@ -139,7 +139,7 @@ void main() {
                       depthMinM: minM,
                       depthMaxM: maxM,
                       areas: areas,
-                      fields: fields,
+                      fields: ValueNotifier(fields),
                       onAdjust: onAdjust,
                     ),
                   ),

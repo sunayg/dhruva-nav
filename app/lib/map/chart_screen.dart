@@ -67,6 +67,7 @@ import '../plugins/panel_units.dart';
 import '../plugins/panel_view.dart';
 import '../plugins/view_area.dart';
 import '../plugins/panel_widgets.dart' show canPickPlace;
+import '../plugins/place_fields.dart';
 import '../plugins/place_pick.dart';
 import '../plugins/plugin_file_pick.dart';
 import '../plugins/plugin_layer.dart';
@@ -1448,6 +1449,9 @@ class _ChartScreenState extends State<ChartScreen> {
     _lifecycle?.dispose();
     _openedSub?.cancel();
     _tides.dispose();
+    for (final f in _placeFields) {
+      f.dispose();
+    }
     _chartTime.dispose();
     _dangerMarks.dispose();
     for (final t in _shownChips.values) {
@@ -2984,20 +2988,37 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     }
     if (!mounted || seq != _pickSeq || _edit != null) return;
-    // What the shown fields say there, at the chart time. A failure leaves
-    // them out; the objects are shown as ever.
-    var fields = <(String, FieldBlock)>[];
-    try {
-      fields = [
+    // What the shown fields say there, at the chart time, read again when it
+    // moves. A failure leaves them out; the objects are shown as ever.
+    final fields = PlaceFields(
+      read: () async => [
         for (final b in fieldBlocks(
           await widget.api.fieldsAt(at.latitude, at.longitude),
           PanelUnits.fromPrefs(_tidePrefs.value),
         ))
           (_pluginNames[b.plugin] ?? b.plugin, b),
-      ];
-    } catch (e) {
-      debugPrint('fieldsAt failed: $e');
+      ],
+      follow: _chartTime,
+    );
+    _placeFields.add(fields);
+    try {
+      await _showPlaceSheet(at, seq, found, fields);
+    } finally {
+      _placeFields.remove(fields);
+      fields.dispose();
     }
+  }
+
+  /// The places whose fields are being read: the sheets open and on the way.
+  final _placeFields = <PlaceFields>{};
+
+  Future<void> _showPlaceSheet(
+    LatLng at,
+    int seq,
+    ObjectsAtDto found,
+    PlaceFields fields,
+  ) async {
+    await fields.refresh();
     if (!mounted || seq != _pickSeq || _edit != null) return;
     // "Nothing here yet: get it", where the tap is outside all a plugin
     // shows.
@@ -3008,7 +3029,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final places = _placeButtons();
     if (!hasChartObjectsSheet(
       found,
-      fields: fields,
+      fields: fields.blocks.value,
       offers: offers.isNotEmpty,
       places: places.isNotEmpty,
     )) {
@@ -3034,7 +3055,7 @@ class _ChartScreenState extends State<ChartScreen> {
       context,
       found,
       onCovers: (sheet) => _uncover(spot, sheet),
-      fields: fields,
+      fields: fields.blocks,
       places: places,
       place: place,
       onPlace: (b) {

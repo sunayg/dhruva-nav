@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../plugins/field_format.dart';
+import '../plugins/place_fields.dart';
 import '../plugins/place_pick.dart' show PickedPlaceResult;
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
@@ -21,7 +23,8 @@ import '../widgets/position_text.dart';
 ///
 /// [fields] is what the fields plugins show say at the tapped point, one
 /// block under each plugin's name. They sit above the chart objects; with no
-/// vector chart under the tap either, and no block, there is no sheet.
+/// vector chart under the tap either, and no block, there is no sheet. The
+/// blocks may change while it is open (the chart time moved).
 ///
 /// [offers] is what plugins offer for a tap outside all they show, with its
 /// own room across.
@@ -33,7 +36,7 @@ Future<void> showChartObjectsSheet(
   BuildContext context,
   ObjectsAtDto found, {
   void Function(Cm93AreaDto)? onAdjust,
-  List<(String, FieldBlock)> fields = const [],
+  ValueListenable<NamedFieldBlocks> fields = const NoFields(),
   Widget Function(BuildContext sheet, double width)? offers,
   List<PlaceButtonDto> places = const [],
   PickedPlaceResult? place,
@@ -43,7 +46,7 @@ Future<void> showChartObjectsSheet(
   final cell = found.cell;
   if (!hasChartObjectsSheet(
     found,
-    fields: fields,
+    fields: fields.value,
     offers: offers != null,
     places: places.isNotEmpty,
   )) {
@@ -113,7 +116,7 @@ class ChartObjectsSheet extends StatefulWidget {
     this.depthMaxM,
     this.areas = const [],
     this.onAdjust,
-    this.fields = const [],
+    this.fields = const NoFields(),
     this.offers,
     this.places = const [],
     this.place,
@@ -134,7 +137,7 @@ class ChartObjectsSheet extends StatefulWidget {
   final CellSummaryDto? cell;
 
   /// The plugin's name and what its fields say.
-  final List<(String, FieldBlock)> fields;
+  final ValueListenable<NamedFieldBlocks> fields;
   final List<ChartObjectDto> objects;
 
   /// The index in [objects] of the one the tap was for; null in open water.
@@ -152,6 +155,35 @@ class ChartObjectsSheet extends StatefulWidget {
 
 class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
   bool _details = false;
+
+  /// Blocks were shown: with none left, the sheet says so.
+  bool _hadFields = false;
+
+  void _noteFields() {
+    if (widget.fields.value.isNotEmpty) _hadFields = true;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _noteFields();
+    widget.fields.addListener(_noteFields);
+  }
+
+  @override
+  void didUpdateWidget(ChartObjectsSheet old) {
+    super.didUpdateWidget(old);
+    if (old.fields == widget.fields) return;
+    old.fields.removeListener(_noteFields);
+    widget.fields.addListener(_noteFields);
+    _noteFields();
+  }
+
+  @override
+  void dispose() {
+    widget.fields.removeListener(_noteFields);
+    super.dispose();
+  }
 
   ChartObjectDto? get _main => _mainOf(widget.objects, widget.main);
 
@@ -187,8 +219,26 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
                 ),
               ),
             ),
-          for (final (name, block) in widget.fields)
-            _FieldsHere(name: name, block: block),
+          ValueListenableBuilder(
+            valueListenable: widget.fields,
+            builder: (context, fields, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (name, block) in fields)
+                  _FieldsHere(name: name, block: block),
+                if (fields.isEmpty && _hadFields)
+                  Padding(
+                    key: const Key('fieldsNone'),
+                    padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gapSmall),
+                    child: Text(
+                      'No data here at this time',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+              ],
+            ),
+          ),
           if (cell != null) ...[
             ListTile(
               key: const Key('chartDetails'),
