@@ -591,7 +591,7 @@ fn ranked(all: &[Arc<dyn ChartSource>], ranks: &[(&Arc<dyn ChartSource>, u32)], 
 
 #[test]
 fn select_default_rank_keeps_scale_order() {
-    let all = vec![bsb(10_000), bsb(60_000), pack(40_000, 3, 100)];
+    let all = vec![bsb(18_000), bsb(60_000), pack(40_000, 3, 100)];
     let q = quilt(&all, 0);
     assert_eq!(q.rank_of(&all[0].info().path), u32::MAX);
     let got = q.select(&drawable(&all, 15), 15);
