@@ -295,12 +295,27 @@ double sidebarFloor(DhruvaSizes sizes) =>
     2 * sizes.gapSmall +
     sizes.tapFloor;
 
+/// The words and icon of the Centre button, here and over the chart. [old]:
+/// there is only a last position, not the boat's place now.
+(String, IconData) centreLook({required bool following, required bool old}) {
+  if (old) {
+    return (
+      following ? 'Following boat (no GPS)' : 'Centre on last position',
+      Icons.gps_off,
+    );
+  }
+  return following
+      ? ('Following boat', Icons.my_location)
+      : ('Centre on boat', Icons.location_searching);
+}
+
 class Sidebar extends StatefulWidget {
   const Sidebar({
     super.key,
     required this.onMob,
     required this.onCentre,
     required this.following,
+    this.old = false,
     required this.menu,
     required this.folded,
     required this.onFolded,
@@ -314,6 +329,9 @@ class Sidebar extends StatefulWidget {
 
   /// Whether the chart follows the boat.
   final bool following;
+
+  /// The boat's position is old (see [centreLook]).
+  final bool old;
 
   /// The first page of the sidebar's Navigator. It keeps itself up to date
   /// (the Navigator builds it once).
@@ -440,10 +458,10 @@ class _SidebarState extends State<Sidebar> {
             label: const Text('Fold the sidebar'),
           );
 
-    final centreLabel = widget.following ? 'Following boat' : 'Centre on boat';
-    final centreIcon = widget.following
-        ? Icons.my_location
-        : Icons.location_searching;
+    final (centreLabel, centreIcon) = centreLook(
+      following: widget.following,
+      old: widget.old,
+    );
 
     // The same widget, under a global key, whether the sidebar is open or
     // folded, so the place that was open is still there when it opens

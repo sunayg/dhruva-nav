@@ -21,6 +21,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.boat,
     required this.boatOutline,
     required this.panel,
+    required this.stale,
     required this.bannerBackground,
     required this.bannerText,
     required this.warning,
@@ -47,6 +48,11 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
 
   /// Background behind the instrument numbers.
   final Color panel;
+
+  /// A value that is no longer current (the last position), on [panel].
+  /// Quieter than the text, but still read easily. Night keeps the full
+  /// red: a dimmer one would be too faint.
+  final Color stale;
 
   /// SIMULATOR banner.
   final Color bannerBackground;
@@ -94,6 +100,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
       boat: Color.lerp(boat, other.boat, t)!,
       boatOutline: Color.lerp(boatOutline, other.boatOutline, t)!,
       panel: Color.lerp(panel, other.panel, t)!,
+      stale: Color.lerp(stale, other.stale, t)!,
       bannerBackground: Color.lerp(
         bannerBackground,
         other.bannerBackground,
@@ -753,6 +760,7 @@ abstract final class DhruvaTheme {
         boat: Color(0xFFC00060),
         boatOutline: Color(0xFF000000),
         panel: Color(0xE6F4F4F0),
+        stale: Color(0xFF55554F),
         bannerBackground: Color(0xFFFFD600),
         bannerText: Color(0xFF000000),
         warning: Color(0xFF8A5300),
@@ -784,6 +792,7 @@ abstract final class DhruvaTheme {
         boat: Color(0xFFE07030),
         boatOutline: Color(0xFF000000),
         panel: Color(0xE61A2226),
+        stale: Color(0xFFAD9871),
         bannerBackground: Color(0xFFFFD600),
         bannerText: Color(0xFF000000),
         warning: Color(0xFFFFB300),
@@ -815,6 +824,7 @@ abstract final class DhruvaTheme {
         boat: nightRed,
         boatOutline: _black,
         panel: Color(0xE6000000),
+        stale: nightRed,
         bannerBackground: _black,
         bannerText: nightRed,
         warning: Color(0xFFFF0000),

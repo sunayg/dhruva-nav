@@ -24,7 +24,16 @@ LatLng toLatLng(LatLonDto p) => LatLng(p.lat, p.lon);
 /// The boat at [fix], pointing along its course over ground. The map is
 /// always north-up, so the icon turns by COG alone.
 class BoatLayer extends StatelessWidget {
-  const BoatLayer({super.key, required this.fix, this.cogDeg});
+  const BoatLayer({
+    super.key,
+    required this.fix,
+    this.cogDeg,
+    this.old = false,
+  });
+
+  /// The last known place, not where the boat is: a hollow ring with a "?",
+  /// pointing nowhere.
+  final bool old;
 
   final PositionFixDto? fix;
 
@@ -40,6 +49,28 @@ class BoatLayer extends StatelessWidget {
     if (f == null) return const SizedBox.shrink();
     final colors = Theme.of(context).extension<DhruvaColors>()!;
     final cog = cogDeg;
+    if (old) {
+      return MarkerLayer(
+        markers: [
+          Marker(
+            point: toLatLng(f.pos),
+            width: size,
+            height: size,
+            child: Semantics(
+              key: const Key('boatOld'),
+              label: 'Last known position',
+              child: CustomPaint(
+                size: const Size.square(size),
+                painter: _OldBoatPainter(
+                  color: colors.boat,
+                  outline: colors.boatOutline,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
     return MarkerLayer(
       markers: [
         Marker(
@@ -62,6 +93,46 @@ class BoatLayer extends StatelessWidget {
       ],
     );
   }
+}
+
+/// A ring and a "?", each with the outline colour behind, so they read on
+/// any chart.
+class _OldBoatPainter extends CustomPainter {
+  _OldBoatPainter({required this.color, required this.outline});
+
+  final Color color;
+  final Color outline;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final centre = size.center(Offset.zero);
+    Paint stroke(Color c, double width) => Paint()
+      ..color = c
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width;
+    final radius = size.width * 0.36;
+    canvas.drawCircle(centre, radius, stroke(outline, 7));
+    canvas.drawCircle(centre, radius, stroke(color, 4));
+    for (final paint in [stroke(outline, 3), Paint()..color = color]) {
+      final mark = TextPainter(
+        text: TextSpan(
+          text: '?',
+          style: TextStyle(
+            fontSize: size.width * 0.5,
+            fontWeight: FontWeight.w900,
+            foreground: paint,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      mark.paint(canvas, centre - mark.size.center(Offset.zero));
+      mark.dispose();
+    }
+  }
+
+  @override
+  bool shouldRepaint(_OldBoatPainter old) =>
+      old.color != color || old.outline != outline;
 }
 
 class _BoatPainter extends CustomPainter {

@@ -20,6 +20,7 @@ class MapButtons extends StatelessWidget {
   const MapButtons({
     super.key,
     required this.following,
+    this.old = false,
     required this.onGroup,
     this.groupMarked = false,
     required this.onMenu,
@@ -34,6 +35,9 @@ class MapButtons extends StatelessWidget {
 
   /// Whether the chart follows the boat.
   final bool following;
+
+  /// The boat's position is old (see [centreLook]).
+  final bool old;
   final VoidCallback onMenu;
   final VoidCallback onCentre;
 
@@ -65,14 +69,13 @@ class MapButtons extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final (centreLabel, centreIcon) = centreLook(
+      following: following,
+      old: old,
+    );
     final buttons = [
       (const Key('menuButton'), 'Menu', Icons.menu, onMenu),
-      (
-        const Key('centreButton'),
-        following ? 'Following boat' : 'Centre on boat',
-        following ? Icons.my_location : Icons.location_searching,
-        onCentre,
-      ),
+      (const Key('centreButton'), centreLabel, centreIcon, onCentre),
     ];
     return LayoutBuilder(
       builder: (context, box) =>

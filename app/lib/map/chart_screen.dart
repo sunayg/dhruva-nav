@@ -69,6 +69,7 @@ import '../widgets/data_store_strip.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../widgets/position_panel.dart';
+import '../widgets/position_text.dart';
 import '../widgets/page_strips.dart';
 import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
@@ -306,6 +307,27 @@ class _ChartScreenState extends State<ChartScreen> {
   bool _bandsFailed = false;
 
   PositionFixDto? _fix;
+
+  /// The engine's word that no fix has come for too long. Ask [_old], which
+  /// also knows of a device GPS that is off.
+  bool _positionOld = false;
+
+  /// [_fix] is the last known place, not where the boat is now.
+  bool get _old =>
+      _fix != null &&
+      markHereBlockedReason(
+            fix: _fix,
+            old: _positionOld,
+            gpsOff: widget.gpsOff?.value,
+            simulating: widget.api.simulating.value,
+          ) !=
+          null;
+
+  /// The GPS went off or came back, or the simulator started or stopped,
+  /// maybe with no engine event: what is drawn from [_old] is built again.
+  void _onGpsChanged() {
+    if (mounted) setState(() {});
+  }
 
   /// The smoothed speed and course the engine shows. Null until the engine
   /// has said: the strip and the boat then use the raw fix.
@@ -550,6 +572,8 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.mob.addListener(_alarmEndsPick);
     widget.watch.addListener(_checkViewArea);
     _chartTime.addListener(_live.changed);
+    widget.gpsOff?.addListener(_onGpsChanged);
+    widget.api.simulating.addListener(_onGpsChanged);
     widget.mob.addListener(_checkViewArea);
     _notices = NoticeCenter(
       api: widget.api,
@@ -605,6 +629,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readDrafts();
     _readJobs();
     _fix = widget.api.lastFix();
+    _positionOld = widget.api.positionIsOld();
     _shown = _motionOrNull(widget.api.lastMotion());
     _follow = widget.api.followStatus();
     _readMagnetic();
@@ -1108,6 +1133,8 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.mob.removeListener(_alarmEndsPick);
     widget.watch.removeListener(_checkViewArea);
     _chartTime.removeListener(_live.changed);
+    widget.gpsOff?.removeListener(_onGpsChanged);
+    widget.api.simulating.removeListener(_onGpsChanged);
     _live.dispose();
     widget.mob.removeListener(_checkViewArea);
     _viewArea?.controller.dispose();
@@ -1129,6 +1156,7 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!mounted) return;
     switch (e.kind) {
       case EngineEventKind.fix:
+      case EngineEventKind.positionOld:
       case EngineEventKind.dataChanged:
       case EngineEventKind.dataStore:
         _menuTick.value++;
@@ -1141,12 +1169,25 @@ class _ChartScreenState extends State<ChartScreen> {
         if (f == null) return;
         setState(() {
           _fix = f;
+          _positionOld = false;
           _live.changed();
           _shown = e.shown;
           _var = e.var_;
           _cogMag = e.cogMagDeg;
         });
         if (_following) _centreOn(f);
+      case EngineEventKind.positionOld:
+        setState(() {
+          // None after a stopped simulator: nothing is left to show.
+          _fix = widget.api.lastFix();
+          _shown = _motionOrNull(widget.api.lastMotion());
+          _positionOld = _fix != null;
+          if (_fix == null) {
+            _var = null;
+            _cogMag = null;
+          }
+          _live.changed();
+        });
       case EngineEventKind.follow:
         setState(() {
           _follow = e.follow;
@@ -1948,6 +1989,7 @@ class _ChartScreenState extends State<ChartScreen> {
       fix: fix,
       gpsOff: widget.gpsOff?.value,
       simulating: widget.api.simulating.value,
+      old: widget.api.positionIsOld(),
     );
     if (blocked != null || fix == null) {
       _say(blocked ?? 'No GPS position');
@@ -2134,7 +2176,7 @@ class _ChartScreenState extends State<ChartScreen> {
     showDhruvaSheet<void>(
       context: context,
       builder: (sheet) => SafeArea(
-        child: PositionPanel(fix: f, var_: shown, model: _model),
+        child: PositionPanel(fix: f, var_: shown, model: _model, old: _old),
       ),
     );
   }
@@ -2572,6 +2614,7 @@ class _ChartScreenState extends State<ChartScreen> {
         fix: widget.api.lastFix(),
         gpsOff: widget.gpsOff?.value,
         simulating: widget.api.simulating.value,
+        old: _positionOld,
       );
       return MainMenu(
         mode: widget.modeListenable.value,
@@ -3400,7 +3443,8 @@ class _ChartScreenState extends State<ChartScreen> {
                       _try(() => widget.api.pluginCancelJob(j.plugin, j.job)),
                   onDismiss: (j) =>
                       _try(() => widget.api.pluginDismissJob(j.plugin, j.job)),
-                  below: _fix == null ? null : _readout(),
+                  // No range and bearing from where the boat was.
+                  below: _fix == null || _old ? null : _readout(),
                 ),
               ),
             ),
@@ -3481,7 +3525,11 @@ class _ChartScreenState extends State<ChartScreen> {
     if (widget.watch.soundMayBeOn) SoundMayBeOnStrip(watch: widget.watch),
     if (widget.watch.soundPlayerWarning case final why?)
       SoundPlayerStrip(text: why),
-    if (widget.gpsOff?.value case final why?) GpsOffBanner(why: why),
+    // A quiet GPS gives no reason: say when the last position came.
+    if (widget.gpsOff?.value case final why?)
+      GpsOffBanner(why: why)
+    else if (_old)
+      GpsOffBanner.lastAt(formatFixTime(_fix!.timeMs)),
     if (widget.watch.restoreError != null)
       RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
     if (_s52RestoreError != null) S52RestoreStrip(onOpen: _openVectorCharts),
@@ -3499,12 +3547,12 @@ class _ChartScreenState extends State<ChartScreen> {
   ];
 
   /// The chart-only strips' state the app was last told of.
-  (String?, DataStoreErrorDto?)? _toldStrips;
+  (String?, DataStoreErrorDto?, int?)? _toldStrips;
 
   /// Tells the app when a strip only the chart knows of came or went, so
   /// the copy above a page follows.
   void _tellStrips() {
-    final now = (_s52RestoreError, _dataStoreError);
+    final now = (_s52RestoreError, _dataStoreError, _old ? _fix!.timeMs : null);
     if (_toldStrips == now) return;
     _toldStrips = now;
     widget.strips?.changed();
@@ -3562,6 +3610,8 @@ class _ChartScreenState extends State<ChartScreen> {
                     variation: _var,
                     model: _model,
                     onPositionTap: _openPositionPanel,
+                    // With no position, a route's numbers are old ones too.
+                    old: _old || _fix == null,
                   ),
                 ),
               ),
@@ -3820,7 +3870,11 @@ class _ChartScreenState extends State<ChartScreen> {
                                   ),
                                 if (_areaEdit != null)
                                   AreaEditLayer(edit: _areaEdit!),
-                                BoatLayer(fix: _fix, cogDeg: _boatCogDeg),
+                                BoatLayer(
+                                  fix: _fix,
+                                  cogDeg: _boatCogDeg,
+                                  old: _old,
+                                ),
                                 if (_tapped.lastOrNull case final spot?)
                                   MarkerLayer(
                                     markers: [
@@ -3970,6 +4024,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             child: SafeArea(
                               child: MapButtons(
                                 following: _following,
+                                old: _old,
                                 onGroup: _openGroups,
                                 groupMarked: _chartsSwitched,
                                 onMenu: _openMenu,
@@ -4102,6 +4157,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 onMob: widget.mob.press,
                 onCentre: _onCentrePressed,
                 following: _following,
+                old: _old,
                 menu: _menu(choose: (then) => then(), showCharts: true),
                 // Editing a route shows the sidebar, folded or not (that is
                 // not saved).
@@ -4491,12 +4547,18 @@ class S52RestoreStrip extends StatelessWidget {
   }
 }
 
-/// No device GPS (location off, permission refused, stream failed): the
-/// boat position and the anchor watch get nothing from this device.
+/// No GPS. Either the device's own is off (location off, permission
+/// refused, stream failed: the boat position and the anchor watch get
+/// nothing from this device), or positions just stopped coming.
 class GpsOffBanner extends StatelessWidget {
-  const GpsOffBanner({super.key, required this.why});
+  const GpsOffBanner({super.key, required String why})
+    : text = 'NO DEVICE GPS — $why';
 
-  final String why;
+  /// The last position came at [time].
+  const GpsOffBanner.lastAt(String time, {super.key})
+    : text = 'NO GPS POSITION — last one at $time';
+
+  final String text;
 
   @override
   Widget build(BuildContext context) {
@@ -4524,7 +4586,7 @@ class GpsOffBanner extends StatelessWidget {
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                'NO DEVICE GPS — $why',
+                text,
                 style: theme.textTheme.titleMedium?.copyWith(
                   color: scheme.primary,
                   fontWeight: FontWeight.w800,
