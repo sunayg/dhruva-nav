@@ -52,6 +52,7 @@ Uint8List _list({
   List<(double, List<(double, double)>)> clears = const [],
   bool fill = false,
   bool line = false,
+  bool dot = false,
 }) {
   final b = BytesBuilder();
   List<int> u16(int v) =>
@@ -65,10 +66,19 @@ Uint8List _list({
     for (final (x, y) in p) ...[...f32(x), ...f32(y)],
   ];
   b.add('DDL2'.codeUnits);
-  b.add(u32(symbols.length + clears.length + (fill ? 1 : 0) + (line ? 1 : 0)));
+  b.add(
+    u32(
+      symbols.length +
+          clears.length +
+          (fill ? 1 : 0) +
+          (dot ? 1 : 0) +
+          (line ? 1 : 0),
+    ),
+  );
   if (fill) {
     // The whole tile, colour 1.
-    b.add([0, ...u16(1), 255]);
+    // As strong as a plugin's area may be.
+    b.add([0, ...u16(1), 128]);
     b.add(
       points([
         (0, 0),
@@ -77,6 +87,20 @@ Uint8List _list({
         (0, 0),
         (4096, 4096),
         (0, 4096),
+      ]),
+    );
+  }
+  if (dot) {
+    // A plugin's point symbol, opaque, 6 px square above the rock's middle.
+    b.add([0, ...u16(2), 255]);
+    b.add(
+      points([
+        (976, 1904),
+        (1072, 1904),
+        (1072, 2000),
+        (976, 1904),
+        (1072, 2000),
+        (976, 2000),
       ]),
     );
   }
@@ -260,7 +284,7 @@ void main() {
                       generation: 0,
                       keepClear: marks,
                       tileSource: (z, x, y, ppm) async =>
-                          _list(fill: true, line: true),
+                          _list(fill: true, line: true, dot: true),
                       colourSource: (_) => colours,
                       atlasSource: (_) => (atlas, [_symbol(7)]),
                     ),
@@ -291,9 +315,15 @@ void main() {
         return (data.getUint8(i), data.getUint8(i + 1), data.getUint8(i + 2));
       }
 
-      expect(at(rock + const Offset(0, -40)), (255, 0, 0), reason: 'filled');
-      expect(at(rock + const Offset(0, -6)), isNot((255, 0, 0)));
+      final filled = at(rock + const Offset(0, -40));
+      expect(filled.$1, greaterThan(100), reason: 'filled');
+      expect(at(rock + const Offset(8, -6)), isNot(filled));
       expect(at(rock), (0, 0, 255), reason: 'the plugin\'s line is whole');
+      expect(at(rock + const Offset(0, -5)), (
+        0,
+        0,
+        255,
+      ), reason: 'and so is its point symbol');
     });
   }
 }

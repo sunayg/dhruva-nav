@@ -375,7 +375,8 @@ class VectorChartLayerState extends State<VectorChartLayer> {
         }
       }
     }
-    _publishDangers(views);
+    // Stand-ins draw their lines, so theirs count too.
+    _publishDangers([...views, for (final s in standIns) s.view]);
     // Stand-ins in use are not pushed out of the cache.
     for (final key in borrowed) {
       final tile = _cache.remove(key);
@@ -416,7 +417,6 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   }
 
   /// Where [views] mark a danger, for what is drawn over the chart.
-  /// Stand-ins show no symbols, and are gone in a moment.
   void _publishDangers(List<VectorTileView> views) {
     widget.dangerMarks?.set(
       this,

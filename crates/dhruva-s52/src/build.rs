@@ -775,11 +775,11 @@ struct Section {
 /// of a raster. A list of them is their union.
 type Cover = Vec<Vec<P>>;
 
-/// The classes that mark a danger to the hull.
+/// The classes that mark a danger to the hull. A `LNDARE` point, an islet
+/// drawn as a dot, is one too.
 const DANGER_CLASSES: [&str; 3] = ["OBSTRN", "UWTROC", "WRECKS"];
-/// How far round a danger's symbol, and to each side of its lines, nothing
-/// may be laid over the chart.
-const CLEAR_SYMBOL_MM: f64 = 3.5;
+/// How far to each side of a danger's lines nothing may be laid over the
+/// chart. Round a symbol it is the symbol's own box.
 const CLEAR_LINE_MM: f64 = 1.5;
 
 struct Builder<'a> {
@@ -1108,27 +1108,33 @@ impl Builder<'_> {
             let owner = cell_key | (index & 0xffff_ffff);
             let drawn_from = (self.sections[section].items.len(), self.labels.len());
             self.feature(f, shown, &ctx, section, owner, covered, &near);
-            if DANGER_CLASSES.contains(&f.class.as_str()) {
+            let islet = f.class == "LNDARE" && matches!(f.geometry, Geometry::Point(_));
+            if islet || DANGER_CLASSES.contains(&f.class.as_str()) {
                 self.keep_clear(section, drawn_from);
             }
         }
     }
 
     /// Marks what a danger just drew (its items and labels from
-    /// `drawn_from` on) as not to be tinted or covered: a disc on each
-    /// symbol, a band along each line.
+    /// `drawn_from` on) as not to be tinted or covered: a disc round each
+    /// symbol's sprite, a band along each line.
     fn keep_clear(&mut self, section: usize, (item, label): (usize, usize)) {
-        let px = |mm: f64| (mm * self.fr.px_per_mm) as f32;
-        let (symbol_px, line_px) = (px(CLEAR_SYMBOL_MM), px(CLEAR_LINE_MM));
-        let drawn = self.sections[section].items[item..]
+        let units_per_px = self.fr.units_per_mm / self.fr.px_per_mm;
+        let line_px = (CLEAR_LINE_MM * self.fr.px_per_mm) as f32;
+        let clears: Vec<DrawItem> = self.sections[section].items[item..]
             .iter()
             .map(|(_, _, _, i)| i)
             .chain(self.labels[label..].iter().flat_map(|l| &l.items))
             .filter_map(|i| match i {
-                DrawItem::Symbol { at, .. } | DrawItem::PatternMark { at, .. } => {
+                DrawItem::Symbol { id, at, .. } | DrawItem::PatternMark { id, at } => {
+                    // The pivot may be far from the middle (a pattern's
+                    // is near a corner). Half the diagonal covers the box
+                    // however the symbol is turned about its middle.
+                    let b = self.symbol_box(*id, [f64::from(at[0]), f64::from(at[1])])?;
+                    let r = (b.x1 - b.x0).hypot(b.y1 - b.y0) / 2.0 / units_per_px;
                     Some(DrawItem::Clear {
-                        radius_px: symbol_px,
-                        points: vec![*at],
+                        radius_px: r as f32 + 1.0,
+                        points: vec![f32s([(b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0])],
                     })
                 }
                 DrawItem::Line { points, .. } => Some(DrawItem::Clear {
@@ -1136,8 +1142,9 @@ impl Builder<'_> {
                     points: points.clone(),
                 }),
                 _ => None,
-            });
-        self.clears.extend(drawn);
+            })
+            .collect();
+        self.clears.extend(clears);
     }
 
     /// The reader's strokes of `f`, without the shared edges a feature of

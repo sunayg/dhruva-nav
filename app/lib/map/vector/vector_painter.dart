@@ -104,6 +104,10 @@ class VectorStandIn {
   int get hashCode => Object.hash(view, z, x, y);
 }
 
+/// The most a plugin's filled area may be opaque: the engine caps it there
+/// (`plugins/layers.rs`).
+const int kMaxAreaAlpha = 128;
+
 /// A decoded draw list made ready to paint: vertices and paths are built
 /// once here, text paragraphs and symbol batches once per colour table and
 /// atlas.
@@ -120,6 +124,11 @@ class PreparedTile {
   /// What the tile marks as a danger: radius in logical pixels and x, y
   /// pairs in tile units ([ClearItem]).
   final List<(Float32List, double)> clears;
+
+  /// The tile has filled areas that [VectorPainter.keepClear] cuts.
+  late final bool hasAreas = _geom.any(
+    (o) => o is _Tris && o.alpha <= kMaxAreaAlpha,
+  );
 
   /// [pxPerMm] is the density the list was built at; by default the
   /// platform's ([logicalPxPerMm]).
@@ -528,7 +537,10 @@ class VectorPainter extends CustomPainter {
       for (final t in tiles)
         if (!t.tile.disposed) (t, _Xform(camera, t.z, t.x, t.y)),
     ]..sort((a, b) => _byTile(a.$1, b.$1));
-    final marks = (keepClear?.isEmpty ?? true) ? null : keepClear;
+    final marks =
+        (keepClear?.isEmpty ?? true) || !tiles.any((t) => t.tile.hasAreas)
+        ? null
+        : keepClear;
     // A tile's image would hold its fills, so none is used when some of
     // them must be cut out.
     final cache = marks == null ? images : null;
@@ -762,7 +774,9 @@ class VectorPainter extends CustomPainter {
     for (final op in tile._geom) {
       // Clips apply to both halves.
       if (fills != null && op is! _Clip && op is! _Reset) {
-        if (fills != (op is _Tris)) continue;
+        // A filled area is see-through ([kMaxAreaAlpha]); a plugin's
+        // point symbol, also triangles, is not, and is never cut.
+        if (fills != (op is _Tris && op.alpha <= kMaxAreaAlpha)) continue;
       }
       switch (op) {
         case _Tris():

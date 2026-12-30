@@ -4621,6 +4621,28 @@ fn real_cells_stroke_shared_edges_once() {
     assert!(checked > 0, "no shared edge to check");
 }
 
+/// Whether one disc of `list` holds the whole sprite of symbol `id` put at
+/// `at`.
+fn covered(list: &DrawList, id: u16, at: [f32; 2]) -> bool {
+    let d = &lib().symbols()[usize::from(id)];
+    let per_px = 16.0; // tile units to a logical pixel
+    let px = f64::from(LOGICAL_PX_PER_MM);
+    let size = [0, 1].map(|i| f64::from(d.size_mm[i]) * px * per_px);
+    let from = [0, 1].map(|i| {
+        f64::from(at[i]) - f64::from(d.pivot[i]) / f64::from(d.atlas_rect[i + 2]) * size[i]
+    });
+    clears(list).iter().any(|(r, p)| {
+        p.len() == 1
+            && [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+                .iter()
+                .all(|(u, v)| {
+                    let dx = from[0] + u * size[0] - f64::from(p[0][0]);
+                    let dy = from[1] + v * size[1] - f64::from(p[0][1]);
+                    dx.hypot(dy) <= f64::from(*r) * per_px
+                })
+    })
+}
+
 /// The clear shapes of a list: what a tint drawn over it leaves alone.
 fn clears(list: &DrawList) -> Vec<(f32, Vec<[f32; 2]>)> {
     list.items
@@ -4653,13 +4675,18 @@ fn dangers_say_what_a_tint_leaves_clear() {
         Geometry::Point(c),
         &[("WATLEV", "3")],
     )]);
-    let found = clears(&l);
-    assert!(!found.is_empty());
-    assert!(
-        found
-            .iter()
-            .any(|(r, p)| p.len() == 1 && near(p[0], units(c, t), 1.0) && *r >= 10.0)
-    );
+    let marks = symbols(&l);
+    assert!(!marks.is_empty());
+    for (id, at) in marks {
+        assert!(covered(&l, id, at), "{id} at {at:?}");
+    }
+
+    // An islet drawn as a dot on land.
+    let l = list(vec![feature("LNDARE", Geometry::Point(c), &[])]);
+    assert!(!symbols(&l).is_empty());
+    for (id, at) in symbols(&l) {
+        assert!(covered(&l, id, at), "{id} at {at:?}");
+    }
 
     // A line obstruction: a band along it.
     let l = list(vec![feature(
@@ -4692,8 +4719,8 @@ fn dangers_say_what_a_tint_leaves_clear() {
     )]);
     let marks = pattern_marks(&l);
     assert!(!marks.is_empty());
-    for (_, at) in marks {
-        assert!(clears(&l).iter().any(|(_, p)| p[..] == [at]), "{at:?}");
+    for (id, at) in marks {
+        assert!(covered(&l, id, at), "{id} at {at:?}");
     }
 
     // A buoy and a coastline are no dangers.
