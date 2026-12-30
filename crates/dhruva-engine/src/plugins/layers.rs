@@ -101,6 +101,15 @@ pub const FILL_ALPHA_CAP: u8 = 128;
 pub const FILL_ALPHA_CAP_NIGHT: u8 = 89;
 /// The size of a plugin symbol, in millimetres.
 const SYMBOL_MM: f64 = 6.0;
+/// The flag stands on its place (0,0), unlike the other symbols, which are
+/// centred on theirs (units of [`SYMBOL_MM`], y down): its pole, its
+/// pennant and the dot that marks the place.
+const FLAG_TOP: [f64; 2] = [0.0, -1.0];
+const FLAG_TIP: [f64; 2] = [0.55, -0.8];
+const FLAG_DOT: f64 = 0.1;
+/// Farthest any part of a symbol is from its place (the flag's pole, with a
+/// little over for the line's width).
+const SYMBOL_REACH: f64 = 1.1;
 /// Tile units per pixel (4096 / 256).
 const UNITS_PER_PX: f64 = 16.0;
 /// Bucket zoom of the grid index.
@@ -1783,6 +1792,8 @@ struct Ctx {
     ppm: f64,
     night: bool,
     opacity: f32,
+    /// How far past the tile a symbol's place may be and still show, px.
+    reach_px: f64,
 }
 
 impl Ctx {
@@ -1801,7 +1812,8 @@ impl Ctx {
             a = a.min(p[0]);
             b = b.max(p[0]);
         }
-        wrap_offsets(a, b, self.world, self.tx0 - 6.0, self.tx0 + 262.0)
+        let m = self.reach_px;
+        wrap_offsets(a, b, self.world, self.tx0 - m, self.tx0 + 256.0 + m)
     }
 
     fn fill_alpha(&self, asked: u8) -> u8 {
@@ -1845,11 +1857,12 @@ fn build_tile(
         ppm,
         night,
         opacity,
+        reach_px: (SYMBOL_MM * ppm * SYMBOL_REACH).max(6.0),
     };
     let mut items: Vec<DrawItem> = Vec::new();
     let mut labels: Vec<DrawItem> = Vec::new();
     let mut bytes = 0usize;
-    for &i in &index.query(t, 6.0) {
+    for &i in &index.query(t, ctx.reach_px) {
         // Every feature: the fill of one can be slow, so the time is looked
         // at before each and after the last.
         if Instant::now() >= deadline {
@@ -2037,11 +2050,20 @@ fn draw_feature(
             let w = project(std::slice::from_ref(at), z);
             for o in c.copies(&w) {
                 let u = c.unit(w[0], o);
-                if !in_tile(u) {
+                // A flag reaches up from its place, so it is drawn in every
+                // tile it meets (each cuts it at its edge). A label is
+                // never cut, so one tile draws it.
+                let meets = match symbol {
+                    Symbol::Plugin(PluginSymbol::Flag) => flag_meets_tile(u, *rotation_deg, c),
+                    _ => in_tile(u),
+                };
+                if !meets {
                     continue;
                 }
                 symbol_items(symbol, u, *rotation_deg, colour, c, items);
-                if let Some(l) = label {
+                if let Some(l) = label
+                    && in_tile(u)
+                {
                     labels.push(label_item(l, u, colour, SYMBOL_MM / 2.0 * c.ppm + 2.0, 3));
                 }
             }
@@ -2073,6 +2095,30 @@ fn label_item(text: &str, at: [f64; 2], colour: u16, offset_px: f64, vjust: u8) 
 }
 
 // -------------------------------------------------------------- symbols
+
+/// Whether the box around a flag at `u` (tile units), turned `rot_deg`
+/// clockwise, overlaps the tile.
+fn flag_meets_tile(u: [f64; 2], rot_deg: f32, c: &Ctx) -> bool {
+    let size = SYMBOL_MM * c.ppm * UNITS_PER_PX;
+    let (s, co) = f64::from(rot_deg).to_radians().sin_cos();
+    let corners = [
+        [-FLAG_DOT, -FLAG_DOT],
+        [FLAG_DOT, -FLAG_DOT],
+        [-FLAG_DOT, FLAG_DOT],
+        [FLAG_DOT, FLAG_DOT],
+        FLAG_TOP,
+        FLAG_TIP,
+    ];
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for [x, y] in corners {
+        let p = [x * co - y * s, x * s + y * co];
+        for k in 0..2 {
+            lo[k] = lo[k].min(u[k] + p[k] * size);
+            hi[k] = hi[k].max(u[k] + p[k] * size);
+        }
+    }
+    (0..2).all(|k| hi[k] > 0.0 && lo[k] < 4096.0)
+}
 
 /// A symbol as draw-list items at `at` (tile units), turned `rot_deg`
 /// clockwise. The plugin set is drawn at 6 mm from lines and triangles.
@@ -2122,23 +2168,25 @@ fn symbol_items(
         alpha: 255,
         vertices: pts.iter().map(|p| at_(*p)).collect(),
     };
-    match plugin {
-        PluginSymbol::Dot => {
-            let n = 12;
-            let ring = |k: usize| {
-                let a = std::f64::consts::TAU * k as f64 / n as f64;
-                [0.22 * a.cos(), 0.22 * a.sin()]
-            };
-            let mut v = Vec::with_capacity(n * 3);
-            for k in 0..n {
-                v.extend([[0.0, 0.0], ring(k), ring(k + 1)].map(&at_));
-            }
-            out.push(DrawItem::Triangles {
-                colour,
-                alpha: 255,
-                vertices: v,
-            });
+    // A filled circle about the place.
+    let disc = |radius: f64| {
+        let n = 12;
+        let ring = |k: usize| {
+            let a = std::f64::consts::TAU * k as f64 / n as f64;
+            [radius * a.cos(), radius * a.sin()]
+        };
+        let mut v = Vec::with_capacity(n * 3);
+        for k in 0..n {
+            v.extend([[0.0, 0.0], ring(k), ring(k + 1)].map(&at_));
         }
+        DrawItem::Triangles {
+            colour,
+            alpha: 255,
+            vertices: v,
+        }
+    };
+    match plugin {
+        PluginSymbol::Dot => out.push(disc(0.22)),
         PluginSymbol::Cross => {
             out.push(line(&[[-0.4, 0.0], [0.4, 0.0]]));
             out.push(line(&[[0.0, -0.4], [0.0, 0.4]]));
@@ -2153,8 +2201,9 @@ fn symbol_items(
             out.push(line(&[[0.0, -0.3], [0.3, -0.15]]));
         }
         PluginSymbol::Flag => {
-            out.push(line(&[[-0.25, 0.5], [-0.25, -0.5]]));
-            out.push(fill(&[[-0.25, -0.5], [0.3, -0.3], [-0.25, -0.1]]));
+            out.push(line(&[[0.0, 0.0], FLAG_TOP]));
+            out.push(fill(&[FLAG_TOP, FLAG_TIP, [0.0, -0.6]]));
+            out.push(disc(FLAG_DOT));
         }
         PluginSymbol::Boat => {
             out.push(line(&[

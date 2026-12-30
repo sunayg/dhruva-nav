@@ -16,6 +16,7 @@ use dhruva_core::LatLon as GeoLatLon;
 use dhruva_engine::PluginStore;
 use dhruva_engine::plugins::{PanelPick, PluginState};
 use dhruva_plugin_protocol::*;
+use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
 use fake_host::FakeHost;
 use rig::*;
 
@@ -1907,4 +1908,152 @@ fn points_are_picked_and_a_line_wins_over_the_area_it_crosses() {
     assert_eq!(pick(&r, 10.2, 20.5).as_deref(), Some("area"));
     assert_eq!(pick(&r, 12.0, 20.505).as_deref(), Some("mark"));
     assert_eq!(pick(&r, 11.0, 20.5), None);
+}
+
+// ---------------------------------------------------------------- flags
+
+fn flag(lat: f64, lon: f64, rotation_deg: f32, label: Option<&str>) -> Feature {
+    Feature {
+        geometry: Geometry::Point {
+            at: pt(lat, lon),
+            symbol: Symbol::Plugin(PluginSymbol::Flag),
+            rotation_deg,
+            label: label.map(Into::into),
+        },
+        ..dot(lat, lon)
+    }
+}
+
+/// Every corner of a list's lines and filled shapes, in tile units from
+/// `(cx, cy)`, over the size of a symbol (6 mm).
+fn shape(l: &DrawList, cx: f64, cy: f64) -> Vec<[f64; 2]> {
+    let size = 6.0 * f64::from(PPM) * 16.0;
+    l.items
+        .iter()
+        .flat_map(|i| match i {
+            DrawItem::Line { points, .. } => points.clone(),
+            DrawItem::Triangles { vertices, .. } => vertices.clone(),
+            _ => Vec::new(),
+        })
+        .map(|p| [(f64::from(p[0]) - cx) / size, (f64::from(p[1]) - cy) / size])
+        .collect()
+}
+
+/// (west, north, east, south) of the corners.
+fn extent(points: &[[f64; 2]]) -> (f64, f64, f64, f64) {
+    points.iter().fold(
+        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+        |(w, n, e, s), p| (w.min(p[0]), n.min(p[1]), e.max(p[0]), s.max(p[1])),
+    )
+}
+
+/// The position at a world pixel of zoom `z`.
+fn at_px(x: f64, y: f64, z: u8) -> (f64, f64) {
+    let world = 256.0 * f64::from(1u32 << z);
+    let lat = (std::f64::consts::PI * (1.0 - 2.0 * y / world))
+        .sinh()
+        .atan()
+        .to_degrees();
+    (lat, x / world * 360.0 - 180.0)
+}
+
+#[test]
+fn a_flag_stands_on_its_place_and_turns_about_it() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let z = 5;
+    let (x, y, px, py) = tile_at(20.0, 20.0, z);
+    let (cx, cy) = (px * 16.0, py * 16.0);
+    let drawn = |turn: f32| {
+        r.set_layer(&h, A, RING, vec![flag(20.0, 20.0, turn, None)])
+            .unwrap();
+        r.advance_ms(1000);
+        r.tile(A, RING, z, x, y).expect("a tile with the flag")
+    };
+    let upright = drawn(0.0);
+    // The pole: from the place straight up.
+    let pole = lines(&upright)[0];
+    let pole = shape(
+        &DrawList {
+            items: vec![DrawItem::Line {
+                colour: 0,
+                width_px: 1.0,
+                dash: LineKind::Solid,
+                points: pole.clone(),
+            }],
+        },
+        cx,
+        cy,
+    );
+    assert!(
+        pole[0][0].abs() < 0.01 && pole[0][1].abs() < 0.01,
+        "{pole:?}"
+    );
+    assert!(
+        pole[1][0].abs() < 0.01 && (pole[1][1] + 1.0).abs() < 0.01,
+        "{pole:?}"
+    );
+    // The pennant and the base dot: nothing below the dot, and the whole
+    // about 1 high and 0.65 wide.
+    let (w, n, e, s) = extent(&shape(&upright, cx, cy));
+    assert!((w + 0.1).abs() < 0.01, "{w}");
+    assert!((n + 1.0).abs() < 0.01, "{n}");
+    assert!((e - 0.55).abs() < 0.01, "{e}");
+    assert!((s - 0.1).abs() < 0.01, "{s}");
+    // The dot is filled, about the place.
+    let dot_corners = shape(&upright, cx, cy)
+        .into_iter()
+        .filter(|p| (p[0].hypot(p[1]) - 0.1).abs() < 0.01)
+        .count();
+    assert!(dot_corners >= 8, "{dot_corners}");
+    // Turned a quarter: it lies to the east of the place.
+    let (w, n, e, s) = extent(&shape(&drawn(90.0), cx, cy));
+    assert!((w + 0.1).abs() < 0.01, "{w}");
+    assert!((e - 1.0).abs() < 0.01, "{e}");
+    assert!((n + 0.1).abs() < 0.01, "{n}");
+    assert!((s - 0.55).abs() < 0.01, "{s}");
+}
+
+#[test]
+fn a_flag_by_a_tile_edge_is_drawn_in_both_tiles_and_named_once() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let z = 5;
+    let (tx, ty) = (17u32, 11u32);
+    let (left, top) = (f64::from(tx) * 256.0, f64::from(ty) * 256.0);
+    let world = 256.0 * f64::from(1u32 << z);
+    // (the place in world pixels, turn, the other tile it reaches)
+    let cases = [
+        // Just below the top edge: the pole goes up into the tile above.
+        ((left + 100.0, top + 5.0), 0.0, (tx, ty - 1)),
+        // Just left of the right edge: the pennant goes east.
+        ((left + 253.0, top + 100.0), 0.0, (tx + 1, ty)),
+        // Turned upside down, just above the bottom edge.
+        ((left + 100.0, top + 251.0), 180.0, (tx, ty + 1)),
+        // At 180°: the pennant goes over into the first column.
+        ((world - 2.0, top + 100.0), 0.0, (0, ty)),
+    ];
+    for ((wx, wy), turn, (ox, oy)) in cases {
+        let (lat, lon) = at_px(wx, wy, z);
+        r.set_layer(&h, A, RING, vec![flag(lat, lon, turn, Some("From"))])
+            .unwrap();
+        r.advance_ms(1000);
+        let (x, y) = ((wx / 256.0).floor() as u32, (wy / 256.0).floor() as u32);
+        let own = r.tile(A, RING, z, x, y).expect("its own tile");
+        assert_eq!(texts(&own), ["From"], "{wx} {wy}");
+        let other = r
+            .tile(A, RING, z, ox, oy)
+            .unwrap_or_else(|| panic!("the tile it reaches into, {wx} {wy}"));
+        assert!(!lines(&other).is_empty(), "{wx} {wy}");
+        assert_eq!(texts(&other), Vec::<String>::new(), "{wx} {wy}");
+    }
+    // Well inside a tile, it is drawn there only.
+    let (lat, lon) = at_px(left + 100.0, top + 100.0, z);
+    r.set_layer(&h, A, RING, vec![flag(lat, lon, 0.0, None)])
+        .unwrap();
+    r.advance_ms(1000);
+    assert!(r.tile(A, RING, z, tx, ty).is_some());
+    for (x, y) in [(tx, ty - 1), (tx + 1, ty), (tx - 1, ty), (tx, ty + 1)] {
+        assert!(r.tile(A, RING, z, x, y).is_none(), "{x} {y}");
+    }
 }
