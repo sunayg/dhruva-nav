@@ -82,6 +82,8 @@ pub enum BridgeErrorKind {
     /// A download cannot do this now (the pack is already in Downloads,
     /// or it is being moved into place); the message says why.
     Busy,
+    /// A chart server was not reached; the message is the technical reason.
+    Unreachable,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +117,7 @@ impl From<EngineError> for BridgeError {
             EngineError::ImportBusy => BridgeErrorKind::ImportBusy,
             EngineError::NoInternet => BridgeErrorKind::NoInternet,
             EngineError::NoAnswer => BridgeErrorKind::NoAnswer,
+            EngineError::Unreachable(_) => BridgeErrorKind::Unreachable,
             EngineError::Server(_) => BridgeErrorKind::ServerError,
             EngineError::NoRoom { .. } => BridgeErrorKind::NoRoom,
             EngineError::BadArchive(_) => BridgeErrorKind::BadArchive,
@@ -2383,6 +2386,8 @@ pub struct DownloadJobDto {
     pub pause_why: Option<PauseWhyDto>,
     /// Set when `phase` is Failed: why, in plain words.
     pub failed_why: Option<String>,
+    /// The technical reason of a failure, apart from `failed_why`.
+    pub failed_detail: Option<String>,
     pub done_bytes: u64,
     pub total_bytes: u64,
     /// What the pack added; set when `phase` is Done in this run.
@@ -2458,6 +2463,7 @@ impl From<DownloadJob> for DownloadJobDto {
             phase,
             pause_why,
             failed_why,
+            failed_detail: j.failed_detail,
             done_bytes: j.done_bytes,
             total_bytes: j.total_bytes,
             counts: j.counts.map(Into::into),
@@ -8868,6 +8874,7 @@ mod tests {
             pack_id: "baltic-kap".into(),
             name: "OpenSeaMap Baltic".into(),
             phase,
+            failed_detail: None,
             done_bytes: 10,
             total_bytes: 100,
             counts: None,
@@ -8901,6 +8908,11 @@ mod tests {
         assert_eq!(j.phase, JobPhaseDto::Failed);
         assert_eq!(j.pause_why, None);
         assert_eq!(j.failed_why.as_deref(), Some("Download damaged: a.kap"));
+        assert_eq!(j.failed_detail, None);
+        let mut why = job(JobPhase::Failed("Download damaged. Try again.".into()));
+        why.failed_detail = Some("a.kap: bad CRC".into());
+        let why = DownloadJobDto::from(why);
+        assert_eq!(why.failed_detail.as_deref(), Some("a.kap: bad CRC"));
 
         assert_eq!(j.counts, None);
         assert_eq!(j.no_room, None);
@@ -9046,6 +9058,9 @@ mod tests {
         let e = b(EngineError::NoAnswer);
         assert_eq!(e.kind, BridgeErrorKind::NoAnswer);
         assert_eq!(e.message, "The server stopped responding. Try again.");
+        let e = b(EngineError::Unreachable("CONNECT proxy failed".into()));
+        assert_eq!(e.kind, BridgeErrorKind::Unreachable);
+        assert_eq!(e.message, "CONNECT proxy failed");
         let e = b(EngineError::Server(
             "Server not reachable: example.org".into(),
         ));

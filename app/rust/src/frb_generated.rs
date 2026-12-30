@@ -10931,6 +10931,7 @@ impl SseDecode for crate::api::BridgeErrorKind {
             17 => crate::api::BridgeErrorKind::MeteredUpdate,
             18 => crate::api::BridgeErrorKind::ReplaceNeeded,
             19 => crate::api::BridgeErrorKind::Busy,
+            20 => crate::api::BridgeErrorKind::Unreachable,
             _ => unreachable!("Invalid variant for BridgeErrorKind: {}", inner),
         };
     }
@@ -11295,6 +11296,7 @@ impl SseDecode for crate::api::DownloadJobDto {
         let mut var_phase = <crate::api::JobPhaseDto>::sse_decode(deserializer);
         let mut var_pauseWhy = <Option<crate::api::PauseWhyDto>>::sse_decode(deserializer);
         let mut var_failedWhy = <Option<String>>::sse_decode(deserializer);
+        let mut var_failedDetail = <Option<String>>::sse_decode(deserializer);
         let mut var_doneBytes = <u64>::sse_decode(deserializer);
         let mut var_totalBytes = <u64>::sse_decode(deserializer);
         let mut var_counts = <Option<crate::api::DoneCountsDto>>::sse_decode(deserializer);
@@ -11311,6 +11313,7 @@ impl SseDecode for crate::api::DownloadJobDto {
             phase: var_phase,
             pause_why: var_pauseWhy,
             failed_why: var_failedWhy,
+            failed_detail: var_failedDetail,
             done_bytes: var_doneBytes,
             total_bytes: var_totalBytes,
             counts: var_counts,
@@ -15649,6 +15652,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::BridgeErrorKind {
             Self::MeteredUpdate => 17.into_dart(),
             Self::ReplaceNeeded => 18.into_dart(),
             Self::Busy => 19.into_dart(),
+            Self::Unreachable => 20.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -16076,6 +16080,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::DownloadJobDto {
             self.phase.into_into_dart().into_dart(),
             self.pause_why.into_into_dart().into_dart(),
             self.failed_why.into_into_dart().into_dart(),
+            self.failed_detail.into_into_dart().into_dart(),
             self.done_bytes.into_into_dart().into_dart(),
             self.total_bytes.into_into_dart().into_dart(),
             self.counts.into_into_dart().into_dart(),
@@ -18753,6 +18758,7 @@ impl SseEncode for crate::api::BridgeErrorKind {
                 crate::api::BridgeErrorKind::MeteredUpdate => 17,
                 crate::api::BridgeErrorKind::ReplaceNeeded => 18,
                 crate::api::BridgeErrorKind::Busy => 19,
+                crate::api::BridgeErrorKind::Unreachable => 20,
                 _ => {
                     unimplemented!("");
                 }
@@ -19062,6 +19068,7 @@ impl SseEncode for crate::api::DownloadJobDto {
         <crate::api::JobPhaseDto>::sse_encode(self.phase, serializer);
         <Option<crate::api::PauseWhyDto>>::sse_encode(self.pause_why, serializer);
         <Option<String>>::sse_encode(self.failed_why, serializer);
+        <Option<String>>::sse_encode(self.failed_detail, serializer);
         <u64>::sse_encode(self.done_bytes, serializer);
         <u64>::sse_encode(self.total_bytes, serializer);
         <Option<crate::api::DoneCountsDto>>::sse_encode(self.counts, serializer);

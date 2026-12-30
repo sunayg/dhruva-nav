@@ -1184,6 +1184,9 @@ enum BridgeErrorKind {
   /// A download cannot do this now (the pack is already in Downloads,
   /// or it is being moved into place); the message says why.
   busy,
+
+  /// A chart server was not reached; the message is the technical reason.
+  unreachable,
 }
 
 enum ButtonStyleDto { normal, primary, danger }
@@ -1768,6 +1771,9 @@ class DownloadJobDto {
 
   /// Set when `phase` is Failed: why, in plain words.
   final String? failedWhy;
+
+  /// The technical reason of a failure, apart from `failed_why`.
+  final String? failedDetail;
   final BigInt doneBytes;
   final BigInt totalBytes;
 
@@ -1802,6 +1808,7 @@ class DownloadJobDto {
     required this.phase,
     this.pauseWhy,
     this.failedWhy,
+    this.failedDetail,
     required this.doneBytes,
     required this.totalBytes,
     this.counts,
@@ -1821,6 +1828,7 @@ class DownloadJobDto {
       phase.hashCode ^
       pauseWhy.hashCode ^
       failedWhy.hashCode ^
+      failedDetail.hashCode ^
       doneBytes.hashCode ^
       totalBytes.hashCode ^
       counts.hashCode ^
@@ -1842,6 +1850,7 @@ class DownloadJobDto {
           phase == other.phase &&
           pauseWhy == other.pauseWhy &&
           failedWhy == other.failedWhy &&
+          failedDetail == other.failedDetail &&
           doneBytes == other.doneBytes &&
           totalBytes == other.totalBytes &&
           counts == other.counts &&

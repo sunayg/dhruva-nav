@@ -9607,8 +9607,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DownloadJobDto dco_decode_download_job_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 15)
-      throw Exception('unexpected arr length: expect 15 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return DownloadJobDto(
       id: dco_decode_String(arr[0]),
       sourceId: dco_decode_String(arr[1]),
@@ -9617,14 +9617,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       phase: dco_decode_job_phase_dto(arr[4]),
       pauseWhy: dco_decode_opt_box_autoadd_pause_why_dto(arr[5]),
       failedWhy: dco_decode_opt_String(arr[6]),
-      doneBytes: dco_decode_u_64(arr[7]),
-      totalBytes: dco_decode_u_64(arr[8]),
-      counts: dco_decode_opt_box_autoadd_done_counts_dto(arr[9]),
-      noRoom: dco_decode_opt_box_autoadd_no_room_dto(arr[10]),
-      isUpdate: dco_decode_bool(arr[11]),
-      onlyUnpackLeft: dco_decode_bool(arr[12]),
-      keptAfterCancel: dco_decode_bool(arr[13]),
-      waitingForScan: dco_decode_bool(arr[14]),
+      failedDetail: dco_decode_opt_String(arr[7]),
+      doneBytes: dco_decode_u_64(arr[8]),
+      totalBytes: dco_decode_u_64(arr[9]),
+      counts: dco_decode_opt_box_autoadd_done_counts_dto(arr[10]),
+      noRoom: dco_decode_opt_box_autoadd_no_room_dto(arr[11]),
+      isUpdate: dco_decode_bool(arr[12]),
+      onlyUnpackLeft: dco_decode_bool(arr[13]),
+      keptAfterCancel: dco_decode_bool(arr[14]),
+      waitingForScan: dco_decode_bool(arr[15]),
     );
   }
 
@@ -12896,6 +12897,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_phase = sse_decode_job_phase_dto(deserializer);
     var var_pauseWhy = sse_decode_opt_box_autoadd_pause_why_dto(deserializer);
     var var_failedWhy = sse_decode_opt_String(deserializer);
+    var var_failedDetail = sse_decode_opt_String(deserializer);
     var var_doneBytes = sse_decode_u_64(deserializer);
     var var_totalBytes = sse_decode_u_64(deserializer);
     var var_counts = sse_decode_opt_box_autoadd_done_counts_dto(deserializer);
@@ -12912,6 +12914,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       phase: var_phase,
       pauseWhy: var_pauseWhy,
       failedWhy: var_failedWhy,
+      failedDetail: var_failedDetail,
       doneBytes: var_doneBytes,
       totalBytes: var_totalBytes,
       counts: var_counts,
@@ -17280,6 +17283,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_job_phase_dto(self.phase, serializer);
     sse_encode_opt_box_autoadd_pause_why_dto(self.pauseWhy, serializer);
     sse_encode_opt_String(self.failedWhy, serializer);
+    sse_encode_opt_String(self.failedDetail, serializer);
     sse_encode_u_64(self.doneBytes, serializer);
     sse_encode_u_64(self.totalBytes, serializer);
     sse_encode_opt_box_autoadd_done_counts_dto(self.counts, serializer);

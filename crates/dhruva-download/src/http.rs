@@ -80,6 +80,10 @@ pub enum NetError {
     Secure(String),
     #[error("Only https:// addresses are allowed: {0}")]
     NotHttps(String),
+    /// The request never reached the server, for a reason that has no
+    /// name above (a proxy that refuses, for one). The text is that reason.
+    #[error("{0}")]
+    Unreachable(String),
 }
 
 pub struct Client {
@@ -443,6 +447,26 @@ fn map_err(url: &str, e: ureq::Error) -> NetError {
         E::Timeout(_) | E::BodyStalled => NetError::NoAnswer,
         E::Io(e) if e.kind() == std::io::ErrorKind::TimedOut => NetError::NoAnswer,
         E::Io(_) | E::HostNotFound | E::ConnectionFailed | E::Protocol(_) => NetError::NoInternet,
-        other => NetError::Io(std::io::Error::other(other.to_string())),
+        other => NetError::Unreachable(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A reason `map_err` does not know is a server not reached, never a
+    /// file error.
+    #[test]
+    fn an_unknown_reason_is_unreachable() {
+        let e = map_err(
+            "https://example.org/a",
+            ureq::Error::ConnectProxyFailed("proxy server responded 403/403".into()),
+        );
+        assert!(
+            matches!(&e, NetError::Unreachable(m) if m.contains("403/403")),
+            "{e:?}"
+        );
+        assert!(!e.to_string().contains("File error"), "{e}");
     }
 }
