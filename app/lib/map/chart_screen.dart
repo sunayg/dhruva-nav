@@ -575,16 +575,21 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// Draw [route] with its bar under the chart, and fit the chart to it.
-  void _showWithBar(RouteDto route) {
+  /// [say] is a message for then.
+  void _showWithBar(RouteDto route, {String? say}) {
     setState(() {
       _shownRoute = route;
       _shownBar = true;
       _following = false;
     });
     // After the frame: the bar makes the chart smaller.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && identical(_shownRoute, route)) _fitRoute(route);
-    });
+    unawaited(
+      WidgetsBinding.instance.endOfFrame.then((_) {
+        if (!mounted) return;
+        if (identical(_shownRoute, route)) _fitRoute(route);
+        if (say != null) _say(say);
+      }),
+    );
   }
 
   void _fitRoute(RouteDto route) {
@@ -1255,6 +1260,8 @@ class _ChartScreenState extends State<ChartScreen> {
     // wide, MOB is in the sidebar, outside the chart.)
     final sizes = DhruvaSizes.of(context);
     final clearOfMob = widget.mob.active && !isWide(context);
+    // Nor the shown route's Close and Follow: it sits above their bar.
+    final lift = _shownBarUp ? _barsHeight : 0.0;
     return messenger.showSnackBar(
       SnackBar(
         margin: clearOfMob
@@ -1262,8 +1269,10 @@ class _ChartScreenState extends State<ChartScreen> {
                 sizes.gap,
                 0,
                 MapButtons.inset(context) + sizes.mobButton + sizes.gapSmall,
-                sizes.gap,
+                sizes.gap + lift,
               )
+            : lift > 0
+            ? EdgeInsets.fromLTRB(sizes.gap, 0, sizes.gap, sizes.gap + lift)
             : null,
         content: content,
         duration: duration ?? const Duration(seconds: 4),
@@ -2693,24 +2702,31 @@ class _ChartScreenState extends State<ChartScreen> {
     // Refused: the engine may still follow its copy of the old points.
     if (wasActive && !stillActive) _showFollowed();
     edit.dispose();
-    _say('${route.name} saved');
     // The saved route is shown, unless it is the one being followed (which
     // is drawn already).
-    if (!wasActive) _showSaved(route);
+    if (wasActive) {
+      _say('${route.name} saved');
+    } else {
+      _showSaved(route);
+    }
   }
 
   /// After Done: beside the chart Routes opens at [route]; on a phone it is
   /// drawn with its bar.
   void _showSaved(RouteDto route) {
+    final saved = '${route.name} saved';
     // After the frame: the sidebar takes places again once the edit bar is
     // gone from it.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || _edit != null) return;
-      if (opensInSidebar(context)) {
+      if (!mounted) return;
+      if (_edit != null) {
+        _say(saved);
+      } else if (opensInSidebar(context)) {
+        _say(saved);
         _places?.popToMenu();
         _openRoutes(route.id);
       } else {
-        _showWithBar(route);
+        _showWithBar(route, say: saved);
       }
     });
   }

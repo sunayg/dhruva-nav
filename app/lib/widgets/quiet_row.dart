@@ -136,19 +136,29 @@ class QuietRow extends StatelessWidget {
         ),
       ),
     );
+    // Three buttons and ⋯ stay in one line on a phone and in the sidebar.
+    final tight = actions.length > 2;
+    final size = tight
+        ? Size(sizes.tapFloor, sizes.smallButton)
+        : sizes.rowButton;
+    final padding = tight ? EdgeInsets.symmetric(horizontal: sizes.gap) : null;
     final buttons = <Widget>[
       for (var i = 0; i < actions.length; i++)
         if (i == 0 && mainFirst)
           MainButton(
             key: actions[i].key,
-            minimumSize: sizes.rowButton,
+            minimumSize: size,
+            padding: padding,
             onPressed: actions[i].onPressed,
             label: Text(actions[i].label),
           )
         else
           OutlinedButton(
             key: actions[i].key,
-            style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
+            style: OutlinedButton.styleFrom(
+              minimumSize: size,
+              padding: padding,
+            ),
             onPressed: actions[i].onPressed,
             child: Text(actions[i].label),
           ),
@@ -190,7 +200,7 @@ class QuietRow extends StatelessWidget {
                   if (body != null) ...[body!, SizedBox(height: sizes.gap)],
                   if (buttons.isNotEmpty)
                     Wrap(
-                      spacing: sizes.gap,
+                      spacing: tight ? sizes.gapSmall : sizes.gap,
                       runSpacing: sizes.gapSmall,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: buttons,
@@ -244,6 +254,7 @@ class MainButton extends StatelessWidget {
     required this.label,
     required this.minimumSize,
     this.icon,
+    this.padding,
   });
 
   final VoidCallback? onPressed;
@@ -251,13 +262,19 @@ class MainButton extends StatelessWidget {
   final Widget? icon;
   final Size minimumSize;
 
+  /// Null: the button's own.
+  final EdgeInsets? padding;
+
   @override
   Widget build(BuildContext context) {
     final filled =
         Theme.of(context).extension<DhruvaColors>()?.filledButtons ?? true;
     final icon = this.icon;
     if (filled) {
-      final style = FilledButton.styleFrom(minimumSize: minimumSize);
+      final style = FilledButton.styleFrom(
+        minimumSize: minimumSize,
+        padding: padding,
+      );
       return icon == null
           ? FilledButton(style: style, onPressed: onPressed, child: label)
           : FilledButton.icon(
@@ -267,7 +284,10 @@ class MainButton extends StatelessWidget {
               label: label,
             );
     }
-    final style = OutlinedButton.styleFrom(minimumSize: minimumSize);
+    final style = OutlinedButton.styleFrom(
+      minimumSize: minimumSize,
+      padding: padding,
+    );
     return icon == null
         ? OutlinedButton(style: style, onPressed: onPressed, child: label)
         : OutlinedButton.icon(

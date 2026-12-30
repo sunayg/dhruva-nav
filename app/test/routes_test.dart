@@ -2107,6 +2107,19 @@ void main() {
           find.descendant(of: bar, matching: find.text(saved.name)),
           findsOneWidget,
         );
+        // The message is above the bar: Follow can be pressed at once.
+        final said = find.descendant(
+          of: find.byType(SnackBar),
+          matching: find.text('${saved.name} saved'),
+        );
+        expect(said, findsOneWidget);
+        expect(
+          tester.getRect(said).bottom,
+          lessThanOrEqualTo(tester.getRect(bar).top),
+        );
+        for (final f in [close, follow]) {
+          expect(f.hitTestable(), findsOneWidget);
+        }
       });
 
       testWidgets('done_shows_the_saved_route_wide_$run', (tester) async {

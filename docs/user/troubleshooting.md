@@ -57,7 +57,7 @@ on the device, so they survive a restart. If it can't read them back:
   the MOB alarm sounds (`MAN OVERBOARD — SAVED POSITION LOST`). Press MOB
   again if someone is still in the water.
 - **Route following**: "Saved route following could not be restored".
-  Activate the route again.
+  Follow the route again.
 - **Vector chart depths**: "Saved depth settings could not be read. Using
   defaults: check Shallow, Safety and Deep." The defaults may be shallower
   than your boat needs. Tap the strip to open the depth settings (**Settings → Charts → Vector

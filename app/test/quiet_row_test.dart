@@ -273,4 +273,37 @@ void main() {
     expect(calls, ['a']);
     expect(find.text('Following · 2 points'), findsOneWidget);
   });
+
+  // Phone and sidebar widths. The test font is wider than the real one, so
+  // the words here are short.
+  for (final density in UiDensity.values) {
+    testWidgets('three_buttons_and_more_fit_one_line_${density.name}', (
+      tester,
+    ) async {
+      tester.view.physicalSize = Size(
+        density == UiDensity.compact ? 290 : 350,
+        640,
+      );
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      QuietAction action(String label) =>
+          QuietAction(key: Key(label), label: label, onPressed: () {});
+      await tester.pumpWidget(
+        host(
+          open: true,
+          density: density,
+          actions: [action('Sto'), action('Ski'), action('Edi')],
+          more: [action('Delete')],
+        ),
+      );
+      final y = tester.getCenter(find.byKey(const Key('Sto'))).dy;
+      expect(tester.getCenter(find.byKey(const Key('Edi'))).dy, y);
+      expect(tester.getCenter(find.byTooltip('More')).dy, y);
+      final least = density == UiDensity.compact ? 40.0 : 48.0;
+      expect(
+        tester.getSize(find.byKey(const Key('Edi'))).width,
+        greaterThanOrEqualTo(least),
+      );
+    });
+  }
 }
