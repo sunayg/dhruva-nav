@@ -64,7 +64,13 @@ today supports API 0.2.x. It refuses a plugin built for a newer API, with
 "Needs a newer Dhruva", and one built for an older one, with "This plugin was
 made for an older Dhruva. Get a newer version of it." From 1.0, older minor
 versions of the same major version are accepted. One already installed that
-no longer fits is stopped, and says that it needs an update.
+no longer fits is stopped, and says that it needs an update. Dhruva reads
+`api` first, so a plugin of another API version gets these messages even if
+its manifest holds things this Dhruva does not know.
+
+A rule for later versions of Dhruva: a new top-level key in `plugin.toml`
+must be safe to ignore. Anything an older Dhruva must not ignore, such as a
+new permission or a limit, needs a higher `api`, which older versions refuse.
 
 A built plugin that does not link with this Dhruva (it imports a version of
 the `dhruva:plugin` interface that this Dhruva does not provide, or a
@@ -662,7 +668,11 @@ Rules the installer checks:
   that way.
 - Do **not** write a `[files]` table. The packer adds it (the sha256 of every
   file but `plugin.toml`).
-- Unknown keys are refused.
+- An unknown key inside `[permissions]` or `[network]` is refused, and so is
+  an unknown permission name.
+- Dhruva skips any other key or table it does not know, so a later version
+  can add one without shutting out this one. `scripts/pack-plugin.sh` refuses
+  such a key, so a misspelt `memory_mib` is caught when you pack.
 
 ### Permissions
 
