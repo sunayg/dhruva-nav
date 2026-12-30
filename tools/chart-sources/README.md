@@ -36,6 +36,15 @@ There is no script that rewrites it.
   the min/max box is the whole world (SouthPacificIslands,
   NorthWestPassage). Draw those by hand and add `"bbox_approx": true`.
 - The MBTiles pack of a region uses the same box and edition as its KAP pack.
+- The NOAA boxes are drawn by hand round each state's or district's waters,
+  a little generous, with `"bbox_approx": true`. Too small is worse than too
+  big: a pack is listed only where its box is.
+
+## Names
+
+- `name` never changes once released: the folder on disk is made from it, and
+  a new `name` would leave an installed pack behind at its next update.
+- To show a better name, add `title`.
 
 ## Regions
 

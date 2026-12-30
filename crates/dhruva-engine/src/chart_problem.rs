@@ -48,10 +48,11 @@ pub fn chart_problem(message: &str) -> ChartProblem {
     if more.is_some_and(|n| n.parse::<u64>().is_ok()) {
         return Unreadable;
     }
-    let message = WRAPPERS
+    // A chart that failed after the scan is left out, whatever the reason.
+    let (message, unknown) = WRAPPERS
         .iter()
         .find_map(|w| message.strip_prefix(w))
-        .unwrap_or(message);
+        .map_or((message, Other), |m| (m, Unreadable));
     // The starts of `ChartError`'s texts.
     [
         ("chart partly damaged: ", PartlyDamaged),
@@ -65,7 +66,7 @@ pub fn chart_problem(message: &str) -> ChartProblem {
     ]
     .into_iter()
     .find(|(start, _)| message.starts_with(start))
-    .map_or(Other, |(_, kind)| kind)
+    .map_or(unknown, |(_, kind)| kind)
 }
 
 #[cfg(test)]
@@ -121,6 +122,13 @@ mod tests {
     }
 
     #[test]
+    fn a_chart_that_failed_later_is_unreadable_whatever_the_reason() {
+        for w in &BARE_AND_WRAPPED[1..] {
+            assert_eq!(chart_problem(&format!("{w}x")), ChartProblem::Unreadable);
+        }
+    }
+
+    #[test]
     fn anything_else_is_other() {
         for m in [
             "could not save chart folders: x",
@@ -128,7 +136,6 @@ mod tests {
             "",
             "and more CM93 cells",
             "and x more CM93 cells",
-            "vector chart could not be loaded: x",
         ] {
             assert_eq!(chart_problem(m), ChartProblem::Other, "{m}");
         }

@@ -1,6 +1,6 @@
 {
  "schema": 1,
- "list_version": 1,
+ "list_version": 2,
  "as_of": "2026-12-23",
  "sources": [
   {
@@ -796,82 +796,154 @@
      "id": "cgd-01",
      "kind": "district pack",
      "name": "Coast Guard district 01: Northeast (Maine to New Jersey)",
+     "title": "Maine to New Jersey",
      "url": "https://charts.noaa.gov/ENCs/01CGD_ENCs.zip",
      "bytes": 99000000,
      "unpacked_bytes": 297000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -74.6,
+      39.9,
+      -66.8,
+      45.3
+     ],
+     "bbox_approx": true
     },
     {
      "id": "cgd-05",
      "kind": "district pack",
      "name": "Coast Guard district 05: Mid-Atlantic (New Jersey to North Carolina)",
+     "title": "New Jersey to North Carolina",
      "url": "https://charts.noaa.gov/ENCs/05CGD_ENCs.zip",
      "bytes": 93000000,
      "unpacked_bytes": 279000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -78.7,
+      33.7,
+      -73.0,
+      40.3
+     ],
+     "bbox_approx": true
     },
     {
      "id": "cgd-07",
      "kind": "district pack",
      "name": "Coast Guard district 07: Southeast (Carolinas, Florida, Caribbean)",
+     "title": "Carolinas, Florida, Caribbean",
      "url": "https://charts.noaa.gov/ENCs/07CGD_ENCs.zip",
      "bytes": 90000000,
      "unpacked_bytes": 270000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -85.2,
+      17.4,
+      -64.3,
+      33.9
+     ],
+     "bbox_approx": true
     },
     {
      "id": "cgd-08",
      "kind": "district pack",
      "name": "Coast Guard district 08: Gulf of Mexico",
+     "title": "Gulf of Mexico",
      "url": "https://charts.noaa.gov/ENCs/08CGD_ENCs.zip",
      "bytes": 95000000,
      "unpacked_bytes": 285000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -97.9,
+      25.7,
+      -84.8,
+      30.9
+     ],
+     "bbox_approx": true
     },
     {
      "id": "cgd-09",
      "kind": "district pack",
      "name": "Coast Guard district 09: Great Lakes",
+     "title": "Great Lakes, US side",
      "url": "https://charts.noaa.gov/ENCs/09CGD_ENCs.zip",
      "bytes": 52000000,
      "unpacked_bytes": 156000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -92.4,
+      41.2,
+      -74.5,
+      49.0
+     ],
+     "bbox_approx": true
     },
     {
      "id": "cgd-11",
      "kind": "district pack",
      "name": "Coast Guard district 11: Southwest (California)",
+     "title": "California and Nevada",
      "url": "https://charts.noaa.gov/ENCs/11CGD_ENCs.zip",
      "bytes": 52000000,
      "unpacked_bytes": 156000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -125.5,
+      32.4,
+      -114.0,
+      42.1
+     ],
+     "bbox_approx": true
     },
     {
      "id": "cgd-13",
      "kind": "district pack",
      "name": "Coast Guard district 13: Northwest (Oregon, Washington)",
+     "title": "Oregon and Washington",
      "url": "https://charts.noaa.gov/ENCs/13CGD_ENCs.zip",
      "bytes": 58000000,
      "unpacked_bytes": 174000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -125.8,
+      41.9,
+      -116.9,
+      49.1
+     ],
+     "bbox_approx": true
     },
     {
      "id": "cgd-14",
      "kind": "district pack",
      "name": "Coast Guard district 14: Pacific (Hawaii, Guam)",
+     "title": "Hawaii, Guam, Pacific islands",
      "url": "https://charts.noaa.gov/ENCs/14CGD_ENCs.zip",
      "bytes": 42000000,
      "unpacked_bytes": 126000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      137.0,
+      -15.0,
+      -154.5,
+      29.0
+     ],
+     "bbox_approx": true
     },
     {
      "id": "cgd-17",
      "kind": "district pack",
      "name": "Coast Guard district 17: Alaska",
+     "title": "Alaska, whole coast",
      "url": "https://charts.noaa.gov/ENCs/17CGD_ENCs.zip",
      "bytes": 196000000,
      "unpacked_bytes": 588000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      172.0,
+      51.0,
+      -129.9,
+      71.6
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-ak",
@@ -880,7 +952,14 @@
      "url": "https://charts.noaa.gov/ENCs/AK_ENCs.zip",
      "bytes": 196000000,
      "unpacked_bytes": 588000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      172.0,
+      51.0,
+      -129.9,
+      71.6
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-al",
@@ -889,7 +968,14 @@
      "url": "https://charts.noaa.gov/ENCs/AL_ENCs.zip",
      "bytes": 8000000,
      "unpacked_bytes": 24000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -88.6,
+      30.1,
+      -87.3,
+      31.0
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-ca",
@@ -898,7 +984,14 @@
      "url": "https://charts.noaa.gov/ENCs/CA_ENCs.zip",
      "bytes": 50000000,
      "unpacked_bytes": 150000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -125.0,
+      32.4,
+      -117.0,
+      42.1
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-ct",
@@ -907,7 +1000,14 @@
      "url": "https://charts.noaa.gov/ENCs/CT_ENCs.zip",
      "bytes": 8000000,
      "unpacked_bytes": 24000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -73.8,
+      40.9,
+      -71.8,
+      41.6
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-de",
@@ -916,7 +1016,14 @@
      "url": "https://charts.noaa.gov/ENCs/DE_ENCs.zip",
      "bytes": 9000000,
      "unpacked_bytes": 27000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -75.8,
+      38.4,
+      -74.9,
+      39.9
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-fl",
@@ -925,7 +1032,14 @@
      "url": "https://charts.noaa.gov/ENCs/FL_ENCs.zip",
      "bytes": 61000000,
      "unpacked_bytes": 183000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -87.8,
+      24.2,
+      -79.7,
+      31.0
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-fm",
@@ -934,7 +1048,14 @@
      "url": "https://charts.noaa.gov/ENCs/FM_ENCs.zip",
      "bytes": 4000000,
      "unpacked_bytes": 12000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      137.0,
+      0.8,
+      163.5,
+      10.5
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-ga",
@@ -943,7 +1064,14 @@
      "url": "https://charts.noaa.gov/ENCs/GA_ENCs.zip",
      "bytes": 14000000,
      "unpacked_bytes": 42000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -81.7,
+      30.6,
+      -80.6,
+      32.2
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-hi",
@@ -952,7 +1080,14 @@
      "url": "https://charts.noaa.gov/ENCs/HI_ENCs.zip",
      "bytes": 16000000,
      "unpacked_bytes": 48000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -161.0,
+      18.5,
+      -154.5,
+      22.6
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-ht",
@@ -961,7 +1096,14 @@
      "url": "https://charts.noaa.gov/ENCs/HT_ENCs.zip",
      "bytes": 5000000,
      "unpacked_bytes": 15000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -74.8,
+      17.8,
+      -71.6,
+      20.3
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-il",
@@ -970,7 +1112,14 @@
      "url": "https://charts.noaa.gov/ENCs/IL_ENCs.zip",
      "bytes": 2000000,
      "unpacked_bytes": 6000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -88.2,
+      41.5,
+      -87.2,
+      42.6
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-in",
@@ -979,7 +1128,14 @@
      "url": "https://charts.noaa.gov/ENCs/IN_ENCs.zip",
      "bytes": 1000000,
      "unpacked_bytes": 3000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -87.7,
+      41.5,
+      -86.7,
+      41.9
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-la",
@@ -988,7 +1144,14 @@
      "url": "https://charts.noaa.gov/ENCs/LA_ENCs.zip",
      "bytes": 52000000,
      "unpacked_bytes": 156000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -94.0,
+      28.7,
+      -88.6,
+      30.6
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-ma",
@@ -997,7 +1160,14 @@
      "url": "https://charts.noaa.gov/ENCs/MA_ENCs.zip",
      "bytes": 24000000,
      "unpacked_bytes": 72000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -71.4,
+      41.1,
+      -69.7,
+      42.95
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-md",
@@ -1006,7 +1176,14 @@
      "url": "https://charts.noaa.gov/ENCs/MD_ENCs.zip",
      "bytes": 30000000,
      "unpacked_bytes": 90000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -77.5,
+      37.8,
+      -75.0,
+      39.7
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-me",
@@ -1015,7 +1192,14 @@
      "url": "https://charts.noaa.gov/ENCs/ME_ENCs.zip",
      "bytes": 38000000,
      "unpacked_bytes": 114000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -71.1,
+      42.9,
+      -66.8,
+      45.3
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-mh",
@@ -1024,7 +1208,14 @@
      "url": "https://charts.noaa.gov/ENCs/MH_ENCs.zip",
      "bytes": 4000000,
      "unpacked_bytes": 12000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      160.0,
+      4.0,
+      173.0,
+      15.0
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-mi",
@@ -1033,7 +1224,14 @@
      "url": "https://charts.noaa.gov/ENCs/MI_ENCs.zip",
      "bytes": 30000000,
      "unpacked_bytes": 90000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -90.5,
+      41.6,
+      -82.3,
+      48.4
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-mn",
@@ -1042,7 +1240,14 @@
      "url": "https://charts.noaa.gov/ENCs/MN_ENCs.zip",
      "bytes": 2000000,
      "unpacked_bytes": 6000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -92.4,
+      46.5,
+      -89.4,
+      48.2
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-ms",
@@ -1051,7 +1256,14 @@
      "url": "https://charts.noaa.gov/ENCs/MS_ENCs.zip",
      "bytes": 7000000,
      "unpacked_bytes": 21000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -89.8,
+      29.9,
+      -88.3,
+      30.7
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-nc",
@@ -1060,7 +1272,14 @@
      "url": "https://charts.noaa.gov/ENCs/NC_ENCs.zip",
      "bytes": 22000000,
      "unpacked_bytes": 66000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -79.0,
+      33.6,
+      -75.2,
+      36.7
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-nh",
@@ -1069,7 +1288,14 @@
      "url": "https://charts.noaa.gov/ENCs/NH_ENCs.zip",
      "bytes": 3000000,
      "unpacked_bytes": 9000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -71.0,
+      42.8,
+      -70.5,
+      43.2
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-nj",
@@ -1078,7 +1304,14 @@
      "url": "https://charts.noaa.gov/ENCs/NJ_ENCs.zip",
      "bytes": 15000000,
      "unpacked_bytes": 45000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -75.8,
+      38.7,
+      -73.8,
+      41.1
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-nv",
@@ -1087,7 +1320,14 @@
      "url": "https://charts.noaa.gov/ENCs/NV_ENCs.zip",
      "bytes": 2000000,
      "unpacked_bytes": 6000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -120.2,
+      35.0,
+      -114.0,
+      39.4
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-ny",
@@ -1096,7 +1336,14 @@
      "url": "https://charts.noaa.gov/ENCs/NY_ENCs.zip",
      "bytes": 31000000,
      "unpacked_bytes": 93000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -79.9,
+      40.4,
+      -71.8,
+      45.1
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-oh",
@@ -1105,7 +1352,14 @@
      "url": "https://charts.noaa.gov/ENCs/OH_ENCs.zip",
      "bytes": 6000000,
      "unpacked_bytes": 18000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -83.6,
+      41.3,
+      -80.4,
+      42.1
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-or",
@@ -1114,7 +1368,14 @@
      "url": "https://charts.noaa.gov/ENCs/OR_ENCs.zip",
      "bytes": 21000000,
      "unpacked_bytes": 63000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -124.9,
+      41.9,
+      -119.0,
+      46.4
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-pa",
@@ -1123,7 +1384,14 @@
      "url": "https://charts.noaa.gov/ENCs/PA_ENCs.zip",
      "bytes": 2000000,
      "unpacked_bytes": 6000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -80.6,
+      39.7,
+      -74.7,
+      42.4
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-po",
@@ -1132,7 +1400,14 @@
      "url": "https://charts.noaa.gov/ENCs/PO_ENCs.zip",
      "bytes": 16000000,
      "unpacked_bytes": 48000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      137.0,
+      -15.0,
+      -150.0,
+      30.0
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-pr",
@@ -1141,7 +1416,14 @@
      "url": "https://charts.noaa.gov/ENCs/PR_ENCs.zip",
      "bytes": 11000000,
      "unpacked_bytes": 33000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -68.2,
+      17.6,
+      -64.4,
+      18.8
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-ri",
@@ -1150,7 +1432,14 @@
      "url": "https://charts.noaa.gov/ENCs/RI_ENCs.zip",
      "bytes": 5000000,
      "unpacked_bytes": 15000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -72.0,
+      41.0,
+      -71.1,
+      41.9
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-sc",
@@ -1159,7 +1448,14 @@
      "url": "https://charts.noaa.gov/ENCs/SC_ENCs.zip",
      "bytes": 15000000,
      "unpacked_bytes": 45000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -81.3,
+      31.9,
+      -78.4,
+      34.0
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-tx",
@@ -1168,7 +1464,14 @@
      "url": "https://charts.noaa.gov/ENCs/TX_ENCs.zip",
      "bytes": 28000000,
      "unpacked_bytes": 84000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -97.9,
+      25.7,
+      -93.5,
+      30.2
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-va",
@@ -1177,7 +1480,14 @@
      "url": "https://charts.noaa.gov/ENCs/VA_ENCs.zip",
      "bytes": 36000000,
      "unpacked_bytes": 108000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -77.5,
+      36.4,
+      -75.0,
+      38.9
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-wa",
@@ -1186,7 +1496,14 @@
      "url": "https://charts.noaa.gov/ENCs/WA_ENCs.zip",
      "bytes": 40000000,
      "unpacked_bytes": 120000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -125.2,
+      45.5,
+      -119.0,
+      49.1
+     ],
+     "bbox_approx": true
     },
     {
      "id": "state-wi",
@@ -1195,7 +1512,14 @@
      "url": "https://charts.noaa.gov/ENCs/WI_ENCs.zip",
      "bytes": 7000000,
      "unpacked_bytes": 21000000,
-     "edition": "2026-12-22"
+     "edition": "2026-12-22",
+     "bbox_deg": [
+      -92.3,
+      42.4,
+      -86.4,
+      47.2
+     ],
+     "bbox_approx": true
     }
    ]
   },

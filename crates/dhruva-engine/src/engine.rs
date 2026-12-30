@@ -7368,7 +7368,6 @@ impl Inner {
         true
     }
 
-    /// Scan the folders again (with the library) and send `ChartsChanged`.
     /// Name `folder`, a finished download's, unless it has a name already.
     pub(crate) fn name_new_folder(&self, folder: &Path, name: &str) -> Result<()> {
         let folder = normalise(folder);
@@ -7398,6 +7397,7 @@ impl Inner {
         Ok(())
     }
 
+    /// Scan the folders again (with the library) and send `ChartsChanged`.
     pub(crate) fn rescan_library(&self) {
         let dirs = lock(&self.charts).dirs.clone();
         self.set_chart_dirs(dirs, false, false);

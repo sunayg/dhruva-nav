@@ -16,7 +16,7 @@ fn list(version: u32, extra_url: &str) -> String {
 fn bundled_parses() {
     let l = bundled();
     assert_eq!(l.schema, SCHEMA);
-    assert_eq!(l.list_version, 1);
+    assert_eq!(l.list_version, 2);
     let mut regions: HashMap<String, Vec<(&str, Format)>> = HashMap::new();
     for s in &l.sources {
         for p in &s.packs {
@@ -118,8 +118,8 @@ fn bbox_crossing_180_allowed() {
 #[test]
 fn newer_list_wins() {
     let d = tempfile::tempdir().unwrap();
-    assert!(accept_newer(d.path(), &list(2, "https://example.org/a")).unwrap());
-    assert_eq!(load(d.path()).list_version, 2);
+    assert!(accept_newer(d.path(), &list(3, "https://example.org/a")).unwrap());
+    assert_eq!(load(d.path()).list_version, 3);
     assert!(d.path().join(SAVED_NAME).exists());
 }
 
@@ -128,7 +128,7 @@ fn older_list_ignored() {
     let d = tempfile::tempdir().unwrap();
     assert!(!accept_newer(d.path(), &list(1, "https://example.org/a")).unwrap());
     assert!(!d.path().join(SAVED_NAME).exists());
-    assert_eq!(load(d.path()).list_version, 1);
+    assert_eq!(load(d.path()).list_version, bundled().list_version);
 }
 
 #[test]
@@ -137,8 +137,66 @@ fn broken_newer_list_ignored() {
     assert!(accept_newer(d.path(), "{ not json").is_err());
     assert!(accept_newer(d.path(), &list(5, "http://example.org/a")).is_err());
     assert!(!d.path().join(SAVED_NAME).exists());
-    assert_eq!(load(d.path()).list_version, 1);
+    assert_eq!(load(d.path()).list_version, bundled().list_version);
     // A corrupt saved copy falls back to the bundled list.
     std::fs::write(d.path().join(SAVED_NAME), "garbage").unwrap();
-    assert_eq!(load(d.path()).list_version, 1);
+    assert_eq!(load(d.path()).list_version, bundled().list_version);
+}
+
+#[test]
+fn every_pack_but_the_world_has_a_box() {
+    for s in &bundled().sources {
+        for p in &s.packs {
+            assert_eq!(p.bbox_deg.is_none(), s.id == "gshhg", "{}", p.id);
+        }
+    }
+}
+
+/// Is this place in the pack's box (over 180° too)?
+fn holds(l: &SourceList, pack: &str, lat: f64, lon: f64) -> bool {
+    let noaa = l.sources.iter().find(|s| s.id == "noaa-enc").unwrap();
+    let p = noaa.packs.iter().find(|p| p.id == pack).unwrap();
+    assert!(p.bbox_approx, "{pack}");
+    let [w, s, e, n] = p.bbox_deg.unwrap();
+    let lon_in = if w <= e {
+        (w..=e).contains(&lon)
+    } else {
+        lon >= w || lon <= e
+    };
+    lon_in && (s..=n).contains(&lat)
+}
+
+#[test]
+fn noaa_boxes_hold_their_ports() {
+    let l = bundled();
+    for (lat, lon, packs) in [
+        (42.36, -71.05, ["state-ma", "cgd-01"]),
+        (41.49, -71.32, ["state-ri", "cgd-01"]),
+        (36.95, -76.33, ["state-va", "cgd-05"]),
+        (25.77, -80.17, ["state-fl", "cgd-07"]),
+        (18.46, -66.11, ["state-pr", "cgd-07"]),
+        (29.31, -94.79, ["state-tx", "cgd-08"]),
+        (41.89, -87.60, ["state-il", "cgd-09"]),
+        (32.71, -117.17, ["state-ca", "cgd-11"]),
+        (47.60, -122.34, ["state-wa", "cgd-13"]),
+        (21.30, -157.87, ["state-hi", "cgd-14"]),
+        (13.44, 144.66, ["state-po", "cgd-14"]),
+        (52.90, 172.90, ["state-ak", "cgd-17"]),
+        (58.30, -134.42, ["state-ak", "cgd-17"]),
+    ] {
+        for p in packs {
+            assert!(holds(&l, p, lat, lon), "{p} at {lat} {lon}");
+        }
+    }
+    assert!(!holds(&l, "state-nv", 42.36, -71.05));
+}
+
+#[test]
+fn district_packs_have_titles() {
+    let l = bundled();
+    let noaa = l.sources.iter().find(|s| s.id == "noaa-enc").unwrap();
+    for p in &noaa.packs {
+        assert_eq!(p.title.is_some(), p.id.starts_with("cgd-"), "{}", p.id);
+        assert!(!p.shown_name().contains("Coast Guard"), "{}", p.id);
+    }
 }
