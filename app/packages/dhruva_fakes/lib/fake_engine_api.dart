@@ -1718,6 +1718,9 @@ class FakeEngineApi extends EngineApi {
   /// While set, [clearMob] waits for it to complete (a slow engine).
   Completer<void>? clearMobGate;
 
+  /// What [clearMob] says about the man overboard track.
+  MobClearTrackDto clearMobTrack = MobClearTrackDto.none;
+
   /// The device offset from UTC given to the last [clearMob].
   int? clearMobUtcOffsetMin;
 
@@ -2066,6 +2069,7 @@ class FakeEngineApi extends EngineApi {
       saved: saved,
       skipped: Uint32List.fromList(skipped),
       resumeRouteName: route,
+      track: clearMobTrack,
     );
   }
 

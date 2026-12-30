@@ -1448,6 +1448,27 @@ impl Store {
                         [id.to_string()],
                     )?;
                 }
+                TrackOp::Resume(id) => {
+                    let found: bool = tx.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM tracks
+                         WHERE id = ?1 AND import_id IS NULL)",
+                        [id.to_string()],
+                        |r| r.get(0),
+                    )?;
+                    if found {
+                        tx.execute(
+                            "INSERT INTO settings (key, value) VALUES ('recording_track', ?1)
+                             ON CONFLICT(key) DO UPDATE SET value = ?1",
+                            [id.to_string()],
+                        )?;
+                    } else {
+                        // What recorded before is not to go on either.
+                        tx.execute("DELETE FROM settings WHERE key = 'recording_track'", [])?;
+                        if !gone.contains(id) {
+                            gone.push(*id);
+                        }
+                    }
+                }
                 TrackOp::Point { id, p } => match append_point_in(&tx, *id, p, true) {
                     Ok(()) => {}
                     Err(EngineError::NotFound) => {
@@ -2579,6 +2600,23 @@ mod tests {
         s.apply_track_ops(&[ops[0].clone(), TrackOp::Stop]).unwrap();
         assert_eq!(s.list_tracks().unwrap().len(), 1);
         assert_eq!(s.get_setting("recording_track").unwrap(), None);
+    }
+
+    #[test]
+    fn resume_takes_only_a_track_that_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Store::open(&dir.path().join("d.sqlite")).unwrap();
+        let a = s.start_track("a").unwrap();
+        s.apply_track_ops(&[TrackOp::Stop]).unwrap();
+        assert!(s.apply_track_ops(&[TrackOp::Resume(a)]).unwrap().is_empty());
+        let gone = Uuid::new_v4();
+        assert_eq!(
+            s.apply_track_ops(&[TrackOp::Resume(gone)]).unwrap(),
+            vec![gone]
+        );
+        let rec = s.get_setting("recording_track").unwrap();
+        assert_eq!(rec, None, "what recorded before does not go on");
+        assert_eq!(s.list_tracks().unwrap().len(), 1, "no row made");
     }
 
     #[test]

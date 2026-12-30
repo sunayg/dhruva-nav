@@ -9,7 +9,7 @@ use common::{FakeClock, config, drain, fix_at, open};
 use dhruva_core::{LatLon, bearing_deg, distance_nm};
 use dhruva_engine::{
     AnchorState, Engine, EngineError, EngineEvent, FixSource, MobActive, MobCause, MobClearReport,
-    MobState, Route, SimConfig, TickStage, Waypoint,
+    MobClearTrack, MobState, Route, SimConfig, TickStage, Waypoint,
 };
 use rusqlite::OptionalExtension;
 use std::path::PathBuf;
@@ -1248,6 +1248,20 @@ fn discard_suspended_route_drops_the_offer() {
 }
 
 #[test]
+fn an_unanswered_route_offer_comes_back_at_the_next_clear() {
+    let (_d, _c, e) = setup();
+    let route = saved_route(&e);
+    e.activate_route(route).unwrap();
+    e.mark_mob();
+    e.clear_mob(0).unwrap();
+    e.mark_mob();
+    let report = e.clear_mob(0).unwrap();
+    assert_eq!(report.resume_route.map(|(id, _)| id), Some(route));
+    e.resume_suspended_route().unwrap();
+    assert_eq!(e.active_route_id(), Some(route));
+}
+
+#[test]
 fn restart_during_mob_keeps_the_route_to_resume() {
     let (dir, clock, e) = setup();
     let route = saved_route(&e);
@@ -1265,16 +1279,307 @@ fn restart_during_mob_keeps_the_route_to_resume() {
 }
 
 #[test]
-fn mob_track_keeps_recording_after_a_clear() {
-    let (_d, _clock, e) = setup();
+fn clear_stops_and_saves_the_mob_track() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
     e.mark_mob();
     let id = e.recording_track().expect("the press starts a track");
-    e.clear_mob(0).unwrap();
-    assert_eq!(e.recording_track(), Some(id));
-    // A new press while it records starts no second track.
+    clock.advance(20);
+    e.push_fix(fix_at(dev2(), &clock));
+    let report = e.clear_mob(0).unwrap();
+    assert_eq!(report.track, MobClearTrack::Saved);
+    assert_eq!(e.recording_track(), None);
+    let points = e.get_track(id).unwrap().points.len();
+    assert!(points >= 1, "it is kept with its points");
+    // Stopped: a later fix adds nothing.
+    clock.advance(20);
+    e.push_fix(fix_at(dev(), &clock));
+    assert_eq!(e.get_track(id).unwrap().points.len(), points);
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), None, "no record after a restart");
+    // A second press starts a new track.
     e.mark_mob();
+    let second = e.recording_track().expect("a new track");
+    assert_ne!(second, id);
+    assert_eq!(e.list_tracks().unwrap().len(), 2);
+}
+
+#[test]
+fn a_second_press_after_a_clear_starts_a_new_track() {
+    let (_d, _clock, e) = setup();
+    e.mark_mob();
+    let id = e.recording_track().unwrap();
+    e.clear_mob(0).unwrap();
+    e.mark_mob();
+    assert_ne!(e.recording_track().expect("a new track"), id);
+}
+
+#[test]
+fn a_mob_track_with_no_points_is_not_reported() {
+    let (_d, _clock, e) = setup();
+    e.mark_mob();
+    let report = e.clear_mob(0).unwrap();
+    assert_eq!(report.track, MobClearTrack::None);
+    assert_eq!(e.recording_track(), None);
+}
+
+#[test]
+fn a_persons_track_carries_on_after_a_clear() {
+    for restarted in [false, true] {
+        let (dir, clock, mut e) = setup();
+        let mine = e.start_track("Passage").unwrap();
+        e.push_fix(fix_at(dev(), &clock));
+        e.mark_mob();
+        if restarted {
+            e = restart(&dir, &clock, e);
+        }
+        let report = e.clear_mob(0).unwrap();
+        assert_eq!(report.track, MobClearTrack::None, "{restarted}");
+        assert_eq!(e.recording_track(), Some(mine), "{restarted}");
+        let e = restart(&dir, &clock, e);
+        assert_eq!(e.recording_track(), Some(mine), "{restarted}");
+    }
+}
+
+#[test]
+fn a_track_started_during_the_mob_carries_on_after_a_clear() {
+    let (dir, clock, e) = setup();
+    e.mark_mob();
+    let mine = e.start_track("Mine").unwrap();
+    let report = e.clear_mob(0).unwrap();
+    assert_eq!(report.track, MobClearTrack::None);
+    assert_eq!(e.recording_track(), Some(mine));
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(mine));
+}
+
+#[test]
+fn a_mob_track_the_person_stopped_is_not_reported_by_clear() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    let ours = e.recording_track().unwrap().to_string();
+    e.stop_track().unwrap();
+    let report = e.clear_mob(0).unwrap();
+    assert_eq!(report.track, MobClearTrack::None);
+    assert_eq!(e.recording_track(), None);
+    let key = read_setting(&dir, "mob_track").expect("the ended key stays");
+    assert!(
+        key.contains(&ours) && key.contains("\"ended\":true"),
+        "{key}"
+    );
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), None);
+}
+
+/// A person's track that main names only after man overboard started its
+/// own: the MOB's is ours, the person's is to be recorded again.
+fn displaced_track(dir: &TempDir, clock: &FakeClock, e: Engine) -> (Engine, Uuid, Uuid) {
+    let mine = e.start_track("Passage").unwrap();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    drop(e);
+    let held = lock_main(dir);
+    let e = open(config(dir.path(), clock));
+    e.set_data_retry(std::time::Duration::from_millis(100));
+    e.mark_mob();
+    let ours = e.recording_track().expect("a MOB track");
+    unlock(held);
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(30)));
+    assert_eq!(e.recording_track(), Some(ours));
+    (e, ours, mine)
+}
+
+#[test]
+fn clear_records_the_displaced_persons_track_again() {
+    let (dir, clock, e) = setup();
+    let (e, ours, mine) = displaced_track(&dir, &clock, e);
+    e.clear_mob(0).unwrap();
+    assert_eq!(e.recording_track(), Some(mine));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(mine));
+    assert_ne!(e.recording_track(), Some(ours));
+}
+
+/// The MOB is still on and the same track records, also after a restart.
+fn assert_still_on_with_track(dir: &TempDir, clock: &FakeClock, e: Engine, id: Uuid) {
+    assert!(matches!(e.mob_state(), MobState::Active(_)));
     assert_eq!(e.recording_track(), Some(id));
-    assert_eq!(e.list_tracks().unwrap().len(), 1);
+    tick_for(&e, clock, 12);
+    let e = restart(dir, clock, e);
+    assert!(matches!(e.mob_state(), MobState::Active(_)));
+    assert_eq!(e.recording_track(), Some(id));
+}
+
+#[test]
+fn a_clear_that_cannot_save_the_marks_leaves_the_track_going() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    let id = e.recording_track().unwrap();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    let held = lock_main(&dir);
+    assert!(e.clear_mob(0).is_err());
+    unlock(held);
+    assert_still_on_with_track(&dir, &clock, e, id);
+}
+
+#[test]
+fn a_clear_the_safety_file_refuses_leaves_the_track_going() {
+    // Every write refused, then only the MOB's delete.
+    for only_delete in [false, true] {
+        let (dir, clock, e) = setup();
+        e.mark_mob();
+        let id = e.recording_track().unwrap();
+        let c = rusqlite::Connection::open(db_path(&dir)).unwrap();
+        if only_delete {
+            c.execute_batch(
+                "CREATE TRIGGER keep_mob BEFORE DELETE ON state WHEN OLD.key = 'mob'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+            )
+            .unwrap();
+        } else {
+            e.fail_safety_writes(true);
+        }
+        assert!(e.clear_mob(0).is_err(), "{only_delete}");
+        if only_delete {
+            c.execute_batch("DROP TRIGGER keep_mob").unwrap();
+        } else {
+            e.fail_safety_writes(false);
+        }
+        let key = read_setting(&dir, "mob_track").expect("saved");
+        assert!(key.contains("\"ended\":false"), "{key}");
+        assert_still_on_with_track(&dir, &clock, e, id);
+    }
+}
+
+#[test]
+fn a_clear_that_cannot_remove_the_backup_file_leaves_the_track_going() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let (e, c) = pending_backup_mob(&dir, &clock);
+    c.execute_batch("DROP TRIGGER refuse_mob").unwrap();
+    let id = e.recording_track().expect("a MOB track");
+    std::fs::remove_file(sidecar(&dir)).unwrap();
+    std::fs::create_dir_all(sidecar(&dir).join("x")).unwrap();
+    assert!(e.clear_mob(0).is_err());
+    let key = read_setting(&dir, "mob_track").expect("written back");
+    assert!(key.contains("\"ended\":false"), "{key}");
+    assert_still_on_with_track(&dir, &clock, e, id);
+}
+
+#[test]
+fn a_refused_track_key_never_fails_the_clear() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    let id = e.recording_track().unwrap();
+    clock.advance(20);
+    e.push_fix(fix_at(dev2(), &clock));
+    refuse_key(&dir, "mob_track", true);
+    let report = e.clear_mob(0).unwrap();
+    assert_eq!(report.track, MobClearTrack::Saved);
+    assert_eq!(e.mob_state(), MobState::Inactive);
+    assert_eq!(e.recording_track(), None);
+    assert_eq!(read_setting(&dir, "mob"), None);
+    // The track's end is written once the file takes it.
+    refuse_key(&dir, "mob_track", false);
+    tick_for(&e, &clock, 12);
+    let key = read_setting(&dir, "mob_track").expect("saved");
+    assert!(
+        key.contains(&id.to_string()) && key.contains("\"ended\":true"),
+        "{key}"
+    );
+}
+
+#[test]
+fn a_press_during_a_clear_leaves_the_track_going() {
+    let (_d, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    let id = e.recording_track().unwrap();
+    let e = std::sync::Arc::new(e);
+    let inner = std::sync::Arc::downgrade(&e);
+    e.pause_clear_after_waypoints(Some(std::sync::Arc::new(move || {
+        inner.upgrade().unwrap().mark_mob();
+    })));
+    assert!(e.clear_mob(0).is_err());
+    assert_eq!(e.recording_track(), Some(id));
+}
+
+/// Clear while another program takes main just before the MOB is deleted:
+/// the returned connection holds it. A fix is queued meanwhile.
+fn clear_with_main_taken(
+    dir: &TempDir,
+    clock: &FakeClock,
+    e: &std::sync::Arc<Engine>,
+) -> (dhruva_engine::MobClearReport, rusqlite::Connection) {
+    let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let inner = std::sync::Arc::downgrade(e);
+    let (slot, path, clock) = (held.clone(), dir.path().to_path_buf(), clock.clone());
+    e.pause_clear_after_waypoints(Some(std::sync::Arc::new(move || {
+        let c = rusqlite::Connection::open(path.join("data").join("dhruva.sqlite")).unwrap();
+        c.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").unwrap();
+        *slot.lock().unwrap() = Some(c);
+        clock.advance(20);
+        inner.upgrade().unwrap().push_fix(fix_at(dev2(), &clock));
+    })));
+    let report = e.clear_mob(0).unwrap();
+    e.pause_clear_after_waypoints(None);
+    let c = held.lock().unwrap().take().expect("the hook ran");
+    (report, c)
+}
+
+#[test]
+fn a_busy_main_file_gives_not_yet_and_the_points_come_later() {
+    let (dir, clock, e) = setup();
+    e.set_track_retry(std::time::Duration::from_millis(100));
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    let id = e.recording_track().unwrap();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    let e = std::sync::Arc::new(e);
+    let (report, held) = clear_with_main_taken(&dir, &clock, &e);
+    assert_eq!(report.track, MobClearTrack::NotYet);
+    assert_eq!(e.mob_state(), MobState::Inactive);
+    assert_eq!(e.recording_track(), None);
+    unlock(held);
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    assert!(
+        e.get_track(id)
+            .unwrap()
+            .points
+            .iter()
+            .any(|p| p.pos == dev2())
+    );
+}
+
+#[test]
+fn a_kill_before_main_hears_of_the_stop_does_not_take_the_track_up() {
+    let (dir, clock, e) = setup();
+    e.push_fix(fix_at(dev(), &clock));
+    e.mark_mob();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    let e = std::sync::Arc::new(e);
+    let (_report, held) = clear_with_main_taken(&dir, &clock, &e);
+    // Closed while main still names the track.
+    drop(std::sync::Arc::into_inner(e).expect("the only owner"));
+    let named: String = held
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'recording_track'",
+            [],
+            |r| r.get(0),
+        )
+        .expect("main still names a track");
+    assert!(!named.is_empty());
+    unlock(held);
+    let e = open(config(dir.path(), &clock));
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(30)));
+    assert_eq!(e.recording_track(), None);
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), None);
 }
 
 #[test]
@@ -2034,4 +2339,132 @@ fn corrupt_backup_and_unreadable_database_mob_is_state_lost_with_a_copy() {
         "the database junk is kept as a copy"
     );
     assert!(dir.path().join("data").join("mob.json.bad").exists());
+}
+
+// ---- The man overboard track over restarts (#336) ----
+
+#[test]
+fn restarts_during_a_mob_go_on_with_the_same_mob_track() {
+    let (dir, clock, e) = setup();
+    e.mark_mob();
+    let id = e.recording_track().expect("a track records");
+    e.rename_track(id, "Search").unwrap();
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(id));
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(id));
+    let tracks = e.list_tracks().unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(e.get_track(id).unwrap().name, "Search");
+}
+
+#[test]
+fn a_persons_track_from_before_the_press_records_after_a_restart() {
+    let (dir, clock, e) = setup();
+    let mine = e.start_track("Passage").unwrap();
+    e.mark_mob();
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(mine));
+    assert_eq!(e.list_tracks().unwrap().len(), 1, "no MOB track");
+}
+
+#[test]
+fn press_before_main_opens_keeps_the_persons_track_to_resume() {
+    let (dir, clock, e) = setup();
+    let mine = e.start_track("Passage").unwrap();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    drop(e);
+    let held = lock_main(&dir);
+    let e = open(config(dir.path(), &clock));
+    e.set_data_retry(std::time::Duration::from_millis(100));
+    assert!(e.data_store_error().is_some(), "main is held");
+    e.mark_mob();
+    let ours = e.recording_track().expect("a MOB track");
+    unlock(held);
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(30)));
+    assert_eq!(e.recording_track(), Some(ours));
+    let resume = |dir: &TempDir| {
+        let j: serde_json::Value =
+            serde_json::from_str(&read_setting(dir, "mob_track").expect("saved")).unwrap();
+        j["resume"].as_str().map(String::from)
+    };
+    assert_eq!(resume(&dir), Some(mine.to_string()));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(ours));
+    assert_eq!(resume(&dir), Some(mine.to_string()));
+}
+
+#[test]
+fn a_track_the_person_starts_during_a_mob_is_the_one_that_goes_on() {
+    let (dir, clock, e) = setup();
+    e.mark_mob();
+    let first = e.recording_track().unwrap();
+    let mine = e.start_track("Mine").unwrap();
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(mine));
+    e.stop_track().unwrap();
+    let e = restart(&dir, &clock, e);
+    let new = e.recording_track().expect("a new MOB track");
+    assert!(new != mine && new != first);
+    assert!(e.get_track(new).unwrap().name.starts_with("MOB "));
+}
+
+#[test]
+fn deleting_the_recording_mob_track_does_not_bring_it_back() {
+    let (dir, clock, e) = setup();
+    e.mark_mob();
+    let first = e.recording_track().unwrap();
+    e.delete_track(first).unwrap();
+    assert_eq!(e.recording_track(), None);
+    let e = restart(&dir, &clock, e);
+    let new = e.recording_track().expect("a new MOB track");
+    assert_ne!(new, first);
+    assert_eq!(e.list_tracks().unwrap().len(), 1);
+}
+
+#[test]
+fn unreadable_or_missing_track_key_still_restores_the_mob_and_records() {
+    for junk in [Some("{not json"), Some("{\"id\": 3}"), None] {
+        let (dir, clock, e) = setup();
+        e.mark_mob();
+        let first = e.recording_track().unwrap();
+        drop(e);
+        match junk {
+            Some(j) => write_setting(&dir, "mob_track", j),
+            None => {
+                rusqlite::Connection::open(db_path(&dir))
+                    .unwrap()
+                    .execute("DELETE FROM state WHERE key = 'mob_track'", [])
+                    .unwrap();
+            }
+        }
+        let e = open(config(dir.path(), &clock));
+        assert!(active(e.mob_state()).sounding, "{junk:?}");
+        let new = e.recording_track().expect("a track records");
+        assert_ne!(new, first);
+        let e = restart(&dir, &clock, e);
+        assert_eq!(e.recording_track(), Some(new), "{junk:?}");
+    }
+}
+
+#[test]
+fn a_failing_track_key_write_never_fails_the_press_or_the_save() {
+    let (dir, clock, e) = setup();
+    refuse_key(&dir, "mob_track", true);
+    let a = active(e.mark_mob());
+    assert_eq!(a.marks.len(), 1);
+    assert_eq!(a.save_error, None);
+    assert!(read_setting(&dir, "mob").is_some(), "the MOB is saved");
+    assert_eq!(read_setting(&dir, "mob_track"), None);
+    assert!(e.recording_track().is_some());
+    tick_for(&e, &clock, 12);
+    assert_eq!(active(e.mob_state()).save_error, None);
+    e.stop_track().unwrap();
+    e.start_track("Mine").unwrap();
+    assert_eq!(active(e.mob_state()).save_error, None);
+    refuse_key(&dir, "mob_track", false);
+    tick_for(&e, &clock, 12);
+    let mine = e.recording_track().unwrap().to_string();
+    assert!(read_setting(&dir, "mob_track").unwrap().contains(&mine));
 }

@@ -21,10 +21,10 @@ use dhruva_engine::{
     ChartProblem, Cm93AreaInfo, ColoursAsk, ColoursNow, DataStoreCause, DataStoreError, DoneCounts,
     DownloadJob, Engine, EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus,
     GroupNotice, HandColour, ImportState, InstalledPack, JobPhase, MarkItem, MarkView, MobCause,
-    MobClearReport, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute,
-    ObjectsAt, PackCheck, PauseWhy, PlaceFrom, PositionFix, Prim, Route, RouteSummary, SimConfig,
-    SunEvent, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage,
-    Waypoint, chart_problem,
+    MobClearReport, MobClearTrack, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX,
+    ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PlaceFrom, PositionFix, Prim, Route,
+    RouteSummary, SimConfig, SunEvent, Track, TrackPoint, TrackSummary, Variation, VariationSource,
+    ViewArea, ViewCoverage, Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -1431,6 +1431,28 @@ pub struct MobClearReportDto {
     pub saved: u32,
     pub skipped: Vec<u32>,
     pub resume_route_name: Option<String>,
+    pub track: MobClearTrackDto,
+}
+
+/// The man overboard track that Clear stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobClearTrackDto {
+    /// Nothing to say: no such track was stopped, or it has no points.
+    None,
+    /// Stopped, and saved.
+    Saved,
+    /// Stopped; not all of it is saved yet.
+    NotYet,
+}
+
+impl From<MobClearTrack> for MobClearTrackDto {
+    fn from(t: MobClearTrack) -> Self {
+        match t {
+            MobClearTrack::None => MobClearTrackDto::None,
+            MobClearTrack::Saved => MobClearTrackDto::Saved,
+            MobClearTrack::NotYet => MobClearTrackDto::NotYet,
+        }
+    }
 }
 
 impl From<MobCause> for MobCauseDto {
@@ -1544,6 +1566,7 @@ impl From<MobClearReport> for MobClearReportDto {
             saved: u32::try_from(r.saved.len()).unwrap_or(u32::MAX),
             skipped: r.skipped,
             resume_route_name: r.resume_route.map(|(_, name)| name),
+            track: r.track.into(),
         }
     }
 }
@@ -7485,7 +7508,15 @@ mod tests {
             saved: vec![Uuid::new_v4(), Uuid::new_v4()],
             skipped: vec![3],
             resume_route: Some((Uuid::new_v4(), "Home".into())),
+            track: MobClearTrack::Saved,
         });
+        assert_eq!(r.track, MobClearTrackDto::Saved);
+        for (from, to) in [
+            (MobClearTrack::None, MobClearTrackDto::None),
+            (MobClearTrack::NotYet, MobClearTrackDto::NotYet),
+        ] {
+            assert_eq!(MobClearTrackDto::from(from), to);
+        }
         assert_eq!(r.saved, 2);
         assert_eq!(r.skipped, vec![3]);
         assert_eq!(r.resume_route_name.as_deref(), Some("Home"));
