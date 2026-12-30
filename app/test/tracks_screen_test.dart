@@ -308,7 +308,14 @@ void main() {
     // The earlier, slower reply arrives last.
     api.getTrackGates['t1']!.complete();
     await tester.pumpAndSettle();
-    expect(find.text('Hide'), findsOneWidget);
+    // Of the tracks: the sidebar has a Hide of its own.
+    expect(
+      find.descendant(
+        of: find.byType(TracksScreen),
+        matching: find.text('Hide'),
+      ),
+      findsOneWidget,
+    );
     // Row t2 is the shown one: its button reads Hide, t1's reads Show.
     expect(
       find.descendant(
@@ -387,7 +394,14 @@ void main() {
     expect(find.byType(TrackLayer), findsOneWidget);
     // The list stays open; the main button now hides.
     expect(find.byKey(const Key('trackToggleButton')), findsOneWidget);
-    expect(find.text('Hide'), findsOneWidget);
+    // Of the tracks: the sidebar has a Hide of its own.
+    expect(
+      find.descendant(
+        of: find.byType(TracksScreen),
+        matching: find.text('Hide'),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const Key('show_t1')));
     await tester.pumpAndSettle();
     expect(find.byType(TrackLayer), findsNothing);
