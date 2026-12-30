@@ -343,10 +343,7 @@ fn disk_full_says_no_room_and_keeps_the_count() {
     f.write("a", 0, b"hello").unwrap();
     f.fail_next_write_full();
     let e = f.write("b/new", 0, &[1u8; 9000]).unwrap_err();
-    assert!(
-        matches!(&e, HostError::Unavailable(m) if m.contains("no room")),
-        "{e:?}"
-    );
+    assert!(e == HostError::NoRoom, "{e:?}");
     assert_eq!(cell.stored(), on_disk(d.path()));
     // Only the next write failed.
     f.write("a", 5, b" world").unwrap();
@@ -509,10 +506,7 @@ fn disk_full_part_way_through_a_file_with_data() {
     f.write("a", 0, &[1u8; 1000]).unwrap();
     f.fail_next_write_full_after(300);
     let e = f.write("a", 1000, &[2u8; 5000]).unwrap_err();
-    assert!(
-        matches!(&e, HostError::Unavailable(m) if m.contains("no room")),
-        "{e:?}"
-    );
+    assert!(e == HostError::NoRoom, "{e:?}");
     // 300 bytes went down before it failed; the count follows the disk.
     assert_eq!(f.size("a"), Some(1300));
     assert_eq!(cell.stored(), on_disk(d.path()));
@@ -628,7 +622,7 @@ fn fill_flat(dir: &Path, n: usize) {
 }
 
 fn no_room(r: Result<(), HostError>) -> bool {
-    matches!(&r, Err(HostError::Unavailable(m)) if m.starts_with("no room"))
+    r == Err(HostError::NoRoom)
 }
 
 #[test]

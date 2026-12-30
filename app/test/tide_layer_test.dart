@@ -334,6 +334,7 @@ void main() {
         boat: Color(0xFFB00000),
         boatOutline: Color(0xFF000000),
         panel: Color(0xFF000000),
+        stale: Color(0xFF555555),
         bannerBackground: Color(0xFF000000),
         bannerText: Color(0xFFB00000),
         warning: Color(0xFFFF0000),
@@ -350,6 +351,7 @@ void main() {
         tideNow: Color(0xFFB00000),
         tideMarker: Color(0xFFB00000),
         tideMarkerOutline: Color(0xFF000000),
+        tidePast: Color(0xFF000000),
         currentMarker: Color(0xFFB00000),
       );
       TideMarkerPainter p(TideStationStateDto s) =>

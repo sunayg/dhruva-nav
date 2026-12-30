@@ -75,13 +75,51 @@ String alarmReason(AnchorStateDto s, {double? outsideM}) => switch (s.kind) {
   AnchorStateKind.disarmed => 'Anchor watch off',
 };
 
-String _metres(double? m) => m == null ? '? m' : '${m.round()} m';
+/// The alarm screen's title: what is wrong, in a few words. The figures
+/// are on the screen; [alarmReason] says it all in one line for the
+/// notification. [outsideM] as there.
+String alarmTitle(AnchorStateDto s, {double? outsideM}) => switch (s.kind) {
+  AnchorStateKind.dragging => 'ANCHOR DRAGGING',
+  AnchorStateKind.gpsLost ||
+  AnchorStateKind.poorAccuracy when outsideM != null => 'OUTSIDE ANCHOR CIRCLE',
+  AnchorStateKind.gpsLost => 'GPS LOST',
+  AnchorStateKind.poorAccuracy => 'POOR GPS ACCURACY',
+  _ => alarmReason(s),
+};
+
+/// The line under [alarmTitle], or null when the title says it all.
+String? alarmDetail(AnchorStateDto s, {double? outsideM}) => switch (s.kind) {
+  AnchorStateKind.gpsLost when outsideM != null => 'GPS was lost',
+  AnchorStateKind.gpsLost => 'No position for 30 seconds',
+  AnchorStateKind.poorAccuracy when outsideM != null => 'GPS accuracy was poor',
+  AnchorStateKind.poorAccuracy =>
+    '${_accuracy(s.accuracyM)}, too poor to watch the anchor',
+  _ => null,
+};
+
+const _directions = [
+  'north',
+  'north-east',
+  'east',
+  'south-east',
+  'south',
+  'south-west',
+  'west',
+  'north-west',
+];
+
+/// The eighth of the compass that [deg] (true) falls in.
+String anchorDirection(double deg) => _directions[(deg / 45).round() % 8];
+
+/// A value that is not a number is as good as none (and cannot be rounded).
+String _metres(double? m) =>
+    m == null || !m.isFinite ? '? m' : '${m.round()} m';
 
 /// The engine sends no accuracy when the GPS reported none usable.
 String _accuracy(double? m) =>
     m == null || !m.isFinite ? 'accuracy unknown' : '±${_metres(m)}';
 
-String _bearing(double? deg) => deg == null
+String _bearing(double? deg) => deg == null || !deg.isFinite
     ? ''
     : ', bearing ${deg.round().remainder(360).toString().padLeft(3, '0')}°';
 
@@ -210,7 +248,8 @@ class AnchorWatch extends ChangeNotifier {
 
   /// While the engine holds GpsLost or PoorAccuracy: the distance of the
   /// latest good fix since, if it was outside the circle (see
-  /// [alarmReason]). Cleared by every anchor state change.
+  /// [alarmReason]). Cleared by every anchor state change, except a new
+  /// distance or bearing of the same held alarm.
   double? outsideM;
 
   bool get armed => state.kind != AnchorStateKind.disarmed;
@@ -234,6 +273,43 @@ class AnchorWatch extends ChangeNotifier {
       stopFailed ||
       offerRearm ||
       alarmScreenError != null;
+
+  /// The last position is too old to be where the boat is now. An engine
+  /// error counts as old: an old place is never shown as the current one.
+  bool get positionOld {
+    try {
+      return api.positionIsOld();
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// There is a position, and it is current.
+  bool get hasPosition {
+    try {
+      return api.lastFix() != null && !api.positionIsOld();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// How far the boat is now from the anchor of the stopped watch, or null
+  /// when there is no current position good enough to say (the engine's
+  /// "good fix" rule). Display only.
+  double? get boatFromStoppedM {
+    final cfg = stoppedConfig;
+    if (cfg == null || !hasPosition) return null;
+    final f = api.lastFix()!;
+    final acc = f.accuracyM;
+    if (acc != null && !(acc <= cfg.radiusM / 2)) return null;
+    return _metresFrom(cfg.anchor, f.pos);
+  }
+
+  static double _metresFrom(LatLonDto a, LatLonDto b) => const Distance().as(
+    LengthUnit.Meter,
+    LatLng(a.lat, a.lon),
+    LatLng(b.lat, b.lon),
+  );
 
   /// The alarm screen may offer Close although the sound may be on.
   bool get mayCloseAnyway => stopFailed && failedStops >= closeAfterFailedStops;
@@ -380,6 +456,8 @@ class AnchorWatch extends ChangeNotifier {
         if (s != null) _apply(s);
       case EngineEventKind.fix:
         final f = e.fix;
+        // The alarm screen shows where the boat is, also once disarmed.
+        if (showAlarmScreen) notifyListeners();
         if (f == null || !armed || _awaitArmEvent) return;
         // Simulator fixes stop reaching the watch once a device fix has
         // (engine latch); they count only through a Watching distance.
@@ -418,6 +496,10 @@ class AnchorWatch extends ChangeNotifier {
       // The GPS source applies the request, not the anchor watch.
       case EngineEventKind.gpsRequest:
         break;
+      // The engine's own GpsLost alarm covers a quiet GPS; the alarm screen
+      // stops showing the old place as the current one.
+      case EngineEventKind.positionOld:
+        if (showAlarmScreen) notifyListeners();
     }
   }
 
@@ -430,16 +512,16 @@ class AnchorWatch extends ChangeNotifier {
             state.kind != AnchorStateKind.poorAccuracy)) {
       return null;
     }
-    final m = const Distance().as(
-      LengthUnit.Meter,
-      LatLng(cfg.anchor.lat, cfg.anchor.lon),
-      LatLng(f.pos.lat, f.pos.lon),
-    );
+    final m = _metresFrom(cfg.anchor, f.pos);
     return m > cfg.radiusM ? m : null;
   }
 
   void _apply(AnchorStateDto s) {
-    if (s != state) outsideM = null;
+    if (s.kind != state.kind ||
+        s.sinceMs != state.sinceMs ||
+        s.accuracyM != state.accuracyM) {
+      outsideM = null;
+    }
     state = s;
     if (s.kind == AnchorStateKind.disarmed) {
       hasFix = false;

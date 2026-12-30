@@ -3,7 +3,7 @@
 //! Plugin vector layers (spec §9.2, plan Task 14).
 //!
 //! A plugin gives features in lat/lon with colour roles; the engine keeps
-//! them, cuts them into tiles of the `DDL2` draw list (the format the chart
+//! them, cuts them into tiles of the `DDL3` draw list (the format the chart
 //! uses, so the app's painter draws both) and caches the lists in a cache of
 //! its own. The chart path never calls in here: `render_tile_with_vectors`
 //! and the chart's draw-list cache do not know plugin layers exist.
@@ -52,7 +52,7 @@
 //! worker) says which features may touch a tile; a feature that would
 //! touch more than 64 buckets is in a list every tile checks.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel};
@@ -127,6 +127,15 @@ pub struct PluginLayerInfo {
     /// same features; 0 for a plain layer). A change means the layer's
     /// tiles are out of date.
     pub time_state: u32,
+}
+
+/// The row of a plugin's list that a tap on the chart meant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelPick {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    pub row: String,
 }
 
 /// What the engine holds of one layer. Test hook.
@@ -663,6 +672,68 @@ impl Layers {
         live.map_or((false, 0), |l| (!l.times.is_empty(), l.time_state(at_ms)))
     }
 
+    /// Of the features of a layer shown at `at_ms` whose id is in `ids`,
+    /// the one nearest to `at` within `radius_px` at `zoom`: how far it is,
+    /// in pixels, and its id. An area tapped inside, away from its edge, is
+    /// as far as the radius, so a line or a point across it wins.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn nearest(
+        &self,
+        plugin: &str,
+        layer: &str,
+        ids: &HashSet<&str>,
+        at: Geo,
+        zoom: f64,
+        radius_px: f64,
+        at_ms: i64,
+    ) -> Option<(f64, String)> {
+        let stored = lock(&self.inner)
+            .slots
+            .get(&(plugin.to_string(), layer.to_string()))?
+            .live
+            .clone()?;
+        // The world at zoom 0 is 256 px wide.
+        let scale = zoom.exp2();
+        let world = 256.0 * scale;
+        let (tx, ty) = lonlat_to_world_px(at, 0);
+        let (tx, ty) = (tx * scale, ty * scale);
+        let mut best: Option<(f64, &str)> = None;
+        for (i, f) in stored.features.iter().enumerate() {
+            let Some(id) = f.id.as_deref().filter(|id| ids.contains(id)) else {
+                continue;
+            };
+            if !stored.shows(i, at_ms) {
+                continue;
+            }
+            let points = match anchor_of(&f.geometry) {
+                Some(a) => project(std::slice::from_ref(a), 0),
+                None => project(&points_of(&f.geometry).copied().collect::<Vec<_>>(), 0),
+            };
+            let points: Vec<[f64; 2]> = points
+                .iter()
+                .map(|p| [p[0] * scale, p[1] * scale])
+                .collect();
+            let area = matches!(f.geometry, Geometry::Polygon { .. });
+            // The tap in each copy of the world the shape reaches.
+            let (west, east) = points
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(w, e), p| (w.min(p[0]), e.max(p[0])));
+            let first = ((west - radius_px - tx) / world).ceil() as i64;
+            let last = ((east + radius_px - tx) / world).floor() as i64;
+            for k in first..=last {
+                let tap = [tx + k as f64 * world, ty];
+                let mut d = distance_to(&points, area, tap);
+                if area && d > radius_px && inside(&points, tap) {
+                    d = radius_px;
+                }
+                if d <= radius_px && best.is_none_or(|(b, _)| d < b) {
+                    best = Some((d, id));
+                }
+            }
+        }
+        best.map(|(d, id)| (d, id.to_string()))
+    }
+
     /// Make the index and the crossing counts on a worker, now, so a tile
     /// never waits for them. If the queue is full the first tile does it.
     fn prebuild(&self, stored: &Arc<Stored>) {
@@ -1101,7 +1172,7 @@ impl Layers {
         lock(&self.cache).len()
     }
 
-    /// One tile of a layer: a `DDL2` draw list whose colour ids index
+    /// One tile of a layer: a `DDL3` draw list whose colour ids index
     /// [`dhruva_s52::plugin_palette`]; `None` if there is nothing in the
     /// tile, the layer is not there, the pool is busy, or the tile took
     /// longer than its budget. `log` gets a line for the last of those.
@@ -1452,6 +1523,49 @@ fn project(points: &[LatLon], z: u8) -> Vec<[f64; 2]> {
     out
 }
 
+/// How far `p` is from a point, a line or (`closed`) the edge of a ring.
+fn distance_to(points: &[[f64; 2]], closed: bool, p: [f64; 2]) -> f64 {
+    let from_segment = |a: [f64; 2], b: [f64; 2]| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (p[0] - a[0] - t * dx).hypot(p[1] - a[1] - t * dy)
+    };
+    if let [a] = points {
+        return from_segment(*a, *a);
+    }
+    let edge = match (closed, points.first(), points.last()) {
+        (true, Some(&a), Some(&b)) => from_segment(b, a),
+        _ => f64::INFINITY,
+    };
+    points
+        .windows(2)
+        .map(|w| from_segment(w[0], w[1]))
+        .fold(edge, f64::min)
+}
+
+/// Whether `p` is inside the ring (even-odd).
+fn inside(ring: &[[f64; 2]], p: [f64; 2]) -> bool {
+    let Some(&last) = ring.last() else {
+        return false;
+    };
+    let mut a = last;
+    let mut within = false;
+    for &b in ring {
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        {
+            within = !within;
+        }
+        a = b;
+    }
+    within
+}
+
 fn points_of(g: &Geometry) -> std::slice::Iter<'_, LatLon> {
     match g {
         Geometry::Polyline { points, .. } | Geometry::Polygon { points, .. } => points.iter(),
@@ -1629,6 +1743,7 @@ fn item_bytes(i: &DrawItem) -> usize {
         DrawItem::Text { text, .. } => 40 + text.len(),
         DrawItem::ClipOut { rings } => rings.iter().map(|r| 8 + r.len() * 8).sum(),
         DrawItem::ClipReset => 1,
+        DrawItem::Clear { points, .. } => 16 + points.len() * 8,
     }
 }
 
@@ -1978,6 +2093,7 @@ fn symbol_items(
                     id: def.id,
                     at: [at[0] as f32, at[1] as f32],
                     rotation_deg: rot_deg,
+                    size: 1.0,
                 });
             }
             return;

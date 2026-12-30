@@ -78,6 +78,7 @@ fn offers() -> Offers {
             .map(|id| PanelInfo {
                 id: id.into(),
                 title: id.into(),
+                menu: true,
             })
             .to_vec(),
         commands: vec![

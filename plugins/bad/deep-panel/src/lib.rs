@@ -13,6 +13,7 @@ impl Guest for DeepPanel {
             panels: vec![PanelInfo {
                 id: "deep".to_string(),
                 title: "Deep".to_string(),
+                menu: true,
             }],
             commands: vec![CommandInfo {
                 name: "go".to_string(),

@@ -4,18 +4,21 @@
 // lazy; actions go to the engine; the Menu rows; beside the chart or a sheet.
 
 import 'dart:async';
-import 'dart:ui' show Tristate;
+import 'dart:ui' show GestureSettings, Tristate;
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/off_frame.dart';
 import 'package:dhruva/plugins/panel_view.dart';
 import 'package:dhruva/plugins/panel_widgets.dart' show flattenPanel;
 import 'package:dhruva/plugins/place_pick.dart';
+import 'package:dhruva/plugins/plugins_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/choice_menu.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
@@ -87,6 +90,8 @@ UiNodeDto n(
   cells: cells,
   off: off,
   placeName: placeName,
+  hints: const [],
+  pickRows: const [],
 );
 
 /// One of every kind.
@@ -186,6 +191,13 @@ UiNodeDto everyKind() => n(
       UiKindDto.choice,
       label: 'Choice label',
       options: const ['One', 'Two'],
+      selected: 1,
+    ),
+    n(
+      'many',
+      UiKindDto.choice,
+      label: 'Long choice',
+      options: const ['One', 'Two', 'Three', 'Four', 'Five', 'Six'],
       selected: 1,
     ),
     n(
@@ -614,6 +626,58 @@ void main() {
     expect(find.text('18°30.00′ N 072°15.00′ W'), findsOneWidget);
   });
 
+  eachVariant('no grey in a plugin panel at Night', (tester, v) async {
+    api.panels[(ringsId, _panel)] = everyKind();
+    await pumpPage(
+      tester,
+      v,
+      Scaffold(body: view()),
+      view: const Size(420, 4000),
+    );
+    await expectNoGrey(tester, v);
+    // The drop-down, open.
+    final choice = find.byType(ChoiceButton);
+    await tester.tap(choice.first);
+    await tester.pumpAndSettle();
+    await expectNoGrey(tester, v);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    // And off.
+    api.panels[(ringsId, _panel)] = n(
+      'root',
+      UiKindDto.column,
+      children: [
+        n(
+          'c',
+          UiKindDto.choice,
+          label: 'Model',
+          options: const ['One', 'Two'],
+          selected: 0,
+          off: 'Not now',
+        ),
+        n(
+          'm',
+          UiKindDto.choice,
+          label: 'Long',
+          options: const ['One', 'Two', 'Three', 'Four', 'Five', 'Six'],
+          selected: 0,
+          off: 'Not now',
+        ),
+      ],
+    );
+    api.emitPluginEvent(
+      const PluginEventDto(
+        kind: PluginEventKind.panelChanged,
+        plugin: ringsId,
+        panel: _panel,
+        extensions: [],
+        names: [],
+      ),
+    );
+    await tester.pumpAndSettle();
+    await expectNoGrey(tester, v);
+  });
+
   group('greyed-out controls', () {
     /// One of each input, all off; [why] on each.
     List<UiNodeDto> inputs(String? why) => [
@@ -623,6 +687,14 @@ void main() {
         'cho',
         UiKindDto.choice,
         label: 'Choice',
+        options: const ['One', 'Two', 'Three', 'Four', 'Five', 'Six'],
+        selected: 0,
+        off: why,
+      ),
+      n(
+        'seg',
+        UiKindDto.choice,
+        label: 'Short',
         options: const ['One', 'Two'],
         selected: 0,
         off: why,
@@ -658,6 +730,7 @@ void main() {
       'go': Key('panelButton_go'),
       'tog': Key('panelSwitch_tog'),
       'cho': Key('panelChoice_cho'),
+      'seg': Key('choiceSegment_seg_1'),
       'sl': Key('panelSlider_sl'),
       'num': Key('panelNumber_num'),
       'tf': Key('panelText_tf'),
@@ -701,7 +774,7 @@ void main() {
         ),
         view: const Size(420, 3000),
       );
-      expect(find.text('Set To first'), findsNWidgets(10));
+      expect(find.text('Set To first'), findsNWidgets(11));
       for (final e in controls.entries) {
         final f = find.byKey(e.value);
         expect(f, findsOneWidget, reason: e.key);
@@ -910,15 +983,15 @@ void main() {
     },
   );
 
-  eachVariant('every plugin panel shows the plugin name', (tester, v) async {
+  eachVariant('the header shows the panel\'s title', (tester, v) async {
     api.panels[(ringsId, _panel)] = n(
       'root',
       UiKindDto.column,
       children: [n('t', UiKindDto.text, text: 'Hi')],
     );
     await pumpPage(tester, v, Scaffold(body: view(onClose: () {})));
-    expect(find.text('Range rings'), findsOneWidget);
     expect(find.text('Rings panel'), findsOneWidget);
+    expect(find.text('Range rings'), findsNothing);
     expectFloor(tester, v.floor, 'header ${v.name}');
     await expectNoWhite(tester, v);
   });
@@ -934,7 +1007,7 @@ void main() {
             'cho',
             UiKindDto.choice,
             label: 'Pick',
-            options: const ['One', 'Two'],
+            options: const ['One', 'Two', 'Three', 'Four', 'Five', 'Six'],
             selected: 0,
           ),
         ],
@@ -974,6 +1047,7 @@ void main() {
 
   group('on the chart', () {
     PluginPanelInfoDto info() => const PluginPanelInfoDto(
+      menu: true,
       plugin: ringsId,
       panel: _panel,
       title: 'Rings panel',
@@ -993,6 +1067,115 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump(const Duration(milliseconds: 100));
     }
+
+    PluginPanelInfoDto stoppedInfo(
+      PluginStateDto state, {
+      String? reason,
+      bool lowStorage = false,
+    }) => PluginPanelInfoDto(
+      menu: true,
+      plugin: ringsId,
+      panel: _panel,
+      title: 'Rings panel',
+      stopped: PluginStoppedDto(
+        state: state,
+        reason: reason,
+        lowStorage: lowStorage,
+      ),
+    );
+
+    /// As the engine does when it stops a plugin.
+    Future<void> stop(WidgetTester tester, {bool lowStorage = true}) async {
+      final reason = lowStorage ? 'The disk is nearly full' : 'crashed: boom';
+      api.pluginPanelList = [
+        stoppedInfo(
+          PluginStateDto.stopped,
+          reason: reason,
+          lowStorage: lowStorage,
+        ),
+      ];
+      api.setPluginState(ringsId, PluginStateDto.stopped, reason: reason);
+      await tester.pumpAndSettle();
+    }
+
+    const lowWords =
+        'Storage on this device is nearly full, so Dhruva stopped its plugins '
+        'to keep the alarms safe. Free up space and Range rings starts again '
+        'by itself.';
+
+    Future<void> openOn(WidgetTester tester, Variant v) async {
+      await pumpChart(
+        tester,
+        const Size(500, 900),
+        v.density == UiDensity.compact ? UiSize.compact : UiSize.comfortable,
+      );
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('b', UiKindDto.button, label: 'Go on')],
+      );
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+    }
+
+    eachVariant('an open panel turns into the reason when its plugin stops', (
+      tester,
+      v,
+    ) async {
+      await openOn(tester, v);
+      await stop(tester);
+      expect(find.text('Range rings has stopped'), findsOneWidget);
+      expect(find.text(lowWords), findsOneWidget);
+      expect(find.text('Go on'), findsNothing);
+      expect(find.byKey(const Key('pluginPanelPlugins')), findsNothing);
+    });
+
+    testWidgets('a press that crossed the stop shows the reason', (
+      tester,
+    ) async {
+      await openOn(tester, variants.first);
+      // Stopped, and the event not here yet.
+      api.pluginPanelList = [
+        stoppedInfo(PluginStateDto.stopped, lowStorage: true),
+      ];
+      api.setPluginState(ringsId, PluginStateDto.stopped, quietly: true);
+      await tester.tap(find.text('Go on'));
+      await tester.pumpAndSettle();
+      expect(find.text(lowWords), findsOneWidget);
+      expect(find.byKey(const Key('pluginPanelError')), findsNothing);
+      expect(find.textContaining('not running'), findsNothing);
+    });
+
+    eachVariant('the menu row opens the reason, with the way to Plugins', (
+      tester,
+      v,
+    ) async {
+      await pumpChart(
+        tester,
+        const Size(500, 900),
+        v.density == UiDensity.compact ? UiSize.compact : UiSize.comfortable,
+      );
+      await stop(tester, lowStorage: false);
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+      expect(find.text('Range rings has stopped'), findsOneWidget);
+      expect(find.text('Stopped: crashed: boom'), findsOneWidget);
+      final button = find.byKey(const Key('pluginPanelPlugins'));
+      expect(tester.getSize(button).height, greaterThanOrEqualTo(v.floor));
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.byType(PluginsScreen), findsOneWidget);
+    });
+
+    testWidgets('the panel comes back when the plugin does', (tester) async {
+      await openOn(tester, variants.first);
+      await stop(tester);
+      api.pluginPanelList = [info()];
+      api.setPluginState(ringsId, PluginStateDto.running);
+      await tester.pumpAndSettle();
+      expect(find.text('Go on'), findsOneWidget);
+      expect(find.text('Range rings has stopped'), findsNothing);
+    });
 
     testWidgets(
       'menu lists plugin panels below built-in rows, by plugin name',
@@ -1032,7 +1215,7 @@ void main() {
           // Short and wide: the strips go in a column beside the chart.
           // The screen alone is wide enough for two panels (915 >= 840),
           // the chart page is not.
-          final gps = ValueNotifier<String?>('Location is turned off');
+          final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
           addTearDown(gps.dispose);
           api.simulating.value = true;
           api.s52RestoreErrorText = 'Saved depths could not be read.';
@@ -1093,7 +1276,7 @@ void main() {
       expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
       expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
       expect(find.text('Panel body'), findsOneWidget);
-      expect(find.text('Range rings'), findsWidgets);
+      expect(find.text('Rings panel'), findsWidgets);
     });
 
     // The chart is really drawn on: beside the chart the panel stays; in a
@@ -1145,6 +1328,103 @@ void main() {
         },
       );
     }
+
+    /// The area panel on a phone, with `box` as the area already set.
+    Future<void> openAreaPanel(
+      WidgetTester tester,
+      GeoBoxDto? box, [
+      UiSize ui = UiSize.comfortable,
+    ]) async {
+      // A real phone has its own, shorter touch slop, which the chart uses.
+      tester.view.gestureSettings = const GestureSettings(physicalTouchSlop: 8);
+      await pumpChart(tester, const Size(450, 1000), ui);
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('a', UiKindDto.area, label: 'Area', area: box)],
+      );
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('areaDraw_a')));
+      await tester.pumpAndSettle();
+    }
+
+    String areaWords(WidgetTester tester) =>
+        tester.widget<Text>(find.byKey(const Key('areaEditCorners'))).data!;
+
+    // A finger moves a little at a time; the chart under the handle must not
+    // take the drag.
+    Future<void> slowDrag(WidgetTester tester, Finder f, Offset by) async {
+      final g = await tester.startGesture(tester.getCenter(f));
+      for (var i = 0; i < 40; i++) {
+        await g.moveBy(by / 40);
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await g.up();
+      await tester.pumpAndSettle();
+    }
+
+    for (final ui in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets('each corner of a new area can be dragged, ${ui.name}', (
+        tester,
+      ) async {
+        await openAreaPanel(tester, null, ui);
+        for (var i = 0; i < 2; i++) {
+          final corner = find.byKey(Key('areaCorner$i'));
+          final other = find.byKey(Key('areaCorner${1 - i}'));
+          final before = areaWords(tester);
+          final at = tester.getCenter(corner);
+          final still = tester.getCenter(other);
+          await slowDrag(tester, corner, const Offset(-40, 60));
+          expect(areaWords(tester), isNot(before), reason: 'corner $i');
+          expect((tester.getCenter(corner) - at).dy, greaterThan(30));
+          expect(tester.getCenter(other), still, reason: 'the chart stays');
+        }
+      });
+
+      testWidgets('a small area drawn before can be dragged, ${ui.name}', (
+        tester,
+      ) async {
+        // A harbour: on the first chart view both corners are one dot.
+        const box = GeoBoxDto(
+          south: 18.90,
+          west: 72.80,
+          north: 18.98,
+          east: 72.86,
+        );
+        await openAreaPanel(tester, box, ui);
+        final a = find.byKey(const Key('areaCorner0'));
+        final b = find.byKey(const Key('areaCorner1'));
+        expect(a.hitTestable(), findsOneWidget);
+        expect(b.hitTestable(), findsOneWidget);
+        expect(tester.getRect(a).overlaps(tester.getRect(b)), isFalse);
+        for (final corner in [a, b]) {
+          final before = areaWords(tester);
+          await slowDrag(tester, corner, const Offset(-30, 40));
+          expect(areaWords(tester), isNot(before));
+        }
+      });
+    }
+
+    testWidgets('an area far from the chart starts again where the chart is', (
+      tester,
+    ) async {
+      const box = GeoBoxDto(south: -34, west: 151, north: -33, east: 152);
+      await openAreaPanel(tester, box);
+      expect(
+        find.byKey(const Key('areaCorner0')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const Key('areaCorner1')).hitTestable(),
+        findsOneWidget,
+      );
+      expect(areaWords(tester), contains('N'));
+      // Cancel keeps the area as it was.
+      await tester.tap(find.byKey(const Key('areaCancelButton')));
+      await tester.pumpAndSettle();
+      expect(api.uiActions, isEmpty);
+    });
 
     testWidgets('drawing an area keeps the time bar and stops play', (
       tester,

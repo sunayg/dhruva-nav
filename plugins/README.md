@@ -20,6 +20,11 @@ Rust with a unit test that runs on the host:
 
     cargo test --manifest-path plugins/Cargo.toml -p range-rings --target x86_64-unknown-linux-gnu
 
+## `place-button`: a button on a tapped place
+
+"Show this place" is in the sheet of a tap on the chart; the press opens a
+panel that says where. Used by the test kit's `place_button` test.
+
 ## `storage-probe`: the device-test plugin
 
 `init` writes `probe/data.bin` (2.5 MiB, in three writes) with the SDK's

@@ -644,3 +644,16 @@ fn a_second_start_in_one_press_is_busy() {
     press(&mut kit, "start");
     assert_eq!(kit.started_jobs().len(), 2);
 }
+
+#[test]
+fn kit_takes_show_and_lists_shown_fields_first() {
+    use dhruva_plugin_testkit::protocol::LookName;
+    let mut kit = plugin("field-probe").start().unwrap();
+    kit.job(1, "small:alpha", &[]).unwrap();
+    kit.job(2, "small:beta", &[]).unwrap();
+    assert!(kit.shown_fields().is_empty());
+    kit.job(3, "show:field-2", &[]).unwrap();
+    assert_eq!(kit.shown_fields(), [("field-2".into(), LookName::Numbers)]);
+    kit.job(4, "show:field-9", &[]).unwrap();
+    assert_eq!(kit.shown_fields().len(), 1);
+}

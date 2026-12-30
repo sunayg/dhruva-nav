@@ -149,7 +149,7 @@ anchor again, or **Dismiss** if you no longer need the watch.
 | Text | Meaning | What to do |
 |---|---|---|
 | `ANCHOR WATCH NOT MONITORED — Dhruva's engine stopped sending updates. Restart Dhruva.` | The part of Dhruva that decides alarms stopped talking to the screen. The watch can't be trusted. | Restart Dhruva. |
-| `NO DEVICE GPS — …` | This device's GPS is off or not allowed (see [Troubleshooting](troubleshooting.md)). The anchor watch gets no positions and will raise GPS lost. | Turn location on, or allow it. |
+| `GPS is off` or `No GPS found` | This device's GPS is off or not allowed (see [Troubleshooting](troubleshooting.md#gps)). The anchor watch gets no positions and will raise GPS lost. | Use the strip's button. |
 | `NO ALARM SOUND PLAYER — install pw-play, paplay or gst-launch-1.0` | Linux only: no program to play the alarm sound was found when the watch was armed. The alarm would be silent. | Install one of them (see [Troubleshooting](troubleshooting.md#alarm-sound)). |
 | `CAN'T CHECK THE ALARM SOUND — it may be silent` | Linux only: the check for a sound player failed. | Test the alarm before you rely on it. |
 | `THE ALARM SOUND FAILED (…). Stay on watch.` | Dhruva could not play the alarm sound. | Stay on watch yourself. On Linux, check that `pw-play`, `paplay` or `gst-launch-1.0` is installed. |

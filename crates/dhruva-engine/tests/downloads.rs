@@ -1244,3 +1244,87 @@ fn job_from_open_waits_for_first_scan() {
     assert!(!j.waiting_for_scan);
     drop(s);
 }
+
+// ---- The shown name ----
+
+/// Download the KAP pack with `title`; returns the job as queued and done.
+fn download_titled(e: &dhruva_engine::Engine) -> (String, String) {
+    let rx = e.subscribe();
+    let mut seen = Vec::new();
+    let id = e.download_pack("osm-kap", "baltic-kap", false).unwrap();
+    let queued = job(e, &id).name;
+    let done = wait_job(&rx, &mut seen, &id, "Done", is_done);
+    (queued, done.name)
+}
+
+fn titled(l: &SourceList) -> SourceList {
+    let mut l = l.clone();
+    l.sources[0].packs[0].title = Some("The Baltic Sea".into());
+    l
+}
+
+#[test]
+fn folder_takes_the_packs_title() {
+    let f = fx();
+    let (_s, l, _, _) = kap_fixture(&f);
+    let l = titled(&l);
+    let e = f.open(&l);
+    // The folder on disk is still made from `name`.
+    let check = e.check_pack("osm-kap", "baltic-kap").unwrap();
+    assert_eq!(check.dest_name, "OpenSeaMap Baltic");
+    let (queued, done) = download_titled(&e);
+    assert_eq!(queued, "The Baltic Sea");
+    assert_eq!(done, "The Baltic Sea");
+    let folder = f.lib.join("OpenSeaMap Baltic");
+    assert!(folder.join("a.kap").is_file());
+    assert_eq!(e.chart_folder_name(&folder), "The Baltic Sea");
+    drop(e);
+    let e = f.open(&l);
+    assert_eq!(e.chart_folder_name(&folder), "The Baltic Sea");
+}
+
+#[test]
+fn folder_takes_the_packs_name_without_a_title() {
+    let f = fx();
+    let (_s, l, _, _) = kap_fixture(&f);
+    let e = f.open(&l);
+    let (queued, done) = download_titled(&e);
+    assert_eq!(queued, "Baltic");
+    assert_eq!(done, "Baltic");
+    let folder = f.lib.join("OpenSeaMap Baltic");
+    assert_eq!(e.chart_folder_name(&folder), "Baltic");
+}
+
+#[test]
+fn a_download_keeps_the_name_the_user_gave() {
+    let f = fx();
+    let (_s, l, _, _) = kap_fixture(&f);
+    let l = titled(&l);
+    let e = f.open(&l);
+    let folder = f.lib.join("OpenSeaMap Baltic");
+    e.rename_chart_folder(&folder, "Summer cruise").unwrap();
+    download_titled(&e);
+    assert_eq!(e.chart_folder_name(&folder), "Summer cruise");
+}
+
+#[test]
+fn a_failed_name_save_does_not_fail_the_download() {
+    let f = fx();
+    let (_s, l, _, _) = kap_fixture(&f);
+    let l = titled(&l);
+    let e = f.open(&l);
+    let db = f.dir.path().join("data").join("dhruva.sqlite");
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_names BEFORE INSERT ON settings
+             WHEN NEW.key = 'chart_folder_names'
+             BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        )
+        .unwrap();
+    download_titled(&e);
+    let folder = f.lib.join("OpenSeaMap Baltic");
+    assert_eq!(charts_under(&e, &folder, ChartKind::Bsb), 2);
+    assert_eq!(e.chart_folder_name(&folder), "OpenSeaMap Baltic");
+    assert!(f.work_dirs().is_empty(), "{:?}", f.work_dirs());
+}

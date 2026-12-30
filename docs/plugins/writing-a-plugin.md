@@ -8,6 +8,29 @@ file. It runs in a separate plugin-host process, not in the engine.
 This guide uses the sample plugin `plugins/range-rings` (rings of 1, 2, 3 ...
 nm around a saved mark). Read its source next to this text.
 
+## The rules
+
+1. **Nothing is tightly coupled.** The app names no plugin and works with
+   none. So must your plugin with every other:
+   - read data by its quantity, never by who published it;
+   - say what is missing when nothing publishes it, and keep the rest working;
+   - match on the case of an error, never on its text;
+   - do not rely on the order of a list (`list-fields` promises none);
+   - keep working when a permission is switched off or a field goes.
+2. **Safety stays in the app.** No alarm, man overboard or anchor watch
+   depends on a plugin, and no plugin can cover them.
+3. **Ask first.** A plugin gets only the access the person allows.
+4. **The person decides.** You can suggest a route, mark or track; none is
+   saved without a yes.
+5. **The app owns the look.** You give words and actions; the app does size,
+   colour, night and place.
+6. **Two uses or it stays out.** A new part of the API must suit at least two
+   different kinds of plugin.
+7. **A 1.x update never breaks a plugin.** New things are only added. This is
+   not in force until 1.0.
+8. **Say what's wrong and leave cleanly.** A stopped plugin says why in plain
+   words. Removing it takes its buttons and layers with it.
+
 ## What a plugin can and cannot do
 
 A plugin can:
@@ -31,16 +54,17 @@ features work with every plugin off.
 
 The API is the WIT package `dhruva:plugin` in
 `crates/dhruva-plugin-api/wit`. It is **0.x until the end of stage 5**
-(today `0.1.0`). Until then it can still change: a plugin built for 0.1.0
-may need a rebuild for a later 0.x. After 1.0.0 a published type never
+(today `0.2.0`). Until then it can still change: a plugin built for one 0.x
+does not load on another, and needs a rebuild. After 1.0.0 a published type never
 changes; new things arrive as new functions and interfaces, and older major
 versions stay supported side by side.
 
-Your manifest names the API version you built for (`api = "0.1.0"`). Dhruva
-today supports API 0.1.x. It refuses a plugin built for a newer API (a newer
-minor or major version), with "Needs a newer Dhruva", and refuses one built
-for an older major version, with "api is older than this Dhruva supports".
-Older minor versions of the same major version are accepted.
+Your manifest names the API version you built for (`api = "0.2.0"`). Dhruva
+today supports API 0.2.x. It refuses a plugin built for a newer API, with
+"Needs a newer Dhruva", and one built for an older one, with "This plugin was
+made for an older Dhruva. Get a newer version of it." From 1.0, older minor
+versions of the same major version are accepted. One already installed that
+no longer fits is stopped, and says that it needs an update.
 
 A built plugin that does not link with this Dhruva (it imports a version of
 the `dhruva:plugin` interface that this Dhruva does not provide, or a
@@ -176,12 +200,32 @@ The rules, all kept by the engine:
   `takes_position` needs exactly one position argument and any other none.
 - One job per plugin, running or waiting. A second start is `busy`. (A job
   holds your one call at a time, so a press during a job waits until it
-  ends; the Cancel of its progress bar still reaches it at once.)
+  ends, unless the job asks for it: see below. The Cancel of its progress
+  bar reaches it at once.)
 - It needs no permission. The job can use only what your permissions give.
 - Progress, cancel (the flag, then 5 s) and a crash are as for any job.
 - When the job ends with your panel closed, its chip on the chart shows the
   text `run-job` returned, or its error. Return one short line for the
   person ("Arrive Tue 06:16 UTC"), never data; keep data in your own state.
+
+**A job that answers presses.** A download can take minutes, and the person
+goes on using your panel. `jobs::wait(job, ms)` waits up to `ms` (at most
+1,000) and returns the next thing: `press` (a panel or a chart button),
+`fetched`, `cancelled` or `nothing`. Handle a press as `on-ui` would; until
+your next `wait` it counts as one, so `open-panel` works, and `jobs.start`
+is `busy`. Presses you never take reach `on-ui` when the job ends.
+
+`net.start-fetch` starts a request and returns its number at once; `wait`
+gives the answer. It is only for jobs, at most 4 wait to be read, and one
+you have not read when the job ends is dropped. In the SDK, one call does
+both:
+
+```rust
+let reply = jobs::fetch(job, &request, |press| handle(press.panel, press.node, press.action))?;
+```
+
+In the test kit, `press_during_job` queues presses for the next job and
+`cancel_after_presses` cancels it once it has taken them.
 
 **Chart time and fields.** Ask for the `ChartTime` or `FieldsChanged` kind in
 `wants` and the engine tells you through `on-time-event`. The SDK exports a
@@ -227,14 +271,153 @@ sets it from a test. `update-node` replaces the whole node, `off` included.
 **Display hints.** `Node::hint(name, value)` asks the app to show a node in
 a certain way: at most 8 on a node, a name of at most 32 bytes and a value of
 at most 64. The panel must make sense with every hint ignored, because an app
-ignores the names it does not know. API 1.0 defines none; `kit.warnings()`
-lists the ones you sent.
+ignores the names it does not know. `kit.warnings()` lists the others you
+sent. The app knows these:
+
+| Hint | On | What the app does |
+|------|----|-------------------|
+| `area` = `view` | an `Area` | The chart's view chooses the box. Your fields are not drawn and the time bar steps aside while the panel is open |
+| `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
+| `look` = `quiet` | a normal `Button` | Draws it as plain text, for a lesser action |
+| `opens` = `more` | a `Rows` | Ends each row with an arrow, for a list that opens something; the picked row has no tick |
+| `look` = `big` | a `Rows` | Puts the rows side by side as figures: small title, large value |
+| `columns` = `1`, `2` or `3` | a `Rows` | Lines up that many first detail cells in columns, the value last; the rest go on a second line |
+| `heads` = words split by `\|` | a `Rows` with `columns` | Heads the columns |
+| `chart` = a layer's id | a `Rows` | A tap on a feature of that layer with a row's id picks the row, and opens the panel if it is closed |
+| `look` = `row` | a `Position` or `DateTime` | Draws it as a list row; the whole row picks |
+| `look` = `time` | a `DateTime` | Asks only the time; the day stays |
+| `look` = `when` | a `DateTime` | Draws the whole choice of a time: a day, a time, any date |
+| `now` = `yes` or `no` | a `DateTime` with `look` = `when` | Adds "Now" and "Pick a time" above; `yes` picks Now |
+| `first` = `HH:MM` | a `DateTime` with `now` | "Pick a time" starts at this time tomorrow (06:00 without it) |
+| `until` = UTC milliseconds | a `DateTime` with `look` = `when` | No day button after this moment's day |
+| `look` = `chips` | a `Choice` | Shows chips that wrap, for any number of options |
+
+A `DateTime` may have both `look` = `row` and `look` = `time`.
+
+**Times are the app's job.** A plugin cannot know the user's time zone, so it
+never works out "tomorrow", a day or a clock time itself. It sends a moment
+(`utc_ms`) and gets a moment back (`SetDateTime`). The app shows and picks
+every `DateTime` in the zone of the user's times: the device's, or UTC if they
+chose that, and then it says UTC. For the same reason, write times in a panel
+as typed cells, never as text.
+
+With `look` = `when` the days are today and up to nine more. Another day keeps
+the clock time, also over a change to or from summer time; a clock time that a
+day does not have moves on. With `now`, a press on "Now" sends the present
+moment: take a moment within 60 seconds of your own clock as Now, and send
+`now` = `yes` back. "Pick a time" sends tomorrow at `first`. Without these
+hints the field is still a date and time that can be picked.
+
+**Picking a row from the chart.** Give the `Rows` the hint `chart` = the id of
+one of your layers, and give each feature of that layer the id of its row. A
+tap within reach of a feature is then the same `PickRow` action as a tap on the
+row. The nearest feature wins; inside an area, away from its edge, a line or a
+point across it wins. A layer that is off or not shown at the chart time takes
+no tap, nor does a greyed-out list, nor any tap during a route edit, a pick, an
+alarm or man overboard.
+
+A panel has one title: its own, or your plugin's name if it has none. A
+`Choice` of 2 to 5 short options is a row of buttons, else a drop-down.
+
+### Buttons on the chart
+
+`ui::set_chart_buttons(&buttons)` puts your buttons on the chart. It replaces
+your last list; an empty list takes them away. A stopped plugin's buttons go.
+
+```rust
+ui::set_chart_buttons(&[ChartButton {
+    id: "list".into(),
+    label: vec![
+        Cell::Text("3 harbours".into()),
+        Cell::Age(Age { since_ms: read_ms, old_after_ms: Some(3_600_000) }),
+    ],
+    level: Level::Info,          // or Warning; the app picks the colours
+    opens: Some("list".into()),  // the panel it opens
+    outside_only: false,
+}])
+```
+
+- At most 3 buttons, 4 cells and 40 characters of text a label (`too-large`).
+  Each id is different.
+- With `opens`, the app opens that panel and you hear nothing. Without it,
+  the press is `on_ui("chart-buttons", id, UiAction::Press)`, and like any
+  press it may start a job. So no panel of yours may be named
+  `chart-buttons`.
+- `outside_only` shows the button only when the middle of the chart is
+  outside every field you show.
+- The app decides where the buttons sit, and hides them while an alarm, man
+  overboard, a pick or a route edit has the screen.
+- When there is no room for every button, the app puts some under "More".
+  A `warning` button and an `outside_only` button are never put there. On a
+  chart too low for the column, they are the only buttons left.
+
+**Ages and values in cells.** `Cell::Age` is shown as "just now", "3 min
+old", "6 h old" or "2 days old". The app keeps it right, also when your
+plugin is stopped. `Cell::FieldHere(ids)` (at most 8) is the value of the
+first of those fields that has data at the boat, or at mid-chart, at the
+chart time; you are not told the place or the value. Name your own fields, or
+with `fields_read` any. Rows say where it was read, and when, above the list.
+
+In a row, a `Cell::Time` within six days of now is written short ("Sun
+09:00"). Cells are joined with commas, and words before a time run into it,
+so `Text("ends")` then `Time` reads "ends Sun 09:00". A chart button writes
+times the same way, with a dot between its other cells. Tables and facts keep
+full dates.
+
+**Pages.** A panel with several pages sends each as its whole tree. The app
+takes the first item's `id` as the page's name and shows a new page from its
+top, so keep that `id` the same while the page is the same.
+
+**Rows to pick from.** A `Rows` node is a list the person picks from: each
+row has an `id`, a `title`, `detail` cells (at most 6), a `value` cell and a
+`level`. At most 200 rows, each id different. A pick arrives as
+`UiAction::PickRow(id)`, so you may change the order between the list and the
+pick; a pick of a row that has gone is dropped.
+
+**Panels out of the Menu, and opening them.** `PanelInfo { menu: false }`
+keeps a panel out of the app's Menu: it is reached from a button or a row.
+`ui::open_panel(id)` opens one of your panels and `ui::close_panel()` closes
+the open one. Both work only in `on_ui` (`not-allowed` elsewhere).
+
+The sample `plugins/chart-buttons/` uses all of this.
+
+### A button on a tapped place
+
+A tap on the chart opens a sheet about that place. A command with
+`takes_position` that is not a job is a button at the top of it, named by its
+`title`. There is nothing else to set up:
+
+```rust
+CommandInfo {
+    name: "show".into(),
+    title: "Show this place".into(),
+    effect: EffectClass::Reads,
+    is_job: false,
+    takes_position: true,
+}
+```
+
+The press is `on_ui("chart-place", "show", UiAction::SetPosition(place))`.
+`place.at` is where the person tapped. When they tapped a mark, it is the
+mark's position and `place.name` is its name; else there is no name.
+
+- It is a press like any other: you may open one of your panels or start a
+  job. So no panel of yours may be named `chart-place`.
+- The first 2 such commands are buttons, in the order you offer them. More are
+  left out.
+- A plugin that is not running has no button.
+- With such a button the sheet also opens on empty water, where there is
+  nothing else to show. A mark's own sheet has the button too.
+
+In the test kit, `kit.press_place("show", at, Some("Old Quay"))` presses it.
+The sample `plugins/place-button/` is all of this.
 
 What the plugin calls (modules in the SDK prelude): `log`, `settings`
 (`get`), `nav` (`latest_fix`, `magnetic_variation`), `routes` (read routes,
 marks, tracks, the active route), `layers` (`set_layer`, `remove_layer`), `timed_layers`
 (`set_timed_layer`),
-`ui` (`set_panel`, `update_node`), `notices` (`raise`), `drafts`
+`ui` (`set_panel`, `update_node`, `set_chart_buttons`, `open_panel`,
+`close_panel`), `notices` (`raise`), `drafts`
 (`propose`), `route_drafts` (`propose_route`), `storage` (your data folder), `files` (`pick_file`), `net` (`fetch`), `jobs`. The WIT files
 in `crates/dhruva-plugin-api/wit` are the exact reference, with a comment on
 each call. A call that breaks a permission or a limit returns a `HostError`;
@@ -335,9 +518,9 @@ RoutePoint {
 - `drafts::propose` with a route is unchanged and still works.
 
 **Fields.** `fields` is built: a plugin publishes gridded data such as wind
-and waves, the engine draws it as forecast layers and shows it in "Weather
-here", and other plugins with `fields_read` can read it. Read the comments
-on `interface fields` in `host.wit`.
+and waves, the engine draws on the chart those the plugin asks it to, and
+other plugins with `fields_read` can read them. Read the comments on
+`interface fields` in `host.wit`.
 
 - A field lives as long as the plugin is on. It **survives the plugin's own
   fault and restart**: the app keeps showing it, marked stopped. So after a
@@ -350,17 +533,28 @@ on `interface fields` in `host.wit`.
   `replace` what is there and `publish` the rest.
 - Run and valid times must be in 1970 to 9999, like every time a plugin
   sends.
-- The person turns each forecast layer on or off and picks its look. That
-  choice is kept for your plugin, the model (the field's `source` text),
-  the quantity and the level, not the dataset: publish a new download
-  under a new dataset id and it is shown as the last one was. Keep the
-  `source` text the same from one download to the next.
-- Of several runs of one model, quantity and level, the app shows the
-  newest (by `run_time_ms`) that has a forecast at the time shown; an
-  older run fills in where the newest has none, in time or in area: two
-  areas of one model are both shown. Older runs are not
-  removed for you: remove them when you no longer need them, or the store
-  drops them when it needs room.
+- **Nothing is drawn until you ask.** `fields.show` takes your own fields,
+  each with a look that fits its quantity (`numbers` fits all), at most 16.
+  Each call replaces the last list; an empty one takes your fields off the
+  chart. Show again after you publish a new download, and remember what the
+  person chose yourself (`storage`): the app keeps no choice of its own.
+- Shown fields with the same `source` text, quantity and level draw as one:
+  at each place the newest run (by `run_time_ms`) that has a forecast there
+  at the time shown. So show both areas, or the old run and the new one.
+- The person has one switch for your plugin ("Hide" with your plugin's
+  name, and "Show on the chart"). Off hides your fields, layers and chart
+  buttons, and stays off after a restart. It comes back on when the person
+  says so, or when a job they started calls `show`.
+- `list-fields` promises no order. To follow the chart, take the fields with
+  `shown` set (drawn now, and their plugin is switched on); otherwise choose
+  by quantity, run time and area.
+- When nothing you show has data at the chart time, Dhruva says so itself
+  in a line at the time bar, under your plugin's name, also for one quantity
+  alone. A tap opens your Menu panel, so put there the way to get newer data.
+  An `outside-only` button counts only your fields with data at that time, if
+  any has.
+- Shown fields are never dropped for room. Other old runs are: remove them
+  when you no longer need them, or the store drops them.
 - Limits: at most 64 fields a plugin, 4,000,000 points a grid, 241 time
   steps a field, 128 MiB (Android 64 MiB) of grid data a plugin. Longitudes
   are -180 to 180 and a grid never wraps; data across the antimeridian goes
@@ -401,7 +595,7 @@ The sample's manifest:
 id = "org.example.range-rings"
 name = "Range rings"
 version = "0.1.0"
-api = "0.1.0"
+api = "0.2.0"
 author = "Dhruva contributors"
 licence = "MIT"
 source = "https://github.com/sunayg/dhruva-nav"
@@ -472,9 +666,14 @@ hosts.
 **Downloads to a file.** A `fetch` with `to-file` writes the body into your
 data folder, in the engine, and counts against the folder's quota and its
 10,000 entries. If the body does not fit, the call returns `too-large` and
-no file is left. (A `storage` write over the same room returns
-`unavailable("no room")`: storage says "no room", a download says too
-large.)
+no file is left. (A `storage` write over the same room returns `no-room`:
+storage says `no-room`, a download says `too-large`.)
+
+A request that gets no answer says one of three things, and only these:
+`offline` when the name can't be looked up or the network is unreachable,
+`timed-out` for any time-out, the connect one included, and `failed` for the
+rest. Say to the person which it was: they can act on the first two. The text
+in `failed` and `unavailable` is for logs only.
 
 ### Files: your data folder and picked files
 
@@ -520,13 +719,13 @@ How it works:
 - **Room.** The quota is `storage_mib` from the manifest. It counts the
   bytes plus 4 KiB for each file. The folder also holds at most 10,000
   files and folders together. A write that would pass the quota, or make an
-  entry past that number, writes nothing and returns `unavailable("no room")`
+  entry past that number, writes nothing and returns `no-room`
   (`ErrorKind::StorageFull` from `StorageFile`). A full disk gives the same
   answer but may leave part of the write, so to replace a file safely write a
   temporary name (`state.tmp`), then `rename` it over the old one. With
   `storage_mib = 0` every call is refused with `not-allowed`. Downloads
   (`fetch` with `to-file`) count against the same quota and the same 10,000
-  entries, but they answer differently: **storage says "no room"; a
+  entries, but they answer differently: **storage says `no-room`; a
   download over the room says `too-large`.** A download that replaces a file
   that is already there makes no new entry.
 - **Busy.** If the engine's file queue is full it returns `busy`. That
@@ -656,7 +855,7 @@ fn draws_three_rings() {
   (64 MiB unless `.storage_bytes` says another) and leaves it alone. The
   folder has the engine's rules: the same names, parts of at most 1 MiB,
   the same quota (bytes plus 4 KiB a file), the same cap of 10,000 files and
-  folders, and "no room" for a write over either. A download's `to-file`
+  folders, and `no-room` for a write over either. A download's `to-file`
   name is one plain name of at most 128 bytes, as in the engine, and a
   download over the room is `too-large`, as in the engine. One difference: a
   download that replaces a file needs room only for what the file grows by
@@ -774,6 +973,8 @@ The engine and the plugin host enforce these. Plan for them.
 | Picked files | 4 open at once |
 | Layer | 32 MiB, 200,000 features, 10,000 points per feature; replaced at most once a second |
 | Panel | 2,000 nodes, 256 KiB, 16 levels deep; an off reason 80 characters, a place name 200; 8 hints a node; updates reach the screen at most 10 times a second |
+| Rows | 200 rows a `Rows` node, 6 detail cells a row |
+| Chart buttons | 3 a plugin; 4 cells and 40 characters a label |
 | Settings schema | 64 KiB, 200 fields |
 | Events waiting | 64 per plugin |
 | Drafts waiting | 20 per source and about 4 MiB of them (the longest route, 10,000 points, fits); gone after 24 hours. Over either, the proposal is refused (`invalid-input`), no strike |

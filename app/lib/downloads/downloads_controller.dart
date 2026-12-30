@@ -7,6 +7,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart' show LatLngBounds;
@@ -243,11 +244,10 @@ class ChartForm {
 
   String get key => '${source.id}/${pack.id}';
 
-  /// "Smaller download · KAP", "Single file · MBTiles" or the plain
-  /// format name.
+  /// The format's name.
   String get label => switch (source.format) {
-    SourceFormatDto.kap => 'Smaller download · KAP',
-    SourceFormatDto.mbtiles => 'Single file · MBTiles',
+    SourceFormatDto.kap => 'KAP',
+    SourceFormatDto.mbtiles => 'MBTiles',
     SourceFormatDto.s57 => 'S-57',
     SourceFormatDto.shapefile => 'Shapefile',
     SourceFormatDto.pmtiles => 'PMTiles',
@@ -279,9 +279,6 @@ class ChartRegion {
   BigInt get bytes =>
       forms.map((f) => f.pack.bytes).reduce((a, b) => a < b ? a : b);
 
-  /// The edition of the first form.
-  String? get edition => forms.first.pack.edition;
-
   PackBoxDto? get bbox {
     for (final f in forms) {
       if (f.pack.bbox != null) return f.pack.bbox;
@@ -290,6 +287,63 @@ class ChartRegion {
   }
 
   bool get approx => forms.any((f) => f.pack.bboxApprox);
+
+  /// The box spans the world: listed apart, and never drawn or fitted.
+  bool get isWorld {
+    final b = bbox;
+    return b != null && b.eastDeg - b.westDeg >= 359;
+  }
+
+  /// The box in square degrees, so lists can put the closest fit first; a
+  /// region with no box counts as endless.
+  double get areaSqDeg {
+    final b = bbox;
+    if (b == null) return double.infinity;
+    var width = b.eastDeg - b.westDeg;
+    if (width < 0) width += 360;
+    return width * (b.northDeg - b.southDeg);
+  }
+}
+
+/// Regions this large or larger are listed apart from the local ones.
+const biggerAreaSqDeg = 100.0;
+
+int _byArea(ChartRegion a, ChartRegion b) {
+  final area = a.areaSqDeg.compareTo(b.areaSqDeg);
+  return area != 0 ? area : a.bytes.compareTo(b.bytes);
+}
+
+/// The regions whose name holds [query], case ignored: the earlier in the
+/// name the better, then the smaller area.
+List<ChartRegion> searchRegions(List<ChartRegion> all, String query) {
+  final q = query.trim().toLowerCase();
+  int at(ChartRegion r) => r.title.toLowerCase().indexOf(q);
+  return [
+    for (final r in all)
+      if (at(r) >= 0) r,
+  ]..sort((a, b) {
+    final first = at(a).compareTo(at(b));
+    return first != 0 ? first : _byArea(a, b);
+  });
+}
+
+/// The region that has job [j]'s pack; null when the list no longer does.
+ChartRegion? regionOfJob(List<ChartRegion> all, DownloadJobDto j) => all
+    .where(
+      (r) => r.forms.any(
+        (f) => f.source.id == j.sourceId && f.pack.id == j.packId,
+      ),
+    )
+    .firstOrNull;
+
+/// Who a source's charts are from, as the lists say it: "Official, NOAA"
+/// or "OpenSeaMap". Charts not to sail by say so.
+String sourceLine(SourceDto s) {
+  if (s.planningOnly) return '${s.publisher} · for planning only';
+  if (!s.official) return s.publisher;
+  final first = s.publisher.split(' ').first;
+  final short = first == first.toUpperCase() ? first : s.publisher;
+  return 'Official, $short';
 }
 
 /// The source list as rows. A region with more than one form (KAP and
@@ -346,29 +400,58 @@ bool boxContains(PackBoxDto box, LatLng p) {
 }
 
 /// Whether [box] and the [view] share any ground. A box across 180° is two
-/// boxes; a view may reach past ±180° (a zoomed-out chart), so it is tried
-/// one turn each way too.
+/// boxes. The view's middle and width are used, not its edges (a map cuts
+/// those at ±180°), so it is tried one turn each way too.
 bool boxIntersects(PackBoxDto box, LatLngBounds view) {
   if (box.northDeg < view.south || box.southDeg > view.north) return false;
-  if (view.east - view.west >= 360) return true;
+  if (view.longitudeWidth >= 360) return true;
+  final west = view.longitudeCenter - view.longitudeWidth / 2;
+  final east = view.longitudeCenter + view.longitudeWidth / 2;
   final parts = box.westDeg <= box.eastDeg
       ? [(box.westDeg, box.eastDeg)]
       : [(box.westDeg, 180.0), (-180.0, box.eastDeg)];
   for (final (w, e) in parts) {
     for (final turn in const [-360.0, 0.0, 360.0]) {
-      if (view.west + turn <= e && view.east + turn >= w) return true;
+      if (west + turn <= e && east + turn >= w) return true;
     }
   }
   return false;
 }
 
-/// The regions that cover [p], smallest download first.
+/// The regions that cover [p], smallest area first.
 List<ChartRegion> regionsAt(List<ChartRegion> all, LatLng p) {
   final here = [
     for (final r in all)
       if (r.bbox != null && boxContains(r.bbox!, p)) r,
-  ]..sort((a, b) => a.bytes.compareTo(b.bytes));
+  ]..sort(_byArea);
   return here;
+}
+
+/// The regions whose box shares ground with [view], smallest area first.
+List<ChartRegion> regionsIn(List<ChartRegion> all, LatLngBounds view) => [
+  for (final r in all)
+    if (r.bbox != null && boxIntersects(r.bbox!, view)) r,
+]..sort(_byArea);
+
+/// [list] (all with a box) by how far the middle of its box is from the
+/// middle of [view], nearest first. For ordering only: flat, not geodesy.
+List<ChartRegion> nearestFirst(List<ChartRegion> list, LatLngBounds view) {
+  final lat = (view.north + view.south) / 2;
+  final squash = math.cos(lat * math.pi / 180);
+  double away(ChartRegion r) {
+    final b = r.bbox!;
+    var width = b.eastDeg - b.westDeg;
+    if (width < 0) width += 360;
+    final turned = (b.westDeg + width / 2 - view.longitudeCenter + 180) % 360;
+    final dx = (turned - 180) * squash;
+    final dy = (b.southDeg + b.northDeg) / 2 - lat;
+    return dx * dx + dy * dy;
+  }
+
+  return [...list]..sort((a, b) {
+    final byDistance = away(a).compareTo(away(b));
+    return byDistance != 0 ? byDistance : _byArea(a, b);
+  });
 }
 
 /// The corners of [box] as a closed ring (south-west first). For a box

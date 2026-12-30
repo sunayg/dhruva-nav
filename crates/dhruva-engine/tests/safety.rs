@@ -10,9 +10,13 @@ mod bsb_writer;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use common::{FakeClock, config, fix_at, open, v4_folder};
+use common::{FakeClock, config, drain, fix_at, open, v4_folder};
 use dhruva_core::LatLon;
-use dhruva_engine::{AnchorState, Engine, MobActive, MobState, OpenHooks, SplitStep};
+use dhruva_engine::{
+    AnchorState, DataStoreCause, Engine, EngineError, EngineEvent, MobActive, MobState, OpenHooks,
+    SplitStep,
+};
+use dhruva_s52::{DisplayCategory, S52Settings};
 use rusqlite::{Connection, OptionalExtension};
 use tempfile::TempDir;
 
@@ -506,6 +510,7 @@ fn safety_calls_on_time_while_main_locked_body(check: Check) {
     on_time(check, "move_mob_mark", || {
         e.move_mob_mark(id, here).unwrap()
     });
+    on_time(check, "undo_mob_move", || e.undo_mob_move(id).unwrap());
     on_time(check, "set_mob_target", || e.set_mob_target(id).unwrap());
     on_time(check, "silence_mob", e_silence(&e));
     on_time(check, "deactivate_route", || e.deactivate_route());
@@ -920,6 +925,7 @@ fn import_with_recording(points: usize, check: Check) {
     on_time(check, "move_mob_mark", || {
         e.move_mob_mark(id, here).unwrap()
     });
+    on_time(check, "undo_mob_move", || e.undo_mob_move(id).unwrap());
     on_time(check, "set_mob_target", || e.set_mob_target(id).unwrap());
     on_time(check, "silence_mob", e_silence(&e));
     on_time(check, "deactivate_route", || e.deactivate_route());
@@ -1433,6 +1439,220 @@ fn deleted_route_followed_from_copy_with_note() {
         Some("Route deleted; following the saved copy")
     );
     e.push_fix(fix_at(at(15.55), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 1);
+}
+
+// Going to another point of the followed route ("Skip" and its Undo).
+
+fn saved_next(dir: &TempDir) -> u64 {
+    let json = safety_value(dir, "follow").unwrap();
+    serde_json::from_str::<serde_json::Value>(&json).unwrap()["next"]
+        .as_u64()
+        .unwrap()
+}
+
+fn invalid(r: Result<(), EngineError>) -> String {
+    match r {
+        Err(EngineError::InvalidInput(m)) => m,
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+}
+
+fn follow_events(rx: &std::sync::mpsc::Receiver<EngineEvent>) -> Vec<EngineEvent> {
+    drain(rx)
+        .into_iter()
+        .filter(|ev| matches!(ev, EngineEvent::Follow(_)))
+        .collect()
+}
+
+#[test]
+fn skip_is_saved_and_survives_a_restart() {
+    let (dir, clock, e, r) = following_leg_one();
+    assert_eq!(e.active_route_next(), Some(1));
+    let rx = e.subscribe();
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(saved_next(&dir), 2);
+    assert_eq!(e.active_route_next(), Some(2));
+    // The status is for the new point at once, from the last fix.
+    let st = e.follow_status().unwrap();
+    assert_eq!((st.next_index, st.next_name.as_str()), (2, "C"));
+    assert!(!st.finished);
+    assert!(st.var.is_some());
+    let ev = follow_events(&rx);
+    assert!(
+        matches!(&ev[..], [EngineEvent::Follow(Some(s))] if s.next_index == 2),
+        "{ev:?}"
+    );
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), Some(r.id));
+    // Known with no fix.
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(e.active_route_next(), Some(2));
+    // And back again (Undo).
+    e.go_to_route_point(r.id, 2, 1).unwrap();
+    assert_eq!(saved_next(&dir), 1);
+}
+
+#[test]
+fn skip_with_a_stale_from_is_refused() {
+    let (dir, _clock, e, r) = following_leg_one();
+    let rx = e.subscribe();
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 0, 1)),
+        "The next point has changed"
+    );
+    // Pressed twice: the second is refused, and no point is skipped twice.
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 1, 2)),
+        "The next point has changed"
+    );
+    assert_eq!(invalid(e.go_to_route_point(r.id, 2, 3)), "No such point");
+    assert_eq!(e.active_route_next(), Some(2));
+    assert_eq!(saved_next(&dir), 2);
+    assert_eq!(follow_events(&rx).len(), 1, "a refusal sends nothing");
+}
+
+#[test]
+fn skip_of_another_route_is_refused() {
+    let (dir, _clock, e, r) = following_leg_one();
+    assert_eq!(
+        invalid(e.go_to_route_point(uuid::Uuid::new_v4(), 1, 2)),
+        "This route is not being followed"
+    );
+    assert_eq!(e.active_route_next(), Some(1));
+    assert_eq!(saved_next(&dir), 1);
+    e.deactivate_route();
+    assert_eq!(e.active_route_next(), None);
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 1, 2)),
+        "This route is not being followed"
+    );
+    assert_eq!(safety_value(&dir, "follow"), None);
+}
+
+#[test]
+fn skip_during_mob_is_refused() {
+    let (dir, clock, e, r) = following_leg_one();
+    e.mark_mob();
+    assert_eq!(e.active_route_next(), None);
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 1, 2)),
+        "Clear the MOB first"
+    );
+    // The suspended route is untouched, in the file and in memory.
+    assert_eq!(safety_value(&dir, "follow"), None);
+    e.clear_mob().unwrap();
+    e.resume_suspended_route().unwrap();
+    assert_eq!(e.active_route_next(), Some(1));
+    e.push_fix(fix_at(at(15.55), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 1);
+}
+
+#[test]
+fn skip_with_no_fix_keeps_following_without_a_status() {
+    // No fix since the restart.
+    let (dir, clock, e, r) = following_leg_one();
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    let rx = e.subscribe();
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(e.active_route_next(), Some(2));
+    assert_eq!(saved_next(&dir), 2);
+    assert!(matches!(
+        &follow_events(&rx)[..],
+        [EngineEvent::Follow(None)]
+    ));
+    // The next fix gives a status.
+    e.push_fix(fix_at(at(15.65), &clock));
+    assert_eq!(e.follow_status().unwrap().next_index, 2);
+
+    // A fix too old, or too poor, does not count: the old status goes.
+    clock.advance(15);
+    e.go_to_route_point(r.id, 2, 1).unwrap();
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(e.active_route_id(), Some(r.id));
+    e.push_fix(fix_at(at(15.55), &clock));
+    let mut poor = fix_at(at(15.55), &clock);
+    poor.accuracy_m = Some(500.0);
+    e.push_fix(poor);
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(saved_next(&dir), 2);
+}
+
+/// Follow a route that ends where it starts, with the next point the far
+/// one and the boat back at the end.
+fn following_out_and_back() -> (TempDir, FakeClock, Engine, dhruva_engine::Route) {
+    let (dir, clock, e) = setup();
+    let mut r = trip("Out and back");
+    r.points[1].pos = at(15.9);
+    r.points[2].pos = at(15.5);
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    e.push_fix(fix_at(at(15.45), &clock));
+    e.push_fix(fix_at(at(15.5), &clock));
+    assert_eq!(e.active_route_next(), Some(1));
+    (dir, clock, e, r)
+}
+
+#[test]
+fn skip_to_a_last_point_already_reached_finishes_like_an_arrival() {
+    let (dir, clock, e, r) = following_out_and_back();
+    let rx = e.subscribe();
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    let ev = drain(&rx);
+    let follow: Vec<_> = ev
+        .iter()
+        .filter(|ev| matches!(ev, EngineEvent::Follow(_)))
+        .collect();
+    assert!(
+        matches!(&follow[..], [EngineEvent::Follow(Some(s))] if s.finished),
+        "{follow:?}"
+    );
+    assert!(
+        ev.iter().any(|ev| matches!(ev, EngineEvent::GpsRequest(_))),
+        "the GPS need changes as on an arrival: {ev:?}"
+    );
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.active_route_next(), None);
+    assert_eq!(e.follow_status(), None);
+    assert_eq!(safety_value(&dir, "follow"), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.active_route_id(), None);
+    assert_eq!(e.follow_note(), None);
+}
+
+/// A skip to a point the boat has already reached lands on the one after,
+/// `active_route_next` says so, and going back from there sticks: the same
+/// fix does not move it on again.
+#[test]
+fn skip_past_a_reached_point_says_where_it_landed_and_going_back_sticks() {
+    let (_dir, clock, e) = setup();
+    let mut r = trip("There, back and on");
+    r.points[1].pos = at(15.9);
+    r.points[2].pos = at(15.5);
+    let mut last = r.points[2].clone();
+    last.id = uuid::Uuid::new_v4();
+    last.name = "D".into();
+    last.pos = at(15.2);
+    r.points.push(last);
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    e.push_fix(fix_at(at(15.45), &clock));
+    e.push_fix(fix_at(at(15.5), &clock));
+    assert_eq!(e.active_route_next(), Some(1));
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(e.active_route_next(), Some(3));
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 2, 1)),
+        "The next point has changed"
+    );
+    e.go_to_route_point(r.id, 3, 1).unwrap();
+    assert_eq!(e.active_route_next(), Some(1));
     assert_eq!(e.follow_status().unwrap().next_index, 1);
 }
 
@@ -1959,6 +2179,104 @@ fn main_missing_after_pairing_makes_new_with_notice() {
     assert_eq!(main_setting(&dir, "safety_store_id"), Some(id));
 }
 
+/// Save a 5 m safety depth, deeper than the default.
+fn save_5m(e: &Engine) -> S52Settings {
+    let s = S52Settings {
+        safety_m: 5.0,
+        ..S52Settings::default()
+    };
+    e.save_s52_depths(s.clone()).unwrap();
+    s
+}
+
+/// The defaults are in use and the app is told the saved depths are lost.
+fn assert_depths_lost(e: &Engine) {
+    assert_eq!(e.s52_settings(), S52Settings::default());
+    assert!(e.s52_restore_error().is_some(), "no depth warning");
+}
+
+/// Save the depths, which ends the warning, also after a restart.
+fn confirm_depths(dir: &TempDir, clock: &FakeClock, e: Engine) {
+    e.save_s52_depths(S52Settings::default()).unwrap();
+    assert_eq!(e.s52_restore_error(), None);
+    drop(e);
+    let e = open(config(dir.path(), clock));
+    assert_eq!(e.s52_restore_error(), None);
+}
+
+#[test]
+fn first_install_has_no_depth_warning() {
+    let (dir, clock, e) = setup();
+    assert_eq!(e.s52_restore_error(), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.s52_restore_error(), None);
+}
+
+#[test]
+fn damaged_main_warns_about_depths_until_they_are_saved() {
+    let (dir, clock, e) = setup();
+    save_5m(&e);
+    drop(e);
+    corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    assert_depths_lost(&e);
+    e.start_new_data_file().unwrap();
+    assert_depths_lost(&e);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_depths_lost(&e);
+    confirm_depths(&dir, &clock, e);
+}
+
+#[test]
+fn missing_main_warns_about_depths_until_they_are_saved() {
+    let (dir, clock, e) = setup();
+    save_5m(&e);
+    drop(e);
+    let main = main_path(&dir);
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", main.display()));
+    }
+    let e = open(config(dir.path(), &clock));
+    assert_depths_lost(&e);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_depths_lost(&e);
+    confirm_depths(&dir, &clock, e);
+}
+
+#[test]
+fn locked_main_warns_about_depths_until_it_opens() {
+    let (dir, clock, e) = setup();
+    let mine = save_5m(&e);
+    drop(e);
+    let main_lock = lock(&main_path(&dir));
+    let e = open_broken(&dir, &clock);
+    assert_depths_lost(&e);
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert_eq!(e.s52_settings(), mine);
+    assert_eq!(e.s52_restore_error(), None);
+}
+
+#[test]
+fn settings_save_with_main_damaged_is_refused() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    let other = S52Settings {
+        category: DisplayCategory::Other,
+        ..S52Settings::default()
+    };
+    assert!(matches!(
+        e.set_s52_settings(other),
+        Err(dhruva_engine::EngineError::DataUnavailable(_))
+    ));
+    assert_depths_lost(&e);
+}
+
 #[test]
 fn main_locked_at_open_watches_first() {
     let (dir, clock, e) = setup();
@@ -1998,6 +2316,61 @@ fn main_locked_at_open_watches_first() {
     assert_eq!(e.data_store_error(), None);
     assert_eq!(e.list_waypoints().unwrap().len(), 1);
     releaser.join().unwrap();
+}
+
+/// The cause the app is given while main is down.
+fn down_cause(e: &Engine) -> Option<DataStoreCause> {
+    e.data_store_error().map(|err| err.cause)
+}
+
+#[test]
+fn damaged_main_says_damaged() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    assert_eq!(down_cause(&e), Some(DataStoreCause::Damaged));
+    assert!(e.data_store_error().unwrap().can_start_new);
+}
+
+#[test]
+fn newer_main_says_another_cause() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    Connection::open(main_path(&dir))
+        .unwrap()
+        .pragma_update(None, "user_version", 999)
+        .unwrap();
+    let e = open_broken(&dir, &clock);
+    let err = e.data_store_error().expect("main is unavailable");
+    assert_eq!(err.cause, DataStoreCause::Other);
+    assert!(!err.can_start_new);
+}
+
+#[test]
+fn locked_main_says_opening_then_in_use_and_comes_back_by_itself() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    let main_lock = lock(&main_path(&dir));
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    // The first try still waits on the lock (5 s; `open` waits 600 ms).
+    assert_eq!(down_cause(&e), Some(DataStoreCause::Opening));
+    assert!(!e.data_store_error().unwrap().can_start_new);
+    e.set_data_retry(std::time::Duration::from_millis(100));
+    let rx = e.subscribe();
+    common::timing::wait_until("the first try to end", || {
+        down_cause(&e) != Some(DataStoreCause::Opening)
+    });
+    let err = e.data_store_error().expect("main is locked");
+    assert_eq!(err.cause, DataStoreCause::InUse);
+    assert!(!err.can_start_new);
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert_eq!(e.data_store_error(), None);
+    // The app was told both.
+    let events = common::drain(&rx);
+    assert!(events.contains(&dhruva_engine::EngineEvent::DataStore(Some(err))));
+    assert!(events.contains(&dhruva_engine::EngineEvent::DataStore(None)));
 }
 
 #[test]

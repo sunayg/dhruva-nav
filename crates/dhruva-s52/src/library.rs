@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::colours::ColourTables;
 use crate::hpgl::{HpglDrawing, parse_colour_ref};
+use crate::lift::{Kind, lift};
 
 const CHARTSYMBOLS_XML: &[u8] = include_bytes!("../data/chartsymbols.xml");
 const ATLAS_DAY: &[u8] = include_bytes!("../data/rastersymbols-day.png");
@@ -350,10 +351,14 @@ impl Library {
 
     /// The symbol atlas PNG for a colour mode.
     pub fn atlas_png(&self, mode: ColourMode) -> &'static [u8] {
+        static DUSK: OnceLock<&'static [u8]> = OnceLock::new();
+        static NIGHT: OnceLock<&'static [u8]> = OnceLock::new();
+        // Dusk and Night marks are brightened (see `lift`); the embedded
+        // files stay as they are. Made once, on first use.
         match mode {
             ColourMode::Day => self.atlas[0],
-            ColourMode::Dusk => self.atlas[1],
-            ColourMode::Night => self.atlas[2],
+            ColourMode::Dusk => DUSK.get_or_init(|| lifted_atlas(self.atlas[1], mode)),
+            ColourMode::Night => NIGHT.get_or_init(|| lifted_atlas(self.atlas[2], mode)),
         }
     }
 
@@ -543,6 +548,36 @@ fn embedded_atlas(file: &str) -> Result<&'static [u8], S52Error> {
         "rastersymbols-dark.png" => ATLAS_DARK,
         _ => return Err(invalid(format!("unknown graphics-file {file:?}"))),
     })
+}
+
+/// A copy of an atlas PNG with its colours lifted for `mode`: same size,
+/// alpha kept. If it cannot be decoded or encoded, the original is
+/// returned.
+fn lifted_atlas(src: &'static [u8], mode: ColourMode) -> &'static [u8] {
+    match lift_png(src, mode) {
+        Some(bytes) => Box::leak(bytes.into_boxed_slice()),
+        None => {
+            log::warn!("S-52 atlas could not be brightened for {mode:?}; using the original");
+            src
+        }
+    }
+}
+
+fn lift_png(src: &[u8], mode: ColourMode) -> Option<Vec<u8>> {
+    let mut pixmap = tiny_skia::Pixmap::decode_png(src).ok()?;
+    let mut memo: HashMap<[u8; 3], [u8; 3]> = HashMap::new();
+    for px in pixmap.pixels_mut() {
+        let c = px.demultiply();
+        if c.alpha() == 0 {
+            continue;
+        }
+        let rgb = [c.red(), c.green(), c.blue()];
+        let [r, g, b] = *memo
+            .entry(rgb)
+            .or_insert_with(|| lift(rgb, mode, Kind::Atlas, 1.0));
+        *px = tiny_skia::ColorU8::from_rgba(r, g, b, c.alpha()).premultiply();
+    }
+    pixmap.encode_png().ok()
 }
 
 fn parse_colour_tables(tables: &Element) -> Result<(ColourTables, [&'static [u8]; 3]), S52Error> {

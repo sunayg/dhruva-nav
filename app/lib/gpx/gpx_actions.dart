@@ -19,7 +19,9 @@ import 'package:path_provider/path_provider.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../theme.dart';
-import '../widgets/dhruva_page.dart' show errorText;
+import '../widgets/clear_dialog.dart';
+import '../widgets/dhruva_page.dart'
+    show errorText, isDataFileError, notAvailable;
 import '../widgets/dhruva_sheet.dart';
 import 'gpx_import_sheet.dart';
 
@@ -403,6 +405,7 @@ Future<void> importGpx(
   BoundsDto? show;
   try {
     show = await showDhruvaSheet<BoundsDto>(
+      title: 'Import GPX',
       context: context,
       isScrollControlled: true,
       bodyScrolls: true,
@@ -460,7 +463,14 @@ Future<void> exportGpx(
       await files.delete(temp);
     }
   } catch (e) {
-    if (context.mounted) _say(context, 'Could not export: ${errorText(e)}');
+    if (context.mounted) {
+      _say(
+        context,
+        isDataFileError(api, e)
+            ? notAvailable
+            : 'Could not export: ${errorText(e)}',
+      );
+    }
   } finally {
     gpxExportBusy.value = false;
   }
@@ -470,9 +480,10 @@ Future<bool> _confirmBigExport(
   BuildContext context,
   GpxExportCheckDto check,
 ) async {
-  final ok = await showDialog<bool>(
+  final ok = await showClearDialog<bool>(
     context: context,
     builder: (dialog) => AlertDialog(
+      scrollable: true,
       title: const Text('Very large export'),
       content: Text(
         'This export holds ${groupThousands(check.points)} track points. Dhruva '

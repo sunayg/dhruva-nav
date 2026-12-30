@@ -33,6 +33,7 @@ class TracksScreen extends StatefulWidget {
     required this.onDeleted,
     required this.onToggleTrack,
     this.changes,
+    this.noPosition,
     this.onRecordingMaybeChanged,
     this.files,
     this.onShowBounds,
@@ -62,7 +63,10 @@ class TracksScreen extends StatefulWidget {
   /// Start or stop recording (the chart's own toggle).
   final FutureOr<void> Function() onToggleTrack;
 
-  /// Ticks when recording may have started or stopped elsewhere.
+  /// No current position: Start track is off (Stop never is).
+  final bool Function()? noPosition;
+
+  /// Ticks when recording, or the position, may have changed elsewhere.
   final Listenable? changes;
 
   /// Told after a failed delete: the recording may have stopped anyway.
@@ -75,9 +79,13 @@ class TracksScreen extends StatefulWidget {
 class _TracksScreenState extends State<TracksScreen> {
   List<TrackSummaryDto> _tracks = const [];
   String? _recording;
+  late bool _noPosition = widget.noPosition?.call() ?? false;
   String? _shownId;
   String? _open;
   String? _error;
+
+  /// The data file is down: no list, only that it is not available.
+  bool _down = false;
 
   StreamSubscription<EngineEventDto>? _sub;
   late final GpxFiles _files = widget.files ?? const DefaultGpxFiles();
@@ -93,8 +101,14 @@ class _TracksScreenState extends State<TracksScreen> {
     // Subscribe first, then read: a change in between arrives as an event.
     // An import adds tracks while this page is open.
     _sub = widget.api.events().listen((e) {
-      if (e.kind == EngineEventKind.dataChanged && mounted) _read();
+      if (!mounted) return;
+      if (e.kind == EngineEventKind.dataStore) {
+        setState(() => _down = e.dataStore != null);
+        _read();
+      }
+      if (e.kind == EngineEventKind.dataChanged) _read();
     });
+    _down = isDataFileDown(widget.api);
     widget.changes?.addListener(_recordingMayHaveChanged);
     _read();
   }
@@ -104,7 +118,12 @@ class _TracksScreenState extends State<TracksScreen> {
   void _recordingMayHaveChanged() {
     if (!mounted) return;
     final now = _readRecording();
-    if (now == _recording) return;
+    if (now == _recording) {
+      // The position may have come or gone.
+      final off = widget.noPosition?.call() ?? false;
+      if (off != _noPosition) setState(() => _noPosition = off);
+      return;
+    }
     setState(() => _recording = now);
     _read();
   }
@@ -246,7 +265,8 @@ class _TracksScreenState extends State<TracksScreen> {
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final red = theme.extension<DhruvaColors>()?.mob ?? theme.colorScheme.error;
     final sizes = DhruvaSizes.of(context);
     final recording = _recording != null;
     final top = Column(
@@ -254,31 +274,48 @@ class _TracksScreenState extends State<TracksScreen> {
       children: [
         Padding(
           padding: EdgeInsets.all(sizes.pagePad),
-          child: OutlinedButton(
-            key: const Key('trackToggleButton'),
-            style: OutlinedButton.styleFrom(minimumSize: Size(0, sizes.button)),
-            onPressed: _toggle,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (recording) ...[
-                  Container(
-                    key: const Key('recordingDot'),
-                    width: sizes.gap,
-                    height: sizes.gap,
-                    decoration: BoxDecoration(
-                      color: scheme.error,
-                      shape: BoxShape.circle,
-                    ),
+          // Start is the page's main button; Stop is outlined, with the dot.
+          child: recording
+              ? OutlinedButton(
+                  key: const Key('trackToggleButton'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: Size(0, sizes.button),
                   ),
-                  SizedBox(width: sizes.gap),
-                ],
-                Text(recording ? 'Stop track · recording' : 'Start track'),
-              ],
+                  onPressed: _toggle,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        key: const Key('recordingDot'),
+                        width: sizes.gap,
+                        height: sizes.gap,
+                        decoration: BoxDecoration(
+                          color: red,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      SizedBox(width: sizes.gap),
+                      const Text('Stop track'),
+                    ],
+                  ),
+                )
+              : MainButton(
+                  key: const Key('trackToggleButton'),
+                  minimumSize: Size(0, sizes.button),
+                  onPressed: _noPosition ? null : _toggle,
+                  label: const Text('Start track'),
+                ),
+        ),
+        if (_noPosition && !recording)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+            child: Text(
+              'Start track needs GPS.',
+              textAlign: TextAlign.center,
+              style: text.bodyMedium,
             ),
           ),
-        ),
-        if (_error != null)
+        if (_error != null && !_down)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
             child: Text(_error!, style: text.titleMedium),
@@ -304,9 +341,12 @@ class _TracksScreenState extends State<TracksScreen> {
       ],
       child: TopThenList(
         top: top,
-        empty: Text('No tracks yet', style: text.titleLarge),
+        empty: Text(
+          _down ? notAvailable : 'No tracks yet',
+          style: text.titleLarge,
+        ),
         padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-        itemCount: rows.length,
+        itemCount: _down ? 0 : rows.length,
         separatorBuilder: (_, _) => const Divider(),
         itemBuilder: (context, i) {
           final t = rows[i];
@@ -319,7 +359,7 @@ class _TracksScreenState extends State<TracksScreen> {
           return QuietRow(
             key: Key('trackRow_${t.id}'),
             title: t.name,
-            tag: t.id == _recording ? const Text('RECORDING') : null,
+            detailLead: t.id == _recording ? 'Recording' : null,
             detail: detail,
             open: _open == t.id,
             onTap: () => _tap(t),

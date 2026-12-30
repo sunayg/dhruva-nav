@@ -3,5 +3,5 @@
 package dhruva:chart-time-no-export-test;
 
 world chart-time-no-export {
-    include dhruva:plugin/plugin@0.1.0;
+    include dhruva:plugin/plugin@0.2.0;
 }

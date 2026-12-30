@@ -14,6 +14,15 @@ class FakeEngineApi extends EngineApi {
   final _events = StreamController<EngineEventDto>.broadcast();
 
   PositionFixDto? fix;
+
+  /// What [positionIsOld] returns; a fix clears it.
+  bool positionOld = false;
+
+  void emitPositionOld() {
+    positionOld = true;
+    emit(const EngineEventDto(kind: EngineEventKind.positionOld));
+  }
+
   AnchorStateDto anchor = const AnchorStateDto(
     kind: AnchorStateKind.disarmed,
     isAlarm: false,
@@ -37,7 +46,10 @@ class FakeEngineApi extends EngineApi {
   ]);
 
   void emit(EngineEventDto e) {
-    if (e.kind == EngineEventKind.fix) fix = e.fix;
+    if (e.kind == EngineEventKind.fix) {
+      fix = e.fix;
+      positionOld = false;
+    }
     _events.add(e);
   }
 
@@ -886,11 +898,17 @@ class FakeEngineApi extends EngineApi {
       throw fail;
     }
     if (name.trim().isEmpty) {
-      folderNames.remove(folder);
+      folderNames.remove(_norm(folder));
     } else {
-      folderNames[folder] = name.trim();
+      folderNames[_norm(folder)] = name.trim();
     }
     _chartsChanged();
+  }
+
+  @override
+  String chartFolderName(String folder) {
+    final p = _norm(folder);
+    return folderNames[p] ?? p.substring(p.lastIndexOf('/') + 1);
   }
 
   @override
@@ -988,6 +1006,16 @@ class FakeEngineApi extends EngineApi {
     );
   }
 
+  /// What [chartCard] answers; every request is kept (lat, lon, z).
+  ChartCardKind? card;
+  final cardRequests = <(double, double, int)>[];
+
+  @override
+  Future<ChartCardKind?> chartCard(double lat, double lon, int z) async {
+    cardRequests.add((lat, lon, z));
+    return card;
+  }
+
   @override
   String newChartGroupId() => 'group-${++_groupIds}';
 
@@ -1023,6 +1051,9 @@ class FakeEngineApi extends EngineApi {
     simConfig = cfg;
     simulating.value = cfg != null;
   }
+
+  @override
+  bool positionIsOld() => positionOld && fix != null;
 
   @override
   PositionFixDto? lastFix() {
@@ -1476,6 +1507,7 @@ class FakeEngineApi extends EngineApi {
     if (failActivate != null) throw failActivate!;
     activated.add(id);
     activeId = id;
+    activeNext = 0;
     followedCopy = routes[id];
     // Like the engine: no status until the next fix.
     follow = null;
@@ -1495,6 +1527,38 @@ class FakeEngineApi extends EngineApi {
 
   @override
   String? activeRouteId() => activeId;
+
+  /// The followed route's next point, while one is followed.
+  int activeNext = 0;
+  @override
+  int? activeRouteNext() => activeId == null ? null : activeNext;
+
+  /// Every [goToRoutePoint] call: route id, from, to.
+  final goToCalls = <(String, int, int)>[];
+
+  /// When set, [goToRoutePoint] throws it and nothing changes.
+  BridgeError? failGoTo;
+
+  /// Where the next [goToRoutePoint] ends up, when the boat has already
+  /// reached the point asked for.
+  int? goToLands;
+
+  @override
+  Future<void> goToRoutePoint(String routeId, int from, int to) async {
+    goToCalls.add((routeId, from, to));
+    if (failGoTo != null) throw failGoTo!;
+    if (from != activeNext) {
+      throw const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'The next point has changed',
+      );
+    }
+    activeNext = goToLands ?? to;
+    goToLands = null;
+    // The fake works out no status; a test sets [follow] itself.
+    follow = null;
+    emit(const EngineEventDto(kind: EngineEventKind.follow));
+  }
 
   /// When set, [activeRoute] throws it.
   BridgeError? failActiveRoute;
@@ -1554,6 +1618,12 @@ class FakeEngineApi extends EngineApi {
 
   /// When set, [moveMobMark] throws it.
   Object? moveMobMarkError;
+
+  /// When set, [undoMobMove] throws it.
+  Object? undoMobMoveError;
+
+  /// Each mark as it was before its moves, newest last.
+  final _mobBeforeMove = <String, List<MobMarkDto>>{};
 
   /// When set, [silenceMob] throws it.
   Object? silenceMobError;
@@ -1719,7 +1789,7 @@ class FakeEngineApi extends EngineApi {
     movedMobTo = to;
     final fail = moveMobMarkError;
     if (fail != null) throw fail;
-    _knownMark(id);
+    (_mobBeforeMove[id] ??= []).add(_knownMark(id));
     emitMob(
       MobStateDto(
         active: mob.active,
@@ -1741,6 +1811,42 @@ class FakeEngineApi extends EngineApi {
               )
             else
               m,
+        ],
+        targetId: mob.targetId,
+        guidance: mob.guidance,
+        causes: mob.causes,
+        sounding: mob.sounding,
+        elapsedS: mob.elapsedS,
+        tickSeq: mob.tickSeq,
+        saveError: mob.saveError,
+        restored: mob.restored,
+        simulatorNote: mob.simulatorNote,
+        suspendedRoute: mob.suspendedRoute,
+      ),
+    );
+  }
+
+  /// Like the engine: puts the mark back as it was before its last move.
+  @override
+  void undoMobMove(String id) {
+    mobCalls.add('undoMobMove');
+    final fail = undoMobMoveError;
+    if (fail != null) throw fail;
+    _knownMark(id);
+    final before = _mobBeforeMove[id];
+    if (before == null || before.isEmpty) {
+      throw BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'there is no move to take back',
+      );
+    }
+    final was = before.removeLast();
+    emitMob(
+      MobStateDto(
+        active: mob.active,
+        marks: [
+          for (final m in mob.marks)
+            if (m.id == id) was else m,
         ],
         targetId: mob.targetId,
         guidance: mob.guidance,
@@ -1816,6 +1922,7 @@ class FakeEngineApi extends EngineApi {
     if (gate != null) await gate.future;
     final err = clearMobError;
     if (err != null) throw err;
+    _mobBeforeMove.clear();
     final saved = mob.marks.where((m) => m.pos != null).length;
     final skipped = [
       for (final m in mob.marks)
@@ -1882,6 +1989,15 @@ class FakeEngineApi extends EngineApi {
 
   @override
   String? recordingTrack() => recording;
+
+  /// The recording's points, oldest first, for [recordingPath].
+  List<LatLonDto> recordingPoints = [];
+  @override
+  Future<List<LatLonDto>> recordingPath(int max) async {
+    if (recording == null) return [];
+    final skip = recordingPoints.length - max;
+    return recordingPoints.sublist(skip > 0 ? skip : 0);
+  }
 
   /// When set, [getTrack] and [deleteTrack] wait for it: a call still in
   /// flight, as a delete of a 2M-point track is.
@@ -2027,6 +2143,13 @@ class FakeEngineApi extends EngineApi {
   BridgeError? tidePredictionError;
   TideDayDto tideDay = const TideDayDto(startMs: 0, endMs: 86400000);
 
+  /// What `tideNow` gives; `notFound` when null.
+  TideNowDto? tideNowResult;
+  BridgeError? tideNowError;
+
+  /// `tideNow` arguments: (id, atMs).
+  final tideNowQueries = <(String, int)>[];
+
   /// Paths of each `addTideFiles` call.
   final addedTideFiles = <List<String>>[];
 
@@ -2083,6 +2206,15 @@ class FakeEngineApi extends EngineApi {
     final err = tidePredictionError;
     if (err != null) throw err;
     return tidePredictionResult ??
+        (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
+  }
+
+  @override
+  Future<TideNowDto> tideNow(String id, int atMs) async {
+    tideNowQueries.add((id, atMs));
+    final err = tideNowError;
+    if (err != null) throw err;
+    return tideNowResult ??
         (throw const BridgeError(kind: BridgeErrorKind.notFound, message: ''));
   }
 
@@ -2145,27 +2277,27 @@ class FakeEngineApi extends EngineApi {
   /// of the features drawn at [pluginNowMs].
   final pluginTileShown = <(String, List<String>)>[];
 
-  /// The weather field layers the fake engine has. [setFieldLayer] changes
-  /// them and sends no event, as the engine does not.
+  /// The field layers the fake engine has. A test changes them and calls
+  /// [emitFieldsChanged].
   List<FieldLayerDto> fieldLayerList = [];
   int fieldLayersCalls = 0;
   Object? fieldLayersError;
 
-  /// Every [fieldTile] request: layer, z, x, y.
+  /// Every [fieldWashTile] or [fieldMarksTile] request: layer, z, x, y.
   final fieldTileRequests = <(String, int, int, int)>[];
   FieldTileDto? fieldTileResult;
 
-  /// How long [fieldTile] takes to answer (zero: at once).
+  /// How long [fieldWashTile] or [fieldMarksTile] takes to answer (zero: at once).
   Duration fieldTileDelay = Duration.zero;
 
-  /// The time each [fieldTile] was asked for (what the engine draws).
+  /// The time each [fieldWashTile] or [fieldMarksTile] was asked for (what the engine draws).
   final fieldTileTimes = <int>[];
 
-  /// When set, how long [fieldTile] takes for a tile of that time (instead
+  /// When set, how long [fieldWashTile] or [fieldMarksTile] takes for a tile of that time (instead
   /// of [fieldTileDelay]): to make answers arrive out of order.
   Duration Function(int timeMs)? fieldTileDelayFor;
 
-  /// When set, [fieldTile] throws this (after [fieldTileDelay]).
+  /// When set, [fieldWashTile] or [fieldMarksTile] throws this (after [fieldTileDelay]).
   Object? fieldTileError;
 
   /// What [fieldLegend] returns.
@@ -2177,10 +2309,35 @@ class FakeEngineApi extends EngineApi {
   bool chartTimeWorks = true;
   final chartTimeSets = <int?>[];
 
-  /// What [weatherAt] returns, and the points it was asked for.
-  List<WeatherValueDto> weatherValues = [];
-  final weatherAsked = <(double, double)>[];
-  Object? weatherError;
+  /// What [fieldsAt] returns, and the points it was asked for.
+  List<PointValueDto> pointValues = [];
+  final fieldsAsked = <(double, double)>[];
+  Object? fieldsError;
+
+  /// What [pluginChartButtons] lists (less those of a plugin switched off),
+  /// and the presses. [emitChartButtonsChanged] after changing it.
+  List<ChartButtonDto> chartButtonList = [];
+  final pressedChartButtons = <(String, String)>[];
+
+  /// What [pluginPlaceButtons] lists, the presses, and what the next press
+  /// is refused with.
+  List<PlaceButtonDto> placeButtonList = [];
+  final pressedPlaces = <(String, String, LatLonDto, String?)>[];
+  String? pressPlaceRefusal;
+
+  /// What [pluginPickAt] answers, and each tap asked about.
+  PanelPickDto? panelPick;
+  final panelPickTaps = <(LatLonDto, double, double)>[];
+
+  /// What [fieldHere] answers for a plugin's field ids, and each call.
+  FieldHereDto? Function(String plugin, List<String> ids)? fieldHereResult;
+  final fieldHereCalls = <(String, List<String>, LatLonDto?, LatLonDto)>[];
+
+  /// The plugins the person switched off.
+  final hiddenPlugins = <String>{};
+
+  /// What [shownAreas] answers, by plugin.
+  Map<String, List<GeoBoxDto>> shownAreasByPlugin = {};
 
   /// What [pluginPanels] lists (the engine lists the panels of running
   /// plugins; set it and send a stateChanged event).
@@ -2280,12 +2437,17 @@ class FakeEngineApi extends EngineApi {
   }
 
   /// Put a plugin in a state the engine would (a fault, strikes), with the
-  /// engine's reason text.
-  void setPluginState(String id, PluginStateDto state, {String? reason}) {
+  /// engine's reason text. [quietly]: its event has not arrived yet.
+  void setPluginState(
+    String id,
+    PluginStateDto state, {
+    String? reason,
+    bool quietly = false,
+  }) {
     _plugin(id)
       ..state = state
       ..stateReason = reason;
-    _changed(id);
+    if (!quietly) _changed(id);
   }
 
   @override
@@ -2502,9 +2664,11 @@ class FakeEngineApi extends EngineApi {
           source: l.source,
           runMs: l.runMs,
           validTimes: l.validTimes,
-          on_: l.on_,
+          on_: l.on_ && !hiddenPlugins.contains(l.plugin),
           look: l.look,
           looks: l.looks,
+          wash: l.wash,
+          marks: l.marks,
           inRangeAtChartTime:
               l.validTimes.inner.isNotEmpty &&
               t >= l.validTimes.inner.first &&
@@ -2515,33 +2679,7 @@ class FakeEngineApi extends EngineApi {
     ];
   }
 
-  @override
-  Future<void> setFieldLayer(String id, bool on, FieldLookDto look) async {
-    final i = fieldLayerList.indexWhere((l) => l.id == id);
-    if (i < 0) throw _plugErr(BridgeErrorKind.notFound, 'no such field layer');
-    final l = fieldLayerList[i];
-    if (!l.looks.contains(look)) {
-      throw _plugErr(BridgeErrorKind.invalidInput, 'no such look');
-    }
-    fieldLayerList = List.of(fieldLayerList)
-      ..[i] = FieldLayerDto(
-        id: l.id,
-        plugin: l.plugin,
-        quantity: l.quantity,
-        source: l.source,
-        runMs: l.runMs,
-        validTimes: l.validTimes,
-        on_: on,
-        look: look,
-        looks: l.looks,
-        inRangeAtChartTime: l.inRangeAtChartTime,
-        stopped: l.stopped,
-        generation: l.generation,
-      );
-  }
-
-  @override
-  Future<FieldTileDto?> fieldTile(
+  Future<FieldTileDto?> _fieldAnswer(
     String layer,
     int z,
     int x,
@@ -2558,6 +2696,59 @@ class FakeEngineApi extends EngineApi {
     }
     if (fieldTileError case final e?) throw e;
     return fieldTileResult;
+  }
+
+  @override
+  Future<FieldTileDto?> fieldWashTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+    int timeMs,
+  ) async {
+    final t = await _fieldAnswer(layer, z, x, y, pxPerMm, mode, timeMs);
+    return t == null || !t.png ? null : t;
+  }
+
+  @override
+  Future<FieldTileDto?> fieldMarksTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+    int timeMs,
+  ) async {
+    final t = await _fieldAnswer(layer, z, x, y, pxPerMm, mode, timeMs);
+    return t == null || t.png ? null : t;
+  }
+
+  @override
+  Uint8List fieldPalette(ColourModeDto mode) {
+    final night = mode == ColourModeDto.night;
+    final ink = night ? [200, 0, 0, 255] : [14, 24, 38, 255];
+    final outline = night ? [0, 0, 0, 255] : [255, 255, 255, 255];
+    return Uint8List.fromList([...pluginPalette(mode), ...ink, ...outline]);
+  }
+
+  /// The sizes last set with [setFieldMarkSizes].
+  FieldMarkSizesDto? fieldMarkSizes;
+
+  @override
+  void setFieldMarkSizes(FieldMarkSizesDto sizes) => fieldMarkSizes = sizes;
+
+  /// What [fieldGlyphs] returns, and the calls made: mode and scale.
+  FieldGlyphsDto? fieldGlyphsResult;
+  final fieldGlyphsCalls = <(ColourModeDto, double)>[];
+
+  @override
+  FieldGlyphsDto fieldGlyphs(ColourModeDto mode, double scale, double pxPerMm) {
+    fieldGlyphsCalls.add((mode, scale));
+    return fieldGlyphsResult ??
+        FieldGlyphsDto(png: Uint8List(0), symbols: const []);
   }
 
   @override
@@ -2580,15 +2771,107 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<List<int>> chartTimeSteps() async => ({
     for (final l in fieldLayerList)
-      if (l.on_) ...l.validTimes.inner,
+      if (l.on_ && !hiddenPlugins.contains(l.plugin)) ...l.validTimes.inner,
   }.toList()..sort());
 
   @override
-  Future<List<WeatherValueDto>> weatherAt(double lat, double lon) async {
-    weatherAsked.add((lat, lon));
-    if (weatherError case final e?) throw e;
-    return weatherValues;
+  Future<List<PointValueDto>> fieldsAt(double lat, double lon) async {
+    fieldsAsked.add((lat, lon));
+    if (fieldsError case final e?) throw e;
+    return pointValues;
   }
+
+  @override
+  List<ChartButtonDto> pluginChartButtons() => [
+    for (final b in chartButtonList)
+      if (!hiddenPlugins.contains(b.plugin)) b,
+  ];
+
+  @override
+  Future<void> pluginPressChartButton(String plugin, String id) async {
+    pressedChartButtons.add((plugin, id));
+  }
+
+  @override
+  Future<PanelPickDto?> pluginPickAt(
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  ) async {
+    panelPickTaps.add((at, zoom, radiusPx));
+    return panelPick;
+  }
+
+  @override
+  List<PlaceButtonDto> pluginPlaceButtons() => placeButtonList;
+
+  @override
+  Future<void> pluginPressPlace(
+    String plugin,
+    String command,
+    LatLonDto at,
+    String? name,
+  ) async {
+    if (pressPlaceRefusal case final why?) {
+      throw BridgeError(kind: BridgeErrorKind.invalidInput, message: why);
+    }
+    pressedPlaces.add((plugin, command, at, name));
+  }
+
+  @override
+  Future<FieldHereDto?> fieldHere(
+    String plugin,
+    List<String> fieldIds,
+    LatLonDto? boat,
+    LatLonDto mid,
+  ) async {
+    fieldHereCalls.add((plugin, fieldIds, boat, mid));
+    return fieldHereResult?.call(plugin, fieldIds);
+  }
+
+  @override
+  bool pluginShown(String plugin) => !hiddenPlugins.contains(plugin);
+
+  @override
+  Future<void> setPluginShown(String plugin, bool on) async {
+    on ? hiddenPlugins.remove(plugin) : hiddenPlugins.add(plugin);
+    // As the engine does: everything is read again.
+    emitChartButtonsChanged();
+    emitFieldsChanged();
+    for (final l in pluginLayerList.where((l) => l.plugin == plugin)) {
+      emitPluginEvent(
+        PluginEventDto(
+          kind: PluginEventKind.layerChanged,
+          plugin: plugin,
+          layer: l.layer,
+          extensions: const [],
+          names: const [],
+        ),
+      );
+    }
+  }
+
+  @override
+  List<GeoBoxDto> shownAreas(String plugin) => hiddenPlugins.contains(plugin)
+      ? const []
+      : shownAreasByPlugin[plugin] ?? const [];
+
+  /// What [fieldGaps] gives for a time.
+  List<FieldGapDto> Function(int timeMs) fieldGapsAt = (_) => const [];
+
+  @override
+  List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs) => [
+    for (final g in fieldGapsAt(timeMs))
+      if (!hiddenPlugins.contains(g.plugin)) g,
+  ];
+
+  void emitChartButtonsChanged() => emitPluginEvent(
+    const PluginEventDto(
+      kind: PluginEventKind.chartButtonsChanged,
+      extensions: [],
+      names: [],
+    ),
+  );
 
   /// Like the engine's list: the drafts without their points.
   @override
@@ -2599,9 +2882,13 @@ class FakeEngineApi extends EngineApi {
   /// The ids [draftPoints] was asked for.
   final draftPointRequests = <String>[];
 
+  /// While set, [draftPoints] waits for it (a slow engine).
+  Completer<void>? draftPointsGate;
+
   @override
   Future<List<DraftPointDto>> draftPoints(String id) async {
     draftPointRequests.add(id);
+    await draftPointsGate?.future;
     return [for (final d in draftList.where((d) => d.id == id)) ...d.points];
   }
 

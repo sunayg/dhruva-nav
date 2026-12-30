@@ -626,9 +626,14 @@ pub fn scan_folder_skipping(
                 complete = false;
                 continue;
             };
-            let Ok(md) = std::fs::symlink_metadata(e.path()) else {
-                complete = false;
-                continue;
+            let md = match std::fs::symlink_metadata(e.path()) {
+                Ok(md) => md,
+                // Removed since it was listed: it holds nothing.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
             };
             if md.is_dir() {
                 entries += 1;
@@ -1463,6 +1468,35 @@ mod tests {
     }
 
     #[test]
+    fn a_file_removed_while_the_folder_is_scanned_is_not_a_failed_scan() {
+        // A plugin writes and removes its files while the scan walks them:
+        // an incomplete scan counts as over quota and stops it.
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..2000 {
+            std::fs::write(d.path().join(format!("f{i}")), b"").unwrap();
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let churn = {
+            let (stop, dir) = (stop.clone(), d.path().to_path_buf());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    for i in 0..2000 {
+                        let p = dir.join(format!("f{i}"));
+                        std::fs::remove_file(&p).unwrap();
+                        std::fs::write(&p, b"").unwrap();
+                    }
+                }
+            })
+        };
+        let failed = (0..200)
+            .filter(|_| !scan_folder(d.path(), 100_000, 4).complete)
+            .count();
+        stop.store(true, Ordering::Relaxed);
+        churn.join().unwrap();
+        assert_eq!(failed, 0, "of 200 scans");
+    }
+
+    #[test]
     fn a_scan_stops_at_its_limits_and_counts_that_as_over() {
         let d = tempfile::tempdir().unwrap();
         for i in 0..50 {
@@ -1523,5 +1557,32 @@ mod tests {
             1000,
         );
         assert!(!cell.over());
+    }
+
+    /// A plugin writes and removes files while its folder is measured. A
+    /// file that goes between the listing and the look at it is not an
+    /// unreadable one: that would stop the plugin as over its storage.
+    #[test]
+    fn a_file_removed_during_the_scan_does_not_spoil_it() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..500 {
+            std::fs::write(d.path().join(format!("f{i}")), b"x").unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    for i in 0..500 {
+                        let f = d.path().join(format!("f{i}"));
+                        std::fs::remove_file(&f).unwrap();
+                        std::fs::write(&f, b"x").unwrap();
+                    }
+                }
+            });
+            let whole = (0..300).all(|_| scan_folder(d.path(), 10_000, 8).complete);
+            stop.store(true, Ordering::Relaxed);
+            assert!(whole, "a removed file counted as unreadable");
+        });
     }
 }

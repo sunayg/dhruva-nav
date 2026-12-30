@@ -66,7 +66,7 @@ impl PanelError {
 }
 
 /// Coalesces changes into events at least `every` apart, the last one always
-/// told. Used for panels, jobs and forecasts.
+/// told. Used for panels, jobs and fields.
 #[derive(Default)]
 pub(super) struct Gate {
     last: Option<Duration>,
@@ -108,6 +108,15 @@ impl Gate {
     }
 }
 
+/// A list of rows that says (hint `chart`) which layer draws its rows.
+pub(super) struct ChartList {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    pub layer: String,
+    pub rows: Vec<String>,
+}
+
 struct Entry {
     tree: UiNode,
     gate: Gate,
@@ -147,6 +156,17 @@ fn clean_kind(k: &mut UiKind) {
             }
         }
         UiKind::Area { label, .. } => c(label),
+        UiKind::Rows { label, rows, .. } => {
+            c(label);
+            for row in rows {
+                c(&mut row.title);
+                for cell in row.detail.iter_mut().chain(&mut row.value) {
+                    if let Cell::Text(t) = cell {
+                        c(t);
+                    }
+                }
+            }
+        }
         UiKind::Progress { text, .. } | UiKind::Status { text, .. } => c(text),
         UiKind::Toggle { label, .. }
         | UiKind::Number { label, .. }
@@ -328,6 +348,33 @@ impl Panels {
             .map(|e| e.tree.clone())
     }
 
+    /// Every list with a `chart` hint that can be picked from: not greyed
+    /// out, and in nothing that is.
+    pub(super) fn chart_lists(&self) -> Vec<ChartList> {
+        let mut out = Vec::new();
+        for ((plugin, panel), e) in lock(&self.m).iter() {
+            let mut todo = vec![&e.tree];
+            while let Some(n) = todo.pop() {
+                if n.off.is_some() {
+                    continue;
+                }
+                if let UiKind::Rows { rows, .. } = &n.kind
+                    && let Some((_, layer)) = n.hints.iter().find(|(k, _)| k == "chart")
+                {
+                    out.push(ChartList {
+                        plugin: plugin.clone(),
+                        panel: panel.clone(),
+                        node: n.id.clone(),
+                        layer: layer.clone(),
+                        rows: rows.iter().map(|r| r.id.clone()).collect(),
+                    });
+                }
+                todo.extend(n.children.iter().rev());
+            }
+        }
+        out
+    }
+
     /// Panels with a change the app has not been told of, whose 100 ms are
     /// over. Each is returned once.
     pub fn due(&self, now: Duration) -> Vec<(String, String)> {
@@ -375,6 +422,14 @@ impl Panels {
         }
         if off {
             return Err(ActionError::Off);
+        }
+        // A row that went while the person was tapping it is dropped, as a
+        // greyed control is.
+        if let (UiKind::Rows { rows, .. }, UiAction::PickRow(id)) = (&n.kind, action) {
+            return match rows.iter().any(|r| r.id == *id) {
+                true => Ok(()),
+                false => Err(ActionError::Off),
+            };
         }
         action_fits(&n.kind, action).map_err(ActionError::Misfit)
     }

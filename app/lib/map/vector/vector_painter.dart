@@ -14,6 +14,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_map/flutter_map.dart' show MapCamera;
 
 import '../../engine/engine_api.dart';
+import 'danger_marks.dart';
 import 'draw_list.dart';
 import 'symbol_atlas.dart';
 import 'tile_images.dart';
@@ -103,6 +104,10 @@ class VectorStandIn {
   int get hashCode => Object.hash(view, z, x, y);
 }
 
+/// The most a plugin's filled area may be opaque: the engine caps it there
+/// (`plugins/layers.rs`).
+const int kMaxAreaAlpha = 128;
+
 /// A decoded draw list made ready to paint: vertices and paths are built
 /// once here, text paragraphs and symbol batches once per colour table and
 /// atlas.
@@ -113,6 +118,16 @@ class PreparedTile {
     this._labels,
     this._firstRound,
     this._plainText,
+    this.clears,
+  );
+
+  /// What the tile marks as a danger: radius in logical pixels and x, y
+  /// pairs in tile units ([ClearItem]).
+  final List<(Float32List, double)> clears;
+
+  /// The tile has filled areas that [VectorPainter.keepClear] cuts.
+  late final bool hasAreas = _geom.any(
+    (o) => o is _Tris && o.alpha <= kMaxAreaAlpha,
   );
 
   /// [pxPerMm] is the density the list was built at; by default the
@@ -121,6 +136,7 @@ class PreparedTile {
     final ppm = sanePxPerMm(pxPerMm ?? logicalPxPerMm());
     final geom = <_Op>[];
     final labels = <_Op>[];
+    final clears = <(Float32List, double)>[];
     var anyLabel = false;
     // Labels between two clip items: all symbols in one drawRawAtlas
     // call, then the texts in list order.
@@ -168,6 +184,10 @@ class PreparedTile {
           final c = _Clip(_clipOutPath(item.rings));
           geom.add(c);
           labels.add(c);
+        case ClearItem():
+          if (item.radiusPx > 0 && item.points.length >= 2) {
+            clears.add((item.points, math.min(item.radiusPx, _maxLinePx)));
+          }
         case ClipResetItem():
           flush();
           geom.add(const _Reset());
@@ -183,6 +203,7 @@ class PreparedTile {
       kept,
       kept.any((o) => o is _Symbols || (o is _Text && o.item.important)),
       kept.any((o) => o is _Text && !o.item.important),
+      clears,
     );
   }
 
@@ -293,8 +314,8 @@ class _Symbols extends _Op {
   ui.Image? _atlas;
   Map<int, S52SymbolDto>? _symbols;
 
-  /// Per drawn symbol: x, y (tile units), rotation (deg), scale, pivot x,
-  /// pivot y.
+  /// Per drawn symbol: x, y (tile units), rotation (deg), scale (the size
+  /// factor of the symbol included), pivot x, pivot y.
   Float32List _params = Float32List(0);
   Float32List _rects = Float32List(0);
   Float32List _transforms = Float32List(0);
@@ -313,7 +334,7 @@ class _Symbols extends _Op {
       final (x, y, w, h) = (def.x, def.y, def.w, def.h);
       if (w == 0 || h == 0) continue;
       if (x + w > atlas.width || y + h > atlas.height) continue;
-      final k = def.widthMm * ppm / w;
+      final k = def.widthMm * ppm / w * s.size;
       if (!(k > 0 && k.isFinite)) continue;
       params.addAll([
         s.x,
@@ -345,31 +366,58 @@ class _Text extends _Op {
   ui.Paragraph paragraph(VectorStyle style) {
     final p = _para;
     if (p != null && identical(_colours, style.colours)) return p;
-    p?.dispose();
+    dispose();
+    final outline = style.textOutline;
+    if (outline != null) {
+      _under = _build(
+        ui.TextStyle(
+          foreground: Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 2 * _outlinePx
+            ..strokeJoin = StrokeJoin.round
+            ..color = style.colour(outline),
+          fontFamily: kChartFontFamily,
+          fontSize: item.sizePx,
+          fontFeatures: const [ui.FontFeature.disable('kern')],
+        ),
+      );
+    }
+    _colours = style.colours;
+    return _para = _build(
+      ui.TextStyle(
+        color: style.colour(item.colour),
+        fontFamily: kChartFontFamily,
+        fontSize: item.sizePx,
+        fontFeatures: const [ui.FontFeature.disable('kern')],
+      ),
+    );
+  }
+
+  /// The outline under the text, once [paragraph] has made it.
+  ui.Paragraph? get under => _under;
+  ui.Paragraph? _under;
+
+  ui.Paragraph _build(ui.TextStyle text) {
     final b =
         ui.ParagraphBuilder(
             ui.ParagraphStyle(maxLines: 1, textDirection: ui.TextDirection.ltr),
           )
-          ..pushStyle(
-            ui.TextStyle(
-              color: style.colour(item.colour),
-              fontFamily: kChartFontFamily,
-              fontSize: item.sizePx,
-              fontFeatures: const [ui.FontFeature.disable('kern')],
-            ),
-          )
+          ..pushStyle(text)
           ..addText(item.text);
-    final para = b.build()
+    return b.build()
       ..layout(const ui.ParagraphConstraints(width: double.infinity));
-    _colours = style.colours;
-    return _para = para;
   }
 
   void dispose() {
     _para?.dispose();
     _para = null;
+    _under?.dispose();
+    _under = null;
   }
 }
+
+/// The outline of a field's text, on each side (the wind look design §3).
+const _outlinePx = 1.3;
 
 /// Paints the visible tiles: first every tile's areas and lines, each
 /// clipped to its tile, then every tile's symbols and text, unclipped by
@@ -415,7 +463,12 @@ class VectorPainter extends CustomPainter {
     this.devicePixelRatio = 1.0,
     this.settled = true,
     this.tick = 0,
-  });
+    this.keepClear,
+  }) : super(repaint: keepClear);
+
+  /// Filled areas are cut out where this marks a danger; lines and symbols
+  /// are drawn as they are.
+  final DangerMarks? keepClear;
 
   final MapCamera camera;
   final List<VectorTileView> tiles;
@@ -484,19 +537,23 @@ class VectorPainter extends CustomPainter {
       for (final t in tiles)
         if (!t.tile.disposed) (t, _Xform(camera, t.z, t.x, t.y)),
     ]..sort((a, b) => _byTile(a.$1, b.$1));
-    final cache = images;
+    final marks =
+        (keepClear?.isEmpty ?? true) || !tiles.any((t) => t.tile.hasAreas)
+        ? null
+        : keepClear;
+    // A tile's image would hold its fills, so none is used when some of
+    // them must be cut out.
+    final cache = marks == null ? images : null;
     cache?.beginFrame();
-    // Stand-ins first: each is cut to a missing tile, which no tile of
-    // the current zoom covers.
-    for (final s in standIns) {
-      if (!s.view.tile.disposed) _standIn(canvas, cache, s);
-    }
-    for (final (view, xf) in views) {
-      if (cache != null && xf.axisAligned) {
-        _cachedGeometry(canvas, cache, view, xf);
-      } else {
-        _geometry(canvas, view.tile, xf);
-      }
+    if (marks != null) {
+      // The fills alone, cut; then everything else over them.
+      canvas.saveLayer(null, Paint());
+      _areasAndLines(canvas, cache, views, fills: true);
+      marks.cutOut(canvas, camera);
+      canvas.restore();
+      _areasAndLines(canvas, cache, views, fills: false);
+    } else {
+      _areasAndLines(canvas, cache, views);
     }
     _textCount = 0;
     for (final (view, xf) in views) {
@@ -507,6 +564,28 @@ class VectorPainter extends CustomPainter {
     for (final (view, xf) in views) {
       if (view.tile._plainText) {
         _labels(canvas, view.tile, xf, size, important: false);
+      }
+    }
+  }
+
+  /// The stand-ins' and the tiles' areas and lines; with [fills] only the
+  /// filled areas (true) or only the rest (false).
+  void _areasAndLines(
+    Canvas canvas,
+    VectorTileImages? cache,
+    List<(VectorTileView, _Xform)> views, {
+    bool? fills,
+  }) {
+    // Stand-ins first: each is cut to a missing tile, which no tile of
+    // the current zoom covers.
+    for (final s in standIns) {
+      if (!s.view.tile.disposed) _standIn(canvas, cache, s, fills);
+    }
+    for (final (view, xf) in views) {
+      if (cache != null && xf.axisAligned) {
+        _cachedGeometry(canvas, cache, view, xf);
+      } else {
+        _geometry(canvas, view.tile, xf, fills: fills);
       }
     }
   }
@@ -556,7 +635,12 @@ class VectorPainter extends CustomPainter {
   /// A stand-in's areas and lines, cut to the tile it stands in for: from
   /// its image if it has one, scaled; else drawn live. Never drawn into a
   /// new image: it shows only until the missing tile comes.
-  void _standIn(Canvas canvas, VectorTileImages? cache, VectorStandIn s) {
+  void _standIn(
+    Canvas canvas,
+    VectorTileImages? cache,
+    VectorStandIn s,
+    bool? fills,
+  ) {
     final tile = s.view.tile;
     if (tile._geom.isEmpty) return;
     final xf = _Xform(camera, s.view.z, s.view.x, s.view.y);
@@ -569,7 +653,7 @@ class VectorPainter extends CustomPainter {
         doAntiAlias: false,
       );
       canvas.transform(target.inv);
-      _geometry(canvas, tile, xf);
+      _geometry(canvas, tile, xf, fills: fills);
       canvas.restore();
       return;
     }
@@ -579,7 +663,7 @@ class VectorPainter extends CustomPainter {
     if (img != null) {
       _copy(canvas, img, xf, clip);
     } else {
-      _geometry(canvas, tile, xf, clip: clip);
+      _geometry(canvas, tile, xf, clip: clip, fills: fills);
     }
   }
 
@@ -657,7 +741,13 @@ class VectorPainter extends CustomPainter {
 
   /// A tile's areas and lines, drawn live. An axis-aligned tile is cut to
   /// [clip], by default its screen rect.
-  void _geometry(Canvas canvas, PreparedTile tile, _Xform xf, {Rect? clip}) {
+  void _geometry(
+    Canvas canvas,
+    PreparedTile tile,
+    _Xform xf, {
+    Rect? clip,
+    bool? fills,
+  }) {
     if (tile._geom.isEmpty) return;
     canvas.save();
     var open = false;
@@ -682,6 +772,12 @@ class VectorPainter extends CustomPainter {
     }
 
     for (final op in tile._geom) {
+      // Clips apply to both halves.
+      if (fills != null && op is! _Clip && op is! _Reset) {
+        // A filled area is see-through ([kMaxAreaAlpha]); a plugin's
+        // point symbol, also triangles, is not, and is never cut.
+        if (fills != (op is _Tris && op.alpha <= kMaxAreaAlpha)) continue;
+      }
       switch (op) {
         case _Tris():
           if (!open) openRun();
@@ -828,6 +924,9 @@ class VectorPainter extends CustomPainter {
     // Ruling R33: a text over one already drawn this frame is left out.
     if (_overlapsText(left, top, left + w, top + h)) return;
     _addText(left, top, left + w, top + h);
+    if (op.under case final under?) {
+      canvas.drawParagraph(under, Offset(left, top));
+    }
     canvas.drawParagraph(para, Offset(left, top));
   }
 
@@ -839,6 +938,7 @@ class VectorPainter extends CustomPainter {
       !identical(old.camera, camera) ||
       !identical(old.style, style) ||
       !identical(old.images, images) ||
+      !identical(old.keepClear, keepClear) ||
       old.devicePixelRatio != devicePixelRatio ||
       old.settled != settled ||
       old.tick != tick ||

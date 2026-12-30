@@ -71,6 +71,18 @@ pub const MAX_FETCH_BODY: usize = 1 << 20;
 pub const MAX_FETCHED_BODY: usize = 4 << 20;
 /// Table rows (plan Task 11: 500).
 pub const MAX_TABLE_ROWS: usize = 500;
+/// The most chart buttons a plugin may have.
+pub const MAX_CHART_BUTTONS: usize = 3;
+/// The most cells, and characters of text, of a chart button's label.
+pub const MAX_BUTTON_CELLS: usize = 4;
+pub const MAX_BUTTON_CHARS: usize = 40;
+/// The most rows of a `Rows` node, and cells in a row's detail.
+pub const MAX_UI_ROWS: usize = 200;
+pub const MAX_ROW_CELLS: usize = 6;
+/// The most fields `fields.show` may name.
+pub const MAX_SHOWN_FIELDS: usize = 16;
+/// The most fields of one `Cell::FieldHere`.
+pub const MAX_FIELD_HERE_IDS: usize = 8;
 /// Table columns, and cells per row (choice).
 pub const MAX_TABLE_COLUMNS: usize = 64;
 /// Chart series (plan Task 11: 4).

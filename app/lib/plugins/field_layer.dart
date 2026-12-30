@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The weather field layers on the chart (weather plan, Task B5). Each layer
-/// that is on, and has a forecast at the chart time, is drawn from the
+/// The field layers on the chart (design §5.3). Each layer
+/// that is on, and has data at the chart time, is drawn from the
 /// engine's field tiles: a draw list (barbs, arrows, lines, numbers) through
 /// the vector painter with the plugin palette, or a PNG (shading) through a
 /// tile provider. The engine draws for the chart time, so a tile's key holds
@@ -17,11 +17,13 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart';
 
 import '../engine/engine_api.dart';
+import '../theme.dart';
 import '../map/engine_tile_provider.dart' show RenderQueue;
 import '../map/vector/draw_list.dart' show logicalPxPerMm;
+import '../map/vector/danger_marks.dart';
 import '../map/vector/vector_layer.dart';
 import 'time_bar.dart';
-import 'weather_format.dart';
+import 'field_format.dart';
 
 /// How long to wait before each new try when the engine says its plugin
 /// tile pool is busy. After the last the tile is left for the layer to ask
@@ -47,11 +49,13 @@ Future<FieldTileDto?> _askTile(
   int y,
   double pxPerMm,
   ColourModeDto mode,
-  int timeMs,
-) async {
+  int timeMs, {
+  required bool wash,
+}) async {
+  final ask = wash ? api.fieldWashTile : api.fieldMarksTile;
   for (var i = 0; ; i++) {
     try {
-      return await api.fieldTile(layer, z, x, y, pxPerMm, mode, timeMs);
+      return await ask(layer, z, x, y, pxPerMm, mode, timeMs);
     } catch (e) {
       if (!_isBusy(e)) rethrow;
       if (i >= fieldTileBackoff.length) throw const TileBusy();
@@ -60,68 +64,110 @@ Future<FieldTileDto?> _askTile(
   }
 }
 
-/// All the field layers that are on, as map layers.
+/// The palette id of the marks' outline.
+const _outlineColour = 17;
+
+/// The sizes of barbs and arrows in the theme.
+FieldMarkSizesDto fieldMarkSizes(DhruvaSizes s) => FieldMarkSizesDto(
+  staff: s.markStaff,
+  barb: s.markBarb,
+  gap: s.markGap,
+  pennant: s.markPennant,
+  calm: s.markCalm,
+  line: s.markLine,
+  spacing: s.markSpacing,
+);
+
+/// All the field layers that are on, as map layers: every wash first, then
+/// every layer's marks, so no colour lies over a barb.
 class FieldLayers extends StatelessWidget {
   const FieldLayers({
     super.key,
     required this.api,
     required this.mode,
     required this.controller,
+    this.dangerMarks,
   });
+
+  /// Where the chart shows dangers: the wash is left clear there.
+  final DangerMarks? dangerMarks;
 
   final EngineApi api;
   final ColourModeDto mode;
   final ChartTimeController controller;
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-    listenable: controller,
-    builder: (context, _) {
-      // At now the clock moves on every read: the tiles are drawn for the
-      // minute, so they have one key a minute (the bar reads the time
-      // again every minute while a forecast is on).
-      final c = controller.time;
-      final t = c.isNow ? c.utcMs - c.utcMs % 60000 : c.utcMs;
-      final shown = [
-        for (final l in controller.fields)
-          if (l.on_ && fieldInRange(l, t)) l,
-      ];
-      if (shown.isEmpty) return const SizedBox.shrink();
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          for (final l in shown)
-            FieldLayer(
-              key: ValueKey(l.id),
-              api: api,
-              layer: l.id,
-              look: l.look,
-              runMs: l.runMs,
-              dataGeneration: l.generation,
-              chartMs: t,
-              mode: mode,
-            ),
-        ],
-      );
-    },
-  );
+  Widget build(BuildContext context) {
+    final sizes = fieldMarkSizes(DhruvaSizes.of(context));
+    final scale = MediaQuery.devicePixelRatioOf(context);
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        // At now the clock moves on every read: the tiles are drawn for the
+        // minute, so they have one key a minute (the bar reads the time
+        // again every minute while a field layer is on).
+        final c = controller.time;
+        final t = c.isNow ? c.utcMs - c.utcMs % 60000 : c.utcMs;
+        final shown = [
+          for (final l in controller.fields)
+            if (l.on_ && fieldInRange(l, t)) l,
+        ];
+        if (shown.isEmpty) return const SizedBox.shrink();
+        // Before any tile or sprite is asked for.
+        api.setFieldMarkSizes(sizes);
+        FieldLayer layer(FieldLayerDto l, {required bool wash}) => FieldLayer(
+          // Marks of another size or density are other sprites.
+          key: ValueKey((l.id, wash, wash ? null : (sizes, scale))),
+          api: api,
+          layer: l.id,
+          wash: wash,
+          look: l.look,
+          runMs: l.runMs,
+          dataGeneration: l.generation,
+          chartMs: t,
+          mode: mode,
+          sizes: sizes,
+          scale: scale,
+          dangerMarks: wash ? dangerMarks : null,
+        );
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            for (final l in shown)
+              if (l.wash) layer(l, wash: true),
+            for (final l in shown)
+              if (l.marks) layer(l, wash: false),
+          ],
+        );
+      },
+    );
+  }
 }
 
-/// One field layer.
+/// The wash or the marks of one field layer.
 class FieldLayer extends StatelessWidget {
   const FieldLayer({
     super.key,
     required this.api,
     required this.layer,
+    required this.wash,
     required this.look,
     required this.runMs,
     this.dataGeneration = 0,
     required this.chartMs,
     required this.mode,
+    required this.sizes,
+    required this.scale,
+    this.dangerMarks,
   });
+
+  final DangerMarks? dangerMarks;
 
   final EngineApi api;
   final String layer;
+
+  /// The colour under the marks (PNG tiles), or the marks (draw lists).
+  final bool wash;
   final FieldLookDto look;
   final int runMs;
 
@@ -133,17 +179,37 @@ class FieldLayer extends StatelessWidget {
   final int chartMs;
   final ColourModeDto mode;
 
-  /// What the tiles depend on: look, run, data, time and colour mode.
+  /// The sizes of the marks, and the screen's device pixels to a logical one.
+  final FieldMarkSizesDto sizes;
+  final double scale;
+
+  /// What the tiles depend on: look, run, data, time, colour mode and, for
+  /// marks, their sizes.
   int get generation =>
-      Object.hash(look.index, runMs, dataGeneration, chartMs, mode.index) &
+      Object.hash(
+        look.index,
+        runMs,
+        dataGeneration,
+        chartMs,
+        mode.index,
+        wash ? null : sizes,
+      ) &
       0x3fffffff;
 
   Future<Uint8List?> _drawList(int z, int x, int y, double pxPerMm) async {
     // Asked for this widget's time: the time of the generation the tile is
     // kept under, whatever the chart time is when the engine draws it.
-    final t = await _askTile(api, layer, z, x, y, pxPerMm, mode, chartMs);
-    // A PNG here means the look changed under the request: the new
-    // generation asks again.
+    final t = await _askTile(
+      api,
+      layer,
+      z,
+      x,
+      y,
+      pxPerMm,
+      mode,
+      chartMs,
+      wash: false,
+    );
     return t == null || t.png ? null : t.bytes;
   }
 
@@ -151,13 +217,14 @@ class FieldLayer extends StatelessWidget {
   Widget build(BuildContext context) {
     // The same widget at every step (no key that changes): the tiles of the
     // step before stay drawn until the new step's tiles arrive.
-    if (look == FieldLookDto.shading) {
+    if (wash) {
       return FieldPngLayer(
         api: api,
         layer: layer,
         mode: mode,
         generation: generation,
         chartMs: chartMs,
+        dangerMarks: dangerMarks,
       );
     }
     return VectorChartLayer(
@@ -165,7 +232,12 @@ class FieldLayer extends StatelessWidget {
       mode: mode,
       generation: generation,
       tileSource: _drawList,
-      colourSource: (m) => api.pluginPalette(m),
+      colourSource: (m) => api.fieldPalette(m),
+      atlasSource: (m) {
+        final glyphs = api.fieldGlyphs(m, scale, logicalPxPerMm());
+        return (glyphs.png, glyphs.symbols);
+      },
+      textOutline: _outlineColour,
       inFlight: 2,
       keepStale: true,
     );
@@ -187,7 +259,11 @@ class FieldPngLayer extends StatefulWidget {
     required this.mode,
     required this.generation,
     required this.chartMs,
+    this.dangerMarks,
   });
+
+  /// Patches left clear in the tiles.
+  final DangerMarks? dangerMarks;
 
   final EngineApi api;
   final String layer;
@@ -333,6 +409,7 @@ class FieldPngLayerState extends State<FieldPngLayer> {
         logicalPxPerMm(),
         widget.mode,
         timeMs,
+        wash: true,
       );
     } on TileBusy {
       busy = true;
@@ -436,14 +513,19 @@ class FieldPngLayerState extends State<FieldPngLayer> {
     _wanted = wanted;
     return RepaintBoundary(
       child: SizedBox.expand(
-        child: CustomPaint(painter: _PngPainter(camera, shown)),
+        child: CustomPaint(
+          painter: _PngPainter(camera, shown, widget.dangerMarks),
+        ),
       ),
     );
   }
 }
 
 class _PngPainter extends CustomPainter {
-  _PngPainter(this.camera, this.tiles);
+  _PngPainter(this.camera, this.tiles, this.clear) : super(repaint: clear);
+
+  /// Where nothing may be tinted.
+  final DangerMarks? clear;
 
   final MapCamera camera;
   final List<(_PngKey, ui.Image)> tiles;
@@ -454,6 +536,10 @@ class _PngPainter extends CustomPainter {
     final c = camera.projectAtZoom(camera.center);
     final h = camera.nonRotatedSize.center(Offset.zero);
     final th = camera.rotationRad;
+    // The patches are cut out of the tiles alone, not out of the chart
+    // under them.
+    final marks = tiles.isEmpty || (clear?.isEmpty ?? true) ? null : clear;
+    if (marks != null) canvas.saveLayer(null, Paint());
     for (final ((z, x, y), image) in tiles) {
       final f = camera.getZoomScale(camera.zoom, z.toDouble());
       canvas.save();
@@ -469,6 +555,9 @@ class _PngPainter extends CustomPainter {
       );
       canvas.restore();
     }
+    if (marks == null) return;
+    marks.cutOut(canvas, camera);
+    canvas.restore();
   }
 
   // A new frame whenever the widget rebuilt: the tiles list is new.

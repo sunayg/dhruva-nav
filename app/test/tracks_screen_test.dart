@@ -31,6 +31,9 @@ TrackDto track(String id, String name, [List<(double, double)>? pts]) =>
       ],
     );
 
+/// "Recording", first on the row's grey line.
+final _recordingNote = find.textContaining('Recording · ', findRichText: true);
+
 void main() {
   late FakeEngineApi api;
 
@@ -92,6 +95,14 @@ void main() {
 
   testWidgets('start_stop_from_top_button', (tester) async {
     await pumpApp(tester);
+    api.emitFix(
+      const PositionFixDto(
+        pos: LatLonDto(lat: 18.92, lon: 72.83),
+        timeMs: 0,
+        source: FixSourceDto.device,
+      ),
+    );
+    await tester.pumpAndSettle();
     await openTracks(tester);
     expect(
       find.descendant(
@@ -104,20 +115,22 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.startedTracks, hasLength(1));
     // The label follows the engine.
-    expect(find.text('Stop track · recording'), findsOneWidget);
+    expect(find.text('Stop track'), findsOneWidget);
     await tester.tap(find.byKey(const Key('trackToggleButton')));
     await tester.pumpAndSettle();
     expect(api.stops, 1);
     expect(find.text('Start track'), findsOneWidget);
   });
 
-  testWidgets('recording_track_first_with_tag', (tester) async {
+  testWidgets('recording_track_first_and_said_on_its_grey_line', (
+    tester,
+  ) async {
     api.tracks['t1'] = track('t1', 'Morning');
     api.tracks['rec0'] = track('rec0', 'Now');
     api.recording = 'rec0';
     await pumpApp(tester);
     await openTracks(tester);
-    expect(find.text('RECORDING'), findsOneWidget);
+    expect(_recordingNote, findsOneWidget);
     expect(
       tester.getTopLeft(find.byKey(const Key('trackRow_rec0'))).dy,
       lessThan(tester.getTopLeft(find.byKey(const Key('trackRow_t1'))).dy),
@@ -125,11 +138,47 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const Key('trackRow_t1')),
-        matching: find.text('RECORDING'),
+        matching: _recordingNote,
       ),
       findsNothing,
     );
   });
+
+  for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
+    testWidgets('start_is_the_main_button_${mode.name}', (tester) async {
+      tester.view.physicalSize = const Size(800, 1200);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(initialChartView: testView, api: api, initialMode: mode),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      // Start track needs a position.
+      api.emitFix(
+        const PositionFixDto(
+          pos: LatLonDto(lat: 18.92, lon: 72.83),
+          timeMs: 0,
+          source: FixSourceDto.device,
+        ),
+      );
+      await openTracks(tester);
+      final button = find.byKey(const Key('trackToggleButton'));
+      Finder kind(Type t) => find.descendant(
+        of: button,
+        matching: find.byType(t),
+        matchRoot: true,
+      );
+      final day = mode == ColourModeDto.day;
+      expect(kind(FilledButton), day ? findsOneWidget : findsNothing);
+      expect(kind(OutlinedButton), day ? findsNothing : findsOneWidget);
+      // Recording: Stop is outlined, with the red dot.
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(kind(FilledButton), findsNothing);
+      expect(kind(OutlinedButton), findsOneWidget);
+      expect(find.byKey(const Key('recordingDot')), findsOneWidget);
+    });
+  }
 
   testWidgets('delete_recording_asks_to_stop_first', (tester) async {
     api.tracks['rec0'] = track('rec0', 'Now');
@@ -172,7 +221,7 @@ void main() {
     expect(api.stops, 0);
     expect(find.text('file busy'), findsOneWidget);
     expect(find.byKey(const Key('trackRow_rec0')), findsOneWidget);
-    expect(find.text('Stop track · recording'), findsOneWidget);
+    expect(find.text('Stop track'), findsOneWidget);
   });
 
   testWidgets('late_failed_delete_shows_recording_stopped', (tester) async {
@@ -191,7 +240,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(api.recording, isNull);
     expect(find.text('file busy'), findsOneWidget);
-    expect(find.text('RECORDING'), findsNothing);
+    expect(_recordingNote, findsNothing);
     expect(find.text('Start track'), findsOneWidget);
   });
 
@@ -221,17 +270,17 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Start track'), findsOneWidget);
-    expect(find.text('RECORDING'), findsNothing);
+    expect(_recordingNote, findsNothing);
     api.recording = 't1';
     tick.value++;
     await tester.pumpAndSettle();
-    expect(find.text('Stop track · recording'), findsOneWidget);
-    expect(find.text('RECORDING'), findsOneWidget);
+    expect(find.text('Stop track'), findsOneWidget);
+    expect(_recordingNote, findsOneWidget);
     api.recording = null;
     tick.value++;
     await tester.pumpAndSettle();
     expect(find.text('Start track'), findsOneWidget);
-    expect(find.text('RECORDING'), findsNothing);
+    expect(_recordingNote, findsNothing);
   });
 
   testWidgets('quick_sidebar_taps_draw_the_later_track', (tester) async {

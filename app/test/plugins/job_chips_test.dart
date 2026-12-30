@@ -3,6 +3,7 @@
 /// The chips on the chart for plugins' long jobs.
 library;
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/job_chips.dart';
@@ -34,6 +35,7 @@ PluginJobDto _job({
   state: state,
   fraction: fraction,
   text: text,
+  showed: false,
 );
 
 UiNodeDto _node(
@@ -53,6 +55,8 @@ UiNodeDto _node(
   rows: const [],
   options: const [],
   cells: const [],
+  hints: const [],
+  pickRows: const [],
 );
 
 void main() {
@@ -219,6 +223,7 @@ void main() {
       await installInto(api, offerOf());
       api.pluginPanelList = const [
         PluginPanelInfoDto(
+          menu: true,
           plugin: ringsId,
           panel: _panel,
           title: 'Rings panel',
@@ -240,7 +245,7 @@ void main() {
       WidgetTester tester,
       Size size, {
       UiSize ui = UiSize.compact,
-      ValueNotifier<String?>? gpsOff,
+      ValueNotifier<GpsOff?>? gpsOff,
     }) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
@@ -365,8 +370,13 @@ void main() {
       tester,
     ) async {
       api.pluginPanelList = const [
-        PluginPanelInfoDto(plugin: 'b', panel: 'p', title: 'B'),
-        PluginPanelInfoDto(plugin: ringsId, panel: _panel, title: 'Rings'),
+        PluginPanelInfoDto(menu: true, plugin: 'b', panel: 'p', title: 'B'),
+        PluginPanelInfoDto(
+          menu: true,
+          plugin: ringsId,
+          panel: _panel,
+          title: 'Rings',
+        ),
       ];
       api.panels[('b', 'p')] = _node('root', UiKindDto.column);
       await pumpChart(tester, _wide);
@@ -430,7 +440,7 @@ void main() {
       testWidgets(
         'a small screen full of strips: the strips and MOB stay, chips go, ${ui.name}',
         (tester) async {
-          final gps = ValueNotifier<String?>('Location is turned off');
+          final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
           addTearDown(gps.dispose);
           api.simulating.value = true;
           await pumpChart(tester, const Size(360, 480), ui: ui, gpsOff: gps);
@@ -449,7 +459,7 @@ void main() {
           api.emitPluginJobs([_job()]);
           await tester.pump(const Duration(milliseconds: 500));
           expect(find.byKey(const Key('mobStrip')), findsOneWidget);
-          expect(find.textContaining('Location is turned off'), findsOneWidget);
+          expect(find.text('GPS is off'), findsOneWidget);
           expect(find.textContaining('SIMULATOR'), findsOneWidget);
           expect(find.byKey(_chip), findsNothing);
           // A taller screen: once there is room for a chip, the MOB button

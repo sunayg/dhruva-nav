@@ -33,7 +33,7 @@ String _kindName(DraftKindDto k) => switch (k) {
   DraftKindDto.track => 'Track',
 };
 
-/// What the sheet shows, with its two buttons.
+/// What the sheet shows under its title, with its two buttons.
 class DraftSheetBody extends StatelessWidget {
   const DraftSheetBody({
     super.key,
@@ -71,14 +71,6 @@ class DraftSheetBody extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            '${draft.sourceName} proposes',
-            style: theme.textTheme.titleLarge?.copyWith(
-              color: scheme.primary,
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          SizedBox(height: sizes.gapSmall),
           Text(
             name == null || name.isEmpty
                 ? _kindName(draft.kind)
@@ -242,14 +234,19 @@ extension DraftWithPoints on DraftDto {
 /// Open the sheet for [draft], a draft from the list: its points are asked
 /// for first, off the UI thread (it can have 10,000). [onChart] is told the
 /// draft, with its points, to draw while the sheet is open, and null when it
-/// closes. [say] shows a short message on the chart page. Completes when the
-/// sheet is closed (or at once, with a message, if the draft is gone).
+/// closes. [say] shows a short message on the chart page, and [approved] is
+/// told when the person's yes was applied. [mayOpen] is asked once the points
+/// are here: false, and no sheet comes (the draft stays in the strip).
+/// Completes when the sheet is closed (or at once, with a message, if the
+/// draft is gone).
 Future<void> showDraftSheet(
   BuildContext context, {
   required EngineApi api,
   required DraftDto draft,
   required ValueChanged<DraftDto?> onChart,
   required void Function(String message) say,
+  required VoidCallback approved,
+  bool Function()? mayOpen,
   PanelUnits units = const PanelUnits(),
 }) async {
   final List<DraftPointDto> points;
@@ -259,7 +256,7 @@ Future<void> showDraftSheet(
     say(errorText(e));
     return;
   }
-  if (!context.mounted) return;
+  if (!context.mounted || !(mayOpen?.call() ?? true)) return;
   if (points.isEmpty && draft.pointCount > 0) {
     say('That proposal is gone.');
     return;
@@ -267,12 +264,14 @@ Future<void> showDraftSheet(
   final shown = draft.withPoints(points);
   onChart(shown);
   return showDhruvaSheet<void>(
+    title: '${draft.sourceName} proposes',
     context: context,
     isScrollControlled: true,
     builder: (sheet) => _DraftSheet(
       api: api,
       draft: shown,
       say: say,
+      approved: approved,
       units: units,
       close: () {
         if (sheet.mounted) Navigator.of(sheet).pop();
@@ -286,6 +285,7 @@ class _DraftSheet extends StatefulWidget {
     required this.api,
     required this.draft,
     required this.say,
+    required this.approved,
     required this.close,
     required this.units,
   });
@@ -294,6 +294,7 @@ class _DraftSheet extends StatefulWidget {
   final DraftDto draft;
   final PanelUnits units;
   final void Function(String message) say;
+  final VoidCallback approved;
   final VoidCallback close;
 
   @override
@@ -339,8 +340,8 @@ class _DraftSheetState extends State<_DraftSheet> {
     try {
       // The hash of the draft shown here, never a fresh one.
       await widget.api.approveDraft(widget.draft.id, widget.draft.hash);
-      widget.say('Approved');
       _close();
+      widget.approved();
     } on BridgeError catch (e) {
       // The bridge words it "invalid input: draft changed".
       final changed =

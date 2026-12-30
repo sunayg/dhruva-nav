@@ -6,6 +6,8 @@ use std::collections::HashMap;
 
 use dhruva_core::ColourMode;
 
+use crate::lift::{Kind, lift};
+
 /// Returned for a token the library does not know: loud magenta, so a
 /// missing colour shows up instead of vanishing. Its green channel is 0, so
 /// it is not white at night either.
@@ -50,11 +52,18 @@ impl ColourTables {
             let nt = night
                 .get(&token)
                 .ok_or_else(|| format!("colour {token} missing from NIGHT"))?;
+            let (dk, nt) = match lift_factor(&token) {
+                Some(f) => (
+                    lift(*dk, ColourMode::Dusk, Kind::Table, f),
+                    lift(*nt, ColourMode::Night, Kind::Table, f),
+                ),
+                None => (*dk, *nt),
+            };
             index.insert(token.clone(), tokens.len());
             tokens.push(token);
             day_v.push(opaque(rgb));
-            dusk_v.push(opaque(*dk));
-            night_v.push(opaque(night_safe(*nt)));
+            dusk_v.push(opaque(dk));
+            night_v.push(opaque(night_safe(nt)));
         }
         Ok(Self {
             tokens,
@@ -79,6 +88,22 @@ impl ColourTables {
             ColourMode::Night => self.night[i],
         }
     }
+}
+
+/// The tokens whose Dusk and Night colours are lifted (marks, lines and
+/// text; areas keep their S-52 colours), with a factor on the table gain.
+/// Area boundaries stay quieter than dangers.
+fn lift_factor(token: &str) -> Option<f32> {
+    Some(match token {
+        "CHMGD" | "DEPCN" => 0.7,
+        "CHMGF" | "TRFCD" | "TRFCF" => 0.6,
+        "CHGRF" => 0.8,
+        "CHGRD" => 0.9,
+        "CHBLK" => 1.2,
+        "CHRED" | "CHGRN" | "CHYLW" | "LITRD" | "LITGN" | "LITYW" | "ISDNG" | "DNGHL" | "CSTLN"
+        | "SNDG1" | "SNDG2" | "DEPSC" | "CHCOR" | "NINFO" => 1.0,
+        _ => return None,
+    })
 }
 
 fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {

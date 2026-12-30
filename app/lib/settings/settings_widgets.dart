@@ -3,6 +3,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 
 /// A boxed message on a Settings page.
 Widget settingsNotice(ThemeData theme, String text, {Key? key}) => Container(
@@ -105,9 +106,11 @@ Future<bool> settingsConfirm(
   String cancelLabel = 'Cancel',
   Key cancelKey = const Key('confirmCancel'),
 }) async {
-  final ok = await showDialog<bool>(
+  final ok = await showClearDialog<bool>(
     context: context,
     builder: (dialog) => AlertDialog(
+      // Large text on a small phone.
+      scrollable: true,
       title: Text(title),
       content: Text(body),
       actions: [
@@ -144,6 +147,7 @@ class SettingsRow extends StatelessWidget {
     super.key,
     required this.title,
     this.line,
+    this.leading,
     required this.onTap,
   });
 
@@ -151,6 +155,9 @@ class SettingsRow extends StatelessWidget {
 
   /// The grey line under the title (any widget, so it can follow a value).
   final Widget? line;
+
+  /// A sign before the title.
+  final Widget? leading;
   final VoidCallback onTap;
 
   @override
@@ -168,6 +175,7 @@ class SettingsRow extends StatelessWidget {
           ),
           child: Row(
             children: [
+              if (leading != null) ...[leading!, SizedBox(width: sizes.gap)],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

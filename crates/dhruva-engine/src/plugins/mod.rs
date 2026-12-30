@@ -44,6 +44,7 @@
 //! Nothing here is joined at shutdown (see `PluginManager::shutdown`): the
 //! threads hold no reference to the engine, only a weak emitter.
 
+mod chart_buttons;
 pub mod chart_query;
 pub mod chart_time;
 mod code;
@@ -61,6 +62,7 @@ mod outbox;
 pub mod package;
 pub mod panels;
 pub mod perms;
+mod place_buttons;
 pub mod services;
 pub mod storage;
 mod store;
@@ -77,12 +79,14 @@ use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{ColourModeKind, FixData, FollowState, FollowStatus, Level, UiAction};
 
+pub use chart_buttons::ChartButton;
 pub use chart_time::ChartTime;
 pub use install::{InstallOffer, PluginInfo};
 #[cfg(feature = "in-process-host")]
 pub use launcher::InProcessLauncher;
 pub use launcher::{ExitReason, HostConn, HostLauncher, HostMemory, ProcessLauncher};
-pub use layers::{LayerStats, PluginLayerInfo};
+pub use layers::{LayerStats, PanelPick, PluginLayerInfo};
+pub use place_buttons::{PLACE_PANEL, PlaceButton};
 pub use store::{HostKind, InstallSource, InstalledPlugin, LayerPref, PluginStore};
 #[cfg(test)]
 pub(crate) use supervisor::MSG_COST_MAX;
@@ -153,10 +157,32 @@ pub enum PluginEvent {
         layer: String,
     },
     Notice(NoticeView),
+    /// What a notice of Dhruva's own said is over: the app takes it away if
+    /// it is still on show.
+    NoticeOver {
+        id: u64,
+    },
     DraftsChanged,
+    /// The plugin made this draft right after a person's press, so the app
+    /// may open it at once. Sent after `DraftsChanged`. It approves nothing.
+    DraftFromPress {
+        draft: uuid::Uuid,
+    },
+    /// `Engine::plugin_chart_buttons` changed.
+    ChartButtonsChanged,
+    /// A plugin, right after a person's press, asks for one of its panels to
+    /// be opened.
+    OpenPanel {
+        plugin: String,
+        panel: String,
+    },
+    /// The same, to close the panel it has open.
+    ClosePanel {
+        plugin: String,
+    },
     /// `Engine::plugin_jobs` changed. At most four a second.
     JobsChanged,
-    /// A forecast field was published, replaced, removed or dropped, or a
+    /// A field was published, replaced, removed or dropped, or a
     /// field layer was switched or changed its look: read `field_layers`
     /// and `chart_time_steps` again. At most four a second.
     FieldsChanged,
@@ -400,9 +426,13 @@ pub(crate) struct Shared {
     pub install_lock: Mutex<()>,
     /// Layer ids each running plugin offers. Test hook.
     pub offered_layers: Mutex<BTreeMap<String, Vec<String>>>,
-    /// The panels each running plugin offers: id and title. The app's Menu
-    /// lists them.
-    pub offered_panels: Mutex<BTreeMap<String, Vec<(String, String)>>>,
+    /// The panels each running plugin offers: id, title, and whether the
+    /// app's Menu lists it.
+    pub offered_panels: Mutex<BTreeMap<String, Vec<OfferedPanel>>>,
+    /// The buttons running plugins put on the chart.
+    pub buttons: chart_buttons::Buttons,
+    /// The buttons each running plugin has on a tapped place.
+    pub place_buttons: Mutex<BTreeMap<String, place_buttons::Offered>>,
     /// Each running plugin's settings schema, for the settings the person
     /// saves while it runs.
     pub schemas: Mutex<BTreeMap<String, String>>,
@@ -412,6 +442,9 @@ pub(crate) struct Shared {
     pub log_sink: Mutex<Option<LogSink>>,
     /// Test hook: the free space, in bytes, in place of the disk's.
     pub free_space: Mutex<Option<FreeSpace>>,
+    /// The Menu panels of plugins the engine stopped or turned off, so the
+    /// app can say why they are gone.
+    pub stopped_panels: Mutex<BTreeMap<String, Vec<OfferedPanel>>>,
     /// The panels plugins sent. Read by the app's calls; written by the
     /// supervisor, each under the store's own short lock (never `core`).
     pub panels: panels::Panels,
@@ -478,6 +511,24 @@ impl Shared {
         package::ProjectKeys::shipped()
     }
 }
+
+/// Why a plugin is stopped when the disk is nearly full.
+pub(crate) const DISK_LOW_REASON: &str = "The disk is nearly full";
+
+/// A Menu panel of a plugin the engine stopped or turned off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoppedPanel {
+    pub plugin: String,
+    pub panel: String,
+    pub title: String,
+    /// `Stopped`, `TurnedOff` or, while it loads again, `Starting`.
+    pub state: PluginState,
+    /// Stopped because storage is nearly full: it comes back by itself.
+    pub low_storage: bool,
+}
+
+/// An offered panel: id, title, listed in the Menu.
+pub(crate) type OfferedPanel = (String, String, bool);
 
 /// A person's action in a panel: panel, node, what they did.
 pub(crate) type UiCall = (String, String, UiAction);

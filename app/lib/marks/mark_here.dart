@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import '../engine/engine_api.dart';
+import '../gps/gps_off.dart';
 
 const _months = [
   'Jan',
@@ -25,16 +26,22 @@ String markHereName(DateTime local) {
       '${two(local.hour)}:${two(local.minute)}';
 }
 
-/// Why "Mark here" is off, or null when it can drop a mark. [gpsOff] is the
-/// GPS-off strip's text (non-null while that strip shows). While
+/// Why "Mark here" is off, or null when it can drop a mark. [gpsOff] is why
+/// the device GPS is off (non-null while that strip shows). While
 /// [simulating], fixes come from the simulator and are used exactly like a
-/// device fix, so a device GPS that is off does not block them.
+/// device fix, so a device GPS that is off does not block them. [old] is the
+/// engine's word that no fix has come for too long.
+///
+/// With a fix, a reason means that position is old: the chart shows it so.
 String? markHereBlockedReason({
   required PositionFixDto? fix,
-  required String? gpsOff,
+  required GpsOff? gpsOff,
   bool simulating = false,
+  bool old = false,
 }) {
   if (fix == null) return 'No GPS position';
-  if (gpsOff != null && !simulating) return 'GPS position is out of date';
+  if (old || (gpsOff != null && !simulating)) {
+    return 'GPS position is out of date';
+  }
   return null;
 }

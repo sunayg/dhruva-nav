@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/// The buttons plugins put on the chart, bottom left, two rows with the rest
+/// under "More" (warnings never go there), and the colour scale over them while colours are
+/// drawn. A plugin gives words and values; the look is Dhruva's.
+library;
+
+import 'dart:math' as math;
+
+import 'package:material_ui/material_ui.dart';
+
+import '../engine/engine_api.dart';
+import '../theme.dart';
+import '../widgets/dhruva_sheet.dart';
+import 'field_format.dart';
+import 'panel_rows.dart';
+import 'panel_units.dart';
+
+class ChartButtons extends StatelessWidget {
+  const ChartButtons({
+    super.key,
+    required this.buttons,
+    required this.width,
+    required this.cells,
+    required this.onPress,
+    this.keyPrefix = 'chartButton',
+  });
+
+  /// Keys each button `<prefix>_<plugin>_<id>`.
+  final String keyPrefix;
+
+  final List<ChartButtonDto> buttons;
+
+  /// The room across.
+  final double width;
+
+  /// How one plugin's cells are written.
+  final CellContext Function(String plugin) cells;
+  final void Function(ChartButtonDto) onPress;
+
+  static const _rows = 2;
+  static const _mostAcross = 3;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    var across = math.min(
+      _mostAcross,
+      ((width + sizes.gapSmall) / (sizes.chartButtonWidth + sizes.gapSmall))
+          .floor(),
+    );
+    // Where not even one fits, one that has to be seen takes what there is.
+    if (across < 1 && width >= sizes.button && buttons.any(mustBeSeen)) {
+      across = 1;
+    }
+    if (buttons.isEmpty || across < 1) return const SizedBox.shrink();
+    final chipWidth = math.min(sizes.chartButtonWidth, width);
+    final room = across * _rows;
+    final more = buttons.length > room;
+    final kept = more ? _kept(buttons, room - 1) : buttons.toSet();
+    // Both lists stay in the order given.
+    final shown = buttons.where(kept.contains).toList();
+    final rest = buttons.where((b) => !kept.contains(b)).toList();
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: across * chipWidth + (across - 1) * sizes.gapSmall,
+      ),
+      child: Wrap(
+        spacing: sizes.gapSmall,
+        runSpacing: sizes.gapSmall,
+        children: [
+          for (final b in shown)
+            _button(context, b, () => onPress(b), chipWidth),
+          if (more)
+            _Chip(
+              key: const Key('chartButtonsMore'),
+              width: chipWidth,
+              onPressed: () => _showRest(context, rest),
+              child: const Text('More'),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// A button that has to be seen without a tap: a warning, or one that is
+  /// only there because the chart shows nothing of its plugin's here.
+  static bool mustBeSeen(ChartButtonDto b) =>
+      b.outsideOnly || b.level == PluginLevelDto.warning;
+
+  /// The buttons that are not put under "More" when [places] is all there
+  /// is room for. A warning, and a button that is only there because the
+  /// chart shows nothing of its plugin's here, has to be seen without a tap,
+  /// or an empty chart reads as "nothing there": every one of those is kept,
+  /// in a third row if need be, and the others fill what is left.
+  static Set<ChartButtonDto> _kept(List<ChartButtonDto> all, int places) {
+    final urgent = [
+      for (final b in all)
+        if (mustBeSeen(b)) b,
+    ];
+    return {
+      ...urgent,
+      ...all
+          .where((b) => !urgent.contains(b))
+          .take(math.max(0, places - urgent.length)),
+    };
+  }
+
+  Widget _button(
+    BuildContext context,
+    ChartButtonDto b,
+    VoidCallback press, [
+    double? width,
+  ]) {
+    final caution = Theme.of(context).extension<DhruvaColors>()!.warning;
+    final ctx = cells(b.plugin);
+    final warning = b.level == PluginLevelDto.warning;
+    return _Chip(
+      key: Key('${keyPrefix}_${b.plugin}_${b.id}'),
+      width: width,
+      onPressed: press,
+      border: warning ? caution : null,
+      child: Text.rich(
+        ctx.line(b.label, caution),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        textAlign: TextAlign.center,
+        style: warning ? TextStyle(color: caution) : null,
+      ),
+    );
+  }
+
+  void _showRest(BuildContext context, List<ChartButtonDto> rest) {
+    final sizes = DhruvaSizes.of(context);
+    showDhruvaSheet<void>(
+      title: 'More',
+      context: context,
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: EdgeInsets.all(sizes.gap),
+          child: Wrap(
+            spacing: sizes.gapSmall,
+            runSpacing: sizes.gapSmall,
+            children: [
+              for (final b in rest)
+                _button(context, b, () {
+                  Navigator.of(sheet).pop();
+                  onPress(b);
+                }),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Chip extends StatelessWidget {
+  const _Chip({
+    super.key,
+    required this.onPressed,
+    required this.child,
+    this.border,
+    this.width,
+  });
+
+  /// Narrower than the usual, where that does not fit.
+  final double? width;
+
+  final VoidCallback onPressed;
+  final Widget child;
+  final Color? border;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final colors = Theme.of(context).extension<DhruvaColors>()!;
+    final wide = width ?? sizes.chartButtonWidth;
+    return SizedBox(
+      width: wide,
+      child: OutlinedButton(
+        style: OutlinedButton.styleFrom(
+          backgroundColor: colors.panel,
+          minimumSize: Size(wide, sizes.button),
+          padding: EdgeInsets.symmetric(
+            horizontal: sizes.gapSmall,
+            vertical: sizes.shortGap,
+          ),
+          visualDensity: VisualDensity.standard,
+          side: border == null
+              ? null
+              : BorderSide(color: border!, width: sizes.noteBorder),
+        ),
+        onPressed: onPressed,
+        child: child,
+      ),
+    );
+  }
+}
+
+/// The colour steps of one shaded layer, in the unit people read.
+class FieldScale extends StatefulWidget {
+  const FieldScale({
+    super.key,
+    required this.api,
+    required this.layer,
+    required this.mode,
+    required this.units,
+  });
+
+  final EngineApi api;
+  final FieldLayerDto layer;
+  final ColourModeDto mode;
+  final PanelUnits units;
+
+  @override
+  State<FieldScale> createState() => _FieldScaleState();
+}
+
+class _FieldScaleState extends State<FieldScale> {
+  late Future<List<FieldLegendBandDto>> _bands = _read();
+
+  Future<List<FieldLegendBandDto>> _read() => widget.api
+      .fieldLegend(widget.layer.id, widget.mode)
+      .catchError((Object _) => const <FieldLegendBandDto>[]);
+
+  @override
+  void didUpdateWidget(FieldScale old) {
+    super.didUpdateWidget(old);
+    if (old.layer.id != widget.layer.id || old.mode != widget.mode) {
+      _bands = _read();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: _bands,
+    builder: (context, snapshot) {
+      final bands = snapshot.data ?? const [];
+      if (bands.isEmpty) return const SizedBox.shrink();
+      final theme = Theme.of(context);
+      final sizes = DhruvaSizes.of(context);
+      final q = widget.layer.quantity;
+      final unit = legendUnit(q, widget.units.height);
+      if (bands.first.at != null) return _washKey(context, bands, unit);
+      return Material(
+        key: const Key('fieldScale'),
+        color: theme.extension<DhruvaColors>()!.panel,
+        child: Padding(
+          padding: EdgeInsets.all(sizes.shortGap),
+          child: Wrap(
+            crossAxisAlignment: WrapCrossAlignment.end,
+            children: [
+              for (final b in bands)
+                Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: sizes.gapLarge * 2,
+                      height: sizes.gap,
+                      color: Color(b.argb),
+                    ),
+                    Text(
+                      plainNumber(legendValue(q, b.lo, widget.units.height)),
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              if (unit.isNotEmpty)
+                Padding(
+                  padding: EdgeInsets.only(left: sizes.gapSmall),
+                  child: Text(unit, style: theme.textTheme.bodySmall),
+                ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+
+  /// The key of a wash: one bar over the deep water's colour, a flat block
+  /// for each step, with the value each starts at under its left edge.
+  Widget _washKey(
+    BuildContext context,
+    List<FieldLegendBandDto> bands,
+    String unit,
+  ) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final q = widget.layer.quantity;
+    final style = theme.textTheme.bodySmall;
+    Size measure(String text) {
+      final painter = TextPainter(
+        text: TextSpan(text: text, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      final size = painter.size;
+      painter.dispose();
+      return size;
+    }
+
+    final numbers = [
+      for (final b in bands)
+        _edgeNumber(legendValue(q, b.lo, widget.units.height)),
+    ];
+    final sizesOfText = [for (final n in numbers) measure(n)];
+    final widest = sizesOfText.map((s) => s.width).reduce(math.max);
+    final tallest = sizesOfText.map((s) => s.height).reduce(math.max);
+    final unitWidth = unit.isEmpty ? 0.0 : measure(unit).width + sizes.gapSmall;
+    // A block holds its number and the space before the next one.
+    final block = widest + sizes.gapSmall;
+    return Material(
+      key: const Key('fieldScale'),
+      color: Color(bands.first.ground),
+      child: Padding(
+        padding: EdgeInsets.all(sizes.shortGap),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            // Wider for large text, as far as there is room; past that,
+            // only every other number is written.
+            final width = math.min(
+              math.max(sizes.legendBarWidth, block * bands.length),
+              constraints.maxWidth - unitWidth,
+            );
+            final each = width / bands.length;
+            final every = math.max(1, (block / each - .001).ceil());
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                SizedBox(
+                  width: width,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(
+                        key: const Key('fieldScaleBar'),
+                        height: sizes.gap,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            for (final (i, b) in bands.indexed)
+                              Expanded(
+                                child: ColoredBox(
+                                  key: Key('fieldScaleStep$i'),
+                                  color: Color(b.argb),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(
+                        height: tallest,
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            for (var i = 0; i < bands.length; i += every)
+                              Positioned(
+                                left: bands[i].at! * width,
+                                child: Text(numbers[i], style: style),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (unit.isNotEmpty)
+                  Padding(
+                    padding: EdgeInsets.only(left: sizes.gapSmall),
+                    child: Text(unit, style: style),
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+/// The value a step of a wash starts at, short enough for its block: two
+/// decimals under 1 (a current's 0.25 kn), none from 10.
+String _edgeNumber(double v) {
+  if (v >= 10) return v.round().toString();
+  final hundredths = (v * 100).round();
+  return v < 1 && hundredths % 10 != 0 ? v.toStringAsFixed(2) : plainNumber(v);
+}

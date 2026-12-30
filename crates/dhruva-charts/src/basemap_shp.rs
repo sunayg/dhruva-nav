@@ -12,6 +12,7 @@
 //! not used (OpenCPN only uses its `x`/`y` cell columns to pick records, which
 //! the record boxes make unnecessary).
 
+use crate::coast::Coast;
 use crate::error::ChartError;
 use crate::palette;
 use crate::source::{ChartInfo, ChartKind, ChartSource};
@@ -491,6 +492,7 @@ impl ChartSource for ShapeBasemap {
         // One path for the whole tile, filled even-odd: polygons cut at cell
         // edges then leave no anti-aliasing seams where they meet.
         let mut pb = PathBuilder::new();
+        let mut coast = Coast::default();
         for (i, en) in loaded.index.iter().enumerate() {
             let [bw, bs, be, bn] = en.bbox.map(f64::from);
             if bw > e || be < w || bs > nn || bn < s {
@@ -499,6 +501,16 @@ impl ChartSource for ShapeBasemap {
             let rec = loaded.record(&self.cache, level_no, i, &level.shp)?;
             for (k, &start) in rec.parts.iter().enumerate() {
                 let end = rec.parts.get(k + 1).copied().unwrap_or(rec.pts.len());
+                coast.ring(&rec.pts[start..end], |p| {
+                    let (px, py) = lonlat_to_world_px(
+                        LatLon {
+                            lat: p[1],
+                            lon: p[0],
+                        },
+                        tile.z,
+                    );
+                    ((px - ox) as f32, (py - oy) as f32)
+                });
                 let mut last: Option<(f32, f32)> = None;
                 let mut count = 0;
                 for p in &rec.pts[start..end] {
@@ -541,6 +553,7 @@ impl ChartSource for ShapeBasemap {
                 None,
             );
         }
+        coast.paint(canvas, mode, tile.z);
         Ok(())
     }
 }

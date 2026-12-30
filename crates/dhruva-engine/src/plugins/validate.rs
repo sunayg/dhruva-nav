@@ -80,7 +80,16 @@ pub fn geo_box(b: &GeoBox, what: &str) -> R {
 /// The ids and names a plugin offers in `Loaded`. A bad one stops that
 /// plugin's load (no strike); the host is not touched.
 pub fn offers_data(o: &Offers) -> R {
-    dhruva_plugin_protocol::check_offer_strings(o).map_err(Invalid)
+    dhruva_plugin_protocol::check_offer_strings(o).map_err(Invalid)?;
+    for reserved in [
+        super::chart_buttons::BUTTONS_PANEL,
+        super::place_buttons::PLACE_PANEL,
+    ] {
+        if o.panels.iter().any(|p| p.id == reserved) {
+            return Err(Invalid(format!("a panel may not be named {reserved}")));
+        }
+    }
+    Ok(())
 }
 
 /// What a working host never sends: counts and sizes the host holds to

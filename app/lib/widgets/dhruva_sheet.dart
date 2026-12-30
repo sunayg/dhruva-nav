@@ -10,10 +10,12 @@ import 'side_strips.dart';
 
 /// A modal bottom sheet with the MOB hold button in its header, so man
 /// overboard is never out of reach. Every sheet in the app goes through here.
+/// The [title] shares that row, and stays there while the body scrolls.
 /// A body that does not scroll gets a scroll view (see [bodyScrolls]).
 Future<T?> showDhruvaSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
+  String? title,
   bool isScrollControlled = false,
   BoxConstraints? constraints,
 
@@ -23,33 +25,42 @@ Future<T?> showDhruvaSheet<T>({
 
   /// False holds the sheet open against a drag (no drag handle then).
   bool enableDrag = true,
+
+  /// Over what is behind the sheet; null dims it as usual.
+  Color? barrierColor,
 }) {
   // Wide window: the sheet's content opens in the sidebar, under a ‹.
   final inSidebar = openSheetInSidebar<T>(
     context,
     builder,
+    title: title,
     bodyScrolls: bodyScrolls,
   );
   if (inSidebar != null) return inSidebar;
   return _showSheet<T>(
     context: context,
     builder: builder,
+    title: title,
     isScrollControlled: isScrollControlled,
     constraints: constraints,
     bodyScrolls: bodyScrolls,
     enableDrag: enableDrag,
+    barrierColor: barrierColor,
   );
 }
 
 Future<T?> _showSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
+  required String? title,
   required bool isScrollControlled,
   required BoxConstraints? constraints,
   required bool bodyScrolls,
   required bool enableDrag,
+  required Color? barrierColor,
 }) => showBesideStrips<T>(
   context: context,
+  barrierColor: barrierColor,
   showDragHandle: enableDrag,
   enableDrag: enableDrag,
   isScrollControlled: isScrollControlled,
@@ -58,18 +69,7 @@ Future<T?> _showSheet<T>({
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (MobScope.maybeOf(sheet) != null &&
-          SidebarScope.maybeOf(sheet) == null)
-        Padding(
-          padding: EdgeInsets.only(
-            right: DhruvaSizes.of(sheet).gap,
-            bottom: DhruvaSizes.of(sheet).gapSmall,
-          ),
-          child: const Align(
-            alignment: Alignment.centerRight,
-            child: MobHeaderButton(),
-          ),
-        ),
+      _SheetHeader(title: title),
       Flexible(
         child: bodyScrolls
             ? builder(sheet)
@@ -78,6 +78,130 @@ Future<T?> _showSheet<T>({
     ],
   ),
 );
+
+/// A sheet's one header row: the title, and the MOB button where the sheet
+/// has its own. The MOB button stays at the top of the row, whatever the
+/// title's length.
+class _SheetHeader extends StatelessWidget {
+  const _SheetHeader({required this.title});
+
+  final String? title;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final mob =
+        MobScope.maybeOf(context) != null &&
+        SidebarScope.maybeOf(context) == null;
+    final title = this.title;
+    if (title == null && !mob) return const SizedBox.shrink();
+    return Padding(
+      padding: EdgeInsets.only(
+        left: sizes.gapLarge * 1.5,
+        right: mob ? sizes.gap : sizes.gapLarge * 1.5,
+        bottom: sizes.gapSmall,
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (title != null)
+            Expanded(
+              child: ConstrainedBox(
+                // One line sits level with the middle of the button.
+                constraints: BoxConstraints(
+                  minHeight: mob ? sizes.mobButton : 0,
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  heightFactor: 1,
+                  child: SheetTitle(title),
+                ),
+              ),
+            ),
+          if (mob) ...[
+            if (title != null) SizedBox(width: sizes.gap),
+            const MobHeaderButton(),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// A sheet's title: two lines at most, one on a short screen (a phone held
+/// sideways). Very large text stops growing here. Both leave the sheet's
+/// content some room under the title.
+class SheetTitle extends StatelessWidget {
+  const SheetTitle(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => MediaQuery.withClampedTextScaling(
+    maxScaleFactor: 1.5,
+    child: Text(
+      text,
+      key: const Key('sheetTitle'),
+      maxLines:
+          MediaQuery.sizeOf(context).height <
+              DhruvaSizes.of(context).shortScreen
+          ? 1
+          : 2,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.headlineSmall,
+    ),
+  );
+}
+
+/// Says, once laid out and again when [child] changes size, what part of
+/// the screen the bottom sheet around it covers when it has slid in. Says nothing outside one.
+class SheetCovers extends StatefulWidget {
+  const SheetCovers({super.key, required this.onCovers, required this.child});
+
+  final void Function(Rect sheet)? onCovers;
+  final Widget child;
+
+  @override
+  State<SheetCovers> createState() => _SheetCoversState();
+}
+
+class _SheetCoversState extends State<SheetCovers> {
+  @override
+  void initState() {
+    super.initState();
+    _measure();
+  }
+
+  void _measure() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final sheet = context.findAncestorStateOfType<State<BottomSheet>>();
+      final box = sheet?.context.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) return;
+      final screen = MediaQuery.sizeOf(context).height;
+      // It slides up from below, so only its height and sides are final.
+      widget.onCovers?.call(
+        Rect.fromLTWH(
+          box.localToGlobal(Offset.zero).dx,
+          screen - box.size.height,
+          box.size.width,
+          box.size.height,
+        ),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      NotificationListener<SizeChangedLayoutNotification>(
+        onNotification: (_) {
+          _measure();
+          return true;
+        },
+        child: SizeChangedLayoutNotifier(child: widget.child),
+      );
+}
 
 /// [showModalBottomSheet], but clear of the chart page's strip column when
 /// the strips are beside the chart (see [SideStripsInset]): the sheet
@@ -90,15 +214,65 @@ Future<T?> showBesideStrips<T>({
   BoxConstraints? constraints,
   bool showDragHandle = false,
   bool enableDrag = true,
+  Color? barrierColor,
+
+  /// Asked about a tap behind the sheet, at its place on the screen; true
+  /// keeps the sheet open. With it the chart behind is not dimmed.
+  Future<bool> Function(Offset at)? takeTap,
 }) {
   final inset = SideStripsScope.maybeOf(context)?.value ?? 0;
+  // The app draws edge to edge: every sheet keeps its last row above the
+  // phone's gesture bar.
+  final body = builder;
+  builder = (sheet) =>
+      SafeArea(top: false, left: false, right: false, child: body(sheet));
+  Future<T?> show({
+    required WidgetBuilder builder,
+    required BoxConstraints? constraints,
+    bool showDragHandle = false,
+    Color? backgroundColor,
+    double? elevation,
+  }) {
+    if (takeTap == null) {
+      return showModalBottomSheet<T>(
+        context: context,
+        routeSettings: const RouteSettings(name: sheetWithMobRoute),
+        barrierColor: barrierColor,
+        showDragHandle: showDragHandle,
+        enableDrag: enableDrag,
+        isScrollControlled: isScrollControlled,
+        backgroundColor: backgroundColor,
+        elevation: elevation,
+        constraints: constraints,
+        builder: builder,
+      );
+    }
+    final navigator = Navigator.of(context);
+    final words = MaterialLocalizations.of(context);
+    return navigator.push(
+      _TapSheetRoute<T>(
+        takeTap: takeTap,
+        settings: const RouteSettings(name: sheetWithMobRoute),
+        capturedThemes: InheritedTheme.capture(
+          from: context,
+          to: navigator.context,
+        ),
+        barrierLabel: words.scrimLabel,
+        barrierOnTapHint: words.scrimOnTapHint(words.bottomSheetLabel),
+        showDragHandle: showDragHandle,
+        enableDrag: enableDrag,
+        isScrollControlled: isScrollControlled,
+        backgroundColor: backgroundColor,
+        elevation: elevation,
+        constraints: constraints,
+        builder: builder,
+      ),
+    );
+  }
+
   if (inset <= 0) {
-    return showModalBottomSheet<T>(
-      context: context,
-      routeSettings: const RouteSettings(name: sheetWithMobRoute),
+    return show(
       showDragHandle: showDragHandle,
-      enableDrag: enableDrag,
-      isScrollControlled: isScrollControlled,
       constraints: constraints,
       builder: builder,
     );
@@ -112,12 +286,7 @@ Future<T?> showBesideStrips<T>({
       sheetTheme.backgroundColor ??
       theme.colorScheme.surfaceContainerLow;
   final c = constraints ?? const BoxConstraints();
-  return showModalBottomSheet<T>(
-    context: context,
-    routeSettings: const RouteSettings(name: sheetWithMobRoute),
-    showDragHandle: false,
-    enableDrag: enableDrag,
-    isScrollControlled: isScrollControlled,
+  return show(
     backgroundColor: const Color(0x00000000),
     elevation: 0,
     constraints: c.copyWith(maxWidth: double.infinity),
@@ -141,6 +310,56 @@ Future<T?> showBesideStrips<T>({
       ),
     ),
   );
+}
+
+/// A modal sheet over an undimmed page, whose barrier says where it was
+/// tapped. It closes as ever unless [takeTap] uses the tap.
+class _TapSheetRoute<T> extends ModalBottomSheetRoute<T> {
+  _TapSheetRoute({
+    required this.takeTap,
+    required super.builder,
+    required super.isScrollControlled,
+    super.settings,
+    super.capturedThemes,
+    super.barrierLabel,
+    super.barrierOnTapHint,
+    super.showDragHandle,
+    super.enableDrag,
+    super.backgroundColor,
+    super.elevation,
+    super.constraints,
+  }) : super(modalBarrierColor: const Color(0x00000000));
+
+  final Future<bool> Function(Offset at) takeTap;
+
+  /// Where the finger went down; null for a dismissal that is no tap (a
+  /// screen reader's).
+  Offset? _down;
+
+  @override
+  Widget buildModalBarrier() {
+    // With no colour it is a plain barrier; only what a tap does changes.
+    final barrier = super.buildModalBarrier();
+    if (barrier is! ModalBarrier) return barrier;
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (e) => _down = e.position,
+      child: ModalBarrier(
+        dismissible: barrier.dismissible,
+        semanticsLabel: barrier.semanticsLabel,
+        barrierSemanticsDismissible: barrier.barrierSemanticsDismissible,
+        clipDetailsNotifier: barrier.clipDetailsNotifier,
+        semanticsOnTapHint: barrier.semanticsOnTapHint,
+        onDismiss: () async {
+          final at = _down;
+          _down = null;
+          if (at != null && await takeTap(at)) return;
+          // As a plain barrier does it.
+          if (isCurrent) await navigator?.maybePop();
+        },
+      ),
+    );
+  }
 }
 
 /// The bar at the top of a sheet that can be dragged, as Material draws it.

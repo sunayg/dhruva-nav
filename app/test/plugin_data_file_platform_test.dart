@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // The plugin file picker of the real platform class, through its seam:
-// custom extensions, the any-type fallback (Android may refuse an extension
-// with no known type) and the check of the extension after the pick.
+// custom extensions, the any-type fallback, any type on Android and the check
+// of the extension after the pick.
 
 import 'package:dhruva/settings/settings_platform.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,7 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   DefaultSettingsPlatform platform(
     Future<String?> Function(String title, List<String>? allowed) pick,
-  ) => DefaultSettingsPlatform(dataFilePicker: pick);
+  ) => DefaultSettingsPlatform(isAndroid: false, dataFilePicker: pick);
 
   test('extensions go to the picker; a matching file is returned', () async {
     List<String>? seen;
@@ -75,6 +75,31 @@ void main() {
     expect(
       await p.pickPluginDataFile(title: 'T', extensions: ['grb2']),
       isNull,
+    );
+  });
+
+  test('Android is asked for any file, and the extension checked after '
+      '(#220)', () async {
+    // Its picker filters by type, and greys out every file with an extension
+    // it knows no type for: nothing could be chosen at all.
+    final calls = <List<String>?>[];
+    var picked = '/cache/passage.grb2';
+    final p = DefaultSettingsPlatform(
+      isAndroid: true,
+      dataFilePicker: (t, a) async {
+        calls.add(a);
+        return picked;
+      },
+    );
+    expect(
+      await p.pickPluginDataFile(title: 'T', extensions: ['grb2', 'pol']),
+      '/cache/passage.grb2',
+    );
+    expect(calls, [null]);
+    picked = '/cache/notes.pdf';
+    await expectLater(
+      p.pickPluginDataFile(title: 'T', extensions: ['grb2', 'pol']),
+      throwsA(isA<PickerWrongType>()),
     );
   });
 

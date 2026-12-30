@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later. Made-up chart, not for navigation. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Simpler emergency screens</title>
+<meta name="claude:search" content="Clickable prototype of the emergency screens in a marine chart app, for phone and laptop: man overboard with and without GPS, placing the mark by hand, and the anchor alarm. Day, dusk and night. Made-up chart, not for navigation.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{--bg:#f4f4f0;--fg:#101010;--mute:#55564f;--ac:#0b3d91;--onac:#fff;--line:#b9b9b0;--mob:#c62828;--onmob:#fff;--out:#101010;--pb:#0b3d91;--pf:#fff;--ab:#b00000;--af:#fff;--sb:#fff;--sf:#b00000;--stb:#fff;--stf:#b00000;--d0:#73b6ef;--d1:#98c5f2;--d2:#bad5e1;--d3:#d4eaee;--ld:#c9b97a;--dl:#525a5c;--old:#8a5300;--shade:rgba(0,0,0,.45);color-scheme:light}
+body.dusk{--bg:#1a2226;--fg:#e0c48a;--mute:#b39d70;--ac:#e0c48a;--onac:#1a2226;--line:#55605f;--mob:#b71c1c;--onmob:#e0c48a;--out:#e0c48a;--pb:#e0c48a;--pf:#1a2226;--ab:#8e1010;--af:#e0c48a;--sb:#e0c48a;--sf:#8e1010;--stb:#e0c48a;--stf:#8e1010;--d0:#24506f;--d1:#1b3c55;--d2:#142a3b;--d3:#0c1a24;--ld:#4d4630;--dl:#8b979a;--old:#ffb300;color-scheme:dark}
+body.night{--bg:#000;--fg:#d80000;--mute:#b80000;--ac:#d80000;--onac:#000;--line:#5a0000;--mob:#b00000;--onmob:#000;--out:#b00000;--pb:#d80000;--pf:#000;--ab:#000;--af:#ff2020;--sb:#ff2020;--sf:#000;--stb:#000;--stf:#ff2020;--d0:#0c2238;--d1:#081828;--d2:#050e17;--d3:#000;--ld:#1f1c10;--dl:#4b5356;--old:#a04000;--shade:rgba(0,0,0,.6);color-scheme:dark}
+body{--btn:48px;--big:56px;--mb:64px;--num:44px;--fs:16px;--sm:14px;--pad:16px}
+body.lap{--btn:40px;--mb:48px;--num:44px;--fs:15px;--sm:13px}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:#3b4144;color:var(--fg);font:var(--fs)/1.35 Roboto,"Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body.dusk{background:#0d1113}body.night{background:#000}
+[hidden]{display:none!important}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation}
+:focus-visible{outline:3px solid currentColor;outline-offset:2px}
+svg.i{display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;width:26px;height:26px;flex:none}
+/* prototype bar */
+#proto{width:100%;flex:none;background:#20272a;color:#d9dedb;padding:6px;font-size:14px;line-height:1.25}
+#proto .r{display:flex;gap:6px;max-width:760px;margin:0 auto 6px}
+#proto button{flex:1;min-height:40px;padding:2px 6px;border-radius:8px;border:1px solid #56615f;font-weight:600;font-size:13px}
+#proto [aria-pressed=true]{background:#d9dedb;color:#20272a}
+#hint{max-width:760px;margin:0 auto;padding:0 6px;min-height:36px;display:flex;align-items:center}
+#opt{align-items:center}#opt span{flex:none;padding:0 6px}
+.dusk #proto{background:#0d1113;color:#b39d70}.dusk #proto [aria-pressed=true]{background:#b39d70;color:#0d1113}
+.night #proto{background:#000;color:#b80000;border-bottom:1px solid #400000}.night #proto button{border-color:#400000}.night #proto [aria-pressed=true]{background:#4a0000;color:#ff2020}
+#app{position:relative;width:100%;flex:1;min-height:0;background:var(--bg);display:flex;flex-direction:column;overflow:hidden}
+@media(min-width:701px){#app{flex:none;margin:auto;width:400px;height:min(820px,calc(100% - 150px));border-radius:16px}.lap #app{width:min(1180px,calc(100% - 24px));height:min(740px,calc(100% - 150px));border-radius:8px}.night #app{outline:1px solid #400000}}
+/* red strip */
+#ms{flex:none;background:var(--ab);color:var(--af);border-bottom:2px solid var(--af);width:100%;text-align:start;padding:8px 6px 8px 10px;cursor:pointer}
+#ms .f{display:flex;gap:4px 10px;align-items:flex-end}
+#ms .c small,.g small{display:block;font-size:var(--sm);font-weight:600;line-height:1.2}
+#ms .c b{font-size:40px;line-height:1.05;font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:-.04em}#ms .c{flex:none}#ms .f>.i{width:18px;margin-left:auto}
+#ms i,.g i{font-style:normal;font-size:18px;letter-spacing:0}
+#ms .s{flex:1}#ms .i{align-self:center}
+#ms p{margin:4px 0 0;font-size:var(--sm);font-weight:700}
+.dim{opacity:.5}
+.ob{border:2px solid var(--af);border-radius:28px;min-height:var(--btn);padding:0 16px;font-weight:700;color:var(--af);white-space:nowrap}
+#gs{flex:none;display:flex;gap:10px;align-items:center;padding:8px 12px;border-bottom:2px solid var(--ac);color:var(--ac);font-weight:700;font-size:var(--sm);background:var(--bg)}
+#mid{flex:1;min-height:0;display:flex}#col{flex:1;display:flex;flex-direction:column}
+#chart{position:relative;flex:1;min-height:0;overflow:hidden;background:var(--d3)}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+#cross{position:absolute;left:50%;top:50%;width:76px;height:76px;margin:-38px;pointer-events:none;color:var(--mob);stroke-width:4!important}
+.night #cross{color:#ff2020}
+#fabs{position:absolute;right:12px;bottom:12px;display:flex;flex-direction:column;gap:10px}
+.fab{width:64px;height:64px;border-radius:16px;background:var(--bg);border:2px solid var(--out);display:grid;place-items:center}
+.mob{position:relative;width:var(--mb);height:var(--mb);border-radius:50%;background:var(--mob);color:var(--onmob);display:grid;place-items:center;flex:none;touch-action:none}
+.mob .m{width:62%;height:62%}.mob .ring{position:absolute;inset:0;width:100%;height:100%;transform:rotate(-90deg);fill:none;stroke:currentColor;stroke-width:7}
+.ring .bk{opacity:.4}.ring .fg{stroke-dasharray:0 300}.hold .ring .fg{transition:stroke-dasharray 1s linear;stroke-dasharray:290 300}
+#side{display:none;width:238px;flex:none;border-inline-start:1px solid var(--out);padding:8px;flex-direction:column;gap:8px}.lap #side{display:flex}.lap #fabs{display:none}
+#side .t{display:flex;gap:8px;align-items:center}.sb{flex:1;min-height:var(--btn);border:1.5px solid var(--out);border-radius:24px;color:var(--ac);font-weight:600}
+#side .l{min-height:44px;display:flex;align-items:center;border-top:1px solid var(--line);padding:0 6px}
+#ins{white-space:nowrap;letter-spacing:-.02em;flex:none;display:flex;gap:16px;padding:6px 18px 8px;border-top:1px solid var(--line)}#ins small{display:block;font-size:13px;font-weight:600}#ins b{font-size:40px;line-height:1;font-variant-numeric:tabular-nums}#ins i{font-size:15px;font-style:normal;font-weight:600}
+#pp{flex:none;padding:12px var(--pad) 14px;border-top:2px solid var(--out);background:var(--bg)}#pp p{margin:0 0 10px;font-size:18px;font-weight:600}
+.two{display:flex;gap:12px}.two .b{flex:1}
+.b{min-height:var(--big);border-radius:28px;border:2px solid var(--out);font-weight:700;font-size:18px;padding:0 18px}.b.main{background:var(--pb);color:var(--pf);border-color:var(--pb)}
+#toast{position:absolute;left:12px;right:88px;bottom:12px;background:var(--bg);border:2px solid var(--out);border-radius:12px;padding:6px 8px 6px 14px;display:flex;align-items:center;gap:8px;font-weight:600;min-height:52px}#toast span{flex:1}#toast button{min-height:48px;padding:0 12px;color:var(--ac);font-weight:700}.lap #toast{right:auto;min-width:320px}
+/* full screens */
+.full{position:absolute;inset:0;background:var(--ab);color:var(--af);padding:6px;display:flex;flex-direction:column}
+.frame{flex:1;min-height:0;border:5px solid var(--af);display:flex;flex-direction:column;padding:12px 14px 14px;gap:8px}
+.hd{display:flex;align-items:center;gap:10px;flex:none}.hd h1{flex:1;margin:0;font-size:26px;line-height:1.1;font-weight:900}
+.note{margin:0;font-size:18px;font-weight:800;line-height:1.3;flex:none}.sub{margin:0;font-size:16px;font-weight:600;flex:none}
+.scroll{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px}
+.aim{flex:1 1 130px;min-height:90px;max-height:230px;display:flex;justify-content:center}.aim svg{height:100%;width:100%}
+.aim text{fill:var(--af);font-weight:800;text-anchor:middle}
+.word{text-align:center;font-size:21px;line-height:1.2;font-weight:900;margin:0;flex:none}
+.g{display:grid;grid-template-columns:auto auto;justify-content:space-between;gap:6px 20px;flex:none}.g b{display:block;font-size:var(--num);line-height:1.05;font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap;letter-spacing:-.02em}.g .pos{font-size:17px;line-height:1.35;font-weight:700;letter-spacing:0;padding-top:2px;font-variant-numeric:tabular-nums}
+.box{flex:none;border:2px solid var(--af);border-radius:12px;padding:10px}.box h2{margin:0;font-size:22px;line-height:1.15;font-weight:900}.box p{margin:2px 0 10px;font-weight:600}
+.sil{width:100%;min-height:var(--big);border-radius:28px;background:var(--sb);color:var(--sf);font-size:21px;font-weight:900}
+.ch{width:100%;min-height:var(--big);border-radius:28px;border:2px solid var(--af);color:var(--af);font-size:21px;font-weight:900;flex:none}.ch.fill{background:var(--sb);color:var(--sf);border-color:var(--sb)}
+.clr{display:flex;align-items:center;gap:12px;flex:none;font-size:var(--sm);font-weight:600;margin-top:auto;padding-top:6px}
+.cb{position:relative;overflow:hidden;min-height:var(--btn);min-width:120px;border:2px solid var(--af);font-weight:700;touch-action:none;color:var(--af)}.cb::before{content:"";position:absolute;inset:0;width:0;background:var(--af);opacity:.4}.cb.hold::before{width:100%;transition:width 1s linear}
+.seg{display:flex;border:2px solid var(--af);flex:none}.seg button{flex:1;min-height:var(--btn);font-weight:800;color:var(--af)}.seg [aria-pressed=true]{background:var(--af);color:var(--ab)}
+.stop{width:100%;min-height:80px;border-radius:44px;background:var(--stb);color:var(--stf);border:3px solid var(--stf);font-size:30px;font-weight:900;flex:none}
+.ft{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:12px;padding:8px 8px 4px;font-weight:700}
+.lap .frame{padding:18px 26px 22px;gap:14px}.lap .hd h1{font-size:34px}
+.lap .scroll{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;column-gap:48px;row-gap:10px}
+.lap .scroll>.top{grid-column:1/-1}.lap .aimc{display:flex;flex-direction:column;min-height:0;gap:8px}.aimc{display:flex;flex-direction:column;gap:6px;flex:1 1 150px;min-height:116px}
+.lap .scroll>.aimc,.lap .scroll>.g{grid-row:2}.lap .scroll>.clr{grid-row:3}.lap .aim{max-height:none}.lap .word{font-size:28px}
+.lap .g{--num:76px;align-self:center;justify-content:start;gap:20px 56px}.lap .g i{font-size:32px}.lap .g small{font-size:18px}.lap .g .pos{font-size:24px}
+.lap .clr{grid-column:1/-1;margin:0}
+.full.off{background:var(--bg);color:var(--fg)}.placing .fab{visibility:hidden}.off .frame{border-color:var(--mob)}.night .off .frame{border-color:#ff2020}
+.pick{border-top:1px solid var(--line);padding:14px 0;display:flex;align-items:center;gap:14px;flex:none}.pick div{flex:1}.pick b{display:block;font-size:18px}.pick .b{min-width:132px}
+.lap .off .frame{padding-inline:max(26px,calc(50% - 330px))}
+#dlg{pointer-events:none;position:absolute;inset:0;display:flex;align-items:flex-end;justify-content:center}#dlg>div{pointer-events:auto;width:100%;max-width:480px;background:var(--bg);color:var(--fg);border-top:2px solid var(--out);border-radius:20px 20px 0 0;padding:20px}.lap #dlg{align-items:center}.lap #dlg>div{border-radius:16px;border:2px solid var(--out)}#dlg h2{margin:0 0 6px;font-size:24px}#dlg p{margin:0 0 18px;font-size:17px}
+@media(prefers-reduced-motion:reduce){*{transition-timing-function:linear}}
+@media(max-width:374px){#ms{padding-inline:8px 2px}#ms .f{gap:4px 7px}.frame{padding:8px 12px 10px;gap:6px}}
+</style>
+</head>
+<body>
+<div id="proto">
+<div class="r" id="scenes"><button data-s="mob">Overboard</button><button data-s="nogps">No GPS</button><button data-s="anchor">Anchor</button><button id="look">Day</button><button id="size">Laptop</button></div>
+<div class="r" id="opt"></div>
+<div id="hint" aria-live="polite"></div>
+</div>
+<div id="app">
+<div id="ms" role="button" tabindex="0"></div>
+<div id="gs"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M3 3l18 18"/></svg><span>NO DEVICE GPS. Location is off on this device.</span></div>
+<div id="mid"><div id="col">
+<div id="chart"><canvas id="cv"></canvas>
+<svg id="cross" class="i" viewBox="0 0 76 76"><circle cx="38" cy="38" r="15"/><path d="M38 2v26M38 48v26M2 38h26M48 38h26"/></svg>
+<div id="fabs"><button class="mob" aria-label="Man overboard: hold 1 s"></button><button class="fab" aria-label="Layers"><svg class="i" viewBox="0 0 24 24"><path d="M12 3l9 5-9 5-9-5zM3 13l9 5 9-5"/></svg></button><button class="fab" aria-label="Menu"><svg class="i" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button><button class="fab" id="ctr" aria-label="Centre on boat"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button></div>
+<div id="toast"></div></div>
+<div id="pp"></div>
+<div id="ins"></div>
+</div>
+<div id="side"><div class="t"><button class="mob" aria-label="Man overboard: hold 1 s"></button><button class="sb" id="ctr2">Centre</button></div><div class="t"><button class="sb">Mark here</button><button class="sb">New route</button></div><div><div class="l">Charts</div><div class="l">Marks</div><div class="l">Routes</div><div class="l">Tracks</div><div class="l">Settings</div></div></div>
+</div>
+<div id="full"></div><div id="dlg"></div>
+</div>
+<script>
+"use strict";
+const $=q=>document.querySelector(q),D=Math.PI/180;
+const MARK='<svg class="m" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="4" stroke-linecap="round"><circle cx="24" cy="9" r="4.5" fill="currentColor" stroke="none"/><path d="M8 9l11 9h10l11-9M20 18v13M28 18v13M3 36q5-5 10 0t11 0 11 0 10 0M7 44q5-4 9 0t9 0 9 0 8 0"/></svg><svg class="ring" viewBox="0 0 100 100"><circle class="bk" cx="50" cy="50" r="46"/><circle class="fg" cx="50" cy="50" r="46"/></svg>';
+let S,scene='mob',onetap=false,anc='drag',lap=innerWidth>=900,cam={x:0,y:0},follow=true,last=0,toastT=0;
+function reset(){
+  S={gps:scene!='nogps',marks:[],target:0,sound:false,view:'chart',placing:0,ask:false,confirm:false,toast:null,t:0,
+     boat:{x:180,y:30,cog:288,v:2.4},phase:0,wait:0,anchor:null};
+  if(scene=='anchor')S.anchor={state:'alarm',limit:60,x:180,y:30,brg:48,d:63,lost:anc=='lost'?34:0};
+  if(S.anchor){place();}
+  cam={x:180,y:30};follow=true;all();
+}
+function place(){const a=S.anchor;S.boat.x=a.x+Math.sin(a.brg*D)*a.d;S.boat.y=a.y-Math.cos(a.brg*D)*a.d;S.boat.cog=(a.brg+180)%360;S.boat.v=0}
+const pad=(n,w)=>String(n).padStart(w,'0');
+const el=s=>pad(s/60|0,2)+':'+pad((s|0)%60,2);
+const dist=m=>m<185.2?[Math.round(m),'m']:[(m/1852).toFixed(2),'nm'];
+function ll(p){const la=41.489-p.y/111120,lo=71.33-p.x/83200,f=(v,w)=>pad(Math.floor(v),w)+'°'+pad((v%1*60).toFixed(3),6)+"′";return [f(la,2)+' N',f(lo,3)+' W']}
+const tgt=()=>S.marks[S.target];
+function guide(){const m=tgt();if(!m||!m.p||!S.gps)return null;const b=S.boat,dx=m.p.x-b.x,dy=m.p.y-b.y,d=Math.hypot(dx,dy),brg=(Math.atan2(dx,-dy)/D+360)%360,mov=b.v>=.26;return{d,brg,mov,ang:mov?(brg-b.cog+360)%360:brg,at:d<10}}
+const REL=['Ahead','Ahead, to starboard','To starboard','Behind, to starboard','Behind','Behind, to port','To port','Ahead, to port'],
+CMP=['north','north-east','east','south-east','south','south-west','west','north-west'];
+const oct=a=>Math.round(a/45)%8;
+
+/* ---- pieces ---- */
+function aim(g){
+  if(g.at)return `<div class="aim"><svg viewBox="0 0 200 200" role="img" aria-label="At the mark"><g fill="none" stroke="var(--af)"><circle cx="100" cy="106" r="82" stroke-width="5"/><circle cx="100" cy="106" r="46" stroke-width="5"/></g><circle cx="100" cy="106" r="14" fill="var(--af)"/></svg></div>`;
+  return `<div class="aim"><svg viewBox="0 0 200 200" role="img" aria-label="Arrow to the mark"><circle cx="100" cy="110" r="84" fill="none" stroke="var(--af)" stroke-width="3" opacity=".6"/><rect x="${g.mov?42:66}" y="12" width="${g.mov?116:68}" height="26" fill="var(--ab)"/><text x="100" y="31" font-size="19">${g.mov?'Your course':'North'}</text><path d="M94 47h12l-6-9z" fill="var(--af)"/><g id="arw" transform="rotate(${g.ang} 100 110)"><path d="M100 46l38 58h-24v64h-28v-64h-24z" fill="var(--af)"/></g></svg></div>`}
+function words(g){return g.at?'You are at the mark':g.mov?REL[oct(g.ang)]:'To the '+CMP[oct(g.ang)]}
+function figs(g){const m=tgt(),d=g&&dist(g.d);
+  return `<div class="g">${g?`<div><small>Bearing</small><b>${g.at?'—':pad(Math.round(g.brg)%360,3)+'°<i>T</i>'}</b></div><div><small>Distance</small><b>${d[0]} <i>${d[1]}</i></b></div>`:''}<div><small>Time</small><b>${el(m.t)}</b></div>${m.p?`<div><small>${m.hand?'Placed by hand':'Where they went in'}</small><span class="pos">${ll(m.p).join('<br>')}</span></div>`:''}</div>`}
+function mobScreen(){
+  const m=tgt(),g=guide(),n=S.marks.length;
+  let top='';
+  if(n>1&&!S.sound)top+=`<div class="seg top">${S.marks.map((k,i)=>`<button data-a="t${i}" aria-pressed="${i==S.target}">MOB ${k.n}</button>`).join('')}</div>`;
+  if(!m.p)top+=`<div class="top"><p class="note">No position. Location is off.</p><p class="sub">Dhruva can’t point to them until you place the mark.</p></div>`;
+  else if(!S.gps)top+=`<div class="top"><p class="note">Location is off.</p><p class="sub">Dhruva can’t show bearing or distance.</p></div>`;
+  const foot=S.sound?`<div class="box"><h2>${m.p?`MOB ${m.n} MARKED`:`MOB ${m.n}, NO POSITION`}</h2><p>${n>1?`The arrow now points to MOB ${m.n}.`:'Keep pointing at them.'}</p><button class="sil" data-a="sil">Silence</button></div>`
+   :!m.p?`<button class="ch fill" data-a="place">Place mark</button><button class="ch" data-a="chart">Chart</button>`:`<button class="ch" data-a="chart">Chart</button>`;
+  return `<div class="full"><div class="frame"><div class="hd"><h1>MAN OVERBOARD</h1><button class="mob" aria-label="Another person overboard: hold 1 s"></button></div><div class="scroll">${top}${g?`<div class="aimc">${aim(g)}<p class="word">${words(g)}</p></div>`:''}${figs(g)}${S.sound?'':`<div class="clr"><button class="cb" data-hold="clear">Clear MOB</button><span>Hold 1 s</span></div>`}</div>${foot}</div></div>`}
+function anchorScreen(){
+  const a=S.anchor;
+  if(a.state=='off'){const out=!a.lost&&a.d>a.limit;return `<div class="full off"><div class="frame"><div class="hd"><h1>Anchor watch is off</h1></div><p class="note">Nothing will wake you until you start it again.</p><div class="scroll" style="display:flex;gap:0;margin-top:8px"><div class="pick"><div><b>Anchor has not moved</b>${out?`The boat is ${Math.round(a.d)} m from it, over your ${a.limit} m limit, so the alarm sounds again.`:`Watch the old place again, ${a.limit} m limit.`}</div><button class="b" data-a="same">Same spot</button></div><div class="pick"><div><b>You have anchored again</b>${a.lost?'Needs a GPS position first.':`Watch from where the boat is now, ${a.limit} m limit.`}</div><button class="b" data-a="new" ${a.lost?'disabled style="opacity:.45"':''}>New spot</button></div></div><button class="b" data-a="leave">Leave off</button></div>${foot()}</div>`}
+  const r=52,k=r/a.limit,q=a.lost?a.lost:a.d,pd=Math.min(q*k,86),bx=100+Math.sin(a.brg*D)*pd,by=100-Math.cos(a.brg*D)*pd,lost=!!a.lost;
+  const pic=`<div class="aim"><svg viewBox="10 2 180 165" role="img" aria-label="The boat and the anchor"><text x="100" y="17" font-size="17">North</text><path d="M94 31h12l-6-9z" fill="var(--af)"/><circle cx="100" cy="100" r="${r}" fill="none" stroke="var(--af)" stroke-width="3" stroke-dasharray="7 6"/><g ${lost?'opacity=".5"':''}><path d="M100 100L${bx} ${by}" stroke="var(--af)" stroke-width="3"/><path transform="translate(${bx} ${by}) rotate(${a.brg+180})" d="M0 -17q11 13 8 29h-16q-3-16 8-29z" fill="var(--af)" stroke="var(--ab)" stroke-width="2"/></g><g transform="translate(100 100)" fill="none" stroke="var(--af)" stroke-width="4" stroke-linecap="round"><circle r="13" fill="var(--ab)" stroke="none"/><circle cy="-10" r="3"/><path d="M0 -7V11M-6 -2H6M-10 4Q-8 11 0 11Q8 11 10 4"/></g></svg></div>`;
+  return `<div class="full"><div class="frame"><div class="hd"><h1>${lost?'ANCHOR: GPS LOST':'ANCHOR DRAGGING'}</h1></div><div class="scroll"><div class="aimc">${pic}<p class="word">${lost?'Last seen inside the limit':`Boat is ${CMP[oct(a.brg)]} of the anchor`}</p></div><div class="g"><div ${lost?'class="dim"':''}><small>${lost?'Last distance':'From anchor'}</small><b>${Math.round(q)} <i>m</i></b></div><div><small>Your limit</small><b>${a.limit} <i>m</i></b></div></div></div><button class="stop" data-a="stop">Stop alarm</button></div>${foot()}</div>`}
+const foot=()=>`<div class="ft"><span>Man overboard: hold 1 s</span><button class="mob" aria-label="Man overboard: hold 1 s"></button></div>`;
+
+/* ---- render ---- */
+const same=(a,b)=>a.nodeName==b.nodeName&&a.childNodes.length==b.childNodes.length&&[...a.childNodes].every((k,i)=>same(k,b.childNodes[i]));
+const morph=(a,b)=>{if(a.nodeType==3){if(a.data!=b.data)a.data=b.data;return}for(const t of b.attributes)if(a.getAttribute(t.name)!=t.value&&!a.matches('.hold'))a.setAttribute(t.name,t.value);for(const t of [...a.attributes])if(!b.hasAttribute(t.name))a.removeAttribute(t.name);a.childNodes.forEach((k,i)=>morph(k,b.childNodes[i]))};
+/* change words in place, so a tap or a hold is never lost when the clock ticks */
+const set=(e,h)=>{if(e._h===h)return;e._h=h;const t=e.cloneNode(false);t.innerHTML=h;t.querySelectorAll('.mob').forEach(b=>b.innerHTML=MARK);if(same(e,t))e.childNodes.forEach((k,i)=>morph(k,t.childNodes[i]));else e.replaceChildren(...t.childNodes)};
+let holding=null;
+function render(){
+  const m=tgt(),act=!!m,g=guide();
+  document.body.classList.toggle('lap',lap);document.body.classList.toggle('placing',!!S.placing);
+  const full=act&&S.view=='mob'?mobScreen():S.anchor&&S.anchor.state!='on'&&!act?anchorScreen():'';
+  if(!holding)set($('#full'),full);
+  $('#ms').hidden=!act;$('#gs').hidden=S.gps;
+  if(act){const d=g&&dist(g.d),c=(l,v)=>`<div class="c"><small>${l}</small><b>${v}</b></div>`;
+    const btn=!m.p&&!S.placing?`<button class="ob" data-a="place">Place mark</button>`:'';
+    set($('#ms'),`<div class="f">${g?c('MOB '+m.n,g.at?'—':pad(Math.round(g.brg)%360,3)+'°<i>T</i>')+c('Distance',`${d[0]} <i>${d[1]}</i>`)+c('Time',el(m.t)):c(`MOB ${m.n}, time`,el(m.t))+`<div class="s" style="align-self:center;font-weight:700">${btn?'':m.p?'No GPS to point to them':'No position yet'}</div>`+btn}<svg class="i" viewBox="0 0 24 24" ><path d="M9 5l7 7-7 7"/></svg></div>${lap?'<p>On this computer the alarm only sounds while Dhruva stays open. Do not close it or let the computer sleep.</p>':''}`)}
+  const P=!!S.placing;$('#cross').style.display=P?'':'none';$('#pp').hidden=!P;$('#ins').hidden=P;
+  if(P)set($('#pp'),S.confirm?`<p>Mark MOB ${m.n} at the cross?</p><div class="two"><button class="b" data-a="back">Back</button><button class="b main" data-a="yes">Yes</button></div>`:`<p>Drag the chart until the cross is where they went in.</p><div class="two"><button class="b" data-a="cancel">Cancel</button><button class="b main" data-a="put">Place</button></div>`);
+  set($('#ins'),`<div><small>SOG</small><b>${S.gps?(S.boat.v*1.944).toFixed(1):'--.-'}</b> <i>kn</i></div><div><small>COG °T</small><b>${S.gps&&S.boat.v>.26?pad(Math.round(S.boat.cog)%360,3):'---'}</b></div>${S.gps?'':`<div style="color:var(--mute)"><small>LAST POS 14:32</small><p style="margin:2px 0 0;font-size:14px;font-weight:600">${ll(S.boat).join('<br>')}</p></div>`}`);
+  $('#toast').hidden=!S.toast;if(S.toast)set($('#toast'),`<span>${S.toast.t}</span>${S.toast.u?'<button data-a="undo">Undo</button>':''}`);
+  $('#dlg').hidden=!S.ask;if(S.ask)set($('#dlg'),`<div role="dialog" aria-label="Clear MOB"><h2>Clear ${S.marks.length>1?'all MOBs':'MOB '+m.n}?</h2><p>The alarm and the arrow stop. ${S.marks.length>1?'The places are':'The place is'} kept in Marks.</p><div class="two"><button class="b" data-a="keep">Go back</button><button class="b" data-a="clear">Clear</button></div></div>`);
+  /* the red button keeps its place on the screen when the panel is taller than the numbers */
+  const H=P?$('#pp').offsetHeight:0;$('#ins').hidden=false;const I=$('#ins').offsetHeight;$('#ins').hidden=P;$('#fabs').style.bottom=Math.min(P?12-H+I:12,$('#chart').clientHeight-$('#fabs').offsetHeight-6)+'px';
+  draw();hint();
+}
+function hint(){const a=S.anchor;let t;
+  if(S.ask)t='“Go back” can’t be read as cancelling the alarm.';
+  else if(tgt()){const m=tgt();
+    if(S.view=='mob')t=S.sound?'One button while it sounds, as today.':!m.p?'Tap Place mark.':S.gps?'The boat turns back by itself, faster than real. Watch the arrow. Hold the red button for a second person.':'Placed. Tap Chart to go back.';
+    else if(S.placing)t=S.confirm?'The cross stays in view while it asks.':'Drag the chart, or tap the spot. The panel is below, off the chart.';
+    else t=m.p?'Tap the red strip to go back to the big screen.':'Place mark is on the strip too.'}
+  else if(a)t=a.state=='alarm'?'Stop alarm is as it is today. The picture and numbers are new.':a.state=='off'?'Each button is explained beside it, not on it.':'Watching again.';
+  else t=S.gps?'Hold the red button for 1 second.':'Location is off here. Hold the red button for 1 second.';
+  $('#hint').textContent=t}
+function all(){
+  document.querySelectorAll('#scenes [data-s]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.s==scene));
+  const o=$('#opt');o.hidden=scene=='mob';
+  o.innerHTML=scene=='nogps'?`<span>Placing takes</span><button data-o="2" aria-pressed="${!onetap}">Two taps</button><button data-o="1" aria-pressed="${onetap}">One tap</button>`:`<button data-o="drag" aria-pressed="${anc=='drag'}">Dragging</button><button data-o="lost" aria-pressed="${anc=='lost'}">GPS lost</button>`;
+  $('#size').textContent=lap?'Phone':'Laptop';$('#size').hidden=innerWidth<900;
+  render()}
+
+/* ---- chart ---- */
+const css=v=>getComputedStyle(document.body).getPropertyValue(v).trim();
+const LAND=[[[-900,-900],[-330,-900],[-250,-620],[-330,-420],[-420,-250],[-300,-90],[-330,120],[-440,260],[-300,420],[-120,470],[60,430],[230,520],[420,470],[560,330],[640,120],[560,-60],[600,-280],[520,-520],[600,-900],[1500,-900],[1500,1500],[-900,1500]],[[330,-250],[390,-300],[450,-240],[430,-170],[350,-160]]];
+const BUOY=[[-150,-200,1],[-120,-330,0],[60,250,1],[210,300,0],[400,40,1]],SND=[[0,-120,12],[120,-240,14],[-120,60,9],[40,120,8],[250,150,7],[220,-420,16],[60,-420,17],[-60,250,5],[330,60,6],[480,-90,3],[100,-60,13],[-220,-350,6],[-10,-600,19],[250,-640,18]],OLD=[[40,-20,'MOB 17:44Z'],[66,-4,'MOB 17:45Z']];
+const Z=()=>lap?.95:.72;
+function draw(){const c=$('#cv'),w=c.clientWidth,h=c.clientHeight,r=devicePixelRatio||1;if(!w)return;
+  if(c.width!=Math.round(w*r)||c.height!=Math.round(h*r)){c.width=Math.round(w*r);c.height=Math.round(h*r)}
+  if(follow&&S.gps&&!S.placing){const m=tgt(),o=lap?0:38/Z();cam=m&&m.p&&S.gps?{x:(S.boat.x+m.p.x)/2+o,y:(S.boat.y+m.p.y)/2}:{x:S.boat.x,y:S.boat.y}}
+  const x=c.getContext('2d'),z=Z(),X=p=>w/2+(p.x-cam.x)*z,Y=p=>h/2+(p.y-cam.y)*z,P=(a,b)=>({x:a,y:b});
+  x.setTransform(r,0,0,r,0,0);x.fillStyle=css('--d3');x.fillRect(0,0,w,h);x.lineJoin='round';
+  const path=l=>{x.beginPath();l.forEach((q,i)=>{const n=l[(i+1)%l.length],a=X(P((q[0]+n[0])/2,0)),b=Y(P(0,(q[1]+n[1])/2));if(!i){const e=l[l.length-1];x.moveTo(X(P((e[0]+q[0])/2,0)),Y(P(0,(e[1]+q[1])/2)))}x.quadraticCurveTo(X(P(q[0],0)),Y(P(0,q[1])),a,b)});x.closePath()};
+  [['--d2',190],['--d1',110],['--d0',50]].forEach(([k,s])=>{x.strokeStyle=css(k);x.lineWidth=s*z;LAND.forEach(l=>{path(l);x.stroke()})});
+  x.fillStyle=css('--ld');x.strokeStyle=css('--dl');x.lineWidth=1.5;LAND.forEach(l=>{path(l);x.fill();x.stroke()});
+  x.fillStyle=css('--dl');x.font='13px Roboto,sans-serif';x.textAlign='center';SND.forEach(s=>x.fillText(s[2],X(P(s[0],0)),Y(P(0,s[1]))));
+  const nt=document.body.classList.contains('night');
+  BUOY.forEach(b=>{const a=X(P(b[0],0)),e=Y(P(0,b[1]));x.fillStyle=b[2]?(nt?'#c03030':'#d23b3b'):(nt?'#2f7a3c':'#2c9b46');x.strokeStyle=css('--dl');x.beginPath();x.moveTo(a-6,e+8);x.lineTo(a+6,e+8);x.lineTo(a+(b[2]?4:0),e-8);x.lineTo(a-(b[2]?4:0),e-8);x.closePath();x.fill();x.stroke()});
+  const label=(t,a,e,col,al)=>{x.font='700 14px Roboto,sans-serif';x.textAlign=al||'center';const k=x.measureText(t).width+8,l=al=='left'?a-4:al=='right'?a-k+4:a-k/2;x.fillStyle=css('--bg');x.fillRect(l,e-14,k,19);x.fillStyle=col;x.fillText(t,a,e)};
+  if(scene=='nogps')OLD.forEach((o,i)=>{const a=X(P(o[0],0)),e=Y(P(0,o[1]));x.strokeStyle=css('--old');x.lineWidth=2.5;x.beginPath();x.moveTo(a,e);x.quadraticCurveTo(a-12,e-14,a-8,e-22);x.arc(a,e-22,8,Math.PI,0);x.quadraticCurveTo(a+12,e-14,a,e);x.stroke();if(!S.placing)label(o[2],a+(i?12:-12),e-(i?-14:30),css('--old'),i?'left':'right')});
+  const b=S.boat,bx=X(b),by=Y(b);
+  S.marks.forEach((m,i)=>{if(!m.p)return;const a=X(m.p),e=Y(m.p),red=nt?'#ff2020':document.body.classList.contains('dusk')?'#ff6a55':css('--mob'),on=i==S.target;
+    if(on&&S.gps){x.strokeStyle=red;x.lineWidth=2.5;x.setLineDash([8,6]);x.beginPath();x.moveTo(bx,by);x.lineTo(a,e);x.stroke();x.setLineDash([])}
+    x.fillStyle=css('--bg');x.strokeStyle=red;x.lineWidth=4;x.beginPath();x.arc(a,e,13,0,7);x.fill();x.stroke();x.fillStyle=red;x.beginPath();x.arc(a,e,5,0,7);x.fill();
+    const right=S.gps?bx<=a:true;label('MOB '+m.n,a+(right?20:-20),e+5,red,right?'left':'right')});
+  if(S.gps||scene=='nogps'){x.save();x.translate(bx,by);const col=nt?'#d80000':'#b0005a';x.strokeStyle=col;x.fillStyle=col;if(S.gps){x.rotate(b.cog*D);x.beginPath();x.moveTo(0,-18);x.lineTo(9,14);x.lineTo(0,8);x.lineTo(-9,14);x.closePath();x.fill()}else{x.lineWidth=3;x.beginPath();x.arc(0,0,12,0,7);x.stroke();x.font='800 15px Roboto,sans-serif';x.textAlign='center';x.fillText('?',0,5)}x.restore();
+    if(!S.gps&&!S.placing)label('Last seen 14:32',bx,by+34,css('--mute'))}
+}
+
+/* ---- actions ---- */
+const say=(t,u)=>{S.toast={t,u};clearTimeout(toastT);toastT=setTimeout(()=>{S.toast=null;render()},u?10000:5000)};
+function press(){const n=S.marks.length+1;S.marks.push({n,t:0,p:S.gps?{x:S.boat.x,y:S.boat.y}:null});S.target=n-1;S.sound=true;S.view='mob';S.placing=0;S.confirm=false;S.ask=false;S.phase=S.anchor?9:1;S.wait=0;if(S.phase==1)S.boat.v=2.5}
+function put(){const m=tgt();m.p={...cam};m.hand=true;S.placing=0;S.confirm=false;say(`MOB ${m.n} placed`,true)}
+const A={sil(){S.sound=false},chart(){S.view='chart';follow=true},
+ place(){S.view='chart';S.placing=1;S.confirm=false;S.toast=null;cam={x:S.boat.x,y:S.boat.y}},
+ cancel(){S.placing=0},put(){onetap?put():S.confirm=true},back(){S.confirm=false},yes:put,
+ undo(){const m=tgt();m.p=null;m.hand=false;S.toast=null;S.placing=1},
+ keep(){S.ask=false},clear(){S.marks=[];S.target=0;S.ask=false;S.phase=0;S.boat.v=S.anchor?0:2.4;S.view='chart';follow=true;say('MOB cleared, kept in Marks')},
+ stop(){S.anchor.state='off'},same(){if(S.anchor.lost){S.anchor.d=S.anchor.lost;S.anchor.lost=0;place()}S.anchor.state='on';S.wait=0;say('Watching the same spot, 60 m')},
+ new(){const a=S.anchor;a.x=S.boat.x;a.y=S.boat.y;a.d=1;a.lost=0;a.state='on';say('Watching here, 60 m')},leave(){S.anchor=null;S.boat.v=0;say('Anchor watch is off')}};
+$('#app').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(S.ask&&!e.target.closest('#dlg'))return;if(b){const k=b.dataset.a;if(/^t\d/.test(k))S.target=+k.slice(1);else A[k]();render();return}
+  if(e.target.closest('#ms')){S.view='mob';S.placing=0;S.confirm=false;render()}});
+$('#ms').addEventListener('keydown',e=>{if(e.target.id=='ms'&&(e.key=='Enter'||e.key==' ')){S.view='mob';render()}});
+function start(b){if(holding)return;b.classList.remove('hold');void b.offsetWidth;b.classList.add('hold');holding={b,t:setTimeout(()=>{const c=b.dataset.hold;end();if(c)S.ask=true;else press();render()},1000)}}
+function end(){if(!holding)return;clearTimeout(holding.t);holding.b.classList.remove('hold');holding=null}
+$('#app').addEventListener('pointerdown',e=>{const b=e.target.closest('.mob,[data-hold]');if(b){start(b);e.preventDefault()}});
+['pointerup','pointercancel','blur'].forEach(n=>addEventListener(n,end));
+addEventListener('keydown',e=>{const b=e.target.closest&&e.target.closest('.mob,[data-hold]');if(b&&!e.repeat&&(e.key=='Enter'||e.key==' ')){e.preventDefault();start(b)}});addEventListener('keyup',end);
+addEventListener('contextmenu',e=>e.preventDefault());
+const cv=$('#cv');let dr=null;
+cv.addEventListener('pointerdown',e=>{dr={x:e.clientX,y:e.clientY,c:{...cam},m:0};cv.setPointerCapture(e.pointerId)});
+cv.addEventListener('pointermove',e=>{if(!dr)return;const dx=e.clientX-dr.x,dy=e.clientY-dr.y;if(Math.hypot(dx,dy)>6)dr.m=1;if(dr.m&&!S.confirm){follow=false;cam={x:dr.c.x-dx/Z(),y:dr.c.y-dy/Z()};draw()}});
+cv.addEventListener('pointerup',e=>{if(dr&&!dr.m&&S.placing&&!S.confirm){const r=cv.getBoundingClientRect();cam={x:cam.x+(e.clientX-r.left-r.width/2)/Z(),y:cam.y+(e.clientY-r.top-r.height/2)/Z()};draw()}dr=null});
+cv.addEventListener('pointercancel',()=>dr=null);
+['#ctr','#ctr2'].forEach(q=>$(q).onclick=()=>{follow=true;cam={x:S.boat.x,y:S.boat.y};render()});
+$('#scenes').onclick=e=>{const b=e.target.closest('[data-s]');if(b){scene=b.dataset.s;reset()}};
+const LK=['','dusk','night'];let lk=0;
+const look=()=>{document.body.classList.remove('dusk','night');if(lk)document.body.classList.add(LK[lk]);$('#look').textContent=['Day','Dusk','Night'][lk]+' ▸'};
+$('#look').onclick=()=>{lk=(lk+1)%3;look();all()};$('#size').onclick=()=>{lap=!lap;all()};
+$('#opt').onclick=e=>{const b=e.target.closest('button');if(!b)return;const o=b.dataset.o;if(scene=='nogps'){onetap=o=='1';all()}else{anc=o;reset()}};
+addEventListener('resize',()=>{if(innerWidth<900)lap=false;all()});
+
+/* ---- the boat, 5x faster than real after a press ---- */
+function step(dt){const b=S.boat;S.marks.forEach(m=>m.t+=dt);
+  if(S.anchor){const a=S.anchor;if(a.state=='alarm'&&!a.lost&&a.d<140){a.d+=.5*dt;place()}if(a.state=='on'){S.wait+=dt;if(a.d>a.limit&&S.wait>3)a.state='alarm'}return}
+  if(!S.gps)return;
+  if(!S.phase){if(!b.v)return;b.cog=(b.cog+dt*.7+360)%360;b.x+=Math.sin(b.cog*D)*b.v*dt;b.y-=Math.cos(b.cog*D)*b.v*dt;return}
+  if(S.phase>5)return;
+  S.wait+=dt;const g=guide();if(!g)return;
+  if(S.phase==1&&S.wait>9)S.phase=2;
+  if(S.phase==2||S.phase==4){let d=(g.brg-b.cog+540)%360-180;b.cog=(b.cog+Math.max(-28*dt,Math.min(28*dt,d))+360)%360}
+  if(S.phase==2&&g.d<45){S.phase=3;S.wait=0;b.v=0}
+  if(S.phase==3&&S.wait>9){S.phase=4;b.v=.8;b.cog=g.brg}
+  if(S.phase==4&&g.d<4){S.phase=5;b.v=0}
+  b.x+=Math.sin(b.cog*D)*b.v*5*dt;b.y-=Math.cos(b.cog*D)*b.v*5*dt}
+setInterval(()=>{const n=performance.now(),dt=Math.min(1,(n-last)/1000);last=n;step(dt);if(!dr)render()},200);
+last=performance.now();document.querySelectorAll('.mob').forEach(b=>b.innerHTML=MARK);look();reset();
+</script>
+</body>
+</html>

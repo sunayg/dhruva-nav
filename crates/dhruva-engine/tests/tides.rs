@@ -652,3 +652,64 @@ fn wait_event_for(rx: &Receiver<EngineEvent>, t: StdDuration) -> bool {
     }
     false
 }
+
+#[test]
+fn tide_now_with_distance() {
+    let dir = TempDir::new().unwrap();
+    let e = open(dir.path());
+    let sf = e
+        .tide_stations_in(sf_bay(), now(), 300)
+        .into_iter()
+        .find(|s| s.info.name.starts_with("San Francisco,"))
+        .expect("San Francisco");
+    let id = sf.info.id.0.clone();
+
+    let (t, d) = e.tide_now(&id, now()).unwrap();
+    assert!(d.is_none(), "no fix, no distance");
+    assert_eq!((t.value, t.rising), (sf.value, sf.rising));
+    assert!(t.next.expect("next").t_s > now().timestamp());
+
+    e.push_fix(fix_at(LatLon {
+        lat: 37.8292,
+        lon: -122.4620,
+    }));
+    let (_, d) = e.tide_now(&id, now()).unwrap();
+    let (_, same) = e
+        .tide_prediction(&id, now(), now() + Duration::hours(24))
+        .unwrap();
+    assert!(d.is_some());
+    assert_eq!(d, same);
+
+    assert!(matches!(
+        e.tide_now("builtin:xtide#99999999", now()),
+        Err(dhruva_engine::EngineError::NotFound)
+    ));
+    let far = Utc.with_ymd_and_hms(2200, 1, 1, 0, 0, 0).unwrap();
+    assert_eq!(
+        e.tide_now(&id, far).unwrap_err().to_string(),
+        "No prediction for 2200 in this data"
+    );
+}
+
+#[test]
+fn an_old_position_gives_no_distance() {
+    let dir = TempDir::new().unwrap();
+    let t = Arc::new(std::sync::Mutex::new(now()));
+    let mut cfg = config(dir.path());
+    let c = t.clone();
+    cfg.clock = Some(Arc::new(move || *c.lock().unwrap()));
+    let e = Engine::open(cfg).unwrap();
+    assert!(e.wait_for_tides(WAIT), "tides did not load");
+    let id = e.tide_stations_in(sf_bay(), now(), 1)[0].info.id.0.clone();
+    let to = now() + Duration::hours(24);
+    e.push_fix(fix_at(LatLon {
+        lat: 37.8292,
+        lon: -122.4620,
+    }));
+    *t.lock().unwrap() += Duration::seconds(14);
+    assert!(e.tide_prediction(&id, now(), to).unwrap().1.is_some());
+    assert!(e.tide_now(&id, now()).unwrap().1.is_some());
+    *t.lock().unwrap() += Duration::seconds(1);
+    assert!(e.tide_prediction(&id, now(), to).unwrap().1.is_none());
+    assert!(e.tide_now(&id, now()).unwrap().1.is_none());
+}

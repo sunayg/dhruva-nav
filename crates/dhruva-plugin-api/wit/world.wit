@@ -8,7 +8,7 @@
 //
 // Stage 6 parts are reserved in `reserved.wit` as `@unstable`. They are not
 // part of the world yet.
-package dhruva:plugin@0.1.0;
+package dhruva:plugin@0.2.0;
 
 world plugin {
     import log;

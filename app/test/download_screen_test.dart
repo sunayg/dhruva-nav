@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// The Download screen (mocks C, C2, G): the form choice, sizes, no room,
-// mobile data and no internet. Compact and Comfortable, Day, Dusk and
-// Night, and as Linux.
+// The Download page before a download: the format choice, sizes, no room,
+// mobile data, no internet and replacing. Compact and Comfortable, Day,
+// Dusk and Night, and as Linux. After the download starts:
+// download_job_page_test.dart.
 
 import 'dart:async';
 
@@ -84,18 +85,59 @@ void main() {
   bool enabled(WidgetTester tester, String key) =>
       tester.widget<FilledButton>(find.byKey(Key(key))).onPressed != null;
 
+  Future<void> details(WidgetTester tester) async {
+    await tester.ensureVisible(find.byKey(const Key('detailsButton')));
+    await tester.tap(find.byKey(const Key('detailsButton')));
+    await tester.pump();
+  }
+
+  Future<void> choose(WidgetTester tester, int form) async {
+    await tester.tap(find.byKey(Key('form$form')));
+    await tester.pump();
+    await tester.pump();
+  }
+
   List<String> checks() =>
       api.downloadCalls.where((c) => c.startsWith('checkPack')).toList();
 
-  testWidgets('narrow_phone_fits', (tester) async {
-    await pump(tester, size: const Size(360, 740));
-    expect(tester.takeException(), isNull, reason: 'no overflow');
-    expect(find.byKey(const Key('form1')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('form1')));
-    await tester.pump();
-    await tester.pump();
-    expect(tester.takeException(), isNull, reason: 'no overflow');
-  });
+  for (final density in densities) {
+    for (final linux in [false, true]) {
+      testWidgets('large_text_on_a_phone_${density.name}_$linux', (
+        tester,
+      ) async {
+        network = FakeNetworkState(true);
+        api.nextCheck = check(fits: false, need: 99999, free: 5100);
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await pump(
+          tester,
+          density: density,
+          linux: linux,
+          size: const Size(360, 640),
+        );
+        expect(tester.takeException(), isNull, reason: 'no overflow');
+        // The buttons stay on screen; the rest scrolls.
+        for (final k in ['useMobileDataButton', 'waitForWifiButton']) {
+          expect(
+            tester.getRect(find.byKey(Key(k))).bottom,
+            lessThanOrEqualTo(640),
+          );
+        }
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('detailsButton')),
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await details(tester);
+        await tester.drag(
+          find.byKey(const Key('downloadBody')),
+          const Offset(0, -2000),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: 'no overflow');
+      });
+    }
+  }
 
   testWidgets('any_error_in_the_check_is_shown_with_try_again', (tester) async {
     await api.close();
@@ -114,8 +156,8 @@ void main() {
     final hold = Completer<void>();
     api.checkPackHold = hold.future;
     await pump(tester);
-    await tester.tap(find.byKey(const Key('form1')));
-    await tester.pump();
+    await details(tester);
+    await choose(tester, 1);
     expect(checks(), ['checkPack osm-kap baltic-kap']);
     expect(enabled(tester, 'downloadButton'), isFalse);
     api.checkPackHold = null;
@@ -150,37 +192,51 @@ void main() {
         for (final linux in [false, true]) {
           final where = '${density.name}_${linux ? 'linux' : 'default'}';
 
-          {
-            testWidgets('shows_the_pack_$where', (tester) async {
-              await pump(tester, density: density, linux: linux);
-              expect(find.text('OpenSeaMap'), findsOneWidget);
-              expect(find.text('Not official'), findsOneWidget);
-              expect(find.text('Planning only'), findsOneWidget);
-              expect(
-                find.text('"$osmWarning"'),
-                findsOneWidget,
-                reason: 'the source warning, quoted',
-              );
-              expect(find.text('Smaller download · KAP'), findsOneWidget);
-              expect(find.text('Single file · MBTiles'), findsOneWidget);
-              expect(text(tester, 'downloadSize'), '815 MB');
-              expect(text(tester, 'unpackedSize'), '1.6 GB');
-              expect(text(tester, 'freeSpace'), '23.4 GB');
-              expect(text(tester, 'edition'), '25 May 2026');
-              expect(text(tester, 'licence'), 'CC BY-SA 2.0 · ODbL');
-              expect(text(tester, 'savedTo'), 'Charts / OpenSeaMap Baltic');
-              expect(
-                find.text('Uninstalling Dhruva deletes downloaded charts.'),
-                findsOneWidget,
-              );
-              expect(
-                find.text('On this device after unpacking'),
-                findsOneWidget,
-              );
-              expect(enabled(tester, 'downloadButton'), isTrue);
-              expect(find.byKey(const Key('cancelButton')), findsOneWidget);
-            });
-          }
+          testWidgets('shows_the_pack_$where', (tester) async {
+            await pump(tester, density: density, linux: linux);
+            expect(
+              text(tester, 'sourceLine'),
+              'OpenSeaMap · for planning only',
+            );
+            expect(find.text('Not official'), findsOneWidget);
+            expect(find.textContaining('for planning only'), findsOneWidget);
+            expect(
+              find.text('"$osmWarning"'),
+              findsOneWidget,
+              reason: 'the source warning, quoted',
+            );
+            expect(find.byKey(const Key('packStillMap')), findsOneWidget);
+            expect(find.byKey(const Key('packCross')), findsNothing);
+            expect(text(tester, 'downloadSize'), '815 MB');
+            expect(text(tester, 'unpackedSize'), '1.6 GB');
+            expect(text(tester, 'freeSpace'), '23.4 GB');
+            expect(find.byKey(const Key('licence')), findsNothing);
+            await details(tester);
+            expect(find.text('KAP'), findsOneWidget);
+            expect(find.text('MBTiles'), findsOneWidget);
+            expect(
+              find.text(
+                'KAP is the smaller download. MBTiles is one big file.',
+              ),
+              findsOneWidget,
+            );
+            expect(text(tester, 'edition'), '25 May 2026');
+            expect(text(tester, 'licence'), 'CC BY-SA 2.0 · ODbL');
+            expect(text(tester, 'savedTo'), 'Charts / OpenSeaMap Baltic');
+            expect(find.text(uninstallDownloadsLine), findsOneWidget);
+            expect(enabled(tester, 'downloadButton'), isTrue);
+          });
+
+          testWidgets('no_folder_before_the_check_answers_$where', (
+            tester,
+          ) async {
+            // The pack's name is its title, not the folder's name.
+            api.checkPackHold = Completer<void>().future;
+            await pump(tester, density: density, linux: linux);
+            await details(tester);
+            expect(find.byKey(const Key('checking')), findsOneWidget);
+            expect(find.byKey(const Key('savedTo')), findsNothing);
+          });
 
           testWidgets('open_pack_checks_size_once_$where', (tester) async {
             await pump(tester, density: density, linux: linux);
@@ -200,23 +256,24 @@ void main() {
           testWidgets('form_choice_switches_sizes_$where', (tester) async {
             await pump(tester, density: density, linux: linux);
             expect(text(tester, 'downloadSize'), '815 MB');
+            await details(tester);
             api.nextCheck = check(
               download: 1830,
               unpacked: 1830,
               dest: 'OpenSeaMap Baltic',
               replaces: null,
             );
-            await tester.tap(find.byKey(const Key('form1')));
-            await tester.pump();
-            await tester.pump();
+            await choose(tester, 1);
             expect(checks(), [
               'checkPack osm-kap baltic-kap',
               'checkPack osm-mbtiles baltic-mbtiles',
             ]);
             expect(text(tester, 'downloadSize'), '1.8 GB');
             expect(text(tester, 'unpackedSize'), '1.8 GB');
-            expect(find.text('On this device'), findsOneWidget);
-            expect(find.text('On this device after unpacking'), findsNothing);
+            expect(
+              find.text('It is unpacked after the download.'),
+              findsNothing,
+            );
             // Back to the first form: its answer is kept, nobody is asked.
             await tester.tap(find.byKey(const Key('form0')));
             await tester.pump();
@@ -243,7 +300,7 @@ void main() {
             );
             await pump(tester, density: density, linux: linux);
             expect(
-              find.textContaining('Needs 1.6 GB more space.'),
+              find.textContaining('Free up 1.6 GB on this device first.'),
               findsOneWidget,
             );
             expect(find.textContaining('plus a safety margin'), findsOneWidget);
@@ -257,17 +314,30 @@ void main() {
               api.downloadCalls.where((c) => c.startsWith('downloadPack')),
               isEmpty,
             );
+            // Space freed in another app: Try again sees it.
+            api.nextCheck = check();
+            await tester.tap(find.byKey(const Key('tryAgainButton')));
+            await tester.pump();
+            await tester.pump();
+            expect(checks(), hasLength(2));
+            expect(find.byKey(const Key('noRoom')), findsNothing);
+            expect(find.byKey(const Key('tryAgainButton')), findsNothing);
+            expect(enabled(tester, 'downloadButton'), isTrue);
           });
 
           testWidgets('metered_warning_and_choice_$where', (tester) async {
             network = FakeNetworkState(true);
             await pump(tester, density: density, linux: linux);
             expect(
-              find.text('You are on mobile data. This uses 815 MB of data.'),
+              find.text(
+                "You're on mobile data. This uses 815 MB. Wait keeps it here "
+                'for Wi-Fi.',
+              ),
               findsOneWidget,
             );
             expect(find.byKey(const Key('downloadButton')), findsNothing);
-            expect(find.text('Wait for Wi-Fi'), findsOneWidget);
+            expect(find.text('Download'), findsOneWidget);
+            expect(find.text('Wait'), findsOneWidget);
             await tester.tap(find.byKey(const Key('useMobileDataButton')));
             await tester.pump();
             expect(
@@ -298,7 +368,7 @@ void main() {
             api.nextCheck = check(fits: false, need: 99999, free: 5100);
             await pump(tester, density: density, linux: linux);
             expect(enabled(tester, 'useMobileDataButton'), isFalse);
-            expect(find.textContaining('more space.'), findsOneWidget);
+            expect(find.textContaining('Not enough space.'), findsOneWidget);
           });
 
           testWidgets('network_turns_metered_while_open_$where', (
@@ -319,7 +389,7 @@ void main() {
               message: 'No internet.',
             );
             await pump(tester, density: density, linux: linux);
-            expect(find.text('No internet.'), findsOneWidget);
+            expect(find.textContaining('No internet.'), findsOneWidget);
             // The saved list's sizes, no free space (nobody measured it).
             expect(text(tester, 'downloadSize'), '815 MB');
             expect(text(tester, 'unpackedSize'), '1.6 GB');
@@ -331,7 +401,7 @@ void main() {
             await tester.pump();
             await tester.pump();
             expect(checks(), hasLength(2));
-            expect(find.text('No internet.'), findsNothing);
+            expect(find.textContaining('No internet.'), findsNothing);
             expect(enabled(tester, 'downloadButton'), isTrue);
           });
 
@@ -347,7 +417,7 @@ void main() {
               findsOneWidget,
             );
             expect(find.byKey(const Key('noInternet')), findsNothing);
-            expect(find.text('No internet.'), findsNothing);
+            expect(find.textContaining('No internet.'), findsNothing);
             expect(find.byKey(const Key('tryAgainButton')), findsOneWidget);
           });
 
@@ -435,7 +505,9 @@ void main() {
                 'downloadPack osm-kap baltic-kap metered=false replace',
               ],
             );
-            expect(find.byType(DownloadScreen), findsNothing);
+            // The page stays open, and no second download meanwhile.
+            expect(find.byType(DownloadScreen), findsOneWidget);
+            expect(enabled(tester, 'downloadButton'), isFalse);
           });
 
           testWidgets('one_form_has_no_choice_$where', (tester) async {
@@ -447,9 +519,11 @@ void main() {
               dest: 'NOAA California',
             );
             await pump(tester, density: density, linux: linux, region: noaa);
+            await details(tester);
             expect(find.byKey(const Key('form0')), findsNothing);
-            expect(find.text('Official'), findsOneWidget);
-            expect(find.text('Planning only'), findsNothing);
+            expect(text(tester, 'format'), 'S-57');
+            expect(text(tester, 'sourceLine'), 'Official, NOAA');
+            expect(find.textContaining('for planning only'), findsNothing);
             expect(find.byKey(const Key('sourceWarning')), findsNothing);
           });
 
@@ -457,6 +531,7 @@ void main() {
             api.nextCheck = check(fits: false, need: 99999, free: 5100);
             network = FakeNetworkState(true);
             await pump(tester, density: density, linux: linux);
+            await details(tester);
             final floor = DhruvaSizes.forDensity(density).tapFloor;
             expect(floor, density == UiDensity.compact ? 40 : 48);
             final tappable = find.byWidgetPredicate(
@@ -498,6 +573,7 @@ void main() {
                 linux: linux,
                 mode: ColourModeDto.night,
               );
+              await details(tester);
               expectNoWhite(tester, find.byType(DownloadScreen));
               final page = tester.widget<Scaffold>(find.byType(Scaffold));
               expect(page.backgroundColor, const Color(0xFF000000));

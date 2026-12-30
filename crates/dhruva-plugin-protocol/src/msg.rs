@@ -10,7 +10,7 @@
 //! tree that came from the host.
 
 use crate::bounds::*;
-use crate::fields::{MAX_LISTED_FIELDS, MAX_SAMPLE_BYTES};
+use crate::fields::{FieldShow, MAX_LISTED_FIELDS, MAX_SAMPLE_BYTES};
 use crate::{
     MAX_HINT_NAME_BYTES, MAX_HINT_VALUE_BYTES, MAX_HINTS, MAX_LABEL_CHARS, MAX_OFF_CHARS,
     MAX_PANEL_DEPTH, MAX_PANEL_NODES,
@@ -58,8 +58,18 @@ pub enum HostError {
     RateLimited,
     TooLarge,
     Busy,
+    /// For logs only: a plugin matches on the case, never on the words.
     Unavailable(String),
+    /// For logs only, as [`Unavailable`](Self::Unavailable).
     Failed(String),
+    /// There is no internet.
+    Offline,
+    /// It took too long.
+    TimedOut,
+    /// No room in the plugin's quota or on the disk.
+    NoRoom,
+    /// There is no such file.
+    NotFound,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,6 +379,41 @@ pub enum Request {
     FieldRemove(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
     /// `remove-dataset`. Answer: `Reply::Done`.
     FieldRemoveDataset(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
+    /// `fields.show`: which of the plugin's fields the engine draws,
+    /// replacing the last list. More than [`MAX_SHOWN_FIELDS`] is
+    /// `TooLarge` (the decoder lets a few more through, so the engine says
+    /// so itself).
+    FieldsShow(#[serde(deserialize_with = "capped_vec::<_, _, MAX_OFFER_ITEMS>")] Vec<FieldShow>),
+    /// `ui.set-chart-buttons`: the plugin's buttons on the chart, replacing
+    /// the last list. More than [`MAX_CHART_BUTTONS`] is `TooLarge` (the
+    /// decoder lets a few more through, so the engine says so itself).
+    SetChartButtons(
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_OFFER_ITEMS>")] Vec<ChartButton>,
+    ),
+    /// `ui.open-panel`.
+    OpenPanel(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
+    /// `ui.close-panel`.
+    ClosePanel,
+    /// The host asks for `jobs.wait`: the oldest press waiting for the
+    /// plugin, at once. Only while its job `job` runs. Answer:
+    /// `Reply::Press`.
+    NextPress {
+        job: u64,
+    },
+    /// `net.start-fetch`: as `Fetch`, but the plugin does not wait, so the
+    /// answer (`Reply::Fetched` or the error) comes whenever it is ready.
+    /// Only in a job; one not answered when the job ends never is.
+    StartFetch(FetchRequest),
+}
+
+/// A press in a panel or a chart button, taken by `jobs.wait`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PanelPress {
+    #[serde(deserialize_with = "bytes_str::<_, 256>")]
+    pub panel: String,
+    #[serde(deserialize_with = "bytes_str::<_, 256>")]
+    pub node: String,
+    pub action: UiAction,
 }
 
 /// One call on the plugin's data folder (WIT `storage`). Names follow the
@@ -515,6 +560,8 @@ pub enum Reply {
     JobStarted {
         job: u64,
     },
+    /// The answer to `Request::NextPress`.
+    Press(Option<PanelPress>),
 }
 
 /// The values one field gives in a sample, as `f32` little-endian bytes.
@@ -554,6 +601,8 @@ pub struct LayerInfo {
 pub struct PanelInfo {
     pub id: String,
     pub title: String,
+    /// Listed in the app's menu.
+    pub menu: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1020,6 +1069,43 @@ pub enum Cell {
     Time(i64),
     Position(LatLon),
     Text(String),
+    /// An age the app keeps counting.
+    Age(Age),
+    /// The value of the first of these fields with data at the boat, else at
+    /// mid-chart, at the chart time.
+    FieldHere(#[serde(deserialize_with = "capped_vec::<_, _, MAX_FIELD_HERE_IDS>")] Vec<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Age {
+    /// UTC ms.
+    pub since_ms: i64,
+    /// Shown in the caution colour once older than this.
+    pub old_after_ms: Option<u64>,
+}
+
+/// One row of a [`UiKind::Rows`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiRow {
+    pub id: String,
+    pub title: String,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_ROW_CELLS>")]
+    pub detail: Vec<Cell>,
+    pub value: Option<Cell>,
+    pub level: Level,
+}
+
+/// A button on the chart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChartButton {
+    pub id: String,
+    #[serde(deserialize_with = "capped_vec::<_, _, MAX_BUTTON_CELLS>")]
+    pub label: Vec<Cell>,
+    pub level: Level,
+    /// The panel it opens. None: the press reaches `on-ui`.
+    pub opens: Option<String>,
+    /// Only shown when mid-chart is outside every field the plugin shows.
+    pub outside_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1158,7 +1244,19 @@ pub enum UiKind {
         #[serde(deserialize_with = "capped_vec::<_, _, MAX_SERIES>")]
         series: Vec<Series>,
     },
+    /// Rows a person picks from.
+    Rows {
+        label: String,
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_UI_ROWS>")]
+        rows: Vec<UiRow>,
+        selected: Option<String>,
+    },
 }
+
+/// The panel name a press on a plugin's button on a tapped place comes in
+/// under, with the command as the node. A plugin may not offer a panel with
+/// this id.
+pub const PLACE_PANEL: &str = "chart-place";
 
 /// A place a person picked on the chart: a point, or a mark with its name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1180,6 +1278,8 @@ pub enum UiAction {
     SetPosition(PickedPlace),
     /// The person drew or typed a box for an `Area` node.
     SetArea(GeoBox),
+    /// The person picked the row with this id of a `Rows` node.
+    PickRow(#[serde(deserialize_with = "bytes_str::<_, 256>")] String),
 }
 
 /// A node of a panel tree: `{ id, kind, children }`, whether it is off, and

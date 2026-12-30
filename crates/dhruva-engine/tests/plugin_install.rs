@@ -231,7 +231,7 @@ fn pack_as(dir: &TempDir, id: &str, wasm: &[u8]) -> PathBuf {
     std::fs::write(
         src.join("plugin.toml"),
         format!(
-            "id = \"{id}\"\nname = \"Spin\"\nversion = \"1.0.0\"\napi = \"0.1.0\"\n\
+            "id = \"{id}\"\nname = \"Spin {id}\"\nversion = \"1.0.0\"\napi = \"0.2.0\"\n\
              author = \"A. Author\"\nlicence = \"MIT\"\n\
              source = \"https://example.org/p\"\ndescription = \"A test plugin.\"\n"
         ),
@@ -612,7 +612,7 @@ fn different_key_update_needs_trust_flag() {
 }
 
 const KEPT: &str = "kept for Dhruva's own plugins";
-const RESERVED: &str = "org.dhruva.weather";
+const RESERVED: &str = "org.dhruva.harbours";
 
 fn keys(k: &ed25519_dalek::SigningKey, revoked: bool) -> ProjectKeys {
     ProjectKeys::none().with_key(k.verifying_key().to_bytes(), revoked)
@@ -1436,4 +1436,98 @@ fn package_signed_with_project_key_installs() {
     r.engine.plugins_barrier();
     assert_eq!(r.state(&id), Some(PluginState::Off));
     assert!(r.folder(&id).join("package.dhruvaplugin").is_file());
+}
+
+/// A package with this id and name.
+fn named(id: &str, name: &str, version: &str) -> Vec<u8> {
+    let wasm = pkg::component("named");
+    pkg::package_named(id, name, version, &wasm, "", None, "MIT")
+}
+
+#[test]
+fn a_name_in_use_by_another_plugin_is_refused() {
+    let r = Rig::start(scratch());
+    let o = r.inspect(
+        "a.dhruvaplugin",
+        &named("org.example.a", "Harbours", "1.0.0"),
+    );
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    let other = r.file(
+        "b.dhruvaplugin",
+        &named("org.example.b", "  HARBOURS ", "1.0.0"),
+    );
+    let e = r.engine.plugin_inspect(&other).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("You already have a plugin called Harbours."),
+        "{e}"
+    );
+    // An update of the same plugin keeps its name.
+    let o = r.inspect(
+        "a2.dhruvaplugin",
+        &named("org.example.a", "Harbours", "1.1.0"),
+    );
+    r.engine.plugin_install(o.token, false, false).unwrap();
+    // Once it is gone the name is free.
+    r.engine.plugin_remove("org.example.a").unwrap();
+    r.engine.plugin_inspect(&other).unwrap();
+}
+
+#[test]
+fn weather_is_a_free_name_with_none_installed() {
+    let r = Rig::start(scratch());
+    for (id, name) in [
+        ("org.example.w", "Weather"),
+        ("org.example.r", "Routing"),
+        ("org.example.wr", "Weather routing"),
+    ] {
+        let o = r.inspect(&format!("{id}.dhruvaplugin"), &named(id, name, "1.0.0"));
+        r.engine.plugin_install(o.token, false, false).unwrap();
+    }
+}
+
+/// What an update of the app can leave behind: a plugin installed for an API
+/// it no longer has. Only that one stops, its Menu row says why by its name,
+/// and nothing of it is thrown away.
+#[test]
+fn a_plugin_that_no_longer_fits_stops_alone() {
+    let r = Rig::start(scratch());
+    for id in ["org.example.old", "org.example.other"] {
+        r.install(id, "1.0.0", &pkg::component("fit"), "", true);
+    }
+    let manifest = r.folder("org.example.old").join("plugin.toml");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("api = \"0.2.0\"", "api = \"0.1.0\""),
+    )
+    .unwrap();
+    r.engine
+        .plugin_set_settings("org.example.old", "{\"a\":1}")
+        .unwrap();
+
+    let r = r.restart();
+    let _host = r.up(&["org.example.other"], None);
+    wait_until("the old one stopped", || {
+        matches!(
+            r.state("org.example.old"),
+            Some(PluginState::Stopped { .. })
+        )
+    });
+    let row = r.engine.plugin_stopped_panels();
+    assert_eq!(row.len(), 1, "{row:?}");
+    assert_eq!(row[0].plugin, "org.example.old");
+    assert_eq!(
+        row[0].state,
+        PluginState::Stopped {
+            reason: "Range rings old needs an update to work with this version of Dhruva.".into()
+        }
+    );
+    assert!(r.folder("org.example.old").join("plugin.toml").exists());
+    assert_eq!(
+        r.engine.plugin_settings("org.example.old").unwrap(),
+        "{\"a\":1}"
+    );
+    let store = PluginStore::open(&r.data()).unwrap();
+    assert_eq!(store.strikes("org.example.old").len(), 0);
 }

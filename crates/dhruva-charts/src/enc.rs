@@ -58,6 +58,8 @@ fn named(path: &Path, e: ChartError) -> ChartError {
         ChartError::PartlyDamaged(e) => ChartError::PartlyDamaged(Box::new(named(path, *e))),
         // Already as reported, the name included.
         ChartError::Saved(m) => ChartError::Saved(m),
+        ChartError::Missing(p) => ChartError::Missing(p),
+        ChartError::NoAccess(p) => ChartError::NoAccess(p),
     }
 }
 

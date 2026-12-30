@@ -112,7 +112,8 @@ pub fn paint_with_palette(
                 id,
                 at,
                 rotation_deg,
-            } => p.symbol(*id, *at, *rotation_deg),
+                size,
+            } => p.symbol(*id, *at, *rotation_deg, *size),
             DrawItem::Text {
                 text,
                 at,
@@ -125,8 +126,9 @@ pub fn paint_with_palette(
             } => p.text(text, *at, *offset_px, *size_px, *colour, *hjust, *vjust),
             DrawItem::ClipOut { rings } => p.clip_out(rings),
             DrawItem::ClipReset => p.visible = None,
+            DrawItem::Clear { .. } => {}
             // One tile: the canvas is the tile, so the mark is cut there.
-            DrawItem::PatternMark { id, at } => p.symbol(*id, *at, 0.0),
+            DrawItem::PatternMark { id, at } => p.symbol(*id, *at, 0.0, 1.0),
         }
     }
 }
@@ -267,7 +269,8 @@ impl Painter<'_> {
         }
     }
 
-    fn symbol(&mut self, id: u16, at: [f32; 2], rotation_deg: f32) {
+    /// A symbol at `size` times its full size, about its pivot.
+    fn symbol(&mut self, id: u16, at: [f32; 2], rotation_deg: f32, size: f32) {
         let Some(def) = self.lib.symbols().get(usize::from(id)) else {
             return;
         };
@@ -275,7 +278,7 @@ impl Painter<'_> {
         if aw == 0 || ah == 0 {
             return;
         }
-        let k = f64::from(def.size_mm[0]) * self.ppm / f64::from(aw);
+        let k = f64::from(def.size_mm[0]) * self.ppm / f64::from(aw) * f64::from(size);
         if !(k > 0.0 && k.is_finite()) {
             return;
         }

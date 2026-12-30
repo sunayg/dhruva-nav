@@ -570,10 +570,13 @@ void main() {
     await api.setFolderOn('/c', true, 1, 2);
     expect(api.switchedOff, isEmpty);
     expect(api.anyChartSwitched(), isFalse);
+    expect(api.chartFolderName('/c/KAP/'), 'KAP');
     await api.renameChartFolder('/c/KAP', ' Harbour ');
     expect(api.folderNames, {'/c/KAP': 'Harbour'});
+    expect(api.chartFolderName('/c/KAP/'), 'Harbour');
     await api.renameChartFolder('/c/KAP', '');
     expect(api.folderNames, isEmpty);
+    expect(api.chartFolderName('/c/KAP'), 'KAP');
     await Future<void>.delayed(Duration.zero);
     expect(kinds, isNotEmpty);
     expect(kinds, everyElement(EngineEventKind.chartsChanged));
@@ -601,7 +604,7 @@ void main() {
         id: 'org.example.rings',
         name: 'Rings',
         version: '1.0.0',
-        api: '0.1.0',
+        api: '0.2.0',
         author: 'Someone',
         licence: 'MIT',
         description: 'Range rings',
@@ -692,6 +695,8 @@ void main() {
       rows: [],
       options: [],
       cells: [],
+      hints: [],
+      pickRows: [],
     );
     expect(api.pluginPanel('org.example.rings', 'main')?.id, 'root');
     expect(api.pluginPanel('org.example.rings', 'other'), isNull);

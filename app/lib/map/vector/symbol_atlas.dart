@@ -20,10 +20,17 @@ class VectorStyle {
     required Uint8List rgba,
     required List<S52SymbolDto> symbols,
     this.atlas,
+    this.textOutline,
   }) : colours = _colours(rgba),
        symbols = {for (final s in symbols) s.id: s};
 
-  VectorStyle._(this.mode, this.colours, this.symbols, this.atlas);
+  VectorStyle._(
+    this.mode,
+    this.colours,
+    this.symbols,
+    this.atlas,
+    this.textOutline,
+  );
 
   final ColourModeDto mode;
 
@@ -37,8 +44,11 @@ class VectorStyle {
   /// until then). Owned by the layer, which disposes of it.
   final ui.Image? atlas;
 
+  /// The colour id every text is outlined in; none when null.
+  final int? textOutline;
+
   VectorStyle withAtlas(ui.Image? atlas) =>
-      VectorStyle._(mode, colours, symbols, atlas);
+      VectorStyle._(mode, colours, symbols, atlas, textOutline);
 
   ui.Color colour(int id) =>
       id < colours.length ? colours[id] : kUnknownS52Colour;

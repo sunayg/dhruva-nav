@@ -68,7 +68,22 @@ fn offers() -> Offers {
             name: "Ring".into(),
         }],
         panels: vec![],
-        commands: vec![],
+        commands: vec![
+            CommandInfo {
+                name: "here".into(),
+                title: "here".into(),
+                effect: EffectClass::Computes,
+                is_job: false,
+                takes_position: true,
+            },
+            CommandInfo {
+                name: "compute".into(),
+                title: "compute".into(),
+                effect: EffectClass::Computes,
+                is_job: true,
+                takes_position: false,
+            },
+        ],
         settings_schema: None,
         wants: vec![],
     }
@@ -1399,4 +1414,116 @@ fn track_with_backwards_and_repeated_times_saves_lists_and_exports() {
         assert_eq!(lons.len(), 6, "{xml}");
         assert!(lons.windows(2).all(|w| w[0] < w[1]), "{lons:?}");
     }
+}
+
+/// A person's press on the plugin's place button: the `on-ui` call now
+/// running, which the caller ends.
+fn press(r: &Rig, h: &FakeHost) -> CallId {
+    r.engine
+        .plugin_press_place(
+            A,
+            "here",
+            CoreLatLon {
+                lat: 48.5,
+                lon: -4.25,
+            },
+            None,
+        )
+        .unwrap();
+    let Some(ToHost::Call { id, .. }) = h.wait_for(WAIT, |m| {
+        matches!(
+            m,
+            ToHost::Call {
+                call: Call::Ui { .. },
+                ..
+            }
+        )
+    }) else {
+        panic!("no ui call")
+    };
+    id
+}
+
+fn finish(h: &FakeHost, id: CallId) {
+    h.send(&FromHost::CallDone {
+        id,
+        result: Ok(CallOutput::Done),
+    });
+}
+
+#[test]
+fn a_draft_from_a_press_says_so() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let rx = r.engine.subscribe();
+    let ui = press(&r, &h);
+    let d = r.made(&h, A, route("Passage", 3), None);
+    finish(&h, ui);
+    let told: Vec<PluginEvent> = events(&rx)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                PluginEvent::DraftsChanged | PluginEvent::DraftFromPress { .. }
+            )
+        })
+        .collect();
+    // The list changes first, so the app finds the draft it is told of.
+    assert_eq!(
+        told,
+        [
+            PluginEvent::DraftsChanged,
+            PluginEvent::DraftFromPress { draft: d.id }
+        ]
+    );
+    // It is still only a draft.
+    assert!(r.engine.list_routes().unwrap().is_empty());
+}
+
+#[test]
+fn a_draft_from_an_event_or_a_plain_job_does_not() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let rx = r.engine.subscribe();
+    let from_press = |e: &PluginEvent| matches!(e, PluginEvent::DraftFromPress { .. });
+    // Out of the blue.
+    let d = r.made(&h, A, route("Idle", 3), None);
+    assert!(!events(&rx).iter().any(from_press));
+
+    // While it hears of a draft's result (an event call).
+    r.engine.dismiss_draft(d.id).unwrap();
+    let Some(ToHost::Call { id, .. }) = h.wait_for(WAIT, is_result) else {
+        panic!("no draft result")
+    };
+    r.made(&h, A, route("Event", 3), None);
+    finish(&h, id);
+    assert!(!events(&rx).iter().any(from_press));
+
+    // From a job, even one a press started.
+    let ui = press(&r, &h);
+    let started = r.ask(
+        &h,
+        A,
+        Request::StartJob {
+            name: "compute".into(),
+            args: vec![],
+        },
+    );
+    assert!(
+        matches!(started, Ok(Reply::JobStarted { .. })),
+        "{started:?}"
+    );
+    finish(&h, ui);
+    let job = h.wait_for(WAIT, |m| {
+        matches!(
+            m,
+            ToHost::Call {
+                call: Call::Job { .. },
+                ..
+            }
+        )
+    });
+    assert!(job.is_some(), "the job did not run");
+    r.made(&h, A, route("Job", 3), None);
+    assert!(!events(&rx).iter().any(from_press));
 }

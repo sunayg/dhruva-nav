@@ -13,12 +13,14 @@ mod hpgl;
 pub mod instruction;
 mod labels;
 mod library;
+mod lift;
 mod paint;
 mod pick;
 mod plugin_palette;
 mod portray;
 mod settings;
 mod tessellate;
+mod thin;
 
 pub use build::{
     LOGICAL_PX_PER_MM, VectorRequest, build_draw_list, build_draw_list_ranked, fill_alpha,
@@ -28,7 +30,7 @@ pub use cache::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DRAW_LIST_CACHE_ENTRIES, DrawListCache, settings_hash,
 };
 pub use colours::UNKNOWN_COLOUR;
-pub use csp::{conditional, sounding};
+pub use csp::{conditional, light_description, sounding};
 pub use dhruva_core::RasterClip;
 pub use drawlist::{DrawItem, DrawList};
 pub use hpgl::{HpglDrawing, HpglFill, HpglStroke, parse_colour_ref};

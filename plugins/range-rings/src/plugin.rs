@@ -248,6 +248,7 @@ impl Guest for RangeRings {
             panels: vec![PanelInfo {
                 id: PANEL.to_string(),
                 title: "Range rings".to_string(),
+                menu: true,
             }],
             commands: vec![CommandInfo {
                 name: "redraw".to_string(),

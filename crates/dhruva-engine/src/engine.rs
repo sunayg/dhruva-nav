@@ -170,8 +170,10 @@ use dhruva_s57::{
 use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
+use crate::chart_problem::{CM93_SKIPPED, OPEN_FAILED, VECTOR_FAILED};
 use crate::data_slot::{
-    Aux, DataSlot, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE, open_main,
+    Aux, DataSlot, DataStoreCause, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE,
+    open_main,
 };
 use crate::error::EngineError;
 use crate::folder_order::{FolderFacts, effective_order, merge_moved};
@@ -192,8 +194,10 @@ use crate::safety_store::{
     META_LOST, SAFETY_FILE, SafetyOpenError, SafetySlot, SafetyStore,
 };
 use crate::store::Store;
+use crate::tapped::{is_notice, kind, light_lines, main_and_depth, metres, same_place};
 use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
 use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
+use dhruva_s57::Geometry;
 
 type Result<T> = std::result::Result<T, EngineError>;
 
@@ -235,6 +239,29 @@ pub struct ChartObject {
     /// For a CM93 object: the index in [`ObjectsAt::areas`] of the data
     /// area it lies in; `None` for any other object.
     pub area: Option<usize>,
+    /// What a person calls it: `Red buoy`, or else [`Self::class_name`].
+    pub kind: String,
+    /// The lights at a point object's place, each as on a paper chart
+    /// (`Fl R 4s 4M`); empty when unlit.
+    pub light_lines: Vec<String>,
+    /// The depth range of a depth or dredged area (DRVAL1, DRVAL2), metres.
+    pub depth_min_m: Option<f64>,
+    pub depth_max_m: Option<f64>,
+    /// VALSOU, metres: a sounding's depth, or the depth over a wreck, rock
+    /// or obstruction.
+    pub sounding_m: Option<f64>,
+    /// A danger or a rule about the place (wreck, rock, obstruction,
+    /// caution or restricted area): told even when the tap was for
+    /// something else.
+    pub notice: bool,
+}
+
+/// The depth at a tapped point, metres. `max_m` equals `min_m` for one
+/// sounding and is `None` when the chart gives only the least depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthRange {
+    pub min_m: f64,
+    pub max_m: Option<f64>,
 }
 
 /// The cell the objects come from.
@@ -284,6 +311,11 @@ pub struct ObjectsAt {
     pub objects: Vec<ChartObject>,
     /// The CM93 areas the objects refer to (by [`ChartObject::area`]).
     pub areas: Vec<Cm93AreaInfo>,
+    /// The index in `objects` of the one the tap was for; `None` in open
+    /// water, where the depth says it.
+    pub main: Option<usize>,
+    /// The depth at the point; `None` when the chart does not say.
+    pub depth: Option<DepthRange>,
 }
 
 /// Shown with a cell some of whose updates could not be applied.
@@ -316,7 +348,9 @@ const LIBRARY_KNOWN_MAX: usize = 8;
 const LIBRARY_FORGET_MS: i64 = 30 * 24 * 3600 * 1000;
 /// Start of the message for a saved folder the platform does not let the
 /// app read (a v0.1.0 folder on Android 11+).
-pub const NO_ACCESS_PREFIX: &str = "No access to ";
+pub const NO_ACCESS_PREFIX: &str = dhruva_charts::NO_ACCESS_PREFIX;
+/// Start of the message for a saved Charts folder that is not there.
+pub(crate) const MISSING_PREFIX: &str = dhruva_charts::MISSING_PREFIX;
 const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 /// "true" / "false": automatic groups per chart folder (missing: on).
 const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
@@ -335,6 +369,14 @@ const KEY_FOLDER_NAMES: &str = "chart_folder_names";
 const KEY_FOLDER_ORDER: &str = "chart_folder_order";
 /// S-52 display settings, as JSON.
 const KEY_S52: &str = "s52";
+/// Set in a data file that replaced one whose chart depths are gone. Read
+/// only while `KEY_S52` is absent, so saving the depths makes it moot.
+const KEY_S52_LOST: &str = "s52_lost";
+/// `s52_restore_error` while the data file can't be used.
+const S52_UNAVAILABLE: &str =
+    "the saved chart depths could not be read: the data file can't be used";
+/// `s52_restore_error` for a file marked with `KEY_S52_LOST`.
+const S52_REPLACED: &str = "the saved chart depths are lost: a new data file was started";
 /// OpenCPN's chart zoom modifier range.
 const DETAIL_RANGE: std::ops::RangeInclusive<i8> = -5..=5;
 const KEY_RECORDING: &str = "recording_track";
@@ -360,6 +402,10 @@ const TRACK_MIN_DIST_M: f64 = 10.0;
 /// ... or this much time has passed since the last point.
 const TRACK_MIN_INTERVAL: Duration = Duration::seconds(10);
 const TICK: std::time::Duration = std::time::Duration::from_secs(1);
+/// The displayed fix is old when nothing has followed it for this long: three
+/// times the slowest rate the GPS is read at (5 s), so one or two missed
+/// fixes don't count.
+const POSITION_OLD_AFTER: Duration = Duration::seconds(15);
 
 pub struct EngineConfig {
     /// Folder for `dhruva.sqlite`; created if missing.
@@ -457,6 +503,10 @@ pub enum EngineEvent {
         shown: Motion,
     },
     Anchor(AnchorState),
+    /// The displayed position is old: no fix for [`POSITION_OLD_AFTER`], or
+    /// stopping the simulator took its fix away. Sent once per loss; the
+    /// next `Fix` ends it. The screen reads `last_fix` again.
+    PositionOld,
     Follow(Option<FollowStatus>),
     /// The man-overboard state: on every change and once a second while
     /// a MOB is active (for the elapsed time).
@@ -504,6 +554,7 @@ pub type InstallPause = Arc<dyn Fn() + Send + Sync>;
 pub enum TickStage {
     Anchor,
     Mob,
+    Position,
 }
 
 /// How many times `clear_mob` starts over when the MOB moves meanwhile.
@@ -627,6 +678,8 @@ struct Core {
     fix_meter: FixIntervalMeter,
     /// When `last_fix` was received (the engine's clock).
     last_fix_at: Option<DateTime<Utc>>,
+    /// `PositionOld` went out for this loss.
+    position_old_sent: bool,
     /// The latest fix from a device (not the simulator) and when it was
     /// received (the engine's clock, as the watches use): its `time` is the
     /// GPS date used when the clock is wrong. The receive time, never the
@@ -725,6 +778,13 @@ impl Core {
         }
         self.clock_seen = now;
     }
+
+    /// The displayed fix has had no successor for [`POSITION_OLD_AFTER`].
+    fn position_is_old(&mut self, now: DateTime<Utc>) -> bool {
+        self.rebase(now);
+        self.last_fix_at
+            .is_some_and(|t| now - t >= POSITION_OLD_AFTER)
+    }
 }
 
 /// The part of the map on screen, for [`Engine::charts_here`].
@@ -780,6 +840,22 @@ pub enum ViewCoverage {
     Off { folders: Vec<(PathBuf, String)> },
     /// No chart of the active group covers the point.
     Nothing,
+}
+
+/// The first zoom at which a chart is expected under the middle of the view:
+/// see [`Engine::chart_card`]. At zoom 10 the screen is about 1:575,000 at
+/// the equator (a phone shows some 20 to 35 nm across): coastal charts are
+/// about this scale or closer. Further out, an empty middle of the view is
+/// most often just open sea.
+pub const CHART_EXPECTED_ZOOM: u8 = 10;
+
+/// The card at the top of a chart with nothing to show but the base map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartCard {
+    /// No chart is loaded at all.
+    NoCharts,
+    /// Charts are loaded, but none covers the middle of the view.
+    NoChartHere,
 }
 
 /// The chart folder a chart belongs to: the deepest of `folders` (the
@@ -860,8 +936,9 @@ struct Charts {
     first_scan_done: bool,
     /// The S-52 display settings, as last saved.
     s52: S52Settings,
-    /// Why the stored S-52 settings could not be restored on open.
-    /// Cleared by `set_s52_settings`.
+    /// Why the S-52 settings in use may not be the saved ones: unreadable,
+    /// the data file can't be used, or it was replaced. Cleared by a save
+    /// that confirms the depths, or when the file opens and has them.
     s52_restore_error: Option<String>,
     /// Encoded draw lists of vector tiles; an empty list means "no ENC in
     /// this tile". Bounded by bytes (`DRAW_LIST_CACHE_BYTES`).
@@ -904,10 +981,10 @@ struct Charts {
 }
 
 /// What has been reported of one CM93 set's bad cells.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Cm93Bad {
     /// Cells already reported (at most [`CM93_BAD_SEEN_MAX`]).
-    seen: HashSet<PathBuf>,
+    seen: HashMap<PathBuf, BadCell>,
     /// Cell lines in `errors`.
     listed: usize,
     /// Cells beyond the listed ones.
@@ -924,6 +1001,102 @@ const CM93_BAD_SEEN_MAX: usize = 4096;
 const CM93_OFFSET_MAX_M: f64 = 10_000.0;
 /// Settings key prefix of a set's offsets; the set's id follows.
 const KEY_CM93_OFFSETS: &str = "cm93_offsets/";
+
+/// One bad CM93 cell as met.
+#[derive(Clone)]
+struct BadCell {
+    /// The file when it failed, to see whether it has changed since.
+    stamp: Option<FileStamp>,
+    /// Why, for a cell with its own line in the errors.
+    why: Option<String>,
+}
+
+/// Size and modified time.
+type FileStamp = (u64, Option<std::time::SystemTime>);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()))
+}
+
+/// What drawing found wrong and a new scan has not put right (see
+/// [`recheck`]).
+#[derive(Default)]
+struct DrawErrors {
+    /// The charts still failing, and their lines.
+    charts: Vec<(PathBuf, String)>,
+    cm93: HashMap<PathBuf, Cm93Bad>,
+}
+
+impl DrawErrors {
+    fn lines(&self) -> Vec<(PathBuf, String)> {
+        let mut lines = self.charts.clone();
+        for (set, bad) in &self.cm93 {
+            let mut cells: Vec<_> = bad
+                .seen
+                .iter()
+                .filter_map(|(p, c)| Some((p.clone(), c.why.clone()?)))
+                .collect();
+            cells.sort();
+            lines.extend(cells);
+            if bad.more > 0 {
+                lines.push((set.clone(), format!("and {} more CM93 cells", bad.more)));
+            }
+        }
+        lines
+    }
+}
+
+/// The problems found by drawing (`failed` chart lines and `cm93` cells)
+/// that still hold for the new scan's `catalog`. A chart still there is
+/// read again, so one put right, or gone, is dropped. A CM93 cell stays
+/// while its set is there and its file is unchanged. Reads files: called
+/// with no lock held.
+fn recheck(
+    failed: Vec<(PathBuf, String)>,
+    mut cm93: HashMap<PathBuf, Cm93Bad>,
+    catalog: &Catalog,
+) -> DrawErrors {
+    let charts = failed
+        .into_iter()
+        .filter_map(|(path, old)| {
+            let why = catalog.check_chart(&path)?.err()?;
+            let wrapper = if old.starts_with(VECTOR_FAILED) {
+                VECTOR_FAILED
+            } else {
+                OPEN_FAILED
+            };
+            Some((path, format!("{wrapper}{why}")))
+        })
+        .collect();
+    // Those are listed here: not to be reported again by the next draw.
+    catalog.take_open_failures();
+    let live: HashSet<PathBuf> = catalog
+        .cm93_sets()
+        .iter()
+        .map(|s| s.info().path.clone())
+        .collect();
+    cm93.retain(|set, bad| {
+        if !live.contains(set) {
+            return false;
+        }
+        let (listed, more) = (&mut bad.listed, &mut bad.more);
+        bad.seen.retain(|cell, c| {
+            let same = c.stamp.is_some() && file_stamp(cell) == c.stamp;
+            if !same {
+                let n = if c.why.is_some() {
+                    &mut *listed
+                } else {
+                    &mut *more
+                };
+                *n = n.saturating_sub(1);
+            }
+            same
+        });
+        !bad.seen.is_empty()
+    });
+    DrawErrors { charts, cm93 }
+}
 
 /// Bad cells of CM93 sets met in one piece of work: (set root, cell, why).
 type Cm93BadCells = Vec<(PathBuf, PathBuf, String)>;
@@ -1182,10 +1355,8 @@ impl Charts {
         if !self.failed_cells.insert(path.to_path_buf()) {
             return false;
         }
-        self.errors.push((
-            path.to_path_buf(),
-            format!("vector chart could not be loaded: {why}"),
-        ));
+        self.errors
+            .push((path.to_path_buf(), format!("{VECTOR_FAILED}{why}")));
         self.rebuild();
         true
     }
@@ -1197,10 +1368,8 @@ impl Charts {
         if !self.failed_cells.insert(path.to_path_buf()) {
             return false;
         }
-        self.errors.push((
-            path.to_path_buf(),
-            format!("chart could not be opened: {why}"),
-        ));
+        self.errors
+            .push((path.to_path_buf(), format!("{OPEN_FAILED}{why}")));
         self.rebuild();
         true
     }
@@ -1246,15 +1415,19 @@ impl Charts {
             let bad = self.cm93_bad.entry(set.clone()).or_default();
             // Past the memory of seen cells a repeat cannot be told from a
             // new cell: it is dropped (the count is then short).
-            if bad.seen.contains(&cell) || bad.seen.len() >= CM93_BAD_SEEN_MAX {
+            if bad.seen.contains_key(&cell) || bad.seen.len() >= CM93_BAD_SEEN_MAX {
                 continue;
             }
-            bad.seen.insert(cell.clone());
+            let listed = bad.listed < CM93_BAD_LISTED_MAX;
+            let seen = BadCell {
+                stamp: file_stamp(&cell),
+                why: listed.then(|| format!("{CM93_SKIPPED}{why}")),
+            };
+            bad.seen.insert(cell.clone(), seen);
             new = true;
-            if bad.listed < CM93_BAD_LISTED_MAX {
+            if listed {
                 bad.listed += 1;
-                self.errors
-                    .push((cell, format!("CM93 cell skipped: {why}")));
+                self.errors.push((cell, format!("{CM93_SKIPPED}{why}")));
             } else {
                 bad.more += 1;
                 let line = format!("and {} more CM93 cells", bad.more);
@@ -1276,6 +1449,20 @@ impl Charts {
         self.vectors.clear();
     }
 
+    /// The problems drawing has found so far, for [`recheck`].
+    fn draw_errors(&self) -> (Vec<(PathBuf, String)>, HashMap<PathBuf, Cm93Bad>) {
+        let failed = self
+            .errors
+            .iter()
+            .filter(|(p, m)| {
+                self.failed_cells.contains(p)
+                    && (m.starts_with(VECTOR_FAILED) || m.starts_with(OPEN_FAILED))
+            })
+            .cloned()
+            .collect();
+        (failed, self.cm93_bad.clone())
+    }
+
     /// Install a scan's result: swap the catalog and rebuild the quilts
     /// and the automatic groups. Slow on a large chart set, so called with
     /// `charts` held and NOT `core` (the anchor tick and `push_fix` take
@@ -1287,12 +1474,15 @@ impl Charts {
         &mut self,
         catalog: Arc<Catalog>,
         errors: Vec<(PathBuf, String)>,
+        drawn: DrawErrors,
         pause: Option<&(dyn Fn() + Send + Sync)>,
     ) {
         self.catalog = catalog;
         self.errors = errors;
-        self.failed_cells.clear();
-        self.cm93_bad.clear();
+        self.errors.extend(drawn.lines());
+        // Still failing: left out, as when drawing found them.
+        self.failed_cells = drawn.charts.into_iter().map(|(p, _)| p).collect();
+        self.cm93_bad = drawn.cm93;
         self.scanned = true;
         self.rebuild_auto();
         if let Some(g) = self
@@ -1399,7 +1589,17 @@ impl Charts {
             let Some(folder) = auto_group_ids::auto_group_folder(&id) else {
                 return extra;
             };
-            if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+            if self.repeats_all_charts(&folder) {
+                // While another folder cannot be read it only seems to hold
+                // every chart: the group stays.
+                if unreadable.is_empty() {
+                    // Not listed any more, and nothing on the chart changes:
+                    // All charts, saved, without a notice.
+                    self.group = None;
+                    self.pending_auto = None;
+                    forget_group(store, db_path, &mut extra);
+                }
+            } else if let Some(g) = self.auto.iter().find(|g| g.id == id) {
                 // Still has charts: stays, whatever is unreadable below it.
                 self.group = Some(g.clone());
             } else if self.folder_unreadable(&folder, unreadable) {
@@ -1410,17 +1610,18 @@ impl Charts {
                 self.group = None;
                 self.pending_auto = None;
                 self.notice = Some(GroupNotice::Gone { name });
-                if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
-                    extra.push((
-                        db_path.to_path_buf(),
-                        format!("could not save the chart group: {e}"),
-                    ));
-                }
+                forget_group(store, db_path, &mut extra);
             }
         } else if self.group.is_none()
             && let Some(id) = self.pending_auto.clone()
         {
-            if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+            if auto_group_ids::auto_group_folder(&id).is_some_and(|f| self.repeats_all_charts(&f)) {
+                // As above: only when every folder could be read.
+                if unreadable.is_empty() {
+                    self.pending_auto = None;
+                    forget_group(store, db_path, &mut extra);
+                }
+            } else if let Some(g) = self.auto.iter().find(|g| g.id == id) {
                 self.group = Some(g.clone());
                 self.pending_auto = None;
             } else if auto_group_ids::auto_group_folder(&id)
@@ -1433,15 +1634,25 @@ impl Charts {
                     .and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .unwrap_or_else(|| id.clone());
                 self.notice = Some(GroupNotice::Gone { name });
-                if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
-                    extra.push((
-                        db_path.to_path_buf(),
-                        format!("could not save the chart group: {e}"),
-                    ));
-                }
+                forget_group(store, db_path, &mut extra);
             }
         }
         extra
+    }
+
+    /// Whether `folder` is the app's own Charts folder and holds every
+    /// chart: a group of it would only be All charts again.
+    fn repeats_all_charts(&self, folder: &Path) -> bool {
+        let folder = normalise(folder);
+        let mut charts = self
+            .catalog
+            .charts()
+            .into_iter()
+            .filter(|c| c.kind != ChartKind::Basemap)
+            .peekable();
+        self.library.iter().any(|l| normalise(l) == folder)
+            && charts.peek().is_some()
+            && charts.all(|c| c.path.starts_with(&folder))
     }
 
     /// Work out the automatic groups from the chart folders and the
@@ -1455,12 +1666,28 @@ impl Charts {
             .collect();
         let charts = self.catalog.charts();
         self.folders = dhruva_charts::auto_groups::chart_folders(&dirs, &charts);
-        self.auto = if self.auto_on {
+        let mut auto = if self.auto_on {
             dhruva_charts::auto_groups::auto_groups(&dirs, &charts)
         } else {
             Vec::new()
         };
+        auto.retain(|g| {
+            !g.elements
+                .first()
+                .is_some_and(|e| self.repeats_all_charts(&e.path))
+        });
+        self.auto = auto;
         self.name_auto_groups();
+    }
+}
+
+/// Save All charts as the active group; a failure goes in `extra`.
+fn forget_group(store: &Store, db_path: &Path, extra: &mut Vec<(PathBuf, String)>) {
+    if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
+        extra.push((
+            db_path.to_path_buf(),
+            format!("could not save the chart group: {e}"),
+        ));
     }
 }
 
@@ -1567,6 +1794,7 @@ fn opening_error() -> DataStoreError {
     DataStoreError {
         message: OPENING_MESSAGE.to_string(),
         can_start_new: false,
+        cause: DataStoreCause::Opening,
     }
 }
 
@@ -1882,7 +2110,7 @@ fn add_library_out(scanned: &mut Scanned, out: &[PathBuf]) {
         scanned.errors.push((
             o.clone(),
             format!(
-                "Cannot find {}. If it is on a memory card, put the card back in.",
+                "{MISSING_PREFIX}{}. If it is on a memory card, put the card back in.",
                 o.display()
             ),
         ));
@@ -2154,6 +2382,14 @@ fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> Cha
             .collect(),
         text,
         area: None,
+        kind: kind(f, object_class_name(&f.class).unwrap_or(&f.class)),
+        light_lines: Vec::new(),
+        depth_min_m: metres(f, "DRVAL1"),
+        depth_max_m: metres(f, "DRVAL2"),
+        sounding_m: depth_m
+            .filter(|d| d.is_finite())
+            .or_else(|| metres(f, "VALSOU")),
+        notice: is_notice(&f.class),
     }
 }
 
@@ -2438,6 +2674,7 @@ impl Engine {
                 gps_sent: None,
                 fix_meter: FixIntervalMeter::new(),
                 last_fix_at: None,
+                position_old_sent: false,
                 last_device_fix: None,
                 clock_seen: opened_at,
                 variation_source,
@@ -2707,7 +2944,8 @@ impl Engine {
     /// `-wal` and `-shm` are kept as `.bad-<UTC time>`; a new one is made
     /// and paired with the safety file. Sends `DataStore(None)` and
     /// `DataChanged`. Waits for the track writer to let go of the old file
-    /// first.
+    /// first. The chart depths were in the old file: the new one is marked,
+    /// so `s52_restore_error` stays set until they are saved.
     pub fn start_new_data_file(&self) -> Result<()> {
         let inner = &self.inner;
         let slot = lock_data(&inner.data);
@@ -2783,6 +3021,7 @@ impl Engine {
                 eprintln!("dhruva: the new data file could not be paired (the next open will): {e}")
             }
         }
+        mark_s52_lost(&store);
         inner.set_slot(slot, DataSlot::Open(store));
         // The reason main was down is gone: the chart scan's note about it
         // goes, and a followed route is looked for in the new file (it is
@@ -3190,6 +3429,8 @@ impl Engine {
             cell: None,
             objects: Vec::new(),
             areas: Vec::new(),
+            main: None,
+            depth: None,
         };
         if !(at.lat.is_finite() && at.lon.is_finite() && zoom.is_finite()) {
             return Ok(nothing);
@@ -3251,6 +3492,11 @@ impl Engine {
                             continue;
                         };
                         let mut o = chart_object(f, p.depth_m, folder);
+                        if let Geometry::Point(at) = f.geometry
+                            && let Some(c) = cells.get(p.cell)
+                        {
+                            o.light_lines = light_lines(f, c.1.features_in(&same_place(at)));
+                        }
                         if let Some(a) = f.area
                             && let Some(ca) = cell.cell.areas.get(usize::from(a))
                         {
@@ -3269,10 +3515,13 @@ impl Engine {
                         }
                         objects.push(o);
                     }
+                    let (main, depth) = main_and_depth(&objects);
                     ObjectsAt {
                         cell: Some(cell_summary(&cell.meta)),
                         objects,
                         areas,
+                        main,
+                        depth,
                     }
                 }
             }
@@ -3350,10 +3599,12 @@ impl Engine {
             .collect()
     }
 
-    /// Set when the S-52 settings saved before the last shutdown could not
-    /// be read on open: the defaults are used and the saved value is kept
-    /// until the user saves new settings, which clears this. Show it to
-    /// the user: their safety depth may be shallower than they set.
+    /// Set when the saved S-52 settings could not be had, and the defaults
+    /// are used: the stored value is unreadable (it is kept until the user
+    /// saves new settings), the data file can't be used (cleared if it
+    /// opens later and has them), or a new data file replaced it (kept
+    /// across restarts until the depths are saved). Show it to the user:
+    /// their safety depth may be shallower than they set.
     pub fn s52_restore_error(&self) -> Option<String> {
         lock(&self.inner.charts).s52_restore_error.clone()
     }
@@ -3365,8 +3616,9 @@ impl Engine {
     /// Save new S-52 display settings. The contour depths must be in order
     /// and within 0 to 1000 m (`S52Settings::validate`: deeper than any
     /// contour a chart has; NaN and infinities fail), else `InvalidInput`
-    /// and nothing changes. Cached vector tiles are dropped and
-    /// `ChartsChanged` sent.
+    /// and nothing changes. While the data file can't be used nothing
+    /// changes either (`DataUnavailable`). Cached vector tiles are dropped
+    /// and `ChartsChanged` sent.
     ///
     /// After a failed restore ([`Engine::s52_restore_error`]), a save that
     /// leaves the depths as they are (a category or text change sends the
@@ -3382,13 +3634,16 @@ impl Engine {
         s.validate().map_err(EngineError::InvalidInput)?;
         let json = serde_json::to_string(&s).map_err(|e| EngineError::Store(e.to_string()))?;
         let mut data = lock_data(&self.inner.data);
+        // Also for a save that writes nothing: no setting changes while the
+        // file is down.
+        let store = data.store()?;
         let confirmed = {
             let c = lock(&self.inner.charts);
             let depths = |x: &S52Settings| (x.shallow_m, x.safety_m, x.deep_m);
             c.s52_restore_error.is_none() || depths_confirmed || depths(&s) != depths(&c.s52)
         };
         if confirmed {
-            data.store()?.set_setting(KEY_S52, &json)?;
+            store.set_setting(KEY_S52, &json)?;
         }
         {
             let mut c = lock(&self.inner.charts);
@@ -3869,7 +4124,8 @@ impl Engine {
     }
 
     /// Automatic groups, one per chart folder (empty while the switch is
-    /// off). They change with each scan.
+    /// off), but none for the app's own Charts folder while it holds every
+    /// chart. They change with each scan.
     ///
     /// Before the first scan ends the list holds the groups of the saved
     /// chart list, or with no list is empty; then, if an automatic group
@@ -4195,6 +4451,17 @@ impl Engine {
         self.save_switch(&members, on, centre)
     }
 
+    /// The name shown for chart folder `folder`: the one it was given, or
+    /// its own.
+    pub fn chart_folder_name(&self, folder: &Path) -> String {
+        let folder = normalise(folder);
+        let c = lock(&self.inner.charts);
+        c.folder_names
+            .get(&folder)
+            .cloned()
+            .unwrap_or_else(|| own_folder_name(&folder))
+    }
+
     /// Give chart folder `folder` a name, saved: shown in "Charts here", in
     /// the empty-map messages and as its automatic group's name. A blank
     /// name goes back to the folder's own.
@@ -4212,14 +4479,7 @@ impl Engine {
         if !changed {
             return Ok(());
         }
-        let sorted: std::collections::BTreeMap<&PathBuf, &String> = names.iter().collect();
-        let json = serde_json::to_string(&sorted).map_err(|e| EngineError::Store(e.to_string()))?;
-        data.store()?.set_setting(KEY_FOLDER_NAMES, &json)?;
-        {
-            let mut c = lock(&self.inner.charts);
-            c.folder_names = names;
-            c.name_auto_groups();
-        }
+        self.inner.save_folder_names(&mut data, names)?;
         drop(data);
         self.inner.emit(EngineEvent::ChartsChanged);
         Ok(())
@@ -4387,6 +4647,34 @@ impl Engine {
             folder,
             bounds,
         }
+    }
+
+    /// Which card, if any, the chart shows at `at`, zoom `z` (see
+    /// [`ChartCard`]). Base maps are not charts. A chart covering `at` that
+    /// is switched off, hidden or outside the active group is still loaded
+    /// there: no card (the group or switched-off message says why). `None`
+    /// until the first scan has been installed, so nothing flashes while the
+    /// charts are read.
+    pub fn chart_card(&self, at: LatLon, z: u8) -> Option<ChartCard> {
+        let c = lock(&self.inner.charts);
+        if !c.scanned {
+            return None;
+        }
+        let mut charts = c
+            .catalog
+            .charts()
+            .into_iter()
+            .filter(|i| i.kind != ChartKind::Basemap)
+            .peekable();
+        if charts.peek().is_none() {
+            return Some(ChartCard::NoCharts);
+        }
+        if z < CHART_EXPECTED_ZOOM
+            || charts.any(|i| i.bounds.contains(at) && !c.failed_cells.contains(&i.path))
+        {
+            return None;
+        }
+        Some(ChartCard::NoChartHere)
     }
 
     // CM93 offsets.
@@ -4689,6 +4977,9 @@ impl Engine {
         {
             core.last_fix = None;
             core.last_fix_at = None;
+            core.position_old_sent = false;
+            // So the screen reads `last_fix` again and drops the boat.
+            self.inner.emit(EngineEvent::PositionOld);
         }
     }
 
@@ -4714,6 +5005,15 @@ impl Engine {
 
     pub fn last_fix(&self) -> Option<PositionFix> {
         lock_core(&self.inner.core).last_fix.clone()
+    }
+
+    /// Whether [`Engine::last_fix`] is too old to be where the boat is now
+    /// (see [`EngineEvent::PositionOld`]). False when there is no fix.
+    pub fn position_is_old(&self) -> bool {
+        let mut core = lock_core(&self.inner.core);
+        // Read under the lock, so it is never behind `clock_seen`.
+        let now = (self.inner.clock)();
+        core.position_is_old(now)
     }
 
     /// The smoothed speed and course shown with the last displayed fix.
@@ -4846,7 +5146,8 @@ impl Engine {
     // Anchor watch.
 
     /// Arm at `at`, or at the latest fix when `None`. Checks, in order:
-    /// Boat GPS (`NotBoatGps`), a fix (`NoFix`), the radius and position
+    /// Boat GPS (`NotBoatGps`), a fix that is not old (`NoFix`; an old one is
+    /// where the boat was), the radius and position
     /// (`InvalidInput`). The config is saved before the watch is armed; if
     /// saving fails, the watch is left as it was and the error returned.
     pub fn arm_anchor(&self, at: Option<LatLon>, radius_m: f64) -> Result<()> {
@@ -4857,6 +5158,7 @@ impl Engine {
         }
         let anchor = match at {
             Some(p) => p,
+            None if core.position_is_old(now) => return Err(EngineError::NoFix),
             None => core.last_fix.as_ref().ok_or(EngineError::NoFix)?.pos,
         };
         let cfg = AnchorConfig { anchor, radius_m };
@@ -5072,6 +5374,63 @@ impl Engine {
         Ok(())
     }
 
+    /// Make point `to` of the followed route `route` the next one ("Skip",
+    /// and its Undo). `from` is the next point the caller saw: the call is
+    /// refused if that, or the route, has changed, and during a MOB. It is
+    /// saved at once, so a restart keeps it.
+    pub fn go_to_route_point(&self, route: Uuid, from: usize, to: usize) -> Result<()> {
+        // The variation takes the model lock, so it is worked out before
+        // `core` is taken for good.
+        let now = (self.inner.clock)();
+        let var = self
+            .last_fix()
+            .filter(usable_for_nav)
+            .map(|f| self.inner.variation_for_fix(&f, now));
+        let mut core = lock_core(&self.inner.core);
+        core.rebase(now);
+        let refused = |why: &str| Err(EngineError::InvalidInput(why.into()));
+        // First: a MOB suspends the follower.
+        if core.mob.is_active() {
+            return refused("Clear the MOB first");
+        }
+        let Some(f) = core.follower.as_mut().filter(|f| f.route_id() == route) else {
+            return refused("This route is not being followed");
+        };
+        if f.next_index() != from {
+            return refused("The next point has changed");
+        }
+        if to >= f.route().points.len() {
+            return refused("No such point");
+        }
+        f.go_to(to);
+        core.follow_touched = true;
+        core.follow_status = None;
+        // The status from the last fix, if it is good enough and not old:
+        // an old one is where the boat was, and must not count as an
+        // arrival. Else it comes with the next fix.
+        let old = core.position_is_old(now);
+        let fix = core.last_fix.clone().filter(|f| !old && usable_for_nav(f));
+        match fix {
+            Some(fix) => {
+                let sog_kn = core.motion.current().sog_kn;
+                self.inner
+                    .follow_fix(&mut core, &fix, sog_kn, var.flatten(), now);
+            }
+            None => self.inner.emit(EngineEvent::Follow(None)),
+        }
+        // After the fix, which may have set the first leg's start.
+        save_follow(&mut core, now);
+        Ok(())
+    }
+
+    /// Index of the followed route's next point, with or without a fix.
+    pub fn active_route_next(&self) -> Option<usize> {
+        lock_core(&self.inner.core)
+            .follower
+            .as_ref()
+            .map(RouteFollower::next_index)
+    }
+
     // Man overboard.
 
     /// Press MOB. Never fails and never waits for the store: the new state
@@ -5199,6 +5558,18 @@ impl Engine {
         let mut core = lock_core(&self.inner.core);
         core.rebase(now);
         core.mob.move_mark(id, to, now)?;
+        core.mob_gen += 1;
+        self.inner.mob_changed(&mut core, now);
+        Ok(())
+    }
+
+    /// Take back the last [`Engine::move_mob_mark`] of mark `id` (see
+    /// [`MobWatch::undo_move`]).
+    pub fn undo_mob_move(&self, id: Uuid) -> Result<()> {
+        let now = (self.inner.clock)();
+        let mut core = lock_core(&self.inner.core);
+        core.rebase(now);
+        core.mob.undo_move(id, now)?;
         core.mob_gen += 1;
         self.inner.mob_changed(&mut core, now);
         Ok(())
@@ -5550,6 +5921,18 @@ impl Engine {
         self.inner.aux.get()?.get_track(id)
     }
 
+    /// The newest `max` points of the track being recorded, oldest first;
+    /// empty when none records. Reads on the second connection: `core` is
+    /// not held. Points queued before the call are written first (for up to
+    /// a second).
+    pub fn recording_path(&self, max: usize) -> Result<Vec<LatLon>> {
+        let Some(id) = self.recording_track() else {
+            return Ok(Vec::new());
+        };
+        self.inner.tracks.flush(TRACK_READ_WAIT);
+        self.inner.aux.get()?.newest_track_points(id, max)
+    }
+
     /// Reads on the second connection: `core` is not held. Points queued
     /// before the call are written first (for up to a second).
     pub fn list_tracks(&self) -> Result<Vec<TrackSummary>> {
@@ -5865,6 +6248,13 @@ fn first_scan(
         Some(catalog) => scanned.catalog = catalog.clone(),
         None => inner.apply_cm93_offsets(&scanned.catalog),
     }
+    let drawn = match &kept {
+        Some(_) => DrawErrors::default(),
+        None => {
+            let (failed, cm93) = lock(&inner.charts).draw_errors();
+            recheck(failed, cm93, &scanned.catalog)
+        }
+    };
     let pause = lock(&inner.install_pause).clone();
     let fresh = {
         // The install holds `charts` only (see `set_chart_dirs`).
@@ -5877,7 +6267,12 @@ fn first_scan(
             // Its errors are the list's; cells that failed since stay.
             c.scanned = true;
         } else if fresh {
-            c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
+            c.install(
+                scanned.catalog.clone(),
+                scanned.errors,
+                drawn,
+                pause.as_deref(),
+            );
         }
         fresh
     };
@@ -6085,7 +6480,11 @@ fn data_open_loop(
                 }
                 MainOpen::Down(err) => {
                     let retry = !err.can_start_new;
-                    inner.set_slot(lock_data(&inner.data), DataSlot::Unavailable(err));
+                    let data = lock_data(&inner.data);
+                    // Set before the app hears of the failure. If the file
+                    // opens later, `install_main` replaces it.
+                    lock(&inner.charts).s52_restore_error = Some(S52_UNAVAILABLE.to_string());
+                    inner.set_slot(data, DataSlot::Unavailable(err));
                     if !retry {
                         // Main is damaged, so the split will never run. A
                         // safety file that is still new may have lost what
@@ -6359,7 +6758,12 @@ fn read_main_settings(store: &Store) -> MainSettings {
                 S52Settings::default()
             }
         },
-        None => S52Settings::default(),
+        None => {
+            if get(KEY_S52_LOST).is_some() {
+                s52_restore_error = Some(S52_REPLACED.to_string());
+            }
+            S52Settings::default()
+        }
     };
     let variation_source = match get(KEY_VARIATION) {
         Some(json) => serde_json::from_str::<VariationSource>(&json)
@@ -6384,6 +6788,15 @@ fn read_main_settings(store: &Store) -> MainSettings {
         s52,
         s52_restore_error,
         variation_source,
+    }
+}
+
+/// Mark a new data file that replaced one holding the chart depths, so the
+/// app is told after a restart too. A failure is only logged: the warning
+/// of this run does not depend on it.
+fn mark_s52_lost(store: &Store) {
+    if let Err(e) = store.set_setting(KEY_S52_LOST, "true") {
+        eprintln!("dhruva: could not record the loss of the chart depths: {e}");
     }
 }
 
@@ -6507,7 +6920,14 @@ impl Inner {
     /// had gone. `first` is the first try (the scan then starts from
     /// `first_try_done`); a later one rescans, with the settings main holds.
     fn install_main(self: &Arc<Inner>, store: Store, notice: bool, first: bool) {
-        let settings = read_main_settings(&store);
+        if notice {
+            mark_s52_lost(&store);
+        }
+        let mut settings = read_main_settings(&store);
+        // Even if the mark could not be written.
+        if notice && settings.s52_restore_error.is_none() {
+            settings.s52_restore_error = Some(S52_REPLACED.to_string());
+        }
         let library_out = remember_library(
             &store,
             &self.library_dirs(),
@@ -7366,6 +7786,35 @@ impl Inner {
         true
     }
 
+    /// Name `folder`, a finished download's, unless it has a name already.
+    pub(crate) fn name_new_folder(&self, folder: &Path, name: &str) -> Result<()> {
+        let folder = normalise(folder);
+        // `data` before `charts`, as every setter.
+        let mut data = lock_data(&self.data);
+        let mut names = lock(&self.charts).folder_names.clone();
+        if names.contains_key(&folder) {
+            return Ok(());
+        }
+        names.insert(folder, name.to_string());
+        self.save_folder_names(&mut data, names)
+    }
+
+    /// Save the folders' names, then use them. Nothing changes when the
+    /// save fails.
+    fn save_folder_names(
+        &self,
+        data: &mut DataSlot,
+        names: HashMap<PathBuf, String>,
+    ) -> Result<()> {
+        let sorted: std::collections::BTreeMap<&PathBuf, &String> = names.iter().collect();
+        let json = serde_json::to_string(&sorted).map_err(|e| EngineError::Store(e.to_string()))?;
+        data.store()?.set_setting(KEY_FOLDER_NAMES, &json)?;
+        let mut c = lock(&self.charts);
+        c.folder_names = names;
+        c.name_auto_groups();
+        Ok(())
+    }
+
     /// Scan the folders again (with the library) and send `ChartsChanged`.
     pub(crate) fn rescan_library(&self) {
         let dirs = lock(&self.charts).dirs.clone();
@@ -7426,13 +7875,21 @@ impl Inner {
         add_library_out(&mut scanned, &library_out);
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);
+        let (failed, cm93) = lock(&self.charts).draw_errors();
+        let drawn = recheck(failed, cm93, &scanned.catalog);
+        errors.extend(drawn.lines());
         let pause = lock(&self.install_pause).clone();
         // The install holds `charts` only: it is slow, and `core` serves
         // the anchor tick and `push_fix`.
         {
             let mut c = lock(&self.charts);
             c.dirs = dirs;
-            c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
+            c.install(
+                scanned.catalog.clone(),
+                scanned.errors,
+                drawn,
+                pause.as_deref(),
+            );
         }
         let renderer = {
             // `data` first, then `charts`: settling may save the group.
@@ -7499,6 +7956,8 @@ impl Inner {
         self.run_stage("simulator", || self.tick_simulator(now));
         self.run_stage("anchor", || self.tick_anchor(now));
         self.run_stage("mob", || self.tick_mob(now));
+        // Last: it can hold up no alarm.
+        self.run_stage("position", || self.tick_position(now));
     }
 
     fn run_stage(&self, name: &str, f: impl FnOnce()) {
@@ -7576,6 +8035,15 @@ impl Inner {
         self.send_gps_request(&mut core);
     }
 
+    fn tick_position(&self, now: DateTime<Utc>) {
+        let mut core = lock_core(&self.core);
+        self.maybe_inject_panic(TickStage::Position);
+        if core.position_is_old(now) && !core.position_old_sent {
+            core.position_old_sent = true;
+            self.emit(EngineEvent::PositionOld);
+        }
+    }
+
     fn handle_fix(
         &self,
         core: &mut Core,
@@ -7643,6 +8111,7 @@ impl Inner {
         };
         core.last_fix = Some(fix.clone());
         core.last_fix_at = Some(now);
+        core.position_old_sent = false;
         self.emit(EngineEvent::Fix {
             fix: fix.clone(),
             var: var.clone(),
@@ -7654,27 +8123,41 @@ impl Inner {
         if mob_active || !usable_for_nav(&fix) {
             return;
         }
-        if let Some(f) = core.follower.as_mut() {
-            let mut st = f.update(&fix, shown.sog_kn);
-            st.var = var;
-            if st.finished {
-                // Arrived at the last point: following ends here, in memory
-                // and in the safety file, so a restart does not bring the
-                // route back (issue #142). The arrival is sent once.
-                core.follow_touched = true;
-                core.follower = None;
-                core.follow_status = None;
-                core.follow_note = None;
-                core.follow_last = None;
-                reconcile_follow(core, now);
-            } else {
-                core.follow_status = Some(st.clone());
-            }
-            self.emit(EngineEvent::Follow(Some(st)));
-            self.send_gps_request(core);
-        }
+        self.follow_fix(core, &fix, shown.sog_kn, var, now);
         save_follow(core, now);
         record_track_point(core, &self.tracks, &fix);
+    }
+
+    /// Give `fix` to the route follower, if any, and send what it says.
+    /// The caller saves the progress (`save_follow`).
+    fn follow_fix(
+        &self,
+        core: &mut Core,
+        fix: &PositionFix,
+        eta_sog_kn: Option<f64>,
+        var: Option<Variation>,
+        now: DateTime<Utc>,
+    ) {
+        let Some(f) = core.follower.as_mut() else {
+            return;
+        };
+        let mut st = f.update(fix, eta_sog_kn);
+        st.var = var;
+        if st.finished {
+            // Arrived at the last point: following ends here, in memory
+            // and in the safety file, so a restart does not bring the
+            // route back (issue #142). The arrival is sent once.
+            core.follow_touched = true;
+            core.follower = None;
+            core.follow_status = None;
+            core.follow_note = None;
+            core.follow_last = None;
+            reconcile_follow(core, now);
+        } else {
+            core.follow_status = Some(st.clone());
+        }
+        self.emit(EngineEvent::Follow(Some(st)));
+        self.send_gps_request(core);
     }
 
     /// Start the MOB track if none records and the MOB is active. The track
@@ -8666,18 +9149,34 @@ impl Engine {
         self.inner.tides.stations_in(bounds, at.timestamp(), max)
     }
 
+    /// The last position if it is usable and not old.
+    fn current_pos(&self) -> Option<LatLon> {
+        self.last_fix()
+            .filter(|f| usable_for_nav(f) && !self.position_is_old())
+            .map(|f| f.pos)
+    }
+
     /// The curve and events of a station, and its distance (nm) and bearing
-    /// (deg true) from the last usable fix, if there is one.
+    /// (deg true) from the last usable fix, if there is one and it is not old.
     pub fn tide_prediction(
         &self,
         id: &str,
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<(dhruva_tides::Prediction, Option<(f64, f64)>)> {
-        let from_pos = self.last_fix().filter(usable_for_nav).map(|f| f.pos);
         self.inner
             .tides
-            .prediction(id, from.timestamp(), to.timestamp(), from_pos)
+            .prediction(id, from.timestamp(), to.timestamp(), self.current_pos())
+    }
+
+    /// A station at `at` ("now" for its sheet) with its next turn, and its
+    /// distance (nm) and bearing (deg true) as in `tide_prediction`.
+    pub fn tide_now(
+        &self,
+        id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(dhruva_tides::TideNow, Option<(f64, f64)>)> {
+        self.inner.tides.now(id, at.timestamp(), self.current_pos())
     }
 
     /// The UTC start and end of a calendar day in the station's own zone.

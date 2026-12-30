@@ -8,23 +8,21 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
-import '../plugins/field_layer_row.dart';
-import '../plugins/panel_units.dart';
 import '../plugins/plugin_widgets.dart' show PluginSwitchRow;
 import '../plugins/time_bar.dart';
+import '../settings/rename_dialog.dart';
+import '../settings/settings_summary.dart';
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tides_layer_switch.dart';
 import '../widgets/dhruva_sheet.dart';
 import 'group_button.dart';
 
-/// The one sheet for what the chart shows, opened from the group button:
-/// the groups, the layers (tides) and the charts here, one row per chart
-/// folder (a [ChartsPanel]). Pops with the chosen group's id,
-/// [allChartsChoice], or null. [centre], [bounds] and [zoom] are the map
-/// view when it opened; "Charts here" is read for that view only. With [getCharts], "All charts" says "No charts
-/// here" with a "Get charts" button when no chart covers the view; it pops
-/// [getChartsChoice].
+/// The one sheet for what the chart shows, opened from the group button
+/// (a [ChartsPanel] titled "On the chart"). Pops with the chosen group's
+/// id, [allChartsChoice], [chartSettingsChoice], [getChartsChoice] (offered
+/// only with [getCharts]) or null. [centre], [bounds] and [zoom] are the map
+/// view when it opened; "Charts here" is read for that view only.
 Future<String?> showChartSheet(
   BuildContext context, {
   required EngineApi api,
@@ -49,6 +47,7 @@ Future<String?> showChartSheet(
     ),
   );
   return showDhruvaSheet<String>(
+    title: 'Charts',
     bodyScrolls: true,
     context: context,
     isScrollControlled: true,
@@ -62,7 +61,9 @@ Future<String?> showChartSheet(
       tidePrefs: tidePrefs,
       chartTime: chartTime,
       mode: mode,
+      showTitle: true,
       onGroup: (id) => Navigator.of(sheet).pop(id ?? allChartsChoice),
+      onChartSettings: () async => Navigator.of(sheet).pop(chartSettingsChoice),
       onGetCharts: getCharts
           ? () => Navigator.of(sheet).pop(getChartsChoice)
           : null,
@@ -70,15 +71,15 @@ Future<String?> showChartSheet(
   );
 }
 
-/// What the chart shows, as one panel: the groups, the layers (tides) and
-/// the charts here, one row per chart folder. It sits in the Charts sheet
-/// (narrow) or in the sidebar (wide). A tap on a group calls [onGroup]
-/// (null is "All charts") and moves the tick; the host decides whether the
-/// panel then closes. "Charts here" is read for the [camera]'s view, and
-/// again once the camera has been still for 300 ms. With [onGetCharts],
-/// "All charts" says "No charts here" with a "Get charts" button when no
-/// chart covers the view. Chart and folder switches and folder names are
-/// saved.
+/// What the chart shows, as one panel: the group showing, the layers
+/// (tides), the charts here, one row per chart folder, and the way to Chart
+/// settings. It sits in a sheet (narrow) or in the sidebar (wide). The
+/// Showing row swaps the panel for the choice of groups; a tap there calls
+/// [onGroup] (null is "All charts") and comes back, and the host decides
+/// whether the panel then closes. "Charts here" is read for the [camera]'s
+/// view, and again once the camera has been still for 300 ms. With no chart
+/// in view it says so, with a "Get charts" button when there is
+/// [onGetCharts]. Chart and folder switches and folder names are saved.
 class ChartsPanel extends StatefulWidget {
   const ChartsPanel({
     super.key,
@@ -87,6 +88,8 @@ class ChartsPanel extends StatefulWidget {
     required this.camera,
     required this.tidePrefs,
     required this.onGroup,
+    required this.onChartSettings,
+    this.showTitle = false,
     this.onGetCharts,
     this.chartTime,
     this.mode = ColourModeDto.day,
@@ -101,7 +104,7 @@ class ChartsPanel extends StatefulWidget {
   final ValueListenable<MapCamera> camera;
   final TidePrefsController tidePrefs;
 
-  /// The chart time, for the forecast rows under Layers. The engine sends
+  /// The chart time, read again after a plugin is switched. The engine sends
   /// no event when a field layer is switched, so after a change the panel
   /// reads its rows again and tells this controller to read too.
   final ChartTimeController? chartTime;
@@ -114,6 +117,12 @@ class ChartsPanel extends StatefulWidget {
 
   /// Offers "Get charts" when no chart covers the view; null: no offer.
   final VoidCallback? onGetCharts;
+
+  /// Opens Chart settings; done when the panel can be read again.
+  final Future<void> Function() onChartSettings;
+
+  /// Says "On the chart" at the top: for a sheet, which has no page header.
+  final bool showTitle;
 
   /// How long the camera must be still before "Charts here" is read again.
   static const settle = Duration(milliseconds: 300);
@@ -137,11 +146,15 @@ class _ChartsPanelState extends State<ChartsPanel> {
   Map<String, String> _pluginNames = const {};
   int _pluginGen = 0;
 
-  /// The weather field layers (forecast rows under Layers).
-  List<FieldLayerDto> _fieldLayers = const [];
+  /// The plugins with something on the chart, each with its one switch:
+  /// id, name and whether it is on.
+  List<(String, String, bool)> _switches = const [];
 
   /// The folder whose charts are shown, or null for the folder list.
   String? _folder;
+
+  /// The choice of groups shows in place of the panel.
+  bool _choosing = false;
   final _covers = <String?, bool>{};
   late final StreamSubscription<EngineEventDto> _sub;
 
@@ -149,11 +162,13 @@ class _ChartsPanelState extends State<ChartsPanel> {
   void initState() {
     super.initState();
     widget.camera.addListener(_cameraMoved);
-    widget.chartTime?.addListener(_timeMoved);
     _read();
     unawaited(_loadPlugins());
     _sub = widget.api.events().listen((e) {
-      if (e.kind == EngineEventKind.chartsChanged && mounted) {
+      // The safety depth is in the data file: it may be lost, or open later.
+      if ((e.kind == EngineEventKind.chartsChanged ||
+              e.kind == EngineEventKind.dataStore) &&
+          mounted) {
         setState(_read);
       }
       final k = e.plugin?.kind;
@@ -161,6 +176,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
           mounted &&
           (k == PluginEventKind.layerChanged ||
               k == PluginEventKind.fieldsChanged ||
+              k == PluginEventKind.chartButtonsChanged ||
               k == PluginEventKind.stateChanged)) {
         unawaited(_loadPlugins());
       }
@@ -174,23 +190,13 @@ class _ChartsPanelState extends State<ChartsPanel> {
       old.camera.removeListener(_cameraMoved);
       widget.camera.addListener(_cameraMoved);
     }
-    if (old.chartTime != widget.chartTime) {
-      old.chartTime?.removeListener(_timeMoved);
-      widget.chartTime?.addListener(_timeMoved);
-    }
     if (old.active != widget.active) _active = widget.active;
-  }
-
-  /// The chart time moved: the rows' lines follow it.
-  void _timeMoved() {
-    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _settle?.cancel();
     widget.camera.removeListener(_cameraMoved);
-    widget.chartTime?.removeListener(_timeMoved);
     _sub.cancel();
     super.dispose();
   }
@@ -219,7 +225,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
         b.east,
         cam.zoom.round(),
       );
-      _covers.clear();
     } on BridgeError {
       // Keep what is shown.
     }
@@ -234,15 +239,36 @@ class _ChartsPanelState extends State<ChartsPanel> {
       final layers = await widget.api.pluginLayers();
       final infos = await widget.api.plugins();
       final fields = await widget.api.fieldLayers();
+      final buttons = widget.api.pluginChartButtons();
       if (!mounted || gen != _pluginGen) return;
+      // A plugin that is off keeps its switch: it is how it comes back.
+      final drawing = {
+        for (final l in layers) l.plugin,
+        for (final f in fields) f.plugin,
+        for (final b in buttons) b.plugin,
+      };
       setState(() {
-        _fieldLayers = fields;
         _pluginLayers = layers;
         _pluginNames = {for (final i in infos) i.id: i.name};
+        _switches = [
+          for (final i in infos)
+            if (drawing.contains(i.id) || !widget.api.pluginShown(i.id))
+              (i.id, i.name, widget.api.pluginShown(i.id)),
+        ];
       });
     } on BridgeError {
       // Keep what is shown.
     }
+  }
+
+  Future<void> _setPluginShown(String plugin, bool on) async {
+    try {
+      await widget.api.setPluginShown(plugin, on);
+    } on BridgeError {
+      // Show what the engine has.
+    }
+    await _loadPlugins();
+    await widget.chartTime?.refresh();
   }
 
   Future<void> _setPluginLayer(
@@ -256,22 +282,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
       // Show what the engine has.
     }
     await _loadPlugins();
-  }
-
-  /// A forecast row's switch or look. Saved by the engine; the engine sends
-  /// no event, so the rows and the time bar are read again here.
-  Future<void> _setFieldLayer(
-    FieldLayerDto l,
-    bool on,
-    FieldLookDto look,
-  ) async {
-    try {
-      await widget.api.setFieldLayer(l.id, on, look);
-    } on BridgeError {
-      // Show what the engine has.
-    }
-    await _loadPlugins();
-    await widget.chartTime?.refresh();
   }
 
   /// Bumped by every [_loadGroups]; an older load that finishes late is
@@ -340,10 +350,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
   }
 
   Future<void> _rename(String folder, String name) async {
-    final newName = await showDialog<String>(
-      context: context,
-      builder: (context) => _RenameDialog(name: name),
-    );
+    final newName = await askFolderName(context, name);
     if (newName == null) return;
     try {
       await widget.api.renameChartFolder(folder, newName);
@@ -409,22 +416,17 @@ class _ChartsPanelState extends State<ChartsPanel> {
           visualDensity: VisualDensity.standard,
           tapTargetSize: MaterialTapTargetSize.padded,
         ),
-        icon: Icon(
-          lockedOn
-              ? Icons.lock
-              : on
-              ? Icons.visibility
-              : Icons.visibility_off,
-        ),
+        icon: Icon(on ? Icons.visibility : Icons.visibility_off),
         onPressed: switchable.isEmpty || lockedOn
             ? null
             : () => _toggleFolder(folder, !on),
       ),
       title: Text(charts.first.folderName),
       subtitle: Text(
-        '$n ${n == 1 ? 'chart' : 'charts'} · 1:$scale'
-        '${on ? '' : ' · hidden'}'
-        '${lockedOn ? (n == 1 ? ' · only chart here' : ' · only charts here') : ''}',
+        lockedOn
+            ? 'The only charts here, so they stay on'
+            : '$n ${n == 1 ? 'chart' : 'charts'} · 1:$scale'
+                  '${on ? '' : ' · hidden'}',
       ),
       onTap: () => setState(() => _folder = folder),
       trailing: canDrag
@@ -505,28 +507,111 @@ class _ChartsPanelState extends State<ChartsPanel> {
     ];
   }
 
-  @override
-  Widget build(BuildContext context) {
+  /// The group's name; "All charts" for none.
+  String get _activeName {
+    for (final g in [..._groups, ..._auto]) {
+      if (g.id == _active) return g.name;
+    }
+    return allChartsName;
+  }
+
+  /// No chart in view: say so, and offer to get some when it is not just the
+  /// group that has none.
+  Widget _noCharts(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
-    final linux = defaultTargetPlatform == TargetPlatform.linux;
-    final rows = <Widget Function(BuildContext)>[];
-
-    Widget heading(String text) => Padding(
-      padding: EdgeInsets.fromLTRB(sizes.gap, sizes.gap, sizes.gap, 0),
-      child: Text(text, style: theme.textTheme.titleSmall),
+    final all = _active == null;
+    return Padding(
+      key: const Key('noChartsHere'),
+      padding: EdgeInsets.all(sizes.gapLarge),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            all ? 'No charts here' : 'No charts in $_activeName here',
+            style: theme.textTheme.titleMedium,
+          ),
+          if (all) const Text('You see only a rough world map.'),
+          if (all && widget.onGetCharts != null) ...[
+            SizedBox(height: sizes.gap),
+            FilledButton(
+              key: const Key('getCharts_all'),
+              style: FilledButton.styleFrom(
+                minimumSize: Size.fromHeight(sizes.button),
+                visualDensity: VisualDensity.standard,
+                tapTargetSize: MaterialTapTargetSize.padded,
+              ),
+              onPressed: widget.onGetCharts,
+              child: const Text('Get charts'),
+            ),
+          ],
+        ],
+      ),
     );
+  }
+
+  /// The group that shows; a tap swaps the panel for the choice.
+  Widget _showingRow() => ListTile(
+    key: const Key('showingRow'),
+    title: const Text('Showing'),
+    subtitle: Text(_activeName),
+    trailing: const Icon(Icons.chevron_right),
+    onTap: () => setState(() => _choosing = true),
+  );
+
+  /// The last row, with the depth in force, or that it was not restored.
+  Widget _settingsRow(BuildContext context) {
+    String? line;
+    Color? colour;
+    try {
+      if (widget.api.s52RestoreError() == null) {
+        line = depthsLine(widget.api.s52Settings());
+      } else {
+        line = 'Back to the defaults. Check them.';
+        colour = Theme.of(context).extension<DhruvaColors>()!.warning;
+      }
+    } on BridgeError {
+      // The row still opens the page.
+    }
+    return ListTile(
+      key: const Key('chartSettingsRow'),
+      title: const Text('Chart settings'),
+      subtitle: line == null
+          ? null
+          : Text(line, style: TextStyle(color: colour)),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () async {
+        await widget.onChartSettings();
+        if (mounted) setState(() {});
+      },
+    );
+  }
+
+  Widget _heading(String text) => Builder(
+    builder: (context) {
+      final gap = DhruvaSizes.of(context).gap;
+      return Padding(
+        padding: EdgeInsets.fromLTRB(gap, gap, gap, 0),
+        child: Text(text, style: Theme.of(context).textTheme.titleSmall),
+      );
+    },
+  );
+
+  /// The choice of groups: back, "All charts", the hand-made groups, then
+  /// one per chart folder, in the order of the number keys.
+  List<Widget Function(BuildContext)> _choiceRows() {
+    final linux = defaultTargetPlatform == TargetPlatform.linux;
 
     // The row's place in the group list is fixed here, not when the lazy
     // list builds the row, so scrolling cannot change the key hints.
-    Widget groupItem(String? id, String name, int n) {
+    Widget groupItem(BuildContext context, String? id, String name, int n) {
       final current = id == _active;
       final key = id ?? 'all';
       final here = _covered(id);
-      final grey = here ? null : theme.disabledColor;
+      final grey = here ? null : Theme.of(context).disabledColor;
       return ListTile(
         key: Key('groupChoice_$key'),
-        minTileHeight: sizes.sheetRow,
+        minTileHeight: DhruvaSizes.of(context).sheetRow,
         selected: current,
         leading: linux && n < 10
             ? Text('$n', key: Key('groupKeyHint_$n'))
@@ -534,81 +619,48 @@ class _ChartsPanelState extends State<ChartsPanel> {
         title: Text(name, style: grey == null ? null : TextStyle(color: grey)),
         subtitle: here
             ? null
-            : id == null && widget.onGetCharts != null
-            // Nothing at all covers this view: offer to get charts.
-            ? Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('No charts here', style: TextStyle(color: grey)),
-                  TextButton(
-                    key: const Key('getCharts_all'),
-                    style: TextButton.styleFrom(
-                      minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
-                      padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
-                    ),
-                    onPressed: widget.onGetCharts,
-                    child: const Text('Get charts'),
-                  ),
-                ],
-              )
             : Text('No charts here', style: TextStyle(color: grey)),
         trailing: current
             ? Icon(Icons.check, key: Key('groupCurrent_$key'))
             : null,
         onTap: () {
-          setState(() => _active = id);
+          setState(() {
+            _active = id;
+            _choosing = false;
+          });
           widget.onGroup(id);
         },
       );
     }
 
     var index = 0;
-    rows.add((_) => groupItem(null, allChartsName, 0));
+    final rows = <Widget Function(BuildContext)>[
+      (_) => ListTile(
+        key: const Key('showingBack'),
+        leading: const Icon(Icons.arrow_back),
+        title: const Text('Showing'),
+        onTap: () => setState(() => _choosing = false),
+      ),
+      (context) => groupItem(context, null, allChartsName, 0),
+    ];
     for (final g in _groups) {
       final n = ++index;
-      rows.add((_) => groupItem(g.id, g.name, n));
+      rows.add((context) => groupItem(context, g.id, g.name, n));
     }
     if (_auto.isNotEmpty) {
-      rows.add((_) => heading('From chart folders'));
+      rows.add((_) => _heading('From chart folders'));
       for (final g in _auto) {
         final n = ++index;
-        rows.add((_) => groupItem(g.id, g.name, n));
+        rows.add((context) => groupItem(context, g.id, g.name, n));
       }
     }
-    rows.add((_) => heading('Layers'));
-    rows.add(
-      (_) => ListTileTheme(
-        data: ListTileThemeData(minTileHeight: sizes.sheetRow),
-        child: TidesLayerSwitch(prefs: widget.tidePrefs),
-      ),
-    );
-    for (final l in _pluginLayers) {
-      rows.add(
-        (_) => _PluginLayerRow(
-          key: Key('pluginLayerRow_${l.plugin}_${l.layer}'),
-          layer: l,
-          pluginName: _pluginNames[l.plugin],
-          onChanged: (on, opacity) => _setPluginLayer(l, on, opacity),
-        ),
-      );
-    }
-    for (final l in _fieldLayers) {
-      rows.add(
-        (_) => FieldLayerRow(
-          key: Key('fieldLayerRow_${l.id}'),
-          api: widget.api,
-          layer: l,
-          pluginName: _pluginNames[l.plugin],
-          chartMs: widget.chartTime?.time.utcMs ?? widget.api.chartTime().utcMs,
-          nowMs:
-              widget.chartTime?.nowMs ?? DateTime.now().millisecondsSinceEpoch,
-          units: PanelUnits.fromPrefs(widget.tidePrefs.value),
-          mode: widget.mode,
-          onChanged: (on, look) => _setFieldLayer(l, on, look),
-        ),
-      );
-    }
-    rows.add((_) => heading('Charts here'));
+    return rows;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
     // The engine sends the charts in draw order, top first; the map keeps
     // that order.
     final folders = <String, List<ChartHereDto>>{};
@@ -617,12 +669,63 @@ class _ChartsPanelState extends State<ChartsPanel> {
     }
     final open = _folder == null ? null : folders[_folder];
     final here = folders.entries.toList();
-    if (open != null) rows.addAll(_folderRows(open));
     final order = [for (final e in here) e.key];
+    final none = _here.isEmpty && !_covered(_active);
+
+    final List<Widget Function(BuildContext)> rows;
+    if (_choosing) {
+      rows = _choiceRows();
+    } else {
+      rows = [
+        if (widget.showTitle)
+          (_) => Padding(
+            padding: EdgeInsets.symmetric(horizontal: sizes.gapLarge),
+            child: Text(
+              'On the chart',
+              style: sizes.pageTitle(theme.textTheme),
+            ),
+          ),
+        if (none) _noCharts,
+        if (!none || _active != null) (_) => _showingRow(),
+      ];
+      rows.add((_) => _heading('Layers'));
+      rows.add(
+        (_) => ListTileTheme(
+          data: ListTileThemeData(minTileHeight: sizes.sheetRow),
+          child: TidesLayerSwitch(prefs: widget.tidePrefs),
+        ),
+      );
+      for (final (id, name, on) in _switches) {
+        rows.add(
+          (_) => Padding(
+            padding: EdgeInsets.symmetric(horizontal: sizes.gap),
+            child: PluginSwitchRow(
+              key: Key('pluginShownRow_$id'),
+              switchKey: Key('pluginShown_$id'),
+              title: name,
+              value: on,
+              onChanged: (on) => _setPluginShown(id, on),
+            ),
+          ),
+        );
+      }
+      for (final l in _pluginLayers) {
+        rows.add(
+          (_) => _PluginLayerRow(
+            key: Key('pluginLayerRow_${l.plugin}_${l.layer}'),
+            layer: l,
+            pluginName: _pluginNames[l.plugin],
+            onChanged: (on, opacity) => _setPluginLayer(l, on, opacity),
+          ),
+        );
+      }
+      if (here.isNotEmpty) rows.add((_) => _heading('Charts here'));
+      if (open != null) rows.addAll(_folderRows(open));
+    }
     return SafeArea(
       child: ListTileTheme(
         data: ListTileThemeData(minTileHeight: sizes.sheetRow),
-        // One scroll area: the groups and layers, then the folder rows.
+        // One scroll area: the rows above, then the folder rows.
         child: CustomScrollView(
           key: const Key('groupSheet'),
           shrinkWrap: true,
@@ -631,7 +734,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
               itemCount: rows.length,
               itemBuilder: (context, i) => rows[i](context),
             ),
-            if (open == null)
+            if (!_choosing && open == null)
               SliverReorderableList(
                 itemCount: here.length,
                 onReorderItem: (from, to) => _reorder(order, from, to),
@@ -645,6 +748,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
                 itemBuilder: (context, i) =>
                     _folderRow(here[i].key, here[i].value, i, here.length > 1),
               ),
+            if (!_choosing) SliverToBoxAdapter(child: _settingsRow(context)),
           ],
         ),
       ),
@@ -728,57 +832,6 @@ class _PluginLayerRowState extends State<_PluginLayerRow> {
               ),
             ),
           ),
-      ],
-    );
-  }
-}
-
-/// Asks for a folder's new name; pops with it, or null.
-class _RenameDialog extends StatefulWidget {
-  const _RenameDialog({required this.name});
-
-  final String name;
-
-  @override
-  State<_RenameDialog> createState() => _RenameDialogState();
-}
-
-class _RenameDialogState extends State<_RenameDialog> {
-  late final _controller = TextEditingController(text: widget.name);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    final style = TextButton.styleFrom(
-      minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-    );
-    return AlertDialog(
-      title: const Text('Rename folder'),
-      content: TextField(
-        key: const Key('folderNameField'),
-        controller: _controller,
-        autofocus: true,
-        decoration: const InputDecoration(labelText: 'Name'),
-        onSubmitted: (v) => Navigator.of(context).pop(v),
-      ),
-      actions: [
-        TextButton(
-          style: style,
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        TextButton(
-          key: const Key('folderNameSave'),
-          style: style,
-          onPressed: () => Navigator.of(context).pop(_controller.text),
-          child: const Text('Save'),
-        ),
       ],
     );
   }

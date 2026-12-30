@@ -2,6 +2,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/mob/mob_button.dart';
@@ -36,7 +37,7 @@ void main() {
     _Run run, {
     ColourModeDto mode = ColourModeDto.day,
     bool folded = false,
-    ValueNotifier<String?>? gpsOff,
+    ValueNotifier<GpsOff?>? gpsOff,
     Size view = const Size(800, 1200),
   }) async {
     if (run == _Run.linux) {
@@ -122,7 +123,7 @@ void main() {
       testWidgets('button_visible_with_instruments_folded_and_banners', (
         tester,
       ) async {
-        final gpsOff = ValueNotifier<String?>('Location is off');
+        final gpsOff = ValueNotifier<GpsOff?>(GpsOff.locationOff);
         addTearDown(gpsOff.dispose);
         // A short landscape screen, every banner up, instruments folded.
         const view = Size(900, 360);

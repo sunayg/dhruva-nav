@@ -90,6 +90,7 @@ use crate::hpgl::HpglDrawing;
 use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::labels::{Placer, Rect};
 use crate::tessellate::{self, P, Square};
+use crate::thin::{symbol_size, thin};
 use crate::{
     CellContext, Library, Lookup, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray,
     portray_lookup, scamin_exempt, select_lookup,
@@ -215,6 +216,15 @@ pub(crate) enum Shown<'l> {
         lookup: &'l Lookup,
         instructions: Vec<(Instruction, u8)>,
     },
+}
+
+/// The id, pivot and size of an item drawn with a sprite.
+fn symbol_at(item: &DrawItem) -> Option<(u16, [f32; 2], f32)> {
+    match item {
+        DrawItem::Symbol { id, at, size, .. } => Some((*id, *at, *size)),
+        DrawItem::PatternMark { id, at } => Some((*id, *at, 1.0)),
+        _ => None,
+    }
 }
 
 impl Shown<'_> {
@@ -775,7 +785,16 @@ struct Section {
 /// of a raster. A list of them is their union.
 type Cover = Vec<Vec<P>>;
 
+/// The classes that mark a danger to the hull. A `LNDARE` point, an islet
+/// drawn as a dot, is one too.
+const DANGER_CLASSES: [&str; 3] = ["OBSTRN", "UWTROC", "WRECKS"];
+/// How far to each side of a danger's lines nothing may be laid over the
+/// chart. Round a symbol it is the symbol's own box.
+const CLEAR_LINE_MM: f64 = 1.5;
+
 struct Builder<'a> {
+    /// The [`DrawItem::Clear`] items, which end the list.
+    clears: Vec<DrawItem>,
     lib: &'a Library,
     s: &'a S52Settings,
     fr: Frame,
@@ -870,6 +889,7 @@ pub fn build_draw_list_ranked(
         sections: Vec::new(),
         seq: 0,
         lit_texts: HashSet::new(),
+        clears: Vec::new(),
         source: CellSource::S57,
         lc_reach: lc_reach_mm(lib) * units_per_mm,
         edge_top: HashMap::new(),
@@ -957,6 +977,7 @@ pub fn build_draw_list_ranked(
     }
     labels.sort_by_key(|(p, r, seq, _)| (*p, *r, *seq));
     items.extend(labels.into_iter().map(|(_, _, _, item)| item));
+    items.append(&mut b.clears);
     DrawList {
         items: merge_triangles(items),
     }
@@ -1075,7 +1096,10 @@ impl Builder<'_> {
         let cell_key = (section as u64) << 32;
         let drawn: Vec<(&Feature, Shown)> = cell
             .features_in(&wide)
-            .filter_map(|f| Some((f, shown(f, self.lib, self.s, &ctx, self.scale)?)))
+            .filter_map(|f| {
+                let shown = shown(f, self.lib, self.s, &ctx, self.scale)?;
+                Some((f, thin(shown, f, self.source, self.s, self.scale)?))
+            })
             .collect();
         // Shared edges (OpenCPN `s57chart::SetLinePriorities`,
         // `s57chart.cpp:729`; `s52plib.cpp:7881`, `:7955`): each one goes
@@ -1095,8 +1119,50 @@ impl Builder<'_> {
         for (f, shown) in drawn {
             let index = feature_index(cell, f) as u64;
             let owner = cell_key | (index & 0xffff_ffff);
+            let drawn_from = (self.sections[section].items.len(), self.labels.len());
             self.feature(f, shown, &ctx, section, owner, covered, &near);
+            let islet = f.class == "LNDARE" && matches!(f.geometry, Geometry::Point(_));
+            if islet || DANGER_CLASSES.contains(&f.class.as_str()) {
+                self.keep_clear(section, drawn_from);
+            }
         }
+    }
+
+    /// Marks what a danger just drew (its items and labels from
+    /// `drawn_from` on) as not to be tinted or covered: a disc round each
+    /// symbol's sprite, a band along each line.
+    fn keep_clear(&mut self, section: usize, (item, label): (usize, usize)) {
+        let units_per_px = self.fr.units_per_mm / self.fr.px_per_mm;
+        let line_px = (CLEAR_LINE_MM * self.fr.px_per_mm) as f32;
+        let clears: Vec<DrawItem> = self.sections[section].items[item..]
+            .iter()
+            .map(|(_, _, _, i)| i)
+            .chain(self.labels[label..].iter().flat_map(|l| &l.items))
+            .filter_map(|i| match symbol_at(i) {
+                Some((id, at, size)) => {
+                    // The pivot may be far from the middle (a pattern's
+                    // is near a corner). Half the diagonal covers the box
+                    // however the symbol is turned about its middle.
+                    // The box at the size drawn, so the hole follows a
+                    // symbol drawn smaller when zoomed out.
+                    let at = [f64::from(at[0]), f64::from(at[1])];
+                    let b = self.symbol_box(id, at, f64::from(size))?;
+                    let r = (b.x1 - b.x0).hypot(b.y1 - b.y0) / 2.0 / units_per_px;
+                    Some(DrawItem::Clear {
+                        radius_px: r as f32 + 1.0,
+                        points: vec![f32s([(b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0])],
+                    })
+                }
+                None => match i {
+                    DrawItem::Line { points, .. } => Some(DrawItem::Clear {
+                        radius_px: line_px,
+                        points: points.clone(),
+                    }),
+                    _ => None,
+                },
+            })
+            .collect();
+        self.clears.extend(clears);
     }
 
     /// The reader's strokes of `f`, without the shared edges a feature of
@@ -1230,6 +1296,8 @@ impl Builder<'_> {
         };
         let mut group: Vec<(u16, f32)> = Vec::new();
         let mut group_priority = 0;
+        // Whether a symbol of the group is a depth figure.
+        let mut has_depth = false;
         for (ins, priority) in instructions {
             if matches!(
                 ins,
@@ -1319,6 +1387,7 @@ impl Builder<'_> {
                             .map_or(0.0, |d| symbol_rotation(d, &rotation));
                         group.push((id, r));
                         group_priority = group_priority.max(priority);
+                        has_depth |= name.starts_with("SOUND");
                     }
                 }
                 Instruction::Text {
@@ -1380,7 +1449,9 @@ impl Builder<'_> {
         if !group.is_empty()
             && let Some(a) = anchor
         {
-            self.symbol_label(a, &group, group_priority, section, owner, covered);
+            let largest_mm = self.largest_symbol_mm(&group);
+            let size = symbol_size(&f.class, largest_mm, has_depth, self.scale);
+            self.symbol_label(a, &group, size, group_priority, section, owner, covered);
         }
         if by_quapos {
             self.lines_by_quapos(
@@ -1556,7 +1627,7 @@ impl Builder<'_> {
                 // Its own owner: soundings of one feature must not all
                 // be exempt from each other.
                 let own = SOUNDING_OWNER | self.next_seq();
-                self.symbol_label(w, &group, priority, section, own, covered);
+                self.symbol_label(w, &group, 1.0, priority, section, own, covered);
             }
         }
     }
@@ -1577,11 +1648,22 @@ impl Builder<'_> {
         !covered.iter().any(|c| tessellate::inside(c, l))
     }
 
-    /// The box of a symbol drawn with its pivot at `at` (tile units).
-    fn symbol_box(&self, id: u16, at: P) -> Option<Rect> {
+    /// The longest side, in millimetres at full size, of the largest symbol
+    /// of `group`.
+    fn largest_symbol_mm(&self, group: &[(u16, f32)]) -> f64 {
+        group
+            .iter()
+            .filter_map(|(id, _)| self.lib.symbols().get(usize::from(*id)))
+            .map(|d| f64::from(d.size_mm[0]).max(f64::from(d.size_mm[1])))
+            .fold(0.0, f64::max)
+    }
+
+    /// The box of a symbol drawn with its pivot at `at` (tile units), at
+    /// `size` times its full size, about the pivot.
+    fn symbol_box(&self, id: u16, at: P, size: f64) -> Option<Rect> {
         let d = self.lib.symbols().get(usize::from(id))?;
-        let w = f64::from(d.size_mm[0]) * self.fr.units_per_mm;
-        let h = f64::from(d.size_mm[1]) * self.fr.units_per_mm;
+        let w = f64::from(d.size_mm[0]) * self.fr.units_per_mm * size;
+        let h = f64::from(d.size_mm[1]) * self.fr.units_per_mm * size;
         let [rw, rh] = [d.atlas_rect[2], d.atlas_rect[3]].map(f64::from);
         let (fx, fy) = if rw > 0.0 && rh > 0.0 {
             (f64::from(d.pivot[0]) / rw, f64::from(d.pivot[1]) / rh)
@@ -1601,6 +1683,7 @@ impl Builder<'_> {
         &mut self,
         w: P,
         group: &[(u16, f32)],
+        size: f32,
         priority: u8,
         section: usize,
         owner: u64,
@@ -1612,7 +1695,7 @@ impl Builder<'_> {
         let at = self.fr.local(w);
         let boxes = group
             .iter()
-            .filter_map(|(id, _)| self.symbol_box(*id, at))
+            .filter_map(|(id, _)| self.symbol_box(*id, at, f64::from(size)))
             .collect();
         let items = group
             .iter()
@@ -1620,6 +1703,7 @@ impl Builder<'_> {
                 id: *id,
                 at: f32s(at),
                 rotation_deg: *r,
+                size,
             })
             .collect();
         let seq = self.next_seq();
@@ -1719,7 +1803,7 @@ impl Builder<'_> {
         covered: &[Cover],
     ) {
         if let (Some(a), Some(q)) = (anchor, self.question_mark) {
-            self.symbol_label(a, &[(q, 0.0)], priority, section, owner, covered);
+            self.symbol_label(a, &[(q, 0.0)], 1.0, priority, section, owner, covered);
         }
     }
 
@@ -2582,6 +2666,7 @@ mod tests {
             sections: Vec::new(),
             seq: 0,
             lit_texts: HashSet::new(),
+            clears: Vec::new(),
             source: CellSource::S57,
             lc_reach: 0.0,
             edge_top: HashMap::new(),

@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `quantity_dto`, `source_entries`, `sources_dto`, `start_field_tile`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `plugin_state_dto`, `quantity_dto`, `source_entries`, `sources_dto`, `start_field_tile`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -26,6 +26,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<RouteDto?> activeRoute();
 
   String? activeRouteId();
+
+  /// Index of the followed route's next point, with or without a fix.
+  int? activeRouteNext();
 
   /// Copy tide files into the data folder and load them. Async: it
   /// copies files.
@@ -62,11 +65,21 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// argument of the two tile calls below.
   List<ChartBandDto> chartBands();
 
+  /// See [`Engine::chart_card`].
+  Future<ChartCardKind?> chartCard({
+    required double lat,
+    required double lon,
+    required int z,
+  });
+
   int chartDetail();
 
   List<String> chartDirs();
 
   List<ChartErrorDto> chartErrors();
+
+  /// The name shown for a chart folder: the given one, or its own.
+  String chartFolderName({required String folder});
 
   /// The chart folders in the order they draw, top first.
   List<String> chartFolderOrder();
@@ -78,7 +91,7 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The moment the chart shows. Without plugins it is always now.
   ChartTimeDto chartTime();
 
-  /// The steps of the time bar: the forecast steps of the layers that
+  /// The steps of the time bar: the data steps of the layers that
   /// are on, sorted, no repeats.
   Future<Int64List> chartTimeSteps();
 
@@ -168,7 +181,32 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// no event would ever arrive: the anchor watch is unmonitored).
   Stream<EngineEventDto> events();
 
-  /// The weather field layers, for the rows under Layers.
+  /// The plugins whose shown fields have no data at `time_ms` for a place
+  /// (the middle of the chart).
+  List<FieldGapDto> fieldGaps({
+    required double lat,
+    required double lon,
+    required PlatformInt64 timeMs,
+  });
+
+  /// The sprites of the marks in `mode`, `scale` pixels to a logical one.
+  /// `px_per_mm` is the density the tiles are asked with.
+  FieldGlyphsDto fieldGlyphs({
+    required ColourModeDto mode,
+    required double scale,
+    required double pxPerMm,
+  });
+
+  /// The value of the first of `field_ids` that has data, at the boat or
+  /// else at mid-chart, at the chart time. For the cells of `plugin`.
+  Future<FieldHereDto?> fieldHere({
+    required String plugin,
+    required List<String> fieldIds,
+    LatLonDto? boat,
+    required LatLonDto mid,
+  });
+
+  /// The field layers, for the rows under Layers.
   Future<List<FieldLayerDto>> fieldLayers();
 
   /// The colour steps of a shaded field layer in `mode`, in the unit
@@ -179,13 +217,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required ColourModeDto mode,
   });
 
-  /// One tile of a field layer at `time_ms`, UTC milliseconds (pass the
-  /// chart time the tile is shown for: it is drawn at exactly that time,
-  /// even if the chart time moved on while it was made): a draw list or
-  /// a PNG; none when the layer is off, `time_ms` is outside its steps or
-  /// the tile has nothing. Runs on the plugin tile pool; when that is busy
-  /// this fails with `invalidInput` ("plugin layers are busy"): ask again.
-  Future<FieldTileDto?> fieldTile({
+  /// The marks of a field layer's tile, a draw list, as `field_wash_tile`.
+  Future<FieldTileDto?> fieldMarksTile({
     required String layer,
     required int z,
     required int x,
@@ -193,6 +226,33 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double pxPerMm,
     required ColourModeDto mode,
     required PlatformInt64 timeMs,
+  });
+
+  /// The colours of the marks' draw lists in `mode`, RGBA.
+  Uint8List fieldPalette({required ColourModeDto mode});
+
+  /// The wash of a field layer's tile at `time_ms`, UTC milliseconds
+  /// (pass the chart time the tile is shown for: it is drawn at exactly
+  /// that time, even if the chart time moved on while it was made): a
+  /// PNG; none when the layer is off or has no wash, `time_ms` is outside
+  /// its steps or the tile has nothing. Runs on the plugin tile pool; when
+  /// that is busy this fails with `invalidInput` ("plugin layers are
+  /// busy"): ask again.
+  Future<FieldTileDto?> fieldWashTile({
+    required String layer,
+    required int z,
+    required int x,
+    required int y,
+    required double pxPerMm,
+    required ColourModeDto mode,
+    required PlatformInt64 timeMs,
+  });
+
+  /// What the shown fields say at a point and the chart time, in SI units,
+  /// in the order the sailing set is read.
+  Future<List<PointValueDto>> fieldsAt({
+    required double latDeg,
+    required double lonDeg,
   });
 
   /// Median seconds between device fixes (`None` until known).
@@ -206,6 +266,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<RouteDto> getRoute({required String id});
 
   Future<TrackDto> getTrack({required String id});
+
+  /// Make point `to` of the followed route the next one. Refused when
+  /// route `route` or its next point `from` is no longer what is
+  /// followed, and during a MOB. Not sync: it writes the safety file.
+  Future<void> goToRoutePoint({
+    required String route,
+    required int from,
+    required int to,
+  });
 
   /// What the GPS source should do now.
   GpsRequestDto gpsRequest();
@@ -459,6 +528,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Stop a plugin's running job.
   void pluginCancelJob({required String id, required PlatformInt64 job});
 
+  /// The buttons plugins put on the chart, in the order to show them.
+  List<ChartButtonDto> pluginChartButtons();
+
   /// The person is done with a job that ended: it leaves `plugin_jobs`.
   void pluginDismissJob({required String id, required PlatformInt64 job});
 
@@ -522,6 +594,32 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// is sync.
   List<PluginPanelInfoDto> pluginPanels();
 
+  /// The row of a plugin's list that a tap at `at` means: the nearest
+  /// feature of the layer the list names, within `radius_px` at `zoom`.
+  Future<PanelPickDto?> pluginPickAt({
+    required LatLonDto at,
+    required double zoom,
+    required double radiusPx,
+  });
+
+  /// The buttons plugins have on a tapped place, in the order to show them.
+  List<PlaceButtonDto> pluginPlaceButtons();
+
+  /// A person pressed a button on the chart.
+  Future<void> pluginPressChartButton({
+    required String plugin,
+    required String id,
+  });
+
+  /// A person pressed such a button, at `at` (`name`: the mark's, if they
+  /// tapped one).
+  Future<void> pluginPressPlace({
+    required String plugin,
+    required String command,
+    required LatLonDto at,
+    String? name,
+  });
+
   /// Delete a plugin, its settings, its files and its compiled code.
   Future<void> pluginRemove({required String id});
 
@@ -550,6 +648,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The settings page a running plugin described (a JSON schema), if it
   /// has one.
   String? pluginSettingsSchema({required String id});
+
+  /// The person's one switch for a plugin's fields, layers and buttons.
+  bool pluginShown({required String plugin});
 
   /// Turn a plugin on again after strikes or a safe start.
   Future<void> pluginTurnOn({required String id});
@@ -588,6 +689,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The master switch: off, no plugin runs.
   Future<void> pluginsSetMaster({required bool on_});
 
+  /// Whether `last_fix` is too old to be where the boat is now.
+  bool positionIsOld();
+
   /// A fix from the device GPS (the source is always Device). Accepted
   /// also while the simulator runs; it always reaches the anchor watch.
   void pushFix({required PositionFixDto fix});
@@ -600,6 +704,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Open every chart again and save a new chart list.
   Future<List<ChartErrorDto>> rebuildChartList();
+
+  /// The newest `max` points of the track being recorded, oldest first;
+  /// empty when none records. Not sync: it reads the main file.
+  Future<List<LatLonDto>> recordingPath({required int max});
 
   String? recordingTrack();
 
@@ -739,13 +847,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double northM,
   });
 
-  /// Turn a field layer on or off and choose its look. A `fieldsChanged`
-  /// event follows.
-  Future<void> setFieldLayer({
-    required String id,
-    required bool on_,
-    required FieldLookDto look,
-  });
+  /// Tell the engine the sizes of the marks. Call before asking for tiles
+  /// or sprites, and at every change.
+  void setFieldMarkSizes({required FieldMarkSizesDto sizes});
 
   /// Switch every chart in a folder on or off, saved. `lat`/`lon` is the
   /// map centre.
@@ -786,6 +890,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double opacity,
   });
 
+  Future<void> setPluginShown({required String plugin, required bool on_});
+
   /// Depths out of order, below 0, above 1000 m or not finite are
   /// invalidInput and change nothing.
   Future<void> setS52Settings({required S52SettingsDto s});
@@ -794,6 +900,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// speed below 0 or not finite, a course outside 0 to 360 degrees, or a
   /// start off the globe.
   void setSimulator({SimConfigDto? cfg});
+
+  /// The boxes of the fields a plugin has on the chart.
+  List<GeoBoxDto> shownAreas({required String plugin});
 
   void silenceMob();
 
@@ -811,6 +920,13 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Why the active automatic group was dropped, once.
   GroupNoticeDto? takeGroupNotice();
+
+  /// A station at `at_ms_utc` with its next turn. Async, like
+  /// `tide_prediction`; a station with no prediction is an error.
+  Future<TideNowDto> tideNow({
+    required String id,
+    required PlatformInt64 atMsUtc,
+  });
 
   /// The curve and events of a station. Async (ruling 9). A failure
   /// carries the engine's text (ruling 14).
@@ -841,6 +957,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required PlatformInt64 atMs,
     required int max,
   });
+
+  /// Take back the last move of a MOB mark. A mark first placed by hand
+  /// goes back to pending.
+  void undoMobMove({required String id});
 
   VariationDto variationAt({required double lat, required double lon});
 
@@ -873,13 +993,6 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required double lon,
     required int z,
   });
-
-  /// What the shown forecasts say at a point and the chart time ("Weather
-  /// here"), in SI units, in the order the sailing set is read.
-  Future<List<WeatherValueDto>> weatherAt({
-    required double latDeg,
-    required double lonDeg,
-  });
 }
 
 class AnchorConfigDto {
@@ -901,9 +1014,10 @@ class AnchorConfigDto {
 }
 
 /// Anchor watch state. Which fields are set depends on `kind`:
-/// Watching: `distance_m`, `bearing_deg`; Dragging: `distance_m`;
+/// Watching and Dragging: `distance_m`, `bearing_deg`;
 /// GpsLost: `since_ms`; PoorAccuracy: `accuracy_m` (`None` when the GPS
-/// reported no usable accuracy).
+/// reported no usable accuracy). GpsLost and PoorAccuracy also carry the
+/// last good `distance_m` and `bearing_deg`, if there was a good fix.
 class AnchorStateDto {
   final AnchorStateKind kind;
 
@@ -1132,6 +1246,59 @@ class ChartBandDto {
           vector == other.vector;
 }
 
+/// A button a plugin put on the chart.
+class ChartButtonDto {
+  final String plugin;
+  final String id;
+  final List<UiCellDto> label;
+  final PluginLevelDto level;
+
+  /// The panel it opens. None: a press goes to the plugin.
+  final String? opens;
+
+  /// Only shown when mid-chart is outside every field the plugin shows.
+  final bool outsideOnly;
+
+  const ChartButtonDto({
+    required this.plugin,
+    required this.id,
+    required this.label,
+    required this.level,
+    this.opens,
+    required this.outsideOnly,
+  });
+
+  @override
+  int get hashCode =>
+      plugin.hashCode ^
+      id.hashCode ^
+      label.hashCode ^
+      level.hashCode ^
+      opens.hashCode ^
+      outsideOnly.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChartButtonDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          id == other.id &&
+          label == other.label &&
+          level == other.level &&
+          opens == other.opens &&
+          outsideOnly == other.outsideOnly;
+}
+
+/// The card at the top of a chart with nothing to show but the base map.
+enum ChartCardKind {
+  /// No chart is loaded at all.
+  noCharts,
+
+  /// Charts are loaded, but none covers the middle of the view.
+  noChartHere,
+}
+
 /// A chart file or folder that could not be read.
 class ChartErrorDto {
   final String path;
@@ -1142,14 +1309,19 @@ class ChartErrorDto {
   /// to import it instead.
   final bool noAccess;
 
+  /// What is wrong, so the app never reads `message` to decide.
+  final ChartProblemDto kind;
+
   const ChartErrorDto({
     required this.path,
     required this.message,
     required this.noAccess,
+    required this.kind,
   });
 
   @override
-  int get hashCode => path.hashCode ^ message.hashCode ^ noAccess.hashCode;
+  int get hashCode =>
+      path.hashCode ^ message.hashCode ^ noAccess.hashCode ^ kind.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1158,7 +1330,8 @@ class ChartErrorDto {
           runtimeType == other.runtimeType &&
           path == other.path &&
           message == other.message &&
-          noAccess == other.noAccess;
+          noAccess == other.noAccess &&
+          kind == other.kind;
 }
 
 /// A chart folder and its name.
@@ -1343,6 +1516,18 @@ class ChartObjectDto {
   /// For a CM93 object: its index in [`ObjectsAtDto::areas`].
   final int? areaIndex;
 
+  /// What a person calls it: "Red buoy", or else the class name.
+  final String? kind;
+
+  /// The lights at its place, each as on a paper chart.
+  final List<String> lightLines;
+
+  /// VALSOU, metres: the depth over a wreck, rock or obstruction.
+  final double? soundingM;
+
+  /// A danger or a rule about the place: told whatever the tap was for.
+  final bool notice;
+
   const ChartObjectDto({
     required this.classAcronym,
     required this.className,
@@ -1351,6 +1536,10 @@ class ChartObjectDto {
     required this.attributes,
     this.text,
     this.areaIndex,
+    this.kind,
+    this.lightLines = const [],
+    this.soundingM,
+    this.notice = false,
   });
 
   @override
@@ -1361,7 +1550,11 @@ class ChartObjectDto {
       prim.hashCode ^
       attributes.hashCode ^
       text.hashCode ^
-      areaIndex.hashCode;
+      areaIndex.hashCode ^
+      kind.hashCode ^
+      lightLines.hashCode ^
+      soundingM.hashCode ^
+      notice.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1374,7 +1567,23 @@ class ChartObjectDto {
           prim == other.prim &&
           attributes == other.attributes &&
           text == other.text &&
-          areaIndex == other.areaIndex;
+          areaIndex == other.areaIndex &&
+          kind == other.kind &&
+          lightLines == other.lightLines &&
+          soundingM == other.soundingM &&
+          notice == other.notice;
+}
+
+/// The kind of a chart error (the engine's `ChartProblem`).
+enum ChartProblemDto {
+  partlyDamaged,
+  unreadable,
+  unsupported,
+  cancelled,
+  updateIgnored,
+  missing,
+  noAccess,
+  other,
 }
 
 /// The moment the chart shows.
@@ -1450,18 +1659,33 @@ class Cm93AreaDto {
 
 enum ColourModeDto { day, dusk, night }
 
+/// Which kind of thing keeps the main data file closed.
+enum DataStoreCauseDto {
+  /// The first try at opening it has not ended.
+  opening,
+  damaged,
+  inUse,
+  other,
+}
+
 /// Why the main data file (marks, routes, tracks) cannot be used.
 class DataStoreErrorDto {
-  /// Shown as it is.
+  /// The technical reason, for Details. The app picks its words by
+  /// `cause` and never reads this text.
   final String message;
 
-  /// Whether "Start a new data file" may be offered.
+  /// Whether "Start new" may be offered.
   final bool canStartNew;
+  final DataStoreCauseDto cause;
 
-  const DataStoreErrorDto({required this.message, required this.canStartNew});
+  const DataStoreErrorDto({
+    required this.message,
+    required this.canStartNew,
+    required this.cause,
+  });
 
   @override
-  int get hashCode => message.hashCode ^ canStartNew.hashCode;
+  int get hashCode => message.hashCode ^ canStartNew.hashCode ^ cause.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1469,7 +1693,8 @@ class DataStoreErrorDto {
       other is DataStoreErrorDto &&
           runtimeType == other.runtimeType &&
           message == other.message &&
-          canStartNew == other.canStartNew;
+          canStartNew == other.canStartNew &&
+          cause == other.cause;
 }
 
 /// S-52 display category: the most detailed category drawn.
@@ -1705,7 +1930,7 @@ class DraftPointDto {
   /// A track point's time, when it has one.
   final PlatformInt64? timeMs;
 
-  /// A route point's note (a route draft from a routing plugin), plain
+  /// A route point's note (a route draft from a plugin), plain
   /// text.
   final String? note;
 
@@ -1838,6 +2063,9 @@ enum EngineEventKind {
   fix,
   anchor,
 
+  /// The displayed position is old; read `last_fix` again.
+  positionOld,
+
   /// `follow` is `None` when no route is followed (or no usable fix yet).
   follow,
   chartsChanged,
@@ -1894,6 +2122,106 @@ class ExportSelectionDto {
           tracks == other.tracks;
 }
 
+/// A plugin's shown data ends before the chart time, or starts after it.
+class FieldGapDto {
+  final String plugin;
+  final String pluginName;
+
+  /// Empty: nothing the plugin shows has data at this time.
+  final List<FieldQuantityDto> quantities;
+
+  /// The last time with data, or the first when `before`. UTC ms.
+  final PlatformInt64 edgeMs;
+  final bool before;
+
+  const FieldGapDto({
+    required this.plugin,
+    required this.pluginName,
+    required this.quantities,
+    required this.edgeMs,
+    required this.before,
+  });
+
+  @override
+  int get hashCode =>
+      plugin.hashCode ^
+      pluginName.hashCode ^
+      quantities.hashCode ^
+      edgeMs.hashCode ^
+      before.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FieldGapDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          pluginName == other.pluginName &&
+          quantities == other.quantities &&
+          edgeMs == other.edgeMs &&
+          before == other.before;
+}
+
+/// The sprites of the marks: an atlas PNG and where each one is in it.
+class FieldGlyphsDto {
+  final Uint8List png;
+  final List<S52SymbolDto> symbols;
+
+  const FieldGlyphsDto({required this.png, required this.symbols});
+
+  @override
+  int get hashCode => png.hashCode ^ symbols.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FieldGlyphsDto &&
+          runtimeType == other.runtimeType &&
+          png == other.png &&
+          symbols == other.symbols;
+}
+
+/// The value of a field at the boat or else at mid-chart, in SI units.
+class FieldHereDto {
+  final FieldQuantityDto quantity;
+
+  /// A vector: `a` is u (east) and `b` is v (north). Otherwise `a` is the
+  /// value and `b` is 0.
+  final bool vector;
+  final double a;
+  final double b;
+
+  /// At the boat; if not, at mid-chart.
+  final bool atBoat;
+
+  const FieldHereDto({
+    required this.quantity,
+    required this.vector,
+    required this.a,
+    required this.b,
+    required this.atBoat,
+  });
+
+  @override
+  int get hashCode =>
+      quantity.hashCode ^
+      vector.hashCode ^
+      a.hashCode ^
+      b.hashCode ^
+      atBoat.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FieldHereDto &&
+          runtimeType == other.runtimeType &&
+          quantity == other.quantity &&
+          vector == other.vector &&
+          a == other.a &&
+          b == other.b &&
+          atBoat == other.atBoat;
+}
+
 /// The row of one field layer under Layers.
 class FieldLayerDto {
   final String id;
@@ -1916,6 +2244,13 @@ class FieldLayerDto {
   /// The looks the quantity has, the default first.
   final List<FieldLookDto> looks;
 
+  /// The look has a wash or shading: ask `field_wash_tile`.
+  final bool wash;
+
+  /// The look has barbs, arrows, lines or numbers: ask
+  /// `field_marks_tile`.
+  final bool marks;
+
   /// The chart time falls within the field's steps.
   final bool inRangeAtChartTime;
 
@@ -1937,6 +2272,8 @@ class FieldLayerDto {
     required this.on_,
     required this.look,
     required this.looks,
+    required this.wash,
+    required this.marks,
     required this.inRangeAtChartTime,
     required this.stopped,
     required this.generation,
@@ -1953,6 +2290,8 @@ class FieldLayerDto {
       on_.hashCode ^
       look.hashCode ^
       looks.hashCode ^
+      wash.hashCode ^
+      marks.hashCode ^
       inRangeAtChartTime.hashCode ^
       stopped.hashCode ^
       generation.hashCode;
@@ -1971,21 +2310,35 @@ class FieldLayerDto {
           on_ == other.on_ &&
           look == other.look &&
           looks == other.looks &&
+          wash == other.wash &&
+          marks == other.marks &&
           inRangeAtChartTime == other.inRangeAtChartTime &&
           stopped == other.stopped &&
           generation == other.generation;
 }
 
-/// One step of a shading legend: from `lo` (in the unit people read:
-/// knots, hPa, metres, mm/h) up, drawn in `argb`.
+/// One step of a legend: from `lo` (in the unit people read: knots, hPa,
+/// metres, mm/h) up, drawn in `argb`. A step of a wash also says where it
+/// starts on the key's bar, 0 to 1 (every step is as wide there), and the
+/// colour the key is drawn over (the mode's deep water).
 class FieldLegendBandDto {
   final double lo;
   final int argb;
 
-  const FieldLegendBandDto({required this.lo, required this.argb});
+  /// Only for a wash, drawn as one bar.
+  final double? at;
+  final int ground;
+
+  const FieldLegendBandDto({
+    required this.lo,
+    required this.argb,
+    this.at,
+    required this.ground,
+  });
 
   @override
-  int get hashCode => lo.hashCode ^ argb.hashCode;
+  int get hashCode =>
+      lo.hashCode ^ argb.hashCode ^ at.hashCode ^ ground.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1993,11 +2346,59 @@ class FieldLegendBandDto {
       other is FieldLegendBandDto &&
           runtimeType == other.runtimeType &&
           lo == other.lo &&
-          argb == other.argb;
+          argb == other.argb &&
+          at == other.at &&
+          ground == other.ground;
 }
 
 /// How a field layer is drawn.
 enum FieldLookDto { barbs, arrows, isolines, isolinesFine, shading, numbers }
+
+/// The sizes of barbs and arrows, in logical pixels: the app's theme.
+class FieldMarkSizesDto {
+  final double staff;
+  final double barb;
+  final double gap;
+  final double pennant;
+  final double calm;
+  final double line;
+
+  /// Between barbs or arrows on the chart, at a whole zoom.
+  final double spacing;
+
+  const FieldMarkSizesDto({
+    required this.staff,
+    required this.barb,
+    required this.gap,
+    required this.pennant,
+    required this.calm,
+    required this.line,
+    required this.spacing,
+  });
+
+  @override
+  int get hashCode =>
+      staff.hashCode ^
+      barb.hashCode ^
+      gap.hashCode ^
+      pennant.hashCode ^
+      calm.hashCode ^
+      line.hashCode ^
+      spacing.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is FieldMarkSizesDto &&
+          runtimeType == other.runtimeType &&
+          staff == other.staff &&
+          barb == other.barb &&
+          gap == other.gap &&
+          pennant == other.pennant &&
+          calm == other.calm &&
+          line == other.line &&
+          spacing == other.spacing;
+}
 
 /// What a field holds, as far as the app tells them apart (the sailing set).
 enum FieldQuantityDto {
@@ -2014,7 +2415,7 @@ enum FieldQuantityDto {
   other,
 }
 
-/// One field tile: a draw list (colour ids index `plugin_palette`) or a
+/// One field tile: a draw list (colour ids index `field_palette`) or a
 /// PNG (RGBA, 256 px).
 class FieldTileDto {
   final bool png;
@@ -3189,10 +3590,32 @@ class ObjectsAtDto {
   /// The CM93 areas the objects refer to (by `area_index`).
   final List<Cm93AreaDto> areas;
 
-  const ObjectsAtDto({this.cell, required this.objects, this.areas = const []});
+  /// The index in `objects` of the one the tap was for; null in open
+  /// water.
+  final int? main;
+
+  /// The depth at the point, metres; null when the chart does not say.
+  /// `depth_max_m` alone is null when only the least depth is known.
+  final double? depthMinM;
+  final double? depthMaxM;
+
+  const ObjectsAtDto({
+    this.cell,
+    required this.objects,
+    this.areas = const [],
+    this.main,
+    this.depthMinM,
+    this.depthMaxM,
+  });
 
   @override
-  int get hashCode => cell.hashCode ^ objects.hashCode ^ areas.hashCode;
+  int get hashCode =>
+      cell.hashCode ^
+      objects.hashCode ^
+      areas.hashCode ^
+      main.hashCode ^
+      depthMinM.hashCode ^
+      depthMaxM.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3201,7 +3624,10 @@ class ObjectsAtDto {
           runtimeType == other.runtimeType &&
           cell == other.cell &&
           objects == other.objects &&
-          areas == other.areas;
+          areas == other.areas &&
+          main == other.main &&
+          depthMinM == other.depthMinM &&
+          depthMaxM == other.depthMaxM;
 }
 
 /// A pack's area in degrees. `west_deg > east_deg` means it crosses 180°.
@@ -3385,6 +3811,35 @@ class PackUpdateDto {
           error == other.error;
 }
 
+/// The row of a plugin's list that a tap on the chart meant.
+class PanelPickDto {
+  final String plugin;
+  final String panel;
+  final String node;
+  final String row;
+
+  const PanelPickDto({
+    required this.plugin,
+    required this.panel,
+    required this.node,
+    required this.row,
+  });
+
+  @override
+  int get hashCode =>
+      plugin.hashCode ^ panel.hashCode ^ node.hashCode ^ row.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PanelPickDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          panel == other.panel &&
+          node == other.node &&
+          row == other.row;
+}
+
 /// Why a download job is paused.
 enum PauseWhyDto {
   /// The user tapped Pause.
@@ -3424,6 +3879,31 @@ enum PermissionDto {
   chartQuery,
 }
 
+/// A plugin's button on a tapped place.
+class PlaceButtonDto {
+  final String plugin;
+  final String command;
+  final String title;
+
+  const PlaceButtonDto({
+    required this.plugin,
+    required this.command,
+    required this.title,
+  });
+
+  @override
+  int get hashCode => plugin.hashCode ^ command.hashCode ^ title.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PlaceButtonDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          command == other.command &&
+          title == other.title;
+}
+
 class PluginEventDto {
   final PluginEventKind kind;
   final String? plugin;
@@ -3434,6 +3914,7 @@ class PluginEventDto {
   final String? title;
   final List<String> extensions;
   final List<String> names;
+  final String? draft;
 
   const PluginEventDto({
     required this.kind,
@@ -3445,6 +3926,7 @@ class PluginEventDto {
     this.title,
     required this.extensions,
     required this.names,
+    this.draft,
   });
 
   @override
@@ -3457,7 +3939,8 @@ class PluginEventDto {
       req.hashCode ^
       title.hashCode ^
       extensions.hashCode ^
-      names.hashCode;
+      names.hashCode ^
+      draft.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3472,7 +3955,8 @@ class PluginEventDto {
           req == other.req &&
           title == other.title &&
           extensions == other.extensions &&
-          names == other.names;
+          names == other.names &&
+          draft == other.draft;
 }
 
 enum PluginEventKind {
@@ -3488,8 +3972,15 @@ enum PluginEventKind {
   /// `notice`
   notice,
 
+  /// `req`: the number of a notice that no longer holds.
+  noticeOver,
+
   /// Read `drafts()`.
   draftsChanged,
+
+  /// `draft`: a plugin made it right after a person's press, so its sheet
+  /// may open at once.
+  draftFromPress,
 
   /// `plugin`, `req`, `title`, `extensions`: show a file picker and
   /// answer with `plugin_file_picked`.
@@ -3502,9 +3993,18 @@ enum PluginEventKind {
   /// Read `plugin_jobs()`.
   jobsChanged,
 
-  /// A forecast came, went or changed, or a forecast layer was switched:
+  /// Field data came, went or changed, or a field layer was switched:
   /// read `field_layers` and `chart_time_steps`.
   fieldsChanged,
+
+  /// Read `plugin_chart_buttons()`.
+  chartButtonsChanged,
+
+  /// `plugin`, `panel`: it asks for this panel to be opened.
+  openPanel,
+
+  /// `plugin`: it asks for its open panel to be closed.
+  closePanel,
 }
 
 enum PluginHostDto {
@@ -3612,6 +4112,9 @@ class PluginJobDto {
   /// One line of plain text; may be empty while it runs.
   final String text;
 
+  /// It put fields on the chart.
+  final bool showed;
+
   const PluginJobDto({
     required this.plugin,
     required this.job,
@@ -3619,6 +4122,7 @@ class PluginJobDto {
     required this.state,
     this.fraction,
     required this.text,
+    required this.showed,
   });
 
   @override
@@ -3628,7 +4132,8 @@ class PluginJobDto {
       panel.hashCode ^
       state.hashCode ^
       fraction.hashCode ^
-      text.hashCode;
+      text.hashCode ^
+      showed.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3640,7 +4145,8 @@ class PluginJobDto {
           panel == other.panel &&
           state == other.state &&
           fraction == other.fraction &&
-          text == other.text;
+          text == other.text &&
+          showed == other.showed;
 }
 
 /// Where a plugin's job is.
@@ -3841,7 +4347,8 @@ class PluginNoticeDto {
           folded == other.folded;
 }
 
-/// A panel a running plugin offers: the Menu has a row for it.
+/// A panel a plugin offers: the Menu has a row for it. Also one of a plugin
+/// the engine stopped or turned off, with `stopped` saying why.
 class PluginPanelInfoDto {
   final String plugin;
   final String panel;
@@ -3849,14 +4356,25 @@ class PluginPanelInfoDto {
   /// The panel's own title, plain text.
   final String title;
 
+  /// Listed in the Menu.
+  final bool menu;
+  final PluginStoppedDto? stopped;
+
   const PluginPanelInfoDto({
     required this.plugin,
     required this.panel,
     required this.title,
+    required this.menu,
+    this.stopped,
   });
 
   @override
-  int get hashCode => plugin.hashCode ^ panel.hashCode ^ title.hashCode;
+  int get hashCode =>
+      plugin.hashCode ^
+      panel.hashCode ^
+      title.hashCode ^
+      menu.hashCode ^
+      stopped.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3865,7 +4383,9 @@ class PluginPanelInfoDto {
           runtimeType == other.runtimeType &&
           plugin == other.plugin &&
           panel == other.panel &&
-          title == other.title;
+          title == other.title &&
+          menu == other.menu &&
+          stopped == other.stopped;
 }
 
 class PluginPermissionDto {
@@ -3909,6 +4429,95 @@ enum PluginStateDto {
   /// Turned off by the engine until the user turns it on again.
   /// `state_reason` says why.
   turnedOff,
+}
+
+/// Why a plugin's panel is not there.
+class PluginStoppedDto {
+  /// `Stopped`, `TurnedOff` or, while it loads again, `Starting`.
+  final PluginStateDto state;
+  final String? reason;
+
+  /// Stopped because storage is nearly full: it comes back by itself.
+  final bool lowStorage;
+
+  const PluginStoppedDto({
+    required this.state,
+    this.reason,
+    required this.lowStorage,
+  });
+
+  @override
+  int get hashCode => state.hashCode ^ reason.hashCode ^ lowStorage.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PluginStoppedDto &&
+          runtimeType == other.runtimeType &&
+          state == other.state &&
+          reason == other.reason &&
+          lowStorage == other.lowStorage;
+}
+
+/// What one shown field says at a point, in SI units: wind and current in
+/// m/s, pressure in Pa, waves in m, s and degrees true, rain in kg m-2 s-1.
+class PointValueDto {
+  /// The plugin that publishes the field.
+  final String plugin;
+  final FieldQuantityDto quantity;
+
+  /// A vector (wind, current): `a` is u (east) and `b` is v (north).
+  /// Otherwise `a` is the value and `b` is 0.
+  final bool vector;
+  final double a;
+  final double b;
+  final String source;
+  final PlatformInt64 runMs;
+
+  /// The chart time that was read, UTC milliseconds.
+  final PlatformInt64 validMs;
+
+  /// Hours from the run to `valid_ms`.
+  final double stepOffsetH;
+
+  const PointValueDto({
+    required this.plugin,
+    required this.quantity,
+    required this.vector,
+    required this.a,
+    required this.b,
+    required this.source,
+    required this.runMs,
+    required this.validMs,
+    required this.stepOffsetH,
+  });
+
+  @override
+  int get hashCode =>
+      plugin.hashCode ^
+      quantity.hashCode ^
+      vector.hashCode ^
+      a.hashCode ^
+      b.hashCode ^
+      source.hashCode ^
+      runMs.hashCode ^
+      validMs.hashCode ^
+      stepOffsetH.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PointValueDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          quantity == other.quantity &&
+          vector == other.vector &&
+          a == other.a &&
+          b == other.b &&
+          source == other.source &&
+          runMs == other.runMs &&
+          validMs == other.validMs &&
+          stepOffsetH == other.stepOffsetH;
 }
 
 class PositionFixDto {
@@ -4394,6 +5003,66 @@ class TideEventDto {
 
 enum TideEventKindDto { high, low, slack, maxFlood, maxEbb }
 
+/// A station at one moment, for its sheet.
+class TideNowDto {
+  final TideStationInfoDto info;
+  final PlatformInt64 atMs;
+
+  /// Metres for a tide, knots (+ flood) for a current.
+  final double value;
+  final bool rising;
+
+  /// Currents: the way the water goes, degrees true.
+  final double? directionDeg;
+  final bool slack;
+
+  /// The next high or low water (tide) or slack (current), within 26 h.
+  final TideEventDto? next;
+
+  /// From the last fix, if there is one and it is not old.
+  final double? distanceNm;
+  final double? bearingDeg;
+
+  const TideNowDto({
+    required this.info,
+    required this.atMs,
+    required this.value,
+    required this.rising,
+    this.directionDeg,
+    required this.slack,
+    this.next,
+    this.distanceNm,
+    this.bearingDeg,
+  });
+
+  @override
+  int get hashCode =>
+      info.hashCode ^
+      atMs.hashCode ^
+      value.hashCode ^
+      rising.hashCode ^
+      directionDeg.hashCode ^
+      slack.hashCode ^
+      next.hashCode ^
+      distanceNm.hashCode ^
+      bearingDeg.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TideNowDto &&
+          runtimeType == other.runtimeType &&
+          info == other.info &&
+          atMs == other.atMs &&
+          value == other.value &&
+          rising == other.rising &&
+          directionDeg == other.directionDeg &&
+          slack == other.slack &&
+          next == other.next &&
+          distanceNm == other.distanceNm &&
+          bearingDeg == other.bearingDeg;
+}
+
 /// The curve (a point every 10 minutes) and events of a station.
 class TidePredictionDto {
   final TideStationInfoDto info;
@@ -4802,6 +5471,9 @@ enum UiActionKind {
 
   /// `area`
   setArea,
+
+  /// `text`: the row's id
+  pickRow,
 }
 
 enum UiAxisDto { time, distanceNm }
@@ -4814,6 +5486,8 @@ class UiCellDto {
   final PlatformInt64? utcMs;
   final LatLonDto? at;
   final String? text;
+  final PlatformInt64? oldAfterMs;
+  final List<String> fieldIds;
 
   const UiCellDto({
     required this.kind,
@@ -4822,6 +5496,8 @@ class UiCellDto {
     this.utcMs,
     this.at,
     this.text,
+    this.oldAfterMs,
+    required this.fieldIds,
   });
 
   @override
@@ -4831,7 +5507,9 @@ class UiCellDto {
       quantity.hashCode ^
       utcMs.hashCode ^
       at.hashCode ^
-      text.hashCode;
+      text.hashCode ^
+      oldAfterMs.hashCode ^
+      fieldIds.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -4843,7 +5521,9 @@ class UiCellDto {
           quantity == other.quantity &&
           utcMs == other.utcMs &&
           at == other.at &&
-          text == other.text;
+          text == other.text &&
+          oldAfterMs == other.oldAfterMs &&
+          fieldIds == other.fieldIds;
 }
 
 enum UiCellKind {
@@ -4858,6 +5538,12 @@ enum UiCellKind {
 
   /// `text`.
   text,
+
+  /// An age: `utc_ms` is since when, `old_after_ms` when it counts as old.
+  age,
+
+  /// The value here of the first of `field_ids` that has data.
+  fieldHere,
 }
 
 class UiChartDto {
@@ -4906,6 +5592,25 @@ class UiFactDto {
       other is UiFactDto &&
           runtimeType == other.runtimeType &&
           label == other.label &&
+          value == other.value;
+}
+
+/// One display hint of a panel node, such as `area` = `view`.
+class UiHintDto {
+  final String name;
+  final String value;
+
+  const UiHintDto({required this.name, required this.value});
+
+  @override
+  int get hashCode => name.hashCode ^ value.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiHintDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
           value == other.value;
 }
 
@@ -4971,6 +5676,9 @@ enum UiKindDto {
 
   /// `chart` (its `y` is the quantity of the y axis).
   dataChart,
+
+  /// `label`, `pick_rows`, `picked_row` (none: none is picked).
+  rows,
 }
 
 /// One widget of a panel, flat: `kind` says which fields are set (see
@@ -5015,6 +5723,11 @@ class UiNodeDto {
   /// it may be empty.
   final String? off;
 
+  /// Display hints the plugin put on the node; the app may ignore them.
+  final List<UiHintDto> hints;
+  final List<UiRowDto> pickRows;
+  final String? pickedRow;
+
   const UiNodeDto({
     required this.id,
     required this.kind,
@@ -5046,6 +5759,9 @@ class UiNodeDto {
     required this.cells,
     this.placeName,
     this.off,
+    required this.hints,
+    required this.pickRows,
+    this.pickedRow,
   });
 
   @override
@@ -5079,7 +5795,10 @@ class UiNodeDto {
       area.hashCode ^
       cells.hashCode ^
       placeName.hashCode ^
-      off.hashCode;
+      off.hashCode ^
+      hints.hashCode ^
+      pickRows.hashCode ^
+      pickedRow.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -5115,7 +5834,10 @@ class UiNodeDto {
           area == other.area &&
           cells == other.cells &&
           placeName == other.placeName &&
-          off == other.off;
+          off == other.off &&
+          hints == other.hints &&
+          pickRows == other.pickRows &&
+          pickedRow == other.pickedRow;
 }
 
 class UiPointDto {
@@ -5134,6 +5856,42 @@ class UiPointDto {
           runtimeType == other.runtimeType &&
           x == other.x &&
           y == other.y;
+}
+
+/// One row a person can pick.
+class UiRowDto {
+  final String id;
+  final String title;
+  final List<UiCellDto> detail;
+  final UiCellDto? value;
+  final PluginLevelDto level;
+
+  const UiRowDto({
+    required this.id,
+    required this.title,
+    required this.detail,
+    this.value,
+    required this.level,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      title.hashCode ^
+      detail.hashCode ^
+      value.hashCode ^
+      level.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiRowDto &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          title == other.title &&
+          detail == other.detail &&
+          value == other.value &&
+          level == other.level;
 }
 
 class UiSeriesDto {
@@ -5312,60 +6070,4 @@ class WaypointDto {
           sym == other.sym &&
           note == other.note &&
           createdMs == other.createdMs;
-}
-
-/// What one shown field says at a point, in SI units: wind and current in
-/// m/s, pressure in Pa, waves in m, s and degrees true, rain in kg m-2 s-1.
-class WeatherValueDto {
-  final FieldQuantityDto quantity;
-
-  /// A vector (wind, current): `a` is u (east) and `b` is v (north).
-  /// Otherwise `a` is the value and `b` is 0.
-  final bool vector;
-  final double a;
-  final double b;
-  final String source;
-  final PlatformInt64 runMs;
-
-  /// The chart time that was read, UTC milliseconds.
-  final PlatformInt64 validMs;
-
-  /// Hours from the run to `valid_ms`.
-  final double stepOffsetH;
-
-  const WeatherValueDto({
-    required this.quantity,
-    required this.vector,
-    required this.a,
-    required this.b,
-    required this.source,
-    required this.runMs,
-    required this.validMs,
-    required this.stepOffsetH,
-  });
-
-  @override
-  int get hashCode =>
-      quantity.hashCode ^
-      vector.hashCode ^
-      a.hashCode ^
-      b.hashCode ^
-      source.hashCode ^
-      runMs.hashCode ^
-      validMs.hashCode ^
-      stepOffsetH.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is WeatherValueDto &&
-          runtimeType == other.runtimeType &&
-          quantity == other.quantity &&
-          vector == other.vector &&
-          a == other.a &&
-          b == other.b &&
-          source == other.source &&
-          runMs == other.runMs &&
-          validMs == other.validMs &&
-          stepOffsetH == other.stepOffsetH;
 }

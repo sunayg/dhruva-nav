@@ -25,6 +25,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../engine/engine_api.dart';
+import '../map/vector/danger_marks.dart';
 import '../map/vector/vector_layer.dart';
 
 class PluginLayers extends StatefulWidget {
@@ -33,7 +34,11 @@ class PluginLayers extends StatefulWidget {
     required this.api,
     required this.mode,
     this.chartTime,
+    this.dangerMarks,
   });
+
+  /// Where the chart marks dangers: filled areas leave them clear.
+  final DangerMarks? dangerMarks;
 
   final EngineApi api;
   final ColourModeDto mode;
@@ -184,6 +189,7 @@ class _PluginLayersState extends State<PluginLayers> {
             opacity: l.opacity,
             version: _versions[(l.plugin, l.layer)] ?? 0,
             timeState: l.timeState,
+            keepClear: widget.dangerMarks,
           ),
       ],
     );
@@ -201,7 +207,11 @@ class PluginLayer extends StatelessWidget {
     required this.opacity,
     required this.version,
     this.timeState = 0,
+    this.keepClear,
   });
+
+  /// The layer's filled areas are cut out here.
+  final DangerMarks? keepClear;
 
   final EngineApi api;
   final String plugin;
@@ -264,6 +274,7 @@ class PluginLayer extends StatelessWidget {
       tileSource: _tile,
       colourSource: (m) => api.pluginPalette(m),
       inFlight: 2,
+      keepClear: keepClear,
     );
   }
 }

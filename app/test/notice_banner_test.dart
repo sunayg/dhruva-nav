@@ -115,6 +115,53 @@ void main() {
   }
 
   group('the banner', () {
+    /// Dhruva's own notices come with no plugin.
+    const full = 'Plugins stopped: the disk is nearly full';
+    const disk = PluginNoticeDto(
+      id: 9,
+      plugin: '',
+      pluginName: 'Plugins',
+      title: 'Plugins',
+      text: full,
+      level: PluginLevelDto.warning,
+      sound: false,
+      folded: 0,
+    );
+
+    Future<void> over(WidgetTester tester, int id) async {
+      api.emitPluginEvent(
+        PluginEventDto(
+          kind: PluginEventKind.noticeOver,
+          req: id,
+          extensions: const [],
+          names: const [],
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    eachVariant('a notice from Dhruva is not headed twice', (tester, v) async {
+      await pumpApp(tester, v);
+      await raise(tester, disk);
+      expect(find.text(full), findsOneWidget);
+      expect(find.textContaining('Plugins:'), findsNothing);
+    });
+
+    eachVariant('the full-disk notice goes when there is room again', (
+      tester,
+      v,
+    ) async {
+      await pumpApp(tester, v);
+      await raise(tester, disk);
+      await over(tester, 9);
+      expect(find.byKey(const Key('noticeBanner')), findsNothing);
+      // A plugin's own, which took its place, stays.
+      await raise(tester, disk);
+      await raise(tester, noticeOf(id: 10));
+      await over(tester, 9);
+      expect(find.text('Weather watch: Wind rising'), findsOneWidget);
+    });
+
     eachVariant('every notice banner shows the plugin name', (tester, v) async {
       await pumpApp(tester, v);
       expect(find.byKey(const Key('noticeBanner')), findsNothing);

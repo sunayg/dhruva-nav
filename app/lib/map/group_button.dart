@@ -71,3 +71,6 @@ const allChartsChoice = '';
 
 /// The chart sheet's "Get charts" button popped it: open Get charts.
 const getChartsChoice = 'get-charts';
+
+/// The chart sheet's "Chart settings" row popped it: open Chart settings.
+const chartSettingsChoice = 'chart-settings';

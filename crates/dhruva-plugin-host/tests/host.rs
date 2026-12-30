@@ -1904,3 +1904,79 @@ fn time_waiting_at_the_file_picker_does_not_count_against_the_deadline() {
     h.call(2, "org.test.st", op("list", vec![]));
     assert!(h.wait_done(2, S(5)).expect("done").is_ok());
 }
+
+fn job(name: &str, args: Vec<(String, Value)>) -> Call {
+    Call::Job {
+        job: 7,
+        name: name.into(),
+        args,
+    }
+}
+
+/// A press to give once, and the answer to every fetch.
+fn presses_and_pages() -> Responder {
+    let press = std::sync::Mutex::new(Some(PanelPress {
+        panel: "list".into(),
+        node: "rows".into(),
+        action: UiAction::PickRow("east".into()),
+    }));
+    Box::new(move |req| {
+        Some(Ok(match req {
+            Request::NextPress { .. } => Reply::Press(press.lock().unwrap().take()),
+            Request::StartFetch(_) => Reply::Fetched {
+                status: 200,
+                headers: vec![],
+                body: b"page".to_vec(),
+                file_bytes: None,
+            },
+            _ => Reply::Done,
+        }))
+    })
+}
+
+#[test]
+fn a_waiting_job_is_given_presses_and_cancel_wakes_it() {
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig::default(),
+        presses_and_pages(),
+    );
+    h.load("org.test.harbours", "chart-buttons").expect("loads");
+    h.call(1, "org.test.harbours", job("wait", vec![]));
+    // The press reached the plugin, which opened a panel for it.
+    h.wait_for(S(5), |m| {
+        matches!(
+            m,
+            FromHost::Request {
+                request: Request::OpenPanel(p),
+                ..
+            } if p == "harbour"
+        )
+        .then_some(())
+    })
+    .expect("the press was handled");
+    std::thread::sleep(Duration::from_millis(1500));
+    let cancelled = Instant::now();
+    h.send(&ToHost::Cancel {
+        plugin: pid("org.test.harbours"),
+        job: 7,
+    });
+    let r = h.wait_done(1, S(5)).expect("done");
+    assert_eq!(r, Ok(CallOutput::Value(Value::Text("stopped".into()))));
+    assert!(cancelled.elapsed() < Duration::from_millis(500));
+}
+
+#[test]
+fn a_started_fetch_comes_back_from_wait() {
+    let mut h = Harness::start_with(
+        dhruva_plugin_host::HostConfig::default(),
+        presses_and_pages(),
+    );
+    h.load("org.test.harbours", "chart-buttons").expect("loads");
+    let url = (
+        "url".to_string(),
+        Value::Text("https://example.org/".into()),
+    );
+    h.call(1, "org.test.harbours", job("fetch", vec![url]));
+    let r = h.wait_done(1, S(5)).expect("done");
+    assert_eq!(r, Ok(CallOutput::Value(Value::Text("200 page".into()))));
+}

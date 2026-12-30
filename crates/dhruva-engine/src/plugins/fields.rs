@@ -5,7 +5,7 @@
 //! plugins.
 //!
 //! Every field lives in a file of the spill folder (`<data_dir>/field-cache/`,
-//! emptied when the engine starts: a forecast is not kept across restarts).
+//! emptied when the engine starts: a field is not kept across restarts).
 //! A field that is read often is also kept in memory, within the RAM budget.
 //! A field is written to its file part by part as it arrives, so a field of
 //! 16 MB is never held whole while it is received.
@@ -32,10 +32,11 @@ use std::sync::{Arc, Mutex};
 use dhruva_plugin_protocol::{
     Bbox, FieldHead, FieldInfo, FieldLevel, FieldMeta, FieldPart, FieldQuantity, Grid, GridHead,
     GridPart, GridSet, HostError, MAX_FIELD_PART_BYTES, MAX_FIELD_POINTS, MAX_FIELD_STEPS,
-    MAX_FIELDS_PER_PLUGIN, MAX_LISTED_FIELDS, MAX_SAMPLE_FIELDS, MAX_SAMPLE_POINTS, check_bbox,
-    check_field_head, check_field_point, floats_to_le, le_to_floats,
+    MAX_FIELDS_PER_PLUGIN, MAX_LISTED_FIELDS, MAX_SAMPLE_FIELDS, MAX_SAMPLE_POINTS,
+    MAX_SHOWN_FIELDS, check_bbox, check_field_head, check_field_point, floats_to_le, le_to_floats,
 };
 
+use super::field_render::{FieldLook, looks_of};
 use super::lock;
 
 /// A field's id, made by the engine.
@@ -235,8 +236,9 @@ impl Field {
         }
     }
 
-    fn info(&self) -> FieldInfo {
+    fn info(&self, shown: bool) -> FieldInfo {
         FieldInfo {
+            shown,
             id: self.id.clone(),
             publisher: self.publisher.clone(),
             meta: self.meta.clone(),
@@ -286,6 +288,10 @@ struct Inner {
     by_id: HashMap<FieldId, u64>,
     uploads: HashMap<(String, u32), Upload>,
     pinned: BTreeSet<(String, String)>,
+    /// What each plugin asked to have drawn (`fields.show`), by plugin.
+    shown: BTreeMap<String, Vec<(FieldId, FieldLook)>>,
+    /// The plugins the person switched off: nothing of theirs is drawn.
+    hidden: BTreeSet<String>,
     /// The ticket of the list that is in force.
     pin_ticket: u64,
     notices: VecDeque<FieldNotice>,
@@ -298,6 +304,35 @@ struct Inner {
 }
 
 impl Inner {
+    /// On the chart now.
+    fn drawn(&self, f: &Field) -> bool {
+        self.look_of(f).is_some() && !self.hidden.contains(&f.publisher)
+    }
+
+    fn look_of(&self, f: &Field) -> Option<FieldLook> {
+        if self.hidden.contains(&f.publisher) {
+            return None;
+        }
+        let list = self.shown.get(&f.publisher)?;
+        list.iter()
+            .find(|(id, _)| *id == f.id)
+            .map(|(_, look)| *look)
+    }
+
+    /// The datasets the room rules never drop: those pinned, and those with
+    /// a field a plugin asked to have drawn (also while it is switched off).
+    fn kept(&self) -> BTreeSet<(String, String)> {
+        let mut kept = self.pinned.clone();
+        for (plugin, list) in &self.shown {
+            kept.extend(
+                list.iter()
+                    .filter_map(|(id, _)| self.find(id))
+                    .map(|f| (plugin.clone(), f.meta.dataset.clone())),
+            );
+        }
+        kept
+    }
+
     fn touch_tick(&mut self) -> u64 {
         self.tick += 1;
         self.tick
@@ -370,13 +405,14 @@ impl Inner {
         only: Option<&str>,
         keep: &[(String, String)],
     ) -> Option<(String, String)> {
+        let kept = self.kept();
         let mut best: Option<((String, String), u64)> = None;
         for f in self.fields.values() {
             if only.is_some_and(|p| p != f.publisher) {
                 continue;
             }
             let key = (f.publisher.clone(), f.meta.dataset.clone());
-            if self.pinned.contains(&key) || keep.contains(&key) {
+            if kept.contains(&key) || keep.contains(&key) {
                 continue;
             }
             // A dataset is as recently used as its freshest field.
@@ -431,8 +467,23 @@ impl Inner {
 
 // ---------------------------------------------------------------- the store
 
+/// One field on the chart: whose, what, where and from when to when.
+pub(crate) struct Coverage {
+    pub publisher: String,
+    pub quantity: FieldQuantity,
+    pub area: Bbox,
+    pub first_ms: i64,
+    pub last_ms: i64,
+}
+
+impl Coverage {
+    pub(crate) fn has_data(&self, at_ms: i64) -> bool {
+        (self.first_ms..=self.last_ms).contains(&at_ms)
+    }
+}
+
 /// The engine's field store. Shared by every plugin and by the engine's own
-/// drawing and "weather here" reads.
+/// drawing and value-at-a-point reads.
 pub struct FieldStore {
     dir: PathBuf,
     /// False when the spill folder could not be made: nothing is stored.
@@ -440,20 +491,13 @@ pub struct FieldStore {
     budget: Budget,
     inner: Mutex<Inner>,
     internal_upload: AtomicU64,
-    /// Says which datasets are shown; asked after every change to the set
-    /// of fields (see [`FieldStore::set_pin_source`]).
-    pin_source: Mutex<Option<PinSource>>,
     /// Tickets given out for views of the shown set.
     pin_seq: AtomicU64,
 }
 
-/// Works out the shown datasets, as (publisher, dataset), from what the
-/// store holds now. It is called with no store lock held.
-pub type PinSource = Arc<dyn Fn(&FieldStore) -> Vec<(String, String)> + Send + Sync>;
-
 fn host_io(e: &std::io::Error) -> HostError {
     if e.raw_os_error() == Some(libc::ENOSPC) || e.raw_os_error() == Some(libc::EDQUOT) {
-        HostError::Unavailable("no room on the disk for the field".into())
+        HostError::NoRoom
     } else {
         HostError::Failed("the field could not be written".into())
     }
@@ -484,7 +528,6 @@ impl FieldStore {
             budget,
             inner: Mutex::new(Inner::default()),
             internal_upload: AtomicU64::new(0),
-            pin_source: Mutex::new(None),
             pin_seq: AtomicU64::new(0),
         }
     }
@@ -513,24 +556,6 @@ impl FieldStore {
     pub fn set_pinned(&self, datasets: Vec<(String, String)>) {
         let ticket = self.pin_ticket();
         self.set_pinned_ticket(ticket, datasets);
-    }
-
-    /// Set where the shown datasets come from. Whenever a field is
-    /// published, replaced or removed, the store asks it and pins the
-    /// answer, so a dataset the person has on is safe from eviction before
-    /// the app asks for anything (after a restart, say).
-    pub fn set_pin_source(&self, source: PinSource) {
-        *lock(&self.pin_source) = Some(source);
-        self.repin();
-    }
-
-    /// Ask the pin source again. Never called with the store locked.
-    fn repin(&self) {
-        let source = lock(&self.pin_source).clone();
-        if let Some(f) = source {
-            let ticket = self.pin_ticket();
-            self.set_pinned_ticket(ticket, f(self));
-        }
     }
 
     /// A number for a view of the shown datasets that is about to be taken.
@@ -895,14 +920,6 @@ impl FieldStore {
         upload: u32,
         parts: u32,
     ) -> Result<FieldId, HostError> {
-        let r = self.commit_upload(plugin, upload, parts);
-        if r.is_ok() {
-            self.repin();
-        }
-        r
-    }
-
-    fn commit_upload(&self, plugin: &str, upload: u32, parts: u32) -> Result<FieldId, HostError> {
         self.need_usable()?;
         let key = (plugin.to_string(), upload);
         let up = {
@@ -1030,24 +1047,20 @@ impl FieldStore {
 
     /// Remove a field `plugin` published.
     pub fn remove(&self, plugin: &str, id: &str) -> Result<(), HostError> {
-        let r = {
-            let mut g = lock(&self.inner);
-            let key = g
-                .by_id
-                .get(id)
-                .copied()
-                .filter(|k| g.fields.get(k).is_some_and(|f| f.publisher == plugin));
-            match key {
-                Some(k) => {
-                    g.changed_by.insert(plugin.to_string());
-                    g.drop_told(k, FieldNoticeKind::Removed);
-                    Ok(())
-                }
-                None => Err(invalid("no such field of yours")),
+        let mut g = lock(&self.inner);
+        let key = g
+            .by_id
+            .get(id)
+            .copied()
+            .filter(|k| g.fields.get(k).is_some_and(|f| f.publisher == plugin));
+        match key {
+            Some(k) => {
+                g.changed_by.insert(plugin.to_string());
+                g.drop_told(k, FieldNoticeKind::Removed);
+                Ok(())
             }
-        };
-        self.repin();
-        r
+            None => Err(invalid("no such field of yours")),
+        }
     }
 
     /// Remove every field of `dataset` that `plugin` published.
@@ -1067,7 +1080,6 @@ impl FieldStore {
                 g.drop_told(k, FieldNoticeKind::Removed);
             }
         }
-        self.repin();
         Ok(())
     }
 
@@ -1087,6 +1099,7 @@ impl FieldStore {
             for k in keys {
                 g.drop_told(k, FieldNoticeKind::Removed);
             }
+            g.shown.remove(plugin);
             let ups: Vec<(String, u32)> = g
                 .uploads
                 .keys()
@@ -1097,7 +1110,6 @@ impl FieldStore {
                 g.drop_upload(&k);
             }
         }
-        self.repin();
     }
 
     // -------------------------------------------------------- list
@@ -1105,14 +1117,136 @@ impl FieldStore {
     /// The fields `reader` may see: its own, and with `may_read_others`
     /// everyone's. Two plugins that publish the same quantity are both
     /// listed.
+    /// The field with this id, if there is one.
+    pub fn info_of(&self, id: &str) -> Option<FieldInfo> {
+        let g = lock(&self.inner);
+        g.find(id).map(|f| f.info(g.drawn(f)))
+    }
+
+    /// Who published the field, if there is one with this id.
+    pub fn publisher_of(&self, id: &str) -> Option<String> {
+        lock(&self.inner).find(id).map(|f| f.publisher.clone())
+    }
+
+    /// Fields on the chart come first, then the newest run, then by id.
     pub fn list(&self, reader: &str, may_read_others: bool) -> Vec<FieldInfo> {
+        let g = lock(&self.inner);
+        let mut seen: Vec<&Field> = g
+            .fields
+            .values()
+            .filter(|f| f.publisher == reader || may_read_others)
+            .collect();
+        let drawn = |f: &Field| g.drawn(f);
+        let sources: BTreeSet<(&str, &str)> = seen
+            .iter()
+            .filter(|f| drawn(f))
+            .map(|f| (f.publisher.as_str(), f.meta.source.as_str()))
+            .collect();
+        seen.sort_by_cached_key(|f| {
+            (
+                !drawn(f),
+                !sources.contains(&(f.publisher.as_str(), f.meta.source.as_str())),
+                std::cmp::Reverse(f.meta.run_time_ms),
+                f.id.clone(),
+            )
+        });
+        seen.into_iter()
+            .take(MAX_LISTED_FIELDS)
+            .map(|f| f.info(drawn(f)))
+            .collect()
+    }
+
+    // ------------------------------------------------------ what is drawn
+
+    /// Replace the list of `plugin`'s fields to draw. Every one must be a
+    /// field of its own, with a look its quantity has.
+    pub fn show(&self, plugin: &str, list: &[(FieldId, FieldLook)]) -> Result<(), HostError> {
+        if list.len() > MAX_SHOWN_FIELDS {
+            return Err(HostError::TooLarge);
+        }
+        let mut g = lock(&self.inner);
+        for (id, look) in list {
+            let Some(f) = g.find(id).filter(|f| f.publisher == plugin) else {
+                return Err(invalid("no such field of yours"));
+            };
+            if !looks_of(f.meta.quantity).contains(look) {
+                return Err(invalid("that look does not fit the field"));
+            }
+        }
+        let old = g.shown.get(plugin).map_or(&[][..], Vec::as_slice);
+        if old != list {
+            if list.is_empty() {
+                g.shown.remove(plugin);
+            } else {
+                g.shown.insert(plugin.to_string(), list.to_vec());
+            }
+            g.changed_by.insert(plugin.to_string());
+        }
+        Ok(())
+    }
+
+    /// The person's switch for a plugin.
+    pub fn set_hidden(&self, plugin: &str, hidden: bool) {
+        let mut g = lock(&self.inner);
+        let changed = match hidden {
+            true => g.hidden.insert(plugin.to_string()),
+            false => g.hidden.remove(plugin),
+        };
+        if changed {
+            g.changed_by.insert(plugin.to_string());
+        }
+    }
+
+    pub fn is_hidden(&self, plugin: &str) -> bool {
+        lock(&self.inner).hidden.contains(plugin)
+    }
+
+    /// The list `plugin` last gave, whether or not it is switched on.
+    pub fn shown_list(&self, plugin: &str) -> Vec<(FieldId, FieldLook)> {
+        lock(&self.inner)
+            .shown
+            .get(plugin)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// The fields on the chart now, and how: asked for, still in the store,
+    /// of a plugin that is switched on.
+    pub fn on_chart(&self) -> HashMap<FieldId, FieldLook> {
         let g = lock(&self.inner);
         g.fields
             .values()
-            .filter(|f| f.publisher == reader || may_read_others)
-            .take(MAX_LISTED_FIELDS)
-            .map(Field::info)
+            .filter_map(|f| Some((f.id.clone(), g.look_of(f)?)))
             .collect()
+    }
+
+    /// Where and when each field on the chart has data.
+    pub(crate) fn coverage(&self) -> Vec<Coverage> {
+        let g = lock(&self.inner);
+        g.fields
+            .values()
+            .filter(|f| g.look_of(f).is_some())
+            .filter_map(|f| {
+                Some(Coverage {
+                    publisher: f.publisher.clone(),
+                    quantity: f.meta.quantity,
+                    area: f.area,
+                    first_ms: *f.meta.valid_times_ms.first()?,
+                    last_ms: *f.meta.valid_times_ms.last()?,
+                })
+            })
+            .collect()
+    }
+
+    /// The areas of the fields `plugin` has on the chart that have data at
+    /// `at_ms`; with none, of all it has on the chart.
+    pub fn shown_areas(&self, plugin: &str, at_ms: i64) -> Vec<Bbox> {
+        let mut all = self.coverage();
+        all.retain(|c| c.publisher == plugin);
+        if all.iter().any(|c| c.has_data(at_ms)) {
+            all.retain(|c| c.has_data(at_ms));
+        }
+        all.into_iter().map(|c| c.area).collect()
     }
 
     /// Every field with its generation (a number that changes when the
@@ -1122,7 +1256,7 @@ impl FieldStore {
         g.fields
             .values()
             .take(MAX_LISTED_FIELDS)
-            .map(|f| (f.info(), f.generation))
+            .map(|f| (f.info(g.drawn(f)), f.generation))
             .collect()
     }
 
@@ -1134,14 +1268,14 @@ impl FieldStore {
         g.fields
             .values()
             .take(MAX_LISTED_FIELDS)
-            .map(|f| (f.info(), f.generation, !f.unreadable))
+            .map(|f| (f.info(g.drawn(f)), f.generation, !f.unreadable))
             .collect()
     }
 
     /// The datasets kept safe from eviction now: (publisher, dataset).
     #[doc(hidden)]
     pub fn pinned_datasets(&self) -> Vec<(String, String)> {
-        lock(&self.inner).pinned.iter().cloned().collect()
+        lock(&self.inner).kept().into_iter().collect()
     }
 
     /// Is the field still in the store? (For tests.)
@@ -1509,7 +1643,7 @@ impl FieldStore {
         lon_deg: f64,
         time_ms: i64,
     ) -> Result<Vec<PointValue>, HostError> {
-        let pinned = lock(&self.inner).pinned.clone();
+        let pinned = lock(&self.inner).kept();
         let shown = |publisher: &str, meta: &FieldMeta| {
             pinned.contains(&(publisher.to_string(), meta.dataset.clone()))
         };
@@ -1549,7 +1683,7 @@ impl FieldStore {
             let v = match self.sample(std::slice::from_ref(&id), &[(lat_deg, lon_deg)], time_ms) {
                 Ok(v) => v,
                 Err(e) => {
-                    eprintln!("dhruva: weather here: field {id:?} skipped: {e:?}");
+                    eprintln!("dhruva: value here: field {id:?} skipped: {e:?}");
                     continue;
                 }
             };

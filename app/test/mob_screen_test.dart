@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/anchor/alarm_service.dart' show alarmLimitation;
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/app.dart';
@@ -219,6 +220,8 @@ void main() {
     // The two-decimal default is unchanged.
     expect(formatLat(18.92), '18°55.20′ N');
     expect(formatLon(72.83), '072°49.80′ E');
+    expect(formatLat(60, decimals: 0), '60°00′ N');
+    expect(formatLon(-72.83, decimals: 0), '072°50′ W');
   });
 
   test('arrow_is_null_without_guidance', () {
@@ -255,7 +258,7 @@ void main() {
     bool folded = false,
     Size view = const Size(800, 1200),
     bool asLinux = false,
-    ValueListenable<String?>? gpsOff,
+    ValueListenable<GpsOff?>? gpsOff,
   }) async {
     if (run == _Run.linux || asLinux) {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -350,7 +353,7 @@ void main() {
           await raise(tester, _state());
           expect(screen, findsOneWidget);
           expect(find.text('MAN OVERBOARD'), findsOneWidget);
-          // While it sounds: bearing and distance, no elapsed, no drift line.
+          // While it sounds: bearing, distance and time, no drift line.
           for (final t in ['247°T', '0.42 nm']) {
             expect(find.text(t), findsOneWidget, reason: t);
             expect(
@@ -361,20 +364,15 @@ void main() {
           }
           expect(find.text('Bearing'), findsOneWidget);
           expect(find.text('Distance'), findsOneWidget);
-          expect(find.text('Elapsed'), findsNothing);
-          expect(find.text('02:05'), findsNothing);
-          expect(
-            find.text('Marks where they went in — allow for drift'),
-            findsNothing,
-          );
-          // Silenced: the guidance screen adds elapsed, position and drift.
+          expect(find.text('Time'), findsOneWidget);
+          expect(find.text('02:05'), findsOneWidget);
+          expect(find.text('Where they went in'), findsOneWidget);
+          expect(find.text('Allow for drift'), findsNothing);
+          // Silenced: the guidance screen adds the drift line.
           await tester.tap(silence);
           await tester.pump(const Duration(milliseconds: 100));
-          expect(
-            find.text('Marks where they went in — allow for drift'),
-            findsOneWidget,
-          );
-          expect(find.text('18°55.200′ N 072°49.800′ E'), findsOneWidget);
+          expect(find.text('Allow for drift'), findsOneWidget);
+          expect(find.text('18°55.200′ N\n072°49.800′ E'), findsOneWidget);
           for (final t in ['247°T', '0.42 nm', '02:05']) {
             expect(find.text(t), findsOneWidget, reason: t);
             expect(
@@ -386,7 +384,7 @@ void main() {
           // A screen reader says what the numbers are.
           expect(find.text('Bearing'), findsOneWidget);
           expect(find.text('Distance'), findsOneWidget);
-          expect(find.text('Elapsed'), findsOneWidget);
+          expect(find.text('Time'), findsOneWidget);
         });
 
         testWidgets('silence_is_56_and_calls_engine_and_screen_stays', (
@@ -506,11 +504,17 @@ void main() {
           // A full hold asks.
           await holdClear(tester);
           expect(find.byType(AlertDialog), findsOneWidget);
-          expect(find.text('Clear MOB?'), findsOneWidget);
-          expect(find.text('The marks are kept as waypoints.'), findsOneWidget);
+          expect(find.text('Clear MOB 1?'), findsOneWidget);
+          expect(
+            find.text(
+              'The alarm and the arrow stop. The place is kept in Marks.',
+            ),
+            findsOneWidget,
+          );
+          expect(find.text('Cancel'), findsNothing);
           expect(api.mobCalls, isEmpty);
-          // Cancel keeps everything.
-          await tester.tap(find.text('Cancel'));
+          // Go back keeps everything.
+          await tester.tap(find.text('Go back'));
           await tester.pumpAndSettle();
           expect(api.mobCalls, isEmpty);
           expect(screen, findsOneWidget);
@@ -628,9 +632,16 @@ void main() {
               elapsedS: 20,
             ),
           );
-          expect(inScreen(find.text('Position pending')), findsOneWidget);
+          const looking = 'No position yet. Looking for GPS.';
+          const how = 'Place the mark on the chart so Dhruva can point to it.';
+          expect(inScreen(find.text(looking)), findsOneWidget);
+          expect(inScreen(find.text(how)), findsOneWidget);
+          expect(inScreen(find.text('Position pending')), findsNothing);
           expect(find.byType(MobArrow), findsNothing, reason: 'no stale arrow');
           expect(find.text('247°T'), findsNothing);
+          expect(find.text('Bearing'), findsNothing);
+          expect(find.text('Distance'), findsNothing);
+          expect(find.text('—'), findsNothing);
           // The last known position is shown as such, never as the mark.
           await raiseQuiet(
             tester,
@@ -647,7 +658,8 @@ void main() {
             inScreen(find.text('Last known position, 6 min old')),
             findsOneWidget,
           );
-          expect(find.text('18°55.200′ N 072°49.800′ E'), findsOneWidget);
+          expect(find.text('18°55.200′ N\n072°49.800′ E'), findsOneWidget);
+          expect(find.text('Where they went in'), findsNothing);
           // After 10 minutes the mark is placed by hand.
           await raiseQuiet(
             tester,
@@ -658,11 +670,9 @@ void main() {
               tickSeq: 3,
             ),
           );
-          expect(
-            inScreen(find.text('No position — place the mark by hand')),
-            findsOneWidget,
-          );
-          expect(inScreen(find.text('Position pending')), findsNothing);
+          expect(inScreen(find.text('No position.')), findsOneWidget);
+          expect(inScreen(find.text(how)), findsOneWidget);
+          expect(inScreen(find.text(looking)), findsNothing);
           // A fix that came later fills it.
           await raiseQuiet(
             tester,
@@ -757,12 +767,16 @@ void main() {
             ),
           );
           expect(silence, findsOneWidget);
-          expect(inScreen(find.text('Position pending')), findsOneWidget);
+          expect(
+            inScreen(find.text('No position yet. Looking for GPS.')),
+            findsOneWidget,
+          );
+          expect(find.byKey(const Key('mobPlaceButton')), findsNothing);
           expect(find.byType(MobArrow), findsNothing, reason: 'no stale arrow');
           // The mark has a position; the boat has none.
           await raise(tester, _state(noGuidance: true, tickSeq: 2));
           expect(inScreen(find.text('Waiting for GPS')), findsOneWidget);
-          expect(find.text('Position pending'), findsNothing);
+          expect(find.textContaining('No position'), findsNothing);
           expect(find.byType(MobArrow), findsNothing);
           // Restored after a restart, on a simulator.
           await raise(
@@ -833,7 +847,9 @@ void main() {
           await raise(tester, _state());
           final arrow = tester.widget<MobArrow>(find.byType(MobArrow));
           expect(arrow.angleDeg, closeTo(157, 0.01)); // 247 - 90
-          expect(find.text('North up'), findsNothing);
+          expect(find.text('Your course'), findsOneWidget);
+          expect(find.text('North'), findsNothing);
+          expect(find.text('Behind, to starboard'), findsOneWidget);
         });
 
         testWidgets('arrow_north_up_when_slow_or_no_cog', (tester) async {
@@ -844,14 +860,15 @@ void main() {
           );
           var arrow = tester.widget<MobArrow>(find.byType(MobArrow));
           expect(arrow.angleDeg, closeTo(247, 0.01));
-          expect(find.text('North up'), findsOneWidget);
+          expect(find.text('North'), findsOneWidget);
+          expect(find.text('To the south-west'), findsOneWidget);
           await raise(
             tester,
             _state(guidance: _guidance(sogKn: 5, cogDeg: null), tickSeq: 2),
           );
           arrow = tester.widget<MobArrow>(find.byType(MobArrow));
           expect(arrow.angleDeg, closeTo(247, 0.01));
-          expect(find.text('North up'), findsOneWidget);
+          expect(find.text('North'), findsOneWidget);
           // 0.5 kn is moving.
           await raise(
             tester,
@@ -859,7 +876,8 @@ void main() {
           );
           arrow = tester.widget<MobArrow>(find.byType(MobArrow));
           expect(arrow.angleDeg, closeTo(307, 0.01)); // 247 - 300 + 360
-          expect(find.text('North up'), findsNothing);
+          expect(find.text('North'), findsNothing);
+          expect(find.text('Ahead, to port'), findsOneWidget);
         });
 
         testWidgets('magnetic_bearing_shown_when_mode_both', (tester) async {
@@ -1331,10 +1349,8 @@ void main() {
           final at = centre(tester);
           await tester.tap(find.byKey(const Key('pickPlaceButton')));
           await tester.pumpAndSettle();
-          expect(find.byType(AlertDialog), findsOneWidget);
-          expect(api.mobCalls, isNot(contains('moveMobMark')));
-          await tester.tap(find.byKey(const Key('confirmDeleteButton')));
-          await tester.pumpAndSettle();
+          // One tap: no question.
+          expect(find.byType(AlertDialog), findsNothing);
           expect(api.mobCalls, contains('moveMobMark'));
           expectMovedTo(tester, at);
           expect(pickCross, findsNothing);
@@ -1462,8 +1478,6 @@ void main() {
           final at = centre(tester);
           await tester.tap(find.byKey(const Key('pickPlaceButton')));
           await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('confirmDeleteButton')));
-          await tester.pumpAndSettle();
           expect(api.mobCalls, contains('moveMobMark'));
           expectMovedTo(tester, at);
           expect(api.mob.marks.single.pos!.lat, closeTo(at.lat, 1e-6));
@@ -1489,16 +1503,16 @@ void main() {
           await tester.pumpAndSettle();
           expect(pickCross, findsNothing);
           expect(api.mobCalls, isEmpty);
-          // Place, then say no to the question.
+          // Place, then Undo: the mark is where it was.
           await tester.tap(find.byKey(const Key('mobMark_m1')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('mobMoveHere_m1')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('pickPlaceButton')));
           await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('cancelButton')));
+          await tester.tap(find.widgetWithText(TextButton, 'Undo'));
           await tester.pumpAndSettle();
-          expect(api.mobCalls, isEmpty);
+          expect(api.mobCalls, ['moveMobMark', 'undoMobMove']);
           expect(api.mob.marks.single.pos, _farMark);
         });
 
@@ -1523,8 +1537,6 @@ void main() {
           await tester.tap(find.byKey(const Key('mobMoveHere_m1')));
           await tester.pumpAndSettle();
           await tester.tap(find.byKey(const Key('pickPlaceButton')));
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('confirmDeleteButton')));
           await tester.pumpAndSettle();
           expect(
             find.textContaining('Could not move the mark: database is locked'),
@@ -1558,11 +1570,11 @@ void main() {
               elapsedS: 599,
             ),
           );
-          expect(inScreen(find.text('Position pending')), findsOneWidget);
           expect(
-            inScreen(find.text('No position — place the mark by hand')),
-            findsNothing,
+            inScreen(find.text('No position yet. Looking for GPS.')),
+            findsOneWidget,
           );
+          expect(inScreen(find.text('No position.')), findsNothing);
           await raiseQuiet(
             tester,
             _state(
@@ -1573,11 +1585,11 @@ void main() {
               tickSeq: 2,
             ),
           );
+          expect(inScreen(find.text('No position.')), findsOneWidget);
           expect(
-            inScreen(find.text('No position — place the mark by hand')),
-            findsOneWidget,
+            inScreen(find.text('No position yet. Looking for GPS.')),
+            findsNothing,
           );
-          expect(inScreen(find.text('Position pending')), findsNothing);
         });
 
         testWidgets('last_known_age_is_the_age_now', (tester) async {
@@ -1785,7 +1797,7 @@ void main() {
             var found = _coloursUnder(tester.element(find.byType(AlertDialog)));
             expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: 'dialog: $found');
-            await tester.tap(find.text('Cancel'));
+            await tester.tap(find.text('Go back'));
             await tester.pumpAndSettle();
             // The mark's sheet.
             await toChart(tester);
@@ -1809,10 +1821,11 @@ void main() {
             ];
             expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: 'pick: $found');
-            // The question after the pick.
+            // The message with Undo after the pick.
             await tester.tap(find.byKey(const Key('pickPlaceButton')));
             await tester.pumpAndSettle();
-            found = _coloursUnder(tester.element(find.byType(AlertDialog)));
+            found = _coloursUnder(tester.element(find.byType(SnackBar)));
+            expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: 'move: $found');
           });
 
@@ -2225,7 +2238,10 @@ void main() {
       /// the screen, the urgent lines above the numbers.
       void expectSafetyLinesVisible(WidgetTester tester, Size view) {
         final box = tester.getRect(strip);
-        final label = tester.getRect(inStrip(find.text('MOB 2')));
+        // MOB 2 has no position: its time, "No position" and Place mark.
+        final label = tester.getRect(inStrip(find.text('MOB 2, time')));
+        expect(inStrip(find.text('No position')), findsOneWidget);
+        expect(inStrip(find.text('—')), findsNothing);
         final figures = tester.getRect(
           find.byKey(const Key('mobStripFigures')),
         );
@@ -2273,7 +2289,7 @@ void main() {
             reason: '$what is inside a scroll area',
           );
         }
-        // "Place mark by hand" is fixed, whole, pressable, at the floor.
+        // "Place mark" is fixed, whole, pressable, at the floor.
         final place = find.byKey(const Key('mobStripPlaceButton'));
         expect(place, findsOneWidget);
         expect(
@@ -2287,7 +2303,8 @@ void main() {
           reason: 'the place button $pr is not wholly inside the strip $box',
         );
         expect(pr.height, greaterThanOrEqualTo(tapFloor));
-        expect(pr.top, greaterThanOrEqualTo(figures.bottom - 0.01));
+        // It is in the numbers' own row, or on the next one.
+        expect(pr.top, greaterThanOrEqualTo(label.top - 0.01));
         expect(place.hitTestable(), findsOneWidget);
         for (final (what, r) in [('label', label), ('figures', figures)]) {
           expect(
@@ -2732,8 +2749,8 @@ void main() {
           bool withMob = true,
         }) async {
           bool want(String k) => only == null || only == k;
-          final gpsOff = ValueNotifier<String?>(
-            want('gpsOffBanner') ? 'Location is off' : null,
+          final gpsOff = ValueNotifier<GpsOff?>(
+            want('gpsOffBanner') ? GpsOff.locationOff : null,
           );
           addTearDown(gpsOff.dispose);
           api.boat = true;
@@ -3156,10 +3173,12 @@ void main() {
         await raiseQuiet(tester, _state(marks: [_mark(1), _mark(2)]));
         final position = tester
             .state<ScrollableState>(
-              find.descendant(of: screen, matching: find.byType(Scrollable)),
+              find.descendant(
+                of: find.byKey(const Key('mobBody')),
+                matching: find.byType(Scrollable),
+              ),
             )
             .position;
-        // The list builds lazily: its end moves as more of it is laid out.
         for (var i = 0; i < 5; i++) {
           position.jumpTo(position.maxScrollExtent);
           await tester.pump(const Duration(milliseconds: 100));

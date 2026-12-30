@@ -641,7 +641,7 @@ impl Store {
             tx.pragma_update(None, "user_version", TABLES_VERSION)
                 .map_err(classify_main)?;
         }
-        // Route points keep a note and an ETA (route drafts from a routing
+        // Route points keep a note and an ETA (route drafts from a
         // plugin). Two nullable columns, added once; no version moves, so an
         // older build still opens the file (it names its columns, and
         // ignores these).
@@ -1368,6 +1368,35 @@ impl Store {
             }
         }
         Ok(Track { id, name, points })
+    }
+
+    /// The newest `max` points of track `id`, oldest first; empty for a
+    /// track that is not there. Reads only those rows.
+    pub(crate) fn newest_track_points(&self, id: Uuid, max: usize) -> Result<Vec<LatLon>> {
+        let key = id.to_string();
+        let max = i64::try_from(max).unwrap_or(i64::MAX);
+        let mut points: Vec<LatLon> = Vec::new();
+        for table in TRACK_TABLES_NEWEST_FIRST {
+            let left = max - points.len() as i64;
+            if left <= 0 {
+                break;
+            }
+            let mut stmt = self.conn.prepare(&format!(
+                "SELECT lat, lon FROM {table} WHERE track_id = ?1
+                 ORDER BY seq DESC LIMIT ?2"
+            ))?;
+            let rows = stmt.query_map(params![key, left], |r| {
+                Ok(LatLon {
+                    lat: r.get(0)?,
+                    lon: r.get(1)?,
+                })
+            })?;
+            for row in rows {
+                points.push(row?);
+            }
+        }
+        points.reverse();
+        Ok(points)
     }
 
     /// All tracks. A track whose length is not stored yet (made before

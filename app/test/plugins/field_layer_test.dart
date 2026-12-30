@@ -415,7 +415,13 @@ void main() {
         kind: BridgeErrorKind.notFound,
         message: 'plugin crashed',
       );
-      api.fieldLayerList = [w.windLayer(look: FieldLookDto.shading)];
+      // A wash with nothing over it, so each tile is asked by one layer.
+      api.fieldLayerList = [
+        w.windLayer(
+          quantity: FieldQuantityDto.gust,
+          look: FieldLookDto.shading,
+        ),
+      ];
       await pump(tester);
       await step(tester);
       final first = api.fieldTileRequests.length;

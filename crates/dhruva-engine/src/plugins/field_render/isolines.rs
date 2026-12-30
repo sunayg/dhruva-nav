@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Isolines of pressure (isobars every 4 hPa, or 2 hPa) and of wave height
-//! (every metre), with labels, and H and L marks for pressure (weather
-//! design §5.2).
+//! (every metre), with labels, and H and L marks for pressure
+//! (design §5.2).
 //!
 //! The approach is the one of OpenCPN's grib_pi isobar overlay
 //! (`GribOverlayFactory::RenderGribIsobar`, GPL-2.0-or-later): marching
@@ -82,7 +82,7 @@ pub fn step_of(q: FieldQuantity, spacing: Spacing) -> Option<f32> {
 type Key = (u8, i64, i64);
 
 /// Raster nodes `(i, j)` at world pixel `(i, j) · CELL_PX`.
-struct Raster {
+pub(super) struct Raster {
     i0: i64,
     j0: i64,
     nx: usize,
@@ -95,7 +95,7 @@ impl Raster {
     }
 
     /// Where the contour of `level` crosses the edge `key` (world px).
-    fn crossing(&self, key: Key, level: f32) -> [f64; 2] {
+    pub(super) fn crossing(&self, key: Key, level: f32) -> [f64; 2] {
         let (kind, i, j) = key;
         let (v0, v1, di, dj) = if kind == 0 {
             (self.at(i, j), self.at(i + 1, j), 1, 0)
@@ -111,13 +111,13 @@ impl Raster {
     }
 }
 
-struct Seg {
+pub(super) struct Seg {
     a: Key,
     b: Key,
     /// Mid-point, world px.
-    mid: [f64; 2],
+    pub(super) mid: [f64; 2],
     /// Does its cell reach into the tile?
-    near: bool,
+    pub(super) near: bool,
 }
 
 /// The segments of one cell for `level`: pairs of edge keys.
@@ -165,7 +165,7 @@ fn cell_segments(r: &Raster, i: i64, j: i64, level: f32) -> Vec<(Key, Key)> {
 
 /// Join segments that share an edge into polylines (closed ones end where
 /// they began).
-fn chains(segs: &[&Seg]) -> Vec<Vec<Key>> {
+pub(super) fn chains(segs: &[&Seg]) -> Vec<Vec<Key>> {
     let mut adj: HashMap<Key, Vec<usize>> = HashMap::new();
     for (n, s) in segs.iter().enumerate() {
         adj.entry(s.a).or_default().push(n);
@@ -206,6 +206,93 @@ fn chains(segs: &[&Seg]) -> Vec<Vec<Key>> {
         out.push(line.into_iter().collect());
     }
     out
+}
+
+/// The field (its speed, for a vector) as `display` gives it, on the raster
+/// over the world pixels `x` by `y` and a cell beyond.
+pub(super) fn raster(
+    job: &Job,
+    x: (i64, i64),
+    y: (i64, i64),
+    display: fn(f32) -> f32,
+) -> Result<Raster, Over> {
+    let c = CELL_PX;
+    let size = 256i64 << job.tile.z;
+    let (i0, i1) = (x.0.div_euclid(c) - 1, x.1.div_euclid(c) + 1);
+    let (j0, j1) = (y.0.div_euclid(c) - 1, y.1.div_euclid(c) + 1);
+    let (nx, ny) = ((i1 - i0 + 1) as usize, (j1 - j0 + 1) as usize);
+    let mut r = Raster {
+        i0,
+        j0,
+        nx,
+        v: vec![f32::NAN; nx * ny],
+    };
+    let mut points = Vec::new();
+    let mut slots = Vec::new();
+    for j in j0..=j1 {
+        for i in i0..=i1 {
+            if (0..=size).contains(&(j * c)) {
+                points.push(lat_lon((i * c) as f64, (j * c) as f64, job.tile.z));
+                slots.push((j - j0) as usize * nx + (i - i0) as usize);
+            }
+        }
+    }
+    if points.is_empty() {
+        return Ok(r);
+    }
+    let comps = job.q.components();
+    let values = job.sample(&points)?;
+    for (slot, v) in slots.into_iter().zip(values.chunks_exact(comps)) {
+        let d = display(if comps == 2 { v[0].hypot(v[1]) } else { v[0] });
+        r.v[slot] = if ramps::is_sane(job.q, d) {
+            d
+        } else {
+            f32::NAN
+        };
+    }
+    Ok(r)
+}
+
+/// The segments of the contour of `level` in the cells over `x` by `y`;
+/// `near` marks those that reach the tile at `(tx0, ty0)`. `None`: the
+/// tile's time or work ran out.
+pub(super) fn contour(
+    r: &Raster,
+    x: (i64, i64),
+    y: (i64, i64),
+    level: f32,
+    (tx0, ty0): (i64, i64),
+    sink: &mut Sink,
+) -> Option<Vec<Seg>> {
+    let c = CELL_PX;
+    let near = |ci: i64, cj: i64| {
+        ci * c + c > tx0 - c
+            && ci * c < tx0 + 256 + c
+            && cj * c + c > ty0 - c
+            && cj * c < ty0 + 256 + c
+    };
+    let mut segs = Vec::new();
+    for cj in y.0.div_euclid(c)..y.1.div_euclid(c) {
+        for ci in x.0.div_euclid(c)..x.1.div_euclid(c) {
+            if ci % 64 == 0 && !sink.tick() {
+                return None;
+            }
+            let found = cell_segments(r, ci, cj, level);
+            if !sink.work(found.len()) {
+                return None;
+            }
+            for (a, b) in found {
+                let (pa, pb) = (r.crossing(a, level), r.crossing(b, level));
+                segs.push(Seg {
+                    a,
+                    b,
+                    mid: [(pa[0] + pb[0]) / 2.0, (pa[1] + pb[1]) / 2.0],
+                    near: near(ci, cj),
+                });
+            }
+        }
+    }
+    Some(segs)
 }
 
 /// A label's place: the level, and where its anchor is (world px).

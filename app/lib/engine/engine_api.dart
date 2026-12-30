@@ -288,6 +288,9 @@ abstract class EngineApi {
   /// name is used in the sheet, the messages and its automatic group.
   Future<void> renameChartFolder(String folder, String name);
 
+  /// The name shown for [folder]: the given one, or its own.
+  String chartFolderName(String folder);
+
   /// Whether any chart is switched off (the group button's mark).
   bool anyChartSwitched();
   List<ChartHereDto> chartsHere(
@@ -321,6 +324,11 @@ abstract class EngineApi {
   /// active group.
   Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z);
 
+  /// The card the chart shows at this view, if any: no charts loaded, or
+  /// none here (the engine says from which zoom one is expected). Null while
+  /// the charts are being read.
+  Future<ChartCardKind?> chartCard(double lat, double lon, int z);
+
   /// A fresh id for a new chart group (made in Rust: no uuid package).
   String newChartGroupId();
 
@@ -328,6 +336,9 @@ abstract class EngineApi {
   void pushFix(PositionFixDto fix);
   void setSimulator(SimConfigDto? cfg);
   PositionFixDto? lastFix();
+
+  /// Whether [lastFix] is too old to be where the boat is now.
+  bool positionIsOld();
 
   /// The smoothed speed and course shown with the last fix.
   MotionDto lastMotion();
@@ -417,6 +428,14 @@ abstract class EngineApi {
   FollowStatusDto? followStatus();
   String? activeRouteId();
 
+  /// Index of the followed route's next point, with or without a fix.
+  int? activeRouteNext();
+
+  /// Make point [to] of the followed route the next one. Throws when
+  /// [routeId] or its next point [from] is no longer what is followed, and
+  /// during a MOB.
+  Future<void> goToRoutePoint(String routeId, int from, int to);
+
   /// The followed route as the engine has it: its own copy, with the
   /// points it follows (they can differ from [getRoute]'s). Async: a route
   /// can be big.
@@ -429,6 +448,10 @@ abstract class EngineApi {
   void silenceMob();
   void setMobTarget(String id);
   void moveMobMark(String id, LatLonDto to);
+
+  /// Take back the last move of a mark. A mark first placed by hand goes
+  /// back to pending. Throws when there is nothing to take back.
+  void undoMobMove(String id);
   MobStateDto mobState();
   String? mobRestoreError();
 
@@ -453,6 +476,10 @@ abstract class EngineApi {
   Future<String> startTrack(String name);
   void stopTrack();
   String? recordingTrack();
+
+  /// The newest [max] points of the track being recorded, oldest first;
+  /// empty when none records.
+  Future<List<LatLonDto>> recordingPath(int max);
   // These three are async: a track can have millions of points, and a
   // sync call would freeze the UI isolate (and the MOB hold with it).
   Future<TrackDto> getTrack(String id);
@@ -511,6 +538,10 @@ abstract class EngineApi {
   /// "No prediction for 2200 in this data" (ruling 14). `pointsMs` is
   /// the bridge's strict Int64List: read the times through `.inner`.
   Future<TidePredictionDto> tidePrediction(String id, int fromMs, int toMs);
+
+  /// The station at [atMs] with its next turn; throws when there is no
+  /// prediction then.
+  Future<TideNowDto> tideNow(String id, int atMs);
 
   /// The UTC start and end of a calendar day in the station's own zone.
   TideDayDto tideStationDay(String id, int year, int month, int day);
@@ -614,22 +645,18 @@ abstract class EngineApi {
     double opacity,
   );
 
-  // Weather fields and the chart time (weather plan, Task B5). A
+  // Field layers and the chart time (design §5.3). A
   // fieldsChanged event says when to read [fieldLayers] and [chartTimeSteps]
-  // again: a forecast came, went or changed, or a layer was switched.
+  // again: a field came, went or changed, or a layer was switched.
 
-  /// The weather field layers, for the rows under Layers.
+  /// The field layers plugins publish, drawn or not.
   Future<List<FieldLayerDto>> fieldLayers();
 
-  /// Turn a field layer on or off and choose its look.
-  Future<void> setFieldLayer(String id, bool on, FieldLookDto look);
-
-  /// One tile of a field layer at [timeMs] (the chart time the tile is
-  /// shown for; it is drawn at exactly that time, even if the chart time
-  /// moves on before it is made): a draw list (colour ids index
-  /// [pluginPalette]) or a PNG; null when it has nothing. May fail with
-  /// invalidInput "plugin layers are busy": ask again.
-  Future<FieldTileDto?> fieldTile(
+  /// The wash of a field layer's tile at [timeMs] (the chart time the tile
+  /// is shown for; it is drawn at exactly that time, even if the chart time
+  /// moves on before it is made): a PNG; null when it has none. May fail
+  /// with invalidInput "plugin layers are busy": ask again.
+  Future<FieldTileDto?> fieldWashTile(
     String layer,
     int z,
     int x,
@@ -638,6 +665,28 @@ abstract class EngineApi {
     ColourModeDto mode,
     int timeMs,
   );
+
+  /// The barbs, arrows, lines or numbers of a field layer's tile, a draw
+  /// list whose colour ids index [fieldPalette]; else as [fieldWashTile].
+  Future<FieldTileDto?> fieldMarksTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+    int timeMs,
+  );
+
+  /// The colours of the marks' draw lists, RGBA.
+  Uint8List fieldPalette(ColourModeDto mode);
+
+  /// The sizes barbs and arrows are made with: the theme's.
+  void setFieldMarkSizes(FieldMarkSizesDto sizes);
+
+  /// The sprites of barbs and arrows, [scale] pixels to a logical one, for
+  /// tiles asked at [pxPerMm].
+  FieldGlyphsDto fieldGlyphs(ColourModeDto mode, double scale, double pxPerMm);
 
   /// The colour steps of a shaded layer, in the unit people read.
   Future<List<FieldLegendBandDto>> fieldLegend(
@@ -653,11 +702,58 @@ abstract class EngineApi {
   /// plugin system: read [chartTime] for what holds.
   void setChartTime(int? utcMs);
 
-  /// The forecast steps of the layers that are on, sorted.
+  /// The steps of the layers that are on, sorted.
   Future<List<int>> chartTimeSteps();
 
-  /// What the shown forecasts say at a point (SI units).
-  Future<List<WeatherValueDto>> weatherAt(double lat, double lon);
+  /// What the shown fields say at a point (SI units).
+  Future<List<PointValueDto>> fieldsAt(double lat, double lon);
+
+  /// The buttons plugins put on the chart, in the order to show them. A
+  /// chartButtonsChanged event says when to read them again.
+  List<ChartButtonDto> pluginChartButtons();
+
+  /// A person pressed a button on the chart.
+  Future<void> pluginPressChartButton(String plugin, String id);
+
+  /// The buttons running plugins have on a tapped place, in the order to
+  /// show them.
+  List<PlaceButtonDto> pluginPlaceButtons();
+
+  /// A person pressed one of them, at [at] ([name]: the mark's, if they
+  /// tapped one).
+  Future<void> pluginPressPlace(
+    String plugin,
+    String command,
+    LatLonDto at,
+    String? name,
+  );
+
+  /// The row of a plugin's list that a tap at [at] means: the nearest
+  /// feature of the layer the list names, within [radiusPx] at [zoom].
+  Future<PanelPickDto?> pluginPickAt(
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  );
+
+  /// The value of the first of [fieldIds] with data at [boat], else at
+  /// [mid], at the chart time.
+  Future<FieldHereDto?> fieldHere(
+    String plugin,
+    List<String> fieldIds,
+    LatLonDto? boat,
+    LatLonDto mid,
+  );
+
+  /// The person's one switch for a plugin's fields, layers and buttons.
+  bool pluginShown(String plugin);
+  Future<void> setPluginShown(String plugin, bool on);
+
+  /// The boxes of the fields a plugin has on the chart.
+  List<GeoBoxDto> shownAreas(String plugin);
+
+  /// The plugins whose shown fields have no data at [timeMs] for a place.
+  List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs);
 
   /// Proposals waiting for a yes, newest first. A quick read: the drafts
   /// have no points ([DraftDto.points] is empty, [DraftDto.pointCount] says
@@ -1031,6 +1127,10 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> renameChartFolder(String folder, String name) =>
       _engine.renameChartFolder(folder: folder, name: name);
+
+  @override
+  String chartFolderName(String folder) =>
+      _engine.chartFolderName(folder: folder);
   @override
   bool anyChartSwitched() => _engine.anyChartSwitched();
   @override
@@ -1083,6 +1183,9 @@ class BridgeEngineApi extends EngineApi {
   Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) =>
       _engine.viewCoverage(lat: lat, lon: lon, z: z);
   @override
+  Future<ChartCardKind?> chartCard(double lat, double lon, int z) =>
+      _engine.chartCard(lat: lat, lon: lon, z: z);
+  @override
   String newChartGroupId() => rust.newChartGroupId();
 
   @override
@@ -1099,6 +1202,9 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   PositionFixDto? lastFix() => _engine.lastFix();
+
+  @override
+  bool positionIsOld() => _engine.positionIsOld();
 
   @override
   MotionDto lastMotion() => _engine.lastMotion();
@@ -1194,6 +1300,11 @@ class BridgeEngineApi extends EngineApi {
   @override
   String? activeRouteId() => _engine.activeRouteId();
   @override
+  int? activeRouteNext() => _engine.activeRouteNext();
+  @override
+  Future<void> goToRoutePoint(String routeId, int from, int to) =>
+      _engine.goToRoutePoint(route: routeId, from: from, to: to);
+  @override
   Future<RouteDto?> activeRoute() => _engine.activeRoute();
 
   @override
@@ -1205,6 +1316,8 @@ class BridgeEngineApi extends EngineApi {
   @override
   void moveMobMark(String id, LatLonDto to) =>
       _engine.moveMobMark(id: id, to: to);
+  @override
+  void undoMobMove(String id) => _engine.undoMobMove(id: id);
   @override
   MobStateDto mobState() => _engine.mobState();
   @override
@@ -1230,6 +1343,9 @@ class BridgeEngineApi extends EngineApi {
   void stopTrack() => _engine.stopTrack();
   @override
   String? recordingTrack() => _engine.recordingTrack();
+  @override
+  Future<List<LatLonDto>> recordingPath(int max) =>
+      _engine.recordingPath(max: max);
   @override
   Future<TrackDto> getTrack(String id) => _engine.getTrack(id: id);
   @override
@@ -1294,6 +1410,10 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<TidePredictionDto> tidePrediction(String id, int fromMs, int toMs) =>
       _engine.tidePrediction(id: id, fromMsUtc: fromMs, toMsUtc: toMs);
+
+  @override
+  Future<TideNowDto> tideNow(String id, int atMs) =>
+      _engine.tideNow(id: id, atMsUtc: atMs);
 
   @override
   TideDayDto tideStationDay(String id, int year, int month, int day) {
@@ -1413,10 +1533,7 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<List<FieldLayerDto>> fieldLayers() => _engine.fieldLayers();
   @override
-  Future<void> setFieldLayer(String id, bool on, FieldLookDto look) =>
-      _engine.setFieldLayer(id: id, on_: on, look: look);
-  @override
-  Future<FieldTileDto?> fieldTile(
+  Future<FieldTileDto?> fieldWashTile(
     String layer,
     int z,
     int x,
@@ -1426,7 +1543,7 @@ class BridgeEngineApi extends EngineApi {
     int timeMs,
   ) async {
     _checkTile(z, x, y);
-    return _engine.fieldTile(
+    return _engine.fieldWashTile(
       layer: layer,
       z: z,
       x: x,
@@ -1436,6 +1553,41 @@ class BridgeEngineApi extends EngineApi {
       timeMs: timeMs,
     );
   }
+
+  @override
+  Future<FieldTileDto?> fieldMarksTile(
+    String layer,
+    int z,
+    int x,
+    int y,
+    double pxPerMm,
+    ColourModeDto mode,
+    int timeMs,
+  ) async {
+    _checkTile(z, x, y);
+    return _engine.fieldMarksTile(
+      layer: layer,
+      z: z,
+      x: x,
+      y: y,
+      pxPerMm: pxPerMm,
+      mode: mode,
+      timeMs: timeMs,
+    );
+  }
+
+  @override
+  Uint8List fieldPalette(ColourModeDto mode) =>
+      _engine.fieldPalette(mode: mode);
+  @override
+  void setFieldMarkSizes(FieldMarkSizesDto sizes) =>
+      _engine.setFieldMarkSizes(sizes: sizes);
+  @override
+  FieldGlyphsDto fieldGlyphs(
+    ColourModeDto mode,
+    double scale,
+    double pxPerMm,
+  ) => _engine.fieldGlyphs(mode: mode, scale: scale, pxPerMm: pxPerMm);
 
   @override
   Future<List<FieldLegendBandDto>> fieldLegend(
@@ -1450,8 +1602,65 @@ class BridgeEngineApi extends EngineApi {
   Future<List<int>> chartTimeSteps() async =>
       (await _engine.chartTimeSteps()).inner.toList();
   @override
-  Future<List<WeatherValueDto>> weatherAt(double lat, double lon) =>
-      _engine.weatherAt(latDeg: lat, lonDeg: lon);
+  Future<List<PointValueDto>> fieldsAt(double lat, double lon) =>
+      _engine.fieldsAt(latDeg: lat, lonDeg: lon);
+
+  @override
+  List<ChartButtonDto> pluginChartButtons() => _engine.pluginChartButtons();
+
+  @override
+  Future<void> pluginPressChartButton(String plugin, String id) =>
+      _engine.pluginPressChartButton(plugin: plugin, id: id);
+
+  @override
+  List<PlaceButtonDto> pluginPlaceButtons() => _engine.pluginPlaceButtons();
+
+  @override
+  Future<void> pluginPressPlace(
+    String plugin,
+    String command,
+    LatLonDto at,
+    String? name,
+  ) => _engine.pluginPressPlace(
+    plugin: plugin,
+    command: command,
+    at: at,
+    name: name,
+  );
+
+  @override
+  Future<PanelPickDto?> pluginPickAt(
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  ) => _engine.pluginPickAt(at: at, zoom: zoom, radiusPx: radiusPx);
+
+  @override
+  Future<FieldHereDto?> fieldHere(
+    String plugin,
+    List<String> fieldIds,
+    LatLonDto? boat,
+    LatLonDto mid,
+  ) => _engine.fieldHere(
+    plugin: plugin,
+    fieldIds: fieldIds,
+    boat: boat,
+    mid: mid,
+  );
+
+  @override
+  bool pluginShown(String plugin) => _engine.pluginShown(plugin: plugin);
+
+  @override
+  Future<void> setPluginShown(String plugin, bool on) =>
+      _engine.setPluginShown(plugin: plugin, on_: on);
+
+  @override
+  List<GeoBoxDto> shownAreas(String plugin) =>
+      _engine.shownAreas(plugin: plugin);
+  @override
+  List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs) =>
+      _engine.fieldGaps(lat: lat, lon: lon, timeMs: timeMs);
   @override
   List<DraftDto> drafts() => _engine.drafts();
   @override

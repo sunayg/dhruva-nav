@@ -49,6 +49,9 @@ class SidebarMobLink {
   /// The sidebar's MOB slot (the leader).
   final link = LayerLink();
 
+  /// On the sidebar's MOB slot, to find where it is.
+  final slot = GlobalKey();
+
   /// How places find the sidebar's Navigator.
   final places = SidebarPlaces();
 
@@ -95,6 +98,13 @@ class SidebarMobLink {
       if (p.widget.inHeader || !lead.widget.inHeader) lead = p;
     }
     return lead == place;
+  }
+
+  BuildContext? _placeContext(Route<dynamic> route) {
+    for (final p in _marked[route] ?? const <_MobPlaceState>[]) {
+      if (_leads(route, p)) return p.context;
+    }
+    return null;
   }
 
   void _mark(Route<dynamic> route, _MobPlaceState place) {
@@ -215,6 +225,62 @@ class SidebarMobLinkScope extends InheritedWidget {
   bool updateShouldNotify(SidebarMobLinkScope old) => link != old.link;
 }
 
+/// Where (in global coordinates) the app's MOB will be while a list opened
+/// from [context] covers its page: what that list must keep clear of. Null
+/// without an app round it.
+Rect? coveredMobRect(BuildContext context) {
+  final link = SidebarMobLinkScope.maybeOf(context);
+  if (link == null) return null;
+  final route = ModalRoute.of(context);
+  final BuildContext? at;
+  if (SidebarScope.maybeOf(context) != null ||
+      (isWide(context) && (route?.isFirst ?? true))) {
+    at = link.slot.currentContext;
+  } else {
+    at = route == null ? null : link._placeContext(route);
+  }
+  final box = at?.findRenderObject();
+  if (box is! RenderBox || !box.hasSize) return null;
+  return box.localToGlobal(Offset.zero) & box.size;
+}
+
+/// Whether the app's MOB over a cover of [under] is at the sidebar's MOB
+/// slot: the chart is the one under it on a wide window. Else it is at the
+/// covered route's own MOB place.
+bool _atSlot(BuildContext context, Route<dynamic>? under) =>
+    under == null || (isWide(context) && under.isFirst);
+
+/// Where (in global coordinates) [DialogMob] draws its button, for a dialog
+/// that is open: what the dialog must keep clear of. It follows what the app
+/// covers, not the dialog's opener, which may have no MOB button of its own.
+/// [screen] is the app's Navigator. Null when nothing covers.
+Rect? dialogMobRect(BuildContext context, BuildContext screen) {
+  final link = SidebarMobLinkScope.maybeOf(context);
+  if (link == null || !link.dialogOpen.value) return null;
+  final under = link.under.value;
+  final at = _atSlot(context, under)
+      ? link.slot.currentContext
+      : link._placeContext(under!);
+  final sizes = DhruvaSizes.of(context);
+  // DialogMob draws a full button from the place's top left corner, also
+  // where the page has squeezed the place itself.
+  final size = Size.square(sizes.mobButton);
+  final box = at?.findRenderObject();
+  if (box is RenderBox && box.attached && box.hasSize) {
+    return box.localToGlobal(Offset.zero) & size;
+  }
+  // No place to follow: DialogMob's bottom right corner.
+  final area = screen.findRenderObject();
+  if (area is! RenderBox || !area.hasSize) return null;
+  final pad =
+      screen.getInheritedWidgetOfExactType<MediaQuery>()?.data.padding ??
+      EdgeInsets.zero;
+  final corner =
+      area.localToGlobal(area.size.bottomRight(Offset.zero)) -
+      Offset(pad.right + sizes.gapSmall, pad.bottom + sizes.gapSmall);
+  return (corner - size.bottomRight(Offset.zero)) & size;
+}
+
 /// The MOB button the app draws over a dialog (or pop-up menu, or a sheet
 /// without a MOB of its own). With a sidebar up it is at the sidebar's MOB
 /// slot; on a narrow window it is where the covered MOB button is (the
@@ -230,12 +296,10 @@ class DialogMob extends StatelessWidget {
     listenable: Listenable.merge([link.dialogOpen, link.under]),
     builder: (context, _) {
       if (!link.dialogOpen.value) return const SizedBox.shrink();
-      // The sidebar's MOB slot while the chart is the one under it on a
-      // wide window; else the covered route's own MOB place.
       final under = link.under.value;
-      final leader = under == null || (isWide(context) && under.isFirst)
+      final leader = _atSlot(context, under)
           ? link.link
-          : link.leaderFor(under);
+          : link.leaderFor(under!);
       final pad = MediaQuery.paddingOf(context);
       final gap = DhruvaSizes.of(context).gapSmall;
       return Stack(
@@ -266,12 +330,29 @@ double sidebarFloor(DhruvaSizes sizes) =>
     2 * sizes.gapSmall +
     sizes.tapFloor;
 
+/// The words and icon of the Centre button, here and over the chart. [old]:
+/// there is only a last position, not the boat's place now. [noFix]: there
+/// has never been one, and the button is off.
+(String, IconData) centreLook({
+  required bool following,
+  required bool old,
+  bool noFix = false,
+}) {
+  if (noFix) return ('No position', Icons.location_disabled);
+  if (old) return ('Last position', Icons.gps_off);
+  return following
+      ? ('Following boat', Icons.my_location)
+      : ('Centre on boat', Icons.location_searching);
+}
+
 class Sidebar extends StatefulWidget {
   const Sidebar({
     super.key,
     required this.onMob,
     required this.onCentre,
     required this.following,
+    this.old = false,
+    this.noFix = false,
     required this.menu,
     required this.folded,
     required this.onFolded,
@@ -281,10 +362,16 @@ class Sidebar extends StatefulWidget {
 
   /// The MOB button was held long enough.
   final VoidCallback onMob;
+
+  /// There has never been a position (see [centreLook]).
+  final bool noFix;
   final VoidCallback onCentre;
 
   /// Whether the chart follows the boat.
   final bool following;
+
+  /// The boat's position is old (see [centreLook]).
+  final bool old;
 
   /// The first page of the sidebar's Navigator. It keeps itself up to date
   /// (the Navigator builds it once).
@@ -382,7 +469,10 @@ class _SidebarState extends State<Sidebar> {
       final link = _mobLink;
       return link == null
           ? slot
-          : CompositedTransformTarget(link: link.link, child: slot);
+          : CompositedTransformTarget(
+              link: link.link,
+              child: KeyedSubtree(key: link.slot, child: slot),
+            );
     }
 
     Widget foldButton(bool iconOnly) => iconOnly
@@ -408,10 +498,11 @@ class _SidebarState extends State<Sidebar> {
             label: const Text('Fold the sidebar'),
           );
 
-    final centreLabel = widget.following ? 'Following boat' : 'Centre on boat';
-    final centreIcon = widget.following
-        ? Icons.my_location
-        : Icons.location_searching;
+    final (centreLabel, centreIcon) = centreLook(
+      following: widget.following,
+      old: widget.old,
+      noFix: widget.noFix,
+    );
 
     // The same widget, under a global key, whether the sidebar is open or
     // folded, so the place that was open is still there when it opens
@@ -478,7 +569,9 @@ class _SidebarState extends State<Sidebar> {
                                   height: sizes.tapFloor,
                                 ),
                                 padding: EdgeInsets.zero,
-                                onPressed: widget.onCentre,
+                                onPressed: widget.noFix
+                                    ? null
+                                    : widget.onCentre,
                                 icon: Icon(centreIcon),
                               ),
                               IconButton(
@@ -524,7 +617,7 @@ class _SidebarState extends State<Sidebar> {
                     Expanded(
                       child: OutlinedButton.icon(
                         key: const Key('centreButton'),
-                        onPressed: widget.onCentre,
+                        onPressed: widget.noFix ? null : widget.onCentre,
                         style: OutlinedButton.styleFrom(
                           minimumSize: Size(sizes.tapFloor, sizes.bigButton),
                         ),

@@ -90,11 +90,11 @@ fn bad(m: &'static str) -> HostError {
 }
 
 fn no_room() -> HostError {
-    HostError::Unavailable("no room on the disk".into())
+    HostError::NoRoom
 }
 
 fn too_many() -> HostError {
-    HostError::Unavailable("no room: the folder holds as many files and folders as it may".into())
+    HostError::NoRoom
 }
 
 fn errno(e: Errno) -> HostError {
@@ -105,7 +105,7 @@ fn errno(e: Errno) -> HostError {
         Errno::LOOP | Errno::NOTDIR | Errno::ISDIR | Errno::NXIO | Errno::MLINK => {
             bad("not a plain file or folder")
         }
-        Errno::NOENT => bad("no such file"),
+        Errno::NOENT => HostError::NotFound,
         Errno::NAMETOOLONG => bad("the file name is too long"),
         e => HostError::Failed(format!("cannot use the file: {e}")),
     }
@@ -145,7 +145,7 @@ impl From<HostError> for Fail {
 impl From<Fail> for HostError {
     fn from(f: Fail) -> Self {
         match f {
-            Fail::Missing => bad("no such file"),
+            Fail::Missing => HostError::NotFound,
             Fail::Host(e) => e,
         }
     }
@@ -623,7 +623,7 @@ impl Folder {
         let parent = o.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let leaf = parts[parts.len() - 1];
         let Some(st) = self.stat_leaf(parent, leaf)? else {
-            return Err(bad("no such file"));
+            return Err(HostError::NotFound);
         };
         rustix::fs::unlinkat(parent, leaf, AtFlags::empty()).map_err(errno)?;
         self.cell.settle(0, Some(st.st_size.max(0) as u64), None);
@@ -643,7 +643,7 @@ impl Folder {
         let fparent = fo.chain.last().map(|f| f.as_fd()).unwrap_or(root);
         let fleaf = fp[fp.len() - 1];
         let Some(src) = self.stat_leaf(fparent, fleaf)? else {
-            return Err(bad("no such file"));
+            return Err(HostError::NotFound);
         };
         one_link(&src)?;
         if from == to {
@@ -775,9 +775,14 @@ fn walk(
             return false;
         }
         *budget -= 1;
-        let Ok(st) = rustix::fs::statat(dir, e.file_name(), AtFlags::SYMLINK_NOFOLLOW) else {
-            complete = false;
-            continue;
+        let st = match rustix::fs::statat(dir, e.file_name(), AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) => st,
+            // Removed since it was listed: it holds nothing.
+            Err(Errno::NOENT) => continue,
+            Err(_) => {
+                complete = false;
+                continue;
+            }
         };
         let Ok(leaf) = std::str::from_utf8(raw) else {
             // Not a name a plugin can use; its bytes still count.
@@ -806,10 +811,49 @@ fn walk(
                         complete = false;
                     }
                 }
+                Err(Errno::NOENT) => {}
                 Err(_) => complete = false,
             },
             _ => {}
         }
     }
     complete
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_removed_during_a_walk_does_not_cut_it_short() {
+        // A download's `.part` file can go while the folder is counted, and a
+        // walk that is cut short counts the folder as full.
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..2000 {
+            std::fs::write(d.path().join(format!("f{i}")), b"").unwrap();
+        }
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let churn = {
+            let (stop, dir) = (stop.clone(), d.path().to_path_buf());
+            std::thread::spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    for i in 0..2000 {
+                        let p = dir.join(format!("f{i}"));
+                        std::fs::remove_file(&p).unwrap();
+                        std::fs::write(&p, b"").unwrap();
+                    }
+                }
+            })
+        };
+        let root = std::fs::File::open(d.path()).unwrap();
+        let cut = (0..200)
+            .filter(|_| {
+                let (mut found, mut dirs, mut budget) = (Vec::new(), 0, MEASURE_MAX_ENTRIES);
+                !walk(root.as_fd(), "", 0, &mut found, &mut dirs, &mut budget)
+            })
+            .count();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        churn.join().unwrap();
+        assert_eq!(cut, 0, "of 200 walks");
+    }
 }

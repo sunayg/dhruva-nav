@@ -19,7 +19,7 @@ use crate::error::EngineError;
 type Result<T> = std::result::Result<T, EngineError>;
 
 /// Schema version stored in `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 /// Strikes kept per plugin (older ones are dropped; the rule only needs
 /// the last few minutes).
@@ -70,8 +70,8 @@ CREATE TABLE flags (
 );
 ";
 
-/// What version 2 adds: the user's choice for each field layer (weather
-/// plan, Task B3). `layer` is the engine's id of the field layer, `look`
+/// What version 2 adds: the user's choice for each field layer (field
+/// layers). `layer` is the engine's id of the field layer, `look`
 /// the name of the look.
 const SCHEMA_V2: &str = "
 CREATE TABLE field_layer_prefs (
@@ -99,6 +99,16 @@ CREATE TABLE field_choices (
     on_      INTEGER NOT NULL,
     look     TEXT NOT NULL,
     PRIMARY KEY (plugin, source, quantity, level)
+);
+";
+
+/// Version 4: a plugin says which of its fields show, so the person's
+/// choices for field layers go; what stays is one switch for a plugin.
+const SCHEMA_V4: &str = "
+DROP TABLE field_choices;
+CREATE TABLE plugin_shown (
+    plugin TEXT PRIMARY KEY,
+    on_    INTEGER NOT NULL
 );
 ";
 
@@ -396,6 +406,10 @@ impl PluginStore {
                 migrate_field_choices(&tx)?;
                 tx.pragma_update(None, "user_version", 3)?;
             }
+            if version < 4 {
+                tx.execute_batch(SCHEMA_V4)?;
+                tx.pragma_update(None, "user_version", 4)?;
+            }
             tx.commit()?;
         }
         Ok(PluginStore {
@@ -494,7 +508,7 @@ impl PluginStore {
         Ok(())
     }
 
-    /// Forget a plugin, its settings, layer choices and strikes. The
+    /// Forget a plugin, its settings, choices and strikes. The
     /// trusted author key stays, so reinstalling does not reset trust.
     pub fn remove(&self, id: &str) -> Result<()> {
         let mut conn = self.lock();
@@ -502,7 +516,7 @@ impl PluginStore {
         tx.execute("DELETE FROM plugins WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM plugin_settings WHERE id = ?1", [id])?;
         tx.execute("DELETE FROM layer_prefs WHERE plugin = ?1", [id])?;
-        tx.execute("DELETE FROM field_choices WHERE plugin = ?1", [id])?;
+        tx.execute("DELETE FROM plugin_shown WHERE plugin = ?1", [id])?;
         tx.execute("DELETE FROM strikes WHERE id = ?1", [id])?;
         tx.commit()?;
         Ok(())
@@ -600,45 +614,23 @@ impl PluginStore {
         Ok(())
     }
 
-    /// The user's choice for the field layer of `plugin` with this model
-    /// (`source`), quantity and level (any dataset: a new download keeps
-    /// it): on or off, and the name of the look. `None` when nothing was
-    /// chosen. A row from version 2 (no model) answers for a model with no
-    /// row of its own. The names are the engine's
-    /// (`field_render::choice_key`).
-    pub fn field_choice(
-        &self,
-        plugin: &str,
-        source: &str,
-        quantity: &str,
-        level: &str,
-    ) -> Option<(bool, String)> {
-        self.lock()
-            .query_row(
-                "SELECT on_, look FROM field_choices \
-                 WHERE plugin = ?1 AND source IN (?2, '') AND quantity = ?3 AND level = ?4 \
-                 ORDER BY source = '' LIMIT 1",
-                params![plugin, source, quantity, level],
-                |r| Ok((r.get::<_, i64>(0)? != 0, r.get::<_, String>(1)?)),
-            )
-            .optional()
-            .ok()
-            .flatten()
+    /// The plugins the person switched off.
+    pub fn hidden_plugins(&self) -> Vec<String> {
+        let conn = self.lock();
+        let Ok(mut stmt) = conn.prepare("SELECT plugin FROM plugin_shown WHERE on_ = 0") else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        rows.filter_map(|r| r.ok()).collect()
     }
 
-    pub fn set_field_choice(
-        &self,
-        plugin: &str,
-        source: &str,
-        quantity: &str,
-        level: &str,
-        on: bool,
-        look: &str,
-    ) -> Result<()> {
+    /// The person's switch for a plugin.
+    pub fn set_shown(&self, plugin: &str, on: bool) -> Result<()> {
         self.lock().execute(
-            "INSERT OR REPLACE INTO field_choices (plugin, source, quantity, level, on_, look) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![plugin, source, quantity, level, on, look],
+            "INSERT OR REPLACE INTO plugin_shown (plugin, on_) VALUES (?1, ?2)",
+            params![plugin, on],
         )?;
         Ok(())
     }

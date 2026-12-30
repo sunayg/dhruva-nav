@@ -7,6 +7,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
@@ -50,7 +51,7 @@ void main() {
     required UiSize ui,
     required bool linux,
     ColourModeDto mode = ColourModeDto.day,
-    ValueListenable<String?>? gpsOff,
+    ValueListenable<GpsOff?>? gpsOff,
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
@@ -157,19 +158,12 @@ void main() {
 
         testWidgets('one_mob_over_a_popup_menu_$where', (tester) async {
           await pump(tester, size: size, ui: ui, linux: linux);
-          await openPlace(tester, 'settings');
-          for (final key in ['settingsRow_charts', 'getChartsButton']) {
-            final f = find.byKey(Key(key));
-            await tester.ensureVisible(f);
-            await settleSome(tester);
-            await tester.tap(f);
-            await settleSome(tester);
-          }
-          await tester.tap(find.byKey(const Key('moreButton')));
+          await openPlace(tester, 'routes');
+          await tester.tap(find.byKey(const Key('pageMenu')));
           await settleSome(tester);
-          expect(find.byKey(const Key('refreshListButton')), findsOneWidget);
+          expect(find.byKey(const Key('importGpxButton')), findsOneWidget);
           await oneMobThatWorks(tester, 'pop-up menu on a page');
-          expect(find.byKey(const Key('refreshListButton')), findsOneWidget);
+          expect(find.byKey(const Key('importGpxButton')), findsOneWidget);
         });
 
         testWidgets('one_mob_over_a_sheet_with_its_own_mob_$where', (
@@ -224,7 +218,7 @@ void main() {
           api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
           api.anchor = _watching;
           api.simulating.value = true;
-          final off = ValueNotifier<String?>('Location is off');
+          final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
           addTearDown(off.dispose);
           await pump(tester, size: size, ui: ui, linux: linux, gpsOff: off);
           final banner = find.text('SIMULATOR — not real GPS');
@@ -258,7 +252,7 @@ void main() {
             api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
             api.anchor = _watching;
             api.simulating.value = true;
-            final off = ValueNotifier<String?>('Location is off');
+            final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
             addTearDown(off.dispose);
             await pump(
               tester,

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The chart time and the bar that moves it (weather plan, Task B5; design
+/// The chart time and the bar that moves it (design
 /// §5.3). The time lives in the engine; [ChartTimeController] only asks for
-/// it and asks to change it. The bar shows while a forecast (a field layer)
+/// it and asks to change it. The bar shows while a field layer
 /// or a time-based plugin layer is on. The boat, track, route and alarms
-/// always stay at now: only forecasts and timed layers move.
+/// always stay at now: only fields and timed layers move.
 ///
 /// The engine's `set_chart_time` does nothing where there is no plugin
 /// system. The controller therefore never assumes a change took: after each
@@ -21,7 +21,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import 'panel_units.dart';
-import 'weather_format.dart';
+import 'field_format.dart';
 
 /// Reads the field layers, the steps and the chart time, and moves the
 /// chart time. One for the chart screen; the Layers sheet tells it when it
@@ -32,18 +32,25 @@ class ChartTimeController extends ChangeNotifier {
     this.playStep = const Duration(hours: 1),
     this.playEvery = const Duration(milliseconds: 500),
     int Function()? nowMs,
+    this.place,
   }) : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
        time = api.chartTime();
 
   final EngineApi api;
 
-  /// How much forecast one play tick moves (1 h, every 0.5 s).
+  /// How much time one play tick moves (1 h, every 0.5 s).
   final Duration playStep;
   final Duration playEvery;
   final int Function() _nowMs;
 
-  /// The weather field layers, as the engine had them at the last read.
+  /// The field layers, as the engine had them at the last read.
   List<FieldLayerDto> fields = const [];
+
+  /// The middle of the chart: where the data may have ended.
+  final LatLonDto Function()? place;
+
+  /// The plugins whose shown fields have no data at [time] there.
+  List<FieldGapDto> gaps = const [];
 
   /// A time-based plugin layer is on.
   bool timedPlugin = false;
@@ -96,12 +103,12 @@ class ChartTimeController extends ChangeNotifier {
       final s = await api.chartTimeSteps();
       if (_disposed || gen != _gen) return;
       fields = f;
-      timedPlugin = p.any((l) => l.on_ && l.timed);
+      timedPlugin = p.any((l) => l.on_ && l.timed && api.pluginShown(l.plugin));
       steps = s;
       time = api.chartTime();
       if (!visible) {
         // Nothing moves with time any more: the chart goes back to now, so
-        // no forecast is left behind where no bar can bring it back.
+        // no later time is left behind where no bar can bring it back.
         _stopPlaying();
         if (!time.isNow) {
           api.setChartTime(null);
@@ -109,10 +116,29 @@ class ChartTimeController extends ChangeNotifier {
         }
       }
       _syncMinute();
+      _findGaps();
       notifyListeners();
     } catch (e) {
-      debugPrint('Could not read the weather layers: $e');
+      debugPrint('Could not read the field layers: $e');
     }
+  }
+
+  void _findGaps() {
+    final at = place?.call();
+    try {
+      gaps = at == null || !fields.any((f) => f.on_)
+          ? const []
+          : api.fieldGaps(at.lat, at.lon, time.utcMs);
+    } catch (e) {
+      debugPrint('Could not read where the data ends: $e');
+    }
+  }
+
+  /// The chart came to rest: the data there may end at another time.
+  void readGaps() {
+    final before = gaps;
+    _findGaps();
+    if (!listEquals(before, gaps)) notifyListeners();
   }
 
   void _syncMinute() {
@@ -133,6 +159,7 @@ class ChartTimeController extends ChangeNotifier {
     final t = api.chartTime();
     final took = ms == null ? t.isNow : !t.isNow && t.utcMs == ms;
     time = t;
+    _findGaps();
     notifyListeners();
     return took;
   }
@@ -147,7 +174,7 @@ class ChartTimeController extends ChangeNotifier {
   }
 
   /// The rows again after a move by hand: at another time a layer may show
-  /// another run (an older one where the newest has no forecast), and the
+  /// another run (an older one where the newest has no data), and the
   /// row names the run shown. Not on every Play tick; at its end.
   void _reread() {
     if (!_disposed) unawaited(refresh());
@@ -219,26 +246,76 @@ class ChartTimeController extends ChangeNotifier {
 /// shows nothing while no time-based layer is on. It lives in the chart
 /// page's column, above the instrument strip, so it covers no strip.
 class TimeBar extends StatelessWidget {
-  const TimeBar({super.key, required this.controller, required this.units});
+  const TimeBar({
+    super.key,
+    required this.controller,
+    required this.units,
+    this.onGap,
+  });
 
   final ChartTimeController controller;
   final PanelUnits units;
+
+  /// What a tap on a plugin's line does; none where there is nowhere to go.
+  final VoidCallback? Function(String plugin)? onGap;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
     builder: (context, _) {
       if (!controller.visible) return const SizedBox.shrink();
-      return _TimeBarBody(controller: controller, units: units);
+      return _TimeBarBody(controller: controller, units: units, onGap: onGap);
     },
   );
 }
 
 class _TimeBarBody extends StatelessWidget {
-  const _TimeBarBody({required this.controller, required this.units});
+  const _TimeBarBody({
+    required this.controller,
+    required this.units,
+    required this.onGap,
+  });
 
   final ChartTimeController controller;
   final PanelUnits units;
+  final VoidCallback? Function(String plugin)? onGap;
+
+  /// The line that says the data has ended (for example, "Buoys: no wind
+  /// data after Fri 12:00"), so that an empty chart is never read as calm.
+  Widget _gapLine(BuildContext context, FieldGapDto g, Color caution) {
+    final sizes = DhruvaSizes.of(context);
+    final what = {
+      for (final q in g.quantities)
+        if (quantityName(q).isNotEmpty) quantityName(q).toLowerCase(),
+    };
+    final words =
+        '${g.pluginName}: no ${what.isEmpty ? '' : '${what.join(' or ')} '}'
+        'data ${g.before ? 'before' : 'after'} '
+        '${dayTime(g.edgeMs.toInt(), units)}';
+    final tap = onGap?.call(g.plugin);
+    return InkWell(
+      key: Key('fieldGap_${g.plugin}'),
+      onTap: tap,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: sizes.tapFloor),
+        child: Row(
+          children: [
+            Icon(Icons.warning_amber, color: caution),
+            SizedBox(width: sizes.gapSmall),
+            Expanded(
+              child: Text(
+                words,
+                style: Theme.of(context).textTheme.titleMedium
+                    ?.copyWith(color: caution, fontWeight: FontWeight.w800),
+              ),
+            ),
+            // A tap opens the plugin's panel.
+            if (tap != null) Icon(Icons.chevron_right, color: caution),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -270,6 +347,7 @@ class _TimeBarBody extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              for (final g in c.gaps) _gapLine(context, g, caution),
               ConstrainedBox(
                 // The same height with and without the Now button, so the
                 // bar does not jump when the time moves off now.
@@ -360,8 +438,8 @@ class _TimeBarBody extends StatelessWidget {
   }
 }
 
-/// The slider: the forecast's span, a thumb at the chart time, a thin mark
-/// at now and a tick with its weekday at each midnight.
+/// The slider: the data's span, a thumb at the chart time if the span has it,
+/// a thin mark at now and a tick with its weekday at each midnight.
 class _TimeSlider extends StatefulWidget {
   const _TimeSlider({required this.controller, required this.units});
 
@@ -401,7 +479,7 @@ class _TimeSliderState extends State<_TimeSlider> {
         final w = box.maxWidth;
         return Semantics(
           slider: true,
-          label: 'Forecast time',
+          label: 'Chart time',
           value: dayTime(shown, widget.units),
           increasedValue: c.nextStep == null
               ? null
@@ -539,11 +617,15 @@ class _SliderPainter extends CustomPainter {
           ..strokeWidth = nowWidth,
       );
     }
-    canvas.drawCircle(
-      Offset(_x(at.clamp(from, to), w), trackY),
-      radius,
-      Paint()..color = thumb,
-    );
+    // At a time the slider doesn't have (now, once the data has ended) there
+    // is no thumb: on the last step it would say that the chart is there.
+    if (at >= from && at <= to) {
+      canvas.drawCircle(
+        Offset(_x(at, w), trackY),
+        radius,
+        Paint()..color = thumb,
+      );
+    }
   }
 
   @override

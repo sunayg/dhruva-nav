@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/app.dart';
@@ -11,7 +12,7 @@ import 'package:dhruva/settings/display_settings_page.dart';
 import 'package:dhruva/settings/gps_settings_page.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
-import 'package:dhruva/settings/vector_settings_section.dart';
+import 'package:dhruva/settings/s52_settings_store.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/dhruva_page.dart';
 import 'package:flutter/foundation.dart';
@@ -173,7 +174,7 @@ void main() {
       DhruvaApp(
         api: api,
         initialSize: UiSize.compact,
-        gpsOff: ValueNotifier('Location is off'),
+        gpsOff: ValueNotifier(GpsOff.locationOff),
         alarmService: FakeAlarmService(),
         alarmPlayer: FakeAlarmPlayer(),
       ),
@@ -181,12 +182,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
     expect(find.byKey(const Key('anchorStrip')), findsOneWidget);
-    final text = tester.widget<Text>(
-      find.descendant(
-        of: find.byKey(const Key('gpsOffBanner')),
-        matching: find.byType(Text),
-      ),
-    );
+    final text = tester.widget<Text>(find.text('GPS is off'));
     expect(text.style?.fontWeight, FontWeight.w800);
     expect(
       DhruvaSizes.of(tester.element(find.byKey(const Key('anchorStrip')))),
@@ -215,7 +211,7 @@ void main() {
           await tester.pump(const Duration(milliseconds: 100));
           final strip = find.byKey(const Key('s52RestoreStrip'));
           expect(strip, findsOneWidget);
-          expect(find.text(s52RestoreNotice), findsOneWidget);
+          expect(find.text(s52StripText(api.s52.safetyM)), findsOneWidget);
           final sizes = DhruvaSizes.of(tester.element(strip));
           expect(
             sizes,
@@ -227,16 +223,15 @@ void main() {
             tester.getSize(strip).height,
             greaterThanOrEqualTo(sizes.bannerMin),
           );
-          // A tap opens Charts > Vector charts, where the depths are fixed.
+          // A tap opens Charts > Depths, where the depths are fixed.
           await tester.tap(strip);
           await tester.pumpAndSettle();
-          expect(find.byKey(const Key('vectorChartsPage')), findsOneWidget);
+          expect(find.byKey(const Key('depthsPage')), findsOneWidget);
           // Saving the depths clears it; back on the chart the strip is gone.
           api.saveS52Depths(api.s52);
           await tester.pump(const Duration(milliseconds: 100));
-          Navigator.of(
-            tester.element(find.byKey(const Key('vectorChartsPage'))),
-          ).pop();
+          Navigator.of(tester.element(find.byKey(const Key('depthsPage'))))
+              .pop();
           await tester.pumpAndSettle();
           expect(find.byKey(const Key('s52RestoreStrip')), findsNothing);
         },

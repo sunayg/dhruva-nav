@@ -664,41 +664,6 @@ fn shown_dataset_never_evicted() {
     assert!(!s.list(A, false).iter().any(|f| f.id == a1));
 }
 
-/// A layer whose pref is on is shown with no call from the app: the store
-/// pins its dataset as soon as it is published (after a restart the app has
-/// not asked yet).
-#[test]
-fn pins_follow_the_prefs_on_publish_with_no_app_call() {
-    let d = TempDir::new().unwrap();
-    let plugins = PluginStore::open(d.path()).unwrap();
-    // The choice is kept for the plugin, quantity and level.
-    plugins
-        .set_field_choice(
-            A,
-            "test model",
-            "PressureMslPa",
-            "surface",
-            true,
-            "isolines",
-        )
-        .unwrap();
-    let plugins = Arc::new(plugins);
-    // A's half (50,000) holds one 40,000 field.
-    let s = store_with(d.path(), 100_000, 50_000);
-    s.set_pin_source(dhruva_engine::plugins::field_render::pin_source(
-        plugins,
-        Arc::new(|| 0),
-    ));
-    let a1 = small(&s, A, "shown").unwrap();
-    // Nothing else asked: a second dataset must not push it out.
-    assert_eq!(small(&s, A, "next"), Err(HostError::TooLarge));
-    let ids: Vec<String> = s.list(A, true).iter().map(|f| f.id.clone()).collect();
-    assert_eq!(ids, vec![a1.clone()]);
-    // Removing it takes the pin with it: the next one fits.
-    s.remove(A, &a1).unwrap();
-    small(&s, A, "next").expect("room again");
-}
-
 /// Two repins that finish in the opposite order: the one that began later
 /// has the newer view, and an older list never replaces it.
 #[test]
@@ -1778,9 +1743,9 @@ fn field_abort_request_drops_the_upload_and_its_file() {
 
 // ---------------------------------------------------------------- weather at a point (Task B4)
 
-mod weather_at {
+mod values_at {
     use super::rig::{self, Rig};
-    use dhruva_engine::plugins::field_render::{WeatherNumber, WeatherValue};
+    use dhruva_engine::plugins::field_render::{FieldNumber, PointValue};
     use dhruva_plugin_protocol::*;
 
     const HOUR: i64 = 3_600_000;
@@ -1846,7 +1811,7 @@ mod weather_at {
         r.engine.set_field_layer(&l.id, true, l.look).unwrap();
     }
 
-    fn quantities(v: &[WeatherValue]) -> Vec<FieldQuantity> {
+    fn quantities(v: &[PointValue]) -> Vec<FieldQuantity> {
         v.iter().map(|w| w.quantity).collect()
     }
 
@@ -1866,7 +1831,7 @@ mod weather_at {
         assert!(r.engine.field_layers().iter().all(|l| !l.stopped));
         // The gust and the wave height are published but not shown, though
         // they are in a dataset that has layers on.
-        let v = r.engine.weather_at(5.0, 5.0);
+        let v = r.engine.fields_at(5.0, 5.0);
         assert_eq!(
             quantities(&v),
             vec![
@@ -1875,18 +1840,18 @@ mod weather_at {
                 FieldQuantity::PressureMslPa
             ]
         );
-        assert_eq!(v[0].value, WeatherNumber::Vector { u: 3.0, v: 4.0 });
+        assert_eq!(v[0].value, FieldNumber::Vector { u: 3.0, v: 4.0 });
         assert_eq!(v[0].source, "Test model");
         assert_eq!(v[0].run_ms, T0);
         assert_eq!(v[0].valid_ms, T0 + HOUR);
         assert_eq!(v[0].step_offset_h, 1.0);
-        assert_eq!(v[1].value, WeatherNumber::Scalar(101_300.0));
-        assert_eq!(v[2].value, WeatherNumber::Scalar(100_000.0));
+        assert_eq!(v[1].value, FieldNumber::Scalar(101_300.0));
+        assert_eq!(v[2].value, FieldNumber::Scalar(100_000.0));
         // Stable between calls.
-        assert_eq!(r.engine.weather_at(5.0, 5.0), v);
+        assert_eq!(r.engine.fields_at(5.0, 5.0), v);
         // The chart time moves the answer; the offset is one decimal.
         r.engine.set_chart_time(Some(T0 + HOUR + HOUR / 4));
-        let w = r.engine.weather_at(5.0, 5.0);
+        let w = r.engine.fields_at(5.0, 5.0);
         assert_eq!(w[0].valid_ms, T0 + HOUR + HOUR / 4);
         assert_eq!(w[0].step_offset_h, 1.3);
     }
@@ -1936,7 +1901,7 @@ mod weather_at {
         on(&r, FieldQuantity::PressureMslPa, A);
         for at in [i64::MIN, i64::MIN + 1, -1, i64::MAX - 1, i64::MAX] {
             r.engine.set_chart_time(Some(at));
-            assert!(r.engine.weather_at(5.0, 5.0).is_empty(), "at {at}");
+            assert!(r.engine.fields_at(5.0, 5.0).is_empty(), "at {at}");
         }
     }
 
@@ -1945,18 +1910,18 @@ mod weather_at {
         let r = rig();
         publish(&r, A, "gfs", FieldQuantity::WindMps, |_| 1.0);
         on(&r, FieldQuantity::WindMps, A);
-        assert_eq!(r.engine.weather_at(5.0, 5.0).len(), 1);
+        assert_eq!(r.engine.fields_at(5.0, 5.0).len(), 1);
         // Off the area.
-        assert!(r.engine.weather_at(50.0, 5.0).is_empty());
+        assert!(r.engine.fields_at(50.0, 5.0).is_empty());
         // Out of the time range.
         r.engine.set_chart_time(Some(T0 + 10 * HOUR));
-        assert!(r.engine.weather_at(5.0, 5.0).is_empty());
+        assert!(r.engine.fields_at(5.0, 5.0).is_empty());
         // A point that is no point.
-        assert!(r.engine.weather_at(f64::NAN, 5.0).is_empty());
+        assert!(r.engine.fields_at(f64::NAN, 5.0).is_empty());
         // Nothing on: nothing.
         let r = rig();
-        publish(&r, A, "gfs", FieldQuantity::WindMps, |_| 1.0);
-        assert!(r.engine.weather_at(5.0, 5.0).is_empty());
+        publish(&r, A, "gfs", FieldQuantity::PressureMslPa, |_| 101_300.0);
+        assert!(r.engine.fields_at(5.0, 5.0).is_empty());
     }
 
     #[test]
@@ -1976,7 +1941,7 @@ mod weather_at {
         ] {
             on(&r, q, A);
         }
-        let v = r.engine.weather_at(5.0, 5.0);
+        let v = r.engine.fields_at(5.0, 5.0);
         assert_eq!(quantities(&v), vec![FieldQuantity::CurrentMps]);
     }
 
@@ -1985,13 +1950,13 @@ mod weather_at {
         let r = rig();
         publish(&r, A, "gfs", FieldQuantity::WindMps, |c| [3.0, 4.0][c]);
         on(&r, FieldQuantity::WindMps, A);
-        let here = r.engine.weather_at(5.0, 5.0);
+        let here = r.engine.fields_at(5.0, 5.0);
         assert_eq!(here.len(), 1);
         // 365° is 5°: the same point, not "not on Earth".
-        assert_eq!(r.engine.weather_at(5.0, 365.0), here);
-        assert_eq!(r.engine.weather_at(5.0, -355.0), here);
+        assert_eq!(r.engine.fields_at(5.0, 365.0), here);
+        assert_eq!(r.engine.fields_at(5.0, -355.0), here);
         // 190° is -170°: off this area, but a point all the same.
-        assert!(r.engine.weather_at(5.0, 190.0).is_empty());
+        assert!(r.engine.fields_at(5.0, 190.0).is_empty());
     }
 
     #[test]
@@ -2018,7 +1983,7 @@ mod weather_at {
             .unwrap()
             .set_len(bytes / 2)
             .unwrap();
-        let v = r.engine.weather_at(5.0, 5.0);
+        let v = r.engine.fields_at(5.0, 5.0);
         assert_eq!(v.len(), 1, "{v:?}");
     }
 }

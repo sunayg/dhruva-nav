@@ -166,16 +166,15 @@ fn newer_schema_is_refused() {
     assert!(PluginStore::open(dir.path()).is_err());
 }
 
-/// A version 2 file (field layer choices by layer id) opens as version 3:
-/// one choice for each plugin, quantity and level, the latest kept. The old
-/// rows had no model: they stand for any model until one is chosen.
+/// A version 2 file (field layer choices by layer id) opens: the choices go
+/// with the layer rows, and each plugin has one switch.
 #[test]
-fn v2_field_layer_prefs_become_v3_choices() {
+fn a_version_2_database_opens_with_no_layer_choices() {
     let dir = tempfile::tempdir().unwrap();
     drop(PluginStore::open(dir.path()).unwrap());
     let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
     c.execute_batch(
-        "DROP TABLE field_choices;
+        "DROP TABLE plugin_shown;
          CREATE TABLE field_layer_prefs (
              plugin TEXT NOT NULL,
              layer  TEXT NOT NULL,
@@ -185,66 +184,31 @@ fn v2_field_layer_prefs_become_v3_choices() {
          );
          INSERT INTO field_layer_prefs VALUES
              ('org.a', 'org.a/gfs.1/WindMps/surface', 0, 'barbs'),
-             ('org.a', 'org.a/gfs.2/WindMps/surface', 1, 'shading'),
-             ('org.a', 'org.a/gfs.2/PressureMslPa/surface', 1, 'isolines'),
-             ('org.a', 'org.a/gfs.2/WindMps/10m', 1, 'arrows'),
-             ('org.b', 'org.b/x/WindMps/surface', 0, 'numbers'),
              ('org.b', 'junk', 1, 'barbs');
          PRAGMA user_version = 2;",
     )
     .unwrap();
     drop(c);
     let s = PluginStore::open(dir.path()).unwrap();
-    assert_eq!(
-        s.field_choice("org.a", "GFS", "WindMps", "surface"),
-        Some((true, "shading".to_string())),
-        "the latest choice"
-    );
-    assert_eq!(
-        s.field_choice("org.a", "GFS", "PressureMslPa", "surface"),
-        Some((true, "isolines".to_string()))
-    );
-    assert_eq!(
-        s.field_choice("org.a", "GFS", "WindMps", "10m"),
-        Some((true, "arrows".to_string()))
-    );
-    assert_eq!(
-        s.field_choice("org.b", "GFS", "WindMps", "surface"),
-        Some((false, "numbers".to_string()))
-    );
+    assert!(s.hidden_plugins().is_empty());
+    s.set_shown("org.a", false).unwrap();
+    s.set_shown("org.b", false).unwrap();
+    s.set_shown("org.b", true).unwrap();
     drop(s);
-    let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
-    let version: i64 = c
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(version, 3);
-    let rows: i64 = c
-        .query_row("SELECT COUNT(*) FROM field_choices", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(rows, 4, "the bad row is dropped");
-    drop(c);
-    // A choice for one model is that model's; the old row stays for others.
     let s = PluginStore::open(dir.path()).unwrap();
-    s.set_field_choice("org.a", "GFS", "WindMps", "surface", false, "barbs")
-        .unwrap();
-    assert_eq!(
-        s.field_choice("org.a", "GFS", "WindMps", "surface"),
-        Some((false, "barbs".to_string()))
-    );
-    assert_eq!(
-        s.field_choice("org.a", "ECMWF", "WindMps", "surface"),
-        Some((true, "shading".to_string()))
-    );
+    assert_eq!(s.hidden_plugins(), ["org.a"]);
+    s.remove("org.a").unwrap();
+    assert!(s.hidden_plugins().is_empty());
     drop(s);
     let c = Connection::open(dir.path().join("plugins.sqlite")).unwrap();
-    let old: i64 = c
+    let left: i64 = c
         .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'field_layer_prefs'",
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'field_%'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(old, 0, "the old table is gone");
+    assert_eq!(left, 0);
 }
 
 fn insert_raw(dir: &std::path::Path, id: &str, sha: &[u8], key: Option<&[u8]>, granted: &str) {

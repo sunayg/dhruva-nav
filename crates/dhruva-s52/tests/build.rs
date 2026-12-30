@@ -4269,19 +4269,29 @@ fn cm93_light_arc_shrinks_s57_does_not() {
     let (s17, w_s17) = arc(17, false, None);
     let r57 = s17;
     assert!(r57 > 100.0, "no arc: {r57}");
-    // Zoom 10: the arc is kilometres of ground; x is 0.5.
-    let (s10, w_s10) = arc(10, false, None);
-    let (c10, w_c10) = arc(10, true, None);
+    // Zoom 10: the arc is kilometres of ground. The S-57 arc keeps its
+    // size; a CM93 light shows a plain flare above 1:160 000 (see
+    // `thin.rs`), so its rings are checked at zoom 12 (about 1:110 000).
+    let (s10, _) = arc(10, false, None);
     assert!((s10 - r57).abs() < 1.0, "S-57 radius {s10}, want {r57}");
-    assert!((c10 - r57 / 2.0).abs() < 1.0, "CM93 radius {c10}");
-    assert!(w_c10 <= w_s10 && w_c10 <= (c10 / 16.0 / 10.0) as f32 + 0.01);
+    let (c10, _) = arc(10, true, None);
+    assert_eq!(c10, 0.0, "CM93 rings at 1:440 000");
+    let (s12, w_s12) = arc(12, false, None);
+    let (c12, w_c12) = arc(12, true, None);
+    let scale12 = view_scale(tile_at(ll(40.07, -73.95), 12), LOGICAL_PX_PER_MM);
+    let x =
+        (1000.0 / (r57 / 16.0 / f64::from(LOGICAL_PX_PER_MM) / 1000.0 * scale12)).clamp(0.5, 1.0);
+    assert!((s12 - r57).abs() < 1.0, "S-57 radius {s12}, want {r57}");
+    assert!((c12 - r57 * x).abs() < 1.0, "CM93 radius {c12}, x {x}");
+    assert!(x < 0.9, "the zoom does not test the shrink: x {x}");
+    assert!(w_c12 <= w_s12 && w_c12 <= (c12 / 16.0 / 10.0) as f32 + 0.01);
     // Zoom 17: under a kilometre of ground; x is 1.
     let (c17, w_c17) = arc(17, true, None);
     assert!((c17 - s17).abs() < 0.01, "CM93 radius {c17}, S-57 {s17}");
     assert_eq!(w_c17, w_s17);
     // A light with a SCAMIN keeps its size, in CM93 as in S-57.
-    let (c10_scamin, _) = arc(10, true, Some(50_000_000));
-    assert!((c10_scamin - r57).abs() < 1.0, "{c10_scamin}");
+    let (c12_scamin, _) = arc(12, true, Some(50_000_000));
+    assert!((c12_scamin - r57).abs() < 1.0, "{c12_scamin}");
 }
 
 // Shared edges (issue #30): an edge two features use is stroked once, by
@@ -4619,4 +4629,172 @@ fn real_cells_stroke_shared_edges_once() {
         println!("{name}: {safety} safety-contour edges checked");
     }
     assert!(checked > 0, "no shared edge to check");
+}
+
+/// Whether one disc of `list` holds the whole sprite of symbol `id` put at
+/// `at`.
+fn covered(list: &DrawList, id: u16, at: [f32; 2]) -> bool {
+    let d = &lib().symbols()[usize::from(id)];
+    let per_px = 16.0; // tile units to a logical pixel
+    let px = f64::from(LOGICAL_PX_PER_MM);
+    let size = [0, 1].map(|i| f64::from(d.size_mm[i]) * px * per_px);
+    let from = [0, 1].map(|i| {
+        f64::from(at[i]) - f64::from(d.pivot[i]) / f64::from(d.atlas_rect[i + 2]) * size[i]
+    });
+    clears(list).iter().any(|(r, p)| {
+        p.len() == 1
+            && [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
+                .iter()
+                .all(|(u, v)| {
+                    let dx = from[0] + u * size[0] - f64::from(p[0][0]);
+                    let dy = from[1] + v * size[1] - f64::from(p[0][1]);
+                    dx.hypot(dy) <= f64::from(*r) * per_px
+                })
+    })
+}
+
+/// The clear shapes of a list: what a tint drawn over it leaves alone.
+fn clears(list: &DrawList) -> Vec<(f32, Vec<[f32; 2]>)> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Clear { radius_px, points } => Some((*radius_px, points.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn dangers_say_what_a_tint_leaves_clear() {
+    let c = ll(40.05, -73.95);
+    let t = tile_at(c, 14);
+    let line = vec![ll(40.049, -73.951), ll(40.051, -73.949)];
+    let cover = square(c, 0.05);
+    let list = |features: Vec<Feature>| {
+        let cell = hand_cell(20_000, cover.clone(), features);
+        let r = VectorRequest {
+            settings: other(),
+            ..request(t)
+        };
+        build_draw_list(&[&cell], &r, lib())
+    };
+
+    // A rock: a disc on its symbol.
+    let l = list(vec![feature(
+        "UWTROC",
+        Geometry::Point(c),
+        &[("WATLEV", "3")],
+    )]);
+    let marks = symbols(&l);
+    assert!(!marks.is_empty());
+    for (id, at) in marks {
+        assert!(covered(&l, id, at), "{id} at {at:?}");
+    }
+
+    // An islet drawn as a dot on land.
+    let l = list(vec![feature("LNDARE", Geometry::Point(c), &[])]);
+    assert!(!symbols(&l).is_empty());
+    for (id, at) in symbols(&l) {
+        assert!(covered(&l, id, at), "{id} at {at:?}");
+    }
+
+    // A line obstruction: a band along it.
+    let l = list(vec![feature(
+        "OBSTRN",
+        Geometry::Line(vec![line.clone()]),
+        &[],
+    )]);
+    let found = clears(&l);
+    assert!(
+        found.iter().any(|(_, p)| p.len() >= 2
+            && near(p[0], units(line[0], t), 1.0)
+            && near(*p.last().unwrap(), units(line[1], t), 1.0)),
+        "{found:?}"
+    );
+
+    // An area: a band round its edge.
+    let ring = square(c, 0.001);
+    let l = list(vec![feature(
+        "WRECKS",
+        Geometry::Area(vec![ring.clone()]),
+        &[("VALSOU", "3")],
+    )]);
+    assert!(clears(&l).iter().any(|(_, p)| p.len() >= 4));
+
+    // Foul ground: each mark of its pattern too.
+    let l = list(vec![feature(
+        "OBSTRN",
+        Geometry::Area(vec![square(c, 0.004)]),
+        &[("CATOBS", "6"), ("WATLEV", "3")],
+    )]);
+    let marks = pattern_marks(&l);
+    assert!(!marks.is_empty());
+    for (id, at) in marks {
+        assert!(covered(&l, id, at), "{id} at {at:?}");
+    }
+
+    // A buoy and a coastline are no dangers.
+    let l = list(vec![
+        feature("BOYCAR", Geometry::Point(c), &[("CATCAM", "1")]),
+        feature("COALNE", Geometry::Line(vec![line.clone()]), &[]),
+    ]);
+    assert!(clears(&l).is_empty());
+
+    // The list round trips.
+    let l = list(vec![feature("OBSTRN", Geometry::Line(vec![line]), &[])]);
+    assert_eq!(DrawList::decode(&l.encode()).unwrap(), l);
+}
+
+/// A danger drawn smaller when zoomed out keeps a hole that covers it and
+/// is no bigger than that.
+#[test]
+fn a_clear_hole_follows_the_size_a_danger_is_drawn_at() {
+    let c = ll(40.05, -73.95);
+    for class in ["WRECKS", "UWTROC", "OBSTRN"] {
+        let cell = hand_cell(
+            20_000,
+            square(c, 2.0),
+            vec![feature(class, Geometry::Point(c), &[("WATLEV", "3")])],
+        );
+        // (tile zoom, sizes of the symbol's sprite, hole radius) at full
+        // size (z14) and zoomed out above 1:160,000 (z10).
+        let at_zoom = |z: u8| {
+            let r = VectorRequest {
+                settings: other(),
+                ..request(tile_at(c, z))
+            };
+            let l = build_draw_list(&[&cell], &r, lib());
+            let (id, at, size) = l
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    DrawItem::Symbol { id, at, size, .. } => Some((*id, *at, *size)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{class} at z{z}: no symbol"));
+            let discs = clears(&l);
+            assert_eq!(discs.len(), 1, "{class} at z{z}");
+            let d = &lib().symbols()[usize::from(id)];
+            let per_px = 16.0; // tile units to a logical pixel
+            let units = f64::from(LOGICAL_PX_PER_MM) * per_px * f64::from(size);
+            let wh = [0, 1].map(|i| f64::from(d.size_mm[i]) * units);
+            let from = [0, 1].map(|i| {
+                f64::from(at[i]) - f64::from(d.pivot[i]) / f64::from(d.atlas_rect[i + 2]) * wh[i]
+            });
+            let (r_px, centre) = (f64::from(discs[0].0), discs[0].1[0]);
+            for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                let dx = from[0] + u * wh[0] - f64::from(centre[0]);
+                let dy = from[1] + v * wh[1] - f64::from(centre[1]);
+                assert!(dx.hypot(dy) <= r_px * per_px, "{class} at z{z}: tinted");
+            }
+            let tight = wh[0].hypot(wh[1]) / 2.0 / per_px;
+            assert!(r_px <= tight + 1.5, "{class} at z{z}: {r_px} for {tight}");
+            (size, r_px)
+        };
+        let (near_size, near_r) = at_zoom(14);
+        let (far_size, far_r) = at_zoom(10);
+        assert_eq!(near_size, 1.0, "{class}");
+        assert!(far_size < 1.0, "{class}: not drawn smaller at z10");
+        assert!(far_r < near_r, "{class}: {far_r} not under {near_r}");
+    }
 }

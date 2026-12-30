@@ -15,7 +15,7 @@ void main() {
     ValueChanged<ColourModeDto>? onSetMode,
     bool recording = false,
     VoidCallback? onMarkHere,
-    String? markHereBlocked,
+    bool noPosition = false,
     AnchorButton anchor = AnchorButton.ready,
     VoidCallback? onAnchor,
     bool showCharts = false,
@@ -39,7 +39,7 @@ void main() {
               onSetMode: onSetMode ?? (_) {},
               recording: recording,
               onMarkHere: onMarkHere,
-              markHereBlocked: markHereBlocked,
+              noPosition: noPosition,
               onToggleTrack: onToggleTrack ?? () {},
               onNewRoute: onNewRoute ?? () {},
               anchor: anchor,
@@ -76,9 +76,9 @@ void main() {
   testWidgets('track_button_shows_recording', (tester) async {
     await pumpMenu(tester);
     expect(find.text('Start track'), findsOneWidget);
-    expect(find.text('Stop track · recording'), findsNothing);
+    expect(find.text('Stop track'), findsNothing);
     await pumpMenu(tester, recording: true);
-    expect(find.text('Stop track · recording'), findsOneWidget);
+    expect(find.text('Stop track'), findsOneWidget);
     expect(find.text('Start track'), findsNothing);
     expect(
       find.descendant(
@@ -120,10 +120,12 @@ void main() {
     await pumpMenu(
       tester,
       onMarkHere: () => n++,
-      markHereBlocked: 'No GPS fix',
+      noPosition: true,
+      onToggleTrack: () => n++,
     );
-    expect(find.text('No GPS fix'), findsOneWidget);
+    expect(find.text('Mark here and Start track need GPS.'), findsOneWidget);
     await tester.tap(find.byKey(const Key('menuMarkHere')));
+    await tester.tap(find.byKey(const Key('menuTrack')));
     expect(n, 0);
   });
 

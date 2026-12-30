@@ -67,6 +67,7 @@ impl Guest for StorageProbe {
             panels: vec![PanelInfo {
                 id: PANEL.to_string(),
                 title: "Storage probe".to_string(),
+                menu: true,
             }],
             ..empty_offers()
         })

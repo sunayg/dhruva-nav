@@ -434,7 +434,7 @@ mod tests {
             "a.part",
             ".part",
             "x y",
-            "gfs forecast.grb2",
+            "two words.grb2",
             "ü.txt",
             &"x".repeat(129),
         ] {

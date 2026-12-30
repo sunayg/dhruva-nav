@@ -17,8 +17,9 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use dhruva_charts::ChartKind;
 use dhruva_core::{Bounds, ColourMode, LatLon};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, ChartHereState, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, MobState, OpenHooks, PositionFix, SimConfig, ViewArea, ViewCoverage, motion::Motion,
+    AnchorConfig, AnchorState, CHART_EXPECTED_ZOOM, ChartCard, ChartHereState, Engine,
+    EngineConfig, EngineError, EngineEvent, FixSource, MobState, OpenHooks, PositionFix, SimConfig,
+    ViewArea, ViewCoverage, motion::Motion,
 };
 use tempfile::TempDir;
 
@@ -2359,6 +2360,22 @@ mod groups {
     }
 
     #[test]
+    fn a_folders_shown_name_is_its_own_or_the_given_one() {
+        let f = fixture();
+        let e = open_fx(&f);
+        assert_eq!(e.chart_folder_name(&f.a), "a");
+        e.rename_chart_folder(&f.a, "Harbour").unwrap();
+        assert_eq!(e.chart_folder_name(&f.a), "Harbour");
+        // A trailing slash is the same folder.
+        let slash = PathBuf::from(format!("{}/", f.a.display()));
+        assert_eq!(e.chart_folder_name(&slash), "Harbour");
+        e.rename_chart_folder(&f.a, " ").unwrap();
+        assert_eq!(e.chart_folder_name(&slash), "a");
+        // A folder the engine does not know is its last part.
+        assert_eq!(e.chart_folder_name(Path::new("/no/such/Card/")), "Card");
+    }
+
+    #[test]
     fn folder_rename_is_saved_and_names_its_auto_group() {
         let f = fixture();
         let a_group = |e: &Engine| {
@@ -2630,6 +2647,83 @@ mod groups {
         e.set_chart_on(&f.b.join("pack.mbtiles"), false, here())
             .unwrap();
         assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
+    }
+
+    // The card at the top of the chart (`chart_card`).
+
+    #[test]
+    fn chart_card_says_no_charts_yet_at_any_zoom() {
+        let dir = TempDir::new().unwrap();
+        let clock = FakeClock::new();
+        let e = open(config(dir.path(), &clock));
+        assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
+        for z in [0, CHART_EXPECTED_ZOOM, 18] {
+            assert_eq!(e.chart_card(here(), z), Some(ChartCard::NoCharts));
+        }
+    }
+
+    #[test]
+    fn chart_card_says_no_chart_here_only_close_in_and_uncovered() {
+        let f = fixture();
+        let e = open_fx(&f);
+        let z = CHART_EXPECTED_ZOOM;
+        assert_eq!(e.chart_card(here(), z), None);
+        assert_eq!(e.chart_card(nowhere(), z - 1), None);
+        assert_eq!(e.chart_card(nowhere(), z), Some(ChartCard::NoChartHere));
+    }
+
+    #[test]
+    fn chart_card_leaves_charts_off_or_outside_the_group_to_their_own_notice() {
+        let f = fixture();
+        let e = open_fx(&f);
+        let (pa, pb) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
+        let z = CHART_EXPECTED_ZOOM;
+        // A group that holds no chart here: the group's message says so.
+        let empty = group("ge", "Empty", &f.dir.path().join("none"));
+        e.save_chart_group(&empty).unwrap();
+        e.set_active_chart_group(Some("ge")).unwrap();
+        assert_eq!(e.view_coverage(here(), z), ViewCoverage::Nothing);
+        assert_eq!(e.chart_card(here(), z), None);
+        assert_eq!(e.chart_card(nowhere(), z), Some(ChartCard::NoChartHere));
+        // Switched off, or hidden in Settings: still loaded, and here.
+        e.set_active_chart_group(None).unwrap();
+        e.set_chart_on(&pa, false, here()).unwrap();
+        e.set_chart_hidden(&pa, true).unwrap();
+        e.set_chart_on(&pb, false, nowhere()).unwrap();
+        assert_eq!(e.chart_card(here(), z), None);
+    }
+
+    #[test]
+    fn chart_card_waits_until_the_charts_are_read() {
+        let f = fixture();
+        let dir = f.dir.path().join("data");
+        let mut cfg = config(&dir, &f.clock);
+        cfg.chart_dirs = vec![f.charts.clone()];
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let e = Engine::open_with_hooks(
+            cfg,
+            OpenHooks {
+                before_chart_scan: Some(std::sync::Arc::new(move || {
+                    let _ = held
+                        .lock()
+                        .unwrap()
+                        .recv_timeout(std::time::Duration::from_secs(30));
+                })),
+                ..OpenHooks::default()
+            },
+        )
+        .unwrap();
+        // Nothing is read yet: no "No charts yet" flash.
+        assert_eq!(e.chart_card(here(), CHART_EXPECTED_ZOOM), None);
+        assert_eq!(e.chart_card(nowhere(), CHART_EXPECTED_ZOOM), None);
+        release.send(()).unwrap();
+        assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
+        assert_eq!(e.chart_card(here(), CHART_EXPECTED_ZOOM), None);
+        assert_eq!(
+            e.chart_card(nowhere(), CHART_EXPECTED_ZOOM),
+            Some(ChartCard::NoChartHere)
+        );
     }
 
     /// A pack with tiles at zoom 16 only, of one colour, around `at`:
@@ -3862,10 +3956,44 @@ mod vectors {
             .filter(|ev| *ev == EngineEvent::ChartsChanged)
             .count();
         assert_eq!(changed, 1, "one ChartsChanged for the newly failed cell");
-        // A rescan forgets the failure (the file is still gone: the scan
-        // reports it itself).
+        // The file is gone, so a rescan drops the failure with the chart.
         let errs = e.set_chart_dirs(vec![f.charts.clone()]);
         assert!(errs.iter().all(|(p, _)| *p != cell), "{errs:?}");
+        assert!(e.chart_errors().iter().all(|(p, _)| *p != cell));
+    }
+
+    #[test]
+    fn a_vector_chart_found_bad_drawing_stays_listed_after_a_rescan() {
+        let (f, e) = fixture_over_kap();
+        let t = enc_tile_z15();
+        let cell = f.charts.join("DH5TEST1.000");
+        let good = std::fs::read(&cell).unwrap();
+        // Damaged with its size and time kept: only drawing finds it.
+        let old = std::fs::metadata(&cell).unwrap().modified().unwrap();
+        std::fs::write(&cell, vec![b'x'; good.len()]).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&cell).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        for p in prepared_files(&f.root.join("data").join("prepared")) {
+            std::fs::remove_file(p).unwrap();
+        }
+        assert!(tile_bytes(&e, t).is_none());
+        let errors = e.chart_errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.iter().any(|(p, _)| *p == cell), "{errs:?}");
+        assert!(tile_bytes(&e, t).is_none());
+        let errors = e.chart_errors();
+        assert_eq!(errors.len(), 1, "no second line: {errors:?}");
+        assert!(centre_is_kap(&e, t), "still not cut under it");
+
+        // Put right: gone, and the cell draws.
+        std::fs::write(&cell, &good).unwrap();
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(e.chart_errors().is_empty(), "{:?}", e.chart_errors());
+        assert!(tile_bytes(&e, t).is_some());
     }
 
     #[test]
@@ -4077,6 +4205,46 @@ mod vectors {
     }
 
     #[test]
+    fn objects_at_joins_a_buoys_light_and_depth() {
+        let f = fixture((0.0, 5.0));
+        let e = open_fx(&f);
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert!(buoy_of(&o).light_lines.is_empty(), "unlit: {o:?}");
+        assert_eq!(buoy_of(&o).kind, "Red buoy");
+        // LIGHTS (object class 75) on a node of its own at the buoy's place:
+        // LITCHR, COLOUR, SIGPER, VALNMR.
+        write_update(
+            &f.charts.join("DH5TEST1.001"),
+            &UpdateSpec {
+                name: "DH5TEST1".into(),
+                edition: 7,
+                update: 1,
+                records: vec![UpdateRecord::InsertPoint {
+                    rcid: 100,
+                    objl: 75,
+                    attrs: vec![
+                        (107, "2".into()),
+                        (75, "3".into()),
+                        (142, "4".into()),
+                        (178, "4".into()),
+                    ],
+                    at: BUOY,
+                }],
+            },
+        );
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert_eq!(buoy_of(&o).light_lines, ["Fl R 4s 4M"], "{o:?}");
+        let main = &o.objects[o.main.expect("a main object")];
+        assert_eq!(main.class, "BOYLAT");
+        let area = o.objects.iter().find(|o| o.class == "DEPARE").unwrap();
+        assert!(area.depth_min_m.is_some());
+        let depth = o.depth.expect("a depth");
+        assert_eq!(Some(depth.min_m), area.depth_min_m);
+        assert_eq!(depth.max_m, area.depth_max_m);
+    }
+
+    #[test]
     fn objects_at_normalises_longitude() {
         let dir = TempDir::new().unwrap();
         let clock = FakeClock::new();
@@ -4160,6 +4328,8 @@ mod vectors {
             cell: None,
             objects: Vec::new(),
             areas: Vec::new(),
+            main: None,
+            depth: None,
         };
         assert_eq!(objects(&e, BUOY.0, BUOY.1, 17.0), empty);
         // Away from the cell, also with one.
@@ -4387,6 +4557,7 @@ mod vectors {
             .expect("VALSOU listed");
         assert_eq!(valsou.name, "Value of sounding");
         assert_eq!(valsou.value, "7.5 m");
+        assert_eq!(sounding.sounding_m, Some(7.5));
     }
 
     #[test]
@@ -4472,6 +4643,75 @@ fn delete_track_of_the_recording_stops_it_and_removes_it() {
     drop(e);
     let e = open(config(dir.path(), &clock));
     assert_eq!(e.recording_track(), None);
+}
+
+// The recording's newest points, for the line behind the boat.
+
+/// Record `n` points going north from `start()`, one every 11 s.
+fn record_north(e: &Engine, clock: &FakeClock, n: u32) -> Vec<LatLon> {
+    (0..n)
+        .map(|i| {
+            clock.advance(11);
+            let pos = dhruva_core::destination(start(), 0.0, 0.01 * f64::from(i + 1));
+            e.push_fix(fix_at(pos, clock));
+            pos
+        })
+        .collect()
+}
+
+#[test]
+fn recording_path_is_the_newest_points_in_order() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    let id = e.start_track("Sail").unwrap();
+    let pushed = record_north(&e, &clock, 6);
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    assert_eq!(e.recording_path(3).unwrap(), pushed[3..]);
+    assert_eq!(e.recording_path(6).unwrap(), pushed);
+    assert_eq!(e.recording_path(usize::MAX).unwrap(), pushed);
+    assert!(e.recording_path(0).unwrap().is_empty());
+    // A track from an older version has its first points in the old table.
+    let old = [
+        dhruva_core::destination(start(), 180.0, 0.02),
+        dhruva_core::destination(start(), 180.0, 0.01),
+    ];
+    let c = rusqlite::Connection::open(dir.path().join("data").join("dhruva.sqlite")).unwrap();
+    for p in old {
+        c.execute(
+            "INSERT INTO track_points (track_id, lat, lon, time) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![id.to_string(), p.lat, p.lon, "2026-12-19T00:00:00Z"],
+        )
+        .unwrap();
+    }
+    let all: Vec<LatLon> = old.iter().chain(&pushed).copied().collect();
+    assert_eq!(e.recording_path(100).unwrap(), all);
+    assert_eq!(e.recording_path(7).unwrap(), all[1..]);
+    assert_eq!(e.recording_path(2).unwrap(), pushed[4..]);
+}
+
+#[test]
+fn recording_path_is_empty_when_nothing_records() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    assert!(e.recording_path(10).unwrap().is_empty());
+    e.start_track("Sail").unwrap();
+    assert!(e.recording_path(10).unwrap().is_empty(), "no point yet");
+    record_north(&e, &clock, 2);
+    e.stop_track().unwrap();
+    assert!(e.recording_path(10).unwrap().is_empty());
+}
+
+#[test]
+fn recording_path_includes_queued_points() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let e = open(config(dir.path(), &clock));
+    e.start_track("Sail").unwrap();
+    // No `flush_tracks`: the call writes what is queued first.
+    let pushed = record_north(&e, &clock, 20);
+    assert_eq!(e.recording_path(100).unwrap(), pushed);
 }
 
 #[test]

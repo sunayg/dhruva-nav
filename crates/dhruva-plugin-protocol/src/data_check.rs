@@ -260,11 +260,13 @@ pub fn kind_numbers(k: &UiKind) -> Result<(), String> {
         UiKind::Chart { series, .. } | UiKind::DataChart { series, .. } => series_numbers(series),
         UiKind::DataTable { rows, .. } => {
             for c in rows.iter().flatten() {
-                match c {
-                    Cell::Number(n, _) => finite(*n, "table number")?,
-                    Cell::Position(p) => check_position(p, "table position")?,
-                    Cell::Time(_) | Cell::Text(_) => {}
-                }
+                cell_values(c, "table")?;
+            }
+            Ok(())
+        }
+        UiKind::Rows { rows, .. } => {
+            for c in rows.iter().flat_map(|r| r.detail.iter().chain(&r.value)) {
+                cell_values(c, "row")?;
             }
             Ok(())
         }
@@ -281,6 +283,25 @@ pub fn kind_numbers(k: &UiKind) -> Result<(), String> {
             Ok(())
         }
         UiKind::Position { at: Some(p), .. } => check_position(p, "position"),
+        _ => Ok(()),
+    }
+}
+
+/// The numbers of one cell, in a table, a row or a chart button.
+pub fn cell_values(c: &Cell, what: &str) -> Result<(), String> {
+    match c {
+        Cell::Number(n, _) => finite(*n, &format!("{what} number")),
+        Cell::Position(p) => check_position(p, &format!("{what} position")),
+        Cell::Time(_) | Cell::Text(_) | Cell::Age(_) | Cell::FieldHere(_) => Ok(()),
+    }
+}
+
+/// The times of one cell.
+pub fn cell_time(c: &Cell, what: &str) -> Result<(), String> {
+    match c {
+        Cell::Time(ms) => time_ms(*ms, what),
+        Cell::Number(n, Quantity::TimeUtc) => time_f64(*n, what),
+        Cell::Age(a) => time_ms(a.since_ms, what),
         _ => Ok(()),
     }
 }
@@ -391,11 +412,13 @@ pub fn kind_times(k: &UiKind) -> Result<(), String> {
         }
         UiKind::DataTable { rows, .. } => {
             for c in rows.iter().flatten() {
-                match c {
-                    Cell::Time(ms) => time_ms(*ms, "table time")?,
-                    Cell::Number(n, Quantity::TimeUtc) => time_f64(*n, "table time")?,
-                    _ => {}
-                }
+                cell_time(c, "table time")?;
+            }
+            Ok(())
+        }
+        UiKind::Rows { rows, .. } => {
+            for c in rows.iter().flat_map(|r| r.detail.iter().chain(&r.value)) {
+                cell_time(c, "row time")?;
             }
             Ok(())
         }

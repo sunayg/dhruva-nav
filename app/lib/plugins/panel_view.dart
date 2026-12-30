@@ -10,17 +10,23 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../mob/mob_scope.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
 import 'off_frame.dart';
+import 'panel_rows.dart';
 import 'panel_units.dart';
 import 'panel_widgets.dart';
 import 'place_pick.dart' show PickPlace;
+import 'plugin_widgets.dart' show stateWords;
+import 'plugins_screen.dart';
+import 'view_area.dart';
 
 /// Counts the node widgets built, so a test can show a big panel is lazy.
 abstract final class PanelStats {
@@ -48,17 +54,30 @@ class PluginPanelView extends StatefulWidget {
     this.mobInHeader = false,
     this.pickPlace,
     this.pickArea,
+    this.viewArea,
     this.units = const PanelUnits(),
+    this.live,
+    this.onActed,
   });
 
   final EngineApi api;
   final String plugin;
 
-  /// The plugin's name, always shown in the header.
+  /// Ages and field values in the panel's rows and tables.
+  final LiveValues? live;
+
+  /// A person pressed something in the panel.
+  final VoidCallback? onActed;
+
+  /// The chart picks the area of this panel; see [ViewAreaController].
+  final ViewAreaController? viewArea;
+
+  /// The plugin's name: the header's words when the panel has no title of
+  /// its own, and always read out with them.
   final String pluginName;
   final String panel;
 
-  /// The panel's own title, when it adds to the plugin's name.
+  /// The panel's own title, shown in the header.
   final String? title;
   final BearingMode bearings;
   final VoidCallback? onClose;
@@ -86,33 +105,88 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   List<PanelItem> _items = const [];
   String? _error;
 
+  final _scroll = ScrollController();
+
+  /// Which page the tree shows: a plugin's pages all come as one tree, so
+  /// a page is known by its first item.
+  String? _page;
+
+  /// The pinned item, and how tall it was when last laid out.
+  String? _pinId;
+  double? _pinHeight;
+
+  /// Why there is no panel: the engine stopped the plugin.
+  PluginStoppedDto? _stopped;
+
+  /// Listed in the Menu, and with something of its own to show or hide.
+  bool _menuPanel = false;
+  bool _draws = false;
+
   @override
   void initState() {
     super.initState();
     _sub = widget.api.events().listen(_onEvent);
+    widget.live?.addListener(_liveChanged);
     _read();
+    unawaited(_readDraws());
+  }
+
+  /// Fields, layers or chart buttons: what the plugin's one switch is for.
+  Future<void> _readDraws() async {
+    final plugin = widget.plugin;
+    try {
+      final draws =
+          widget.api.pluginChartButtons().any((b) => b.plugin == plugin) ||
+          (await widget.api.pluginLayers()).any((l) => l.plugin == plugin) ||
+          (await widget.api.fieldLayers()).any((f) => f.plugin == plugin);
+      if (mounted && plugin == widget.plugin) setState(() => _draws = draws);
+    } catch (e) {
+      debugPrint('Could not read what the plugin shows: $e');
+    }
+  }
+
+  void _liveChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
   void didUpdateWidget(PluginPanelView old) {
     super.didUpdateWidget(old);
+    if (old.live != widget.live) {
+      old.live?.removeListener(_liveChanged);
+      widget.live?.addListener(_liveChanged);
+    }
     if (old.plugin != widget.plugin ||
         old.panel != widget.panel ||
-        !identical(old.api, widget.api)) {
+        !identical(old.api, widget.api) ||
+        !identical(old.viewArea, widget.viewArea)) {
       _read();
+      unawaited(_readDraws());
     }
   }
 
   @override
   void dispose() {
     _sub?.cancel();
+    widget.live?.removeListener(_liveChanged);
+    _scroll.dispose();
     super.dispose();
   }
 
   void _onEvent(EngineEventDto e) {
     if (e.kind != EngineEventKind.plugins || !mounted) return;
     final p = e.plugin;
-    if (p == null || p.plugin != widget.plugin) return;
+    if (p == null) return;
+    if (p.kind == PluginEventKind.chartButtonsChanged ||
+        p.kind == PluginEventKind.fieldsChanged) {
+      unawaited(_readDraws());
+      return;
+    }
+    if (p.plugin != widget.plugin) return;
+    if (p.kind == PluginEventKind.layerChanged ||
+        p.kind == PluginEventKind.stateChanged) {
+      unawaited(_readDraws());
+    }
     if ((p.kind == PluginEventKind.panelChanged && p.panel == widget.panel) ||
         p.kind == PluginEventKind.stateChanged) {
       setState(_read);
@@ -126,16 +200,67 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       debugPrint('Could not read the panel: $e');
       _tree = null;
     }
+    final info = _readInfo();
+    _stopped = info?.stopped;
+    _menuPanel = info?.menu ?? false;
+    if (_stopped != null) {
+      _tree = null;
+      _error = null;
+    }
     final t = _tree;
     _items = t == null ? const [] : flattenPanel(t);
+    _startNewPageAtTop();
+    if (widget.viewArea case final view?) {
+      // It may move the chart: not while this frame is built.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) view.tree(t);
+      });
+    }
+  }
+
+  /// The list itself is kept, so a field on the page keeps what is typed.
+  void _startNewPageAtTop() {
+    final first = _items.where((i) => i.node != null).firstOrNull;
+    if (first == null) return;
+    final page = '${widget.plugin}/${widget.panel}/${first.node!.id}';
+    final turned = _page != null && _page != page;
+    _page = page;
+    if (!turned) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
+    });
+  }
+
+  PluginPanelInfoDto? _readInfo() {
+    try {
+      return widget.api
+          .pluginPanels()
+          .where((p) => p.plugin == widget.plugin && p.panel == widget.panel)
+          .firstOrNull;
+    } catch (e) {
+      debugPrint('Could not read the panels: $e');
+      return null;
+    }
   }
 
   Future<void> _act(String node, UiActionDto a) async {
+    widget.onActed?.call();
     try {
+      if (widget.viewArea case final view?) {
+        // The box framed now goes first.
+        await view.flush();
+        view.acted();
+      }
       await widget.api.pluginUi(widget.plugin, widget.panel, node, a);
       if (mounted && _error != null) setState(() => _error = null);
     } on BridgeError catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (!mounted) return;
+      // The plugin may have stopped since the panel was drawn: then that is
+      // what to say.
+      setState(() {
+        _read();
+        if (_stopped == null) _error = e.message;
+      });
     }
   }
 
@@ -149,6 +274,72 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
   }
 
+  /// The plugin's one switch, first in its Menu panel.
+  Widget _showSwitch(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    var shown = true;
+    try {
+      shown = widget.api.pluginShown(widget.plugin);
+    } catch (e) {
+      debugPrint('Could not read the switch: $e');
+    }
+    if (shown && !_draws) return const SizedBox.shrink();
+    return SwitchListTile(
+      key: const Key('pluginPanelShown'),
+      contentPadding: EdgeInsets.symmetric(horizontal: sizes.gap),
+      minTileHeight: sizes.button,
+      title: const Text('Show on the chart'),
+      value: shown,
+      onChanged: (on) async {
+        try {
+          await widget.api.setPluginShown(widget.plugin, on);
+        } on BridgeError catch (e) {
+          if (mounted) _error = e.message;
+        }
+        if (mounted) setState(() {});
+      },
+    );
+  }
+
+  /// In place of the panel while its plugin is stopped. Nothing of the
+  /// plugin's to press.
+  Widget _stoppedBody(BuildContext context, PluginStoppedDto why) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final name = widget.pluginName;
+    return ListView(
+      padding: EdgeInsets.all(sizes.gap),
+      children: [
+        Text('$name has stopped', style: sizes.rowTitle(theme.textTheme)),
+        SizedBox(height: sizes.gapSmall),
+        Text(
+          why.lowStorage
+              ? 'Storage on this device is nearly full, so Dhruva stopped '
+                    'its plugins to keep the alarms safe. Free up space and '
+                    '$name starts again by itself.'
+              : stateWords(why.state, why.reason),
+          style: sizes.rowDetail(theme.textTheme),
+        ),
+        if (!why.lowStorage) ...[
+          SizedBox(height: sizes.gap),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton(
+              key: const Key('pluginPanelPlugins'),
+              style: OutlinedButton.styleFrom(
+                minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+              ),
+              onPressed: () => unawaited(
+                openPlace<void>(context, (_) => PluginsScreen(api: widget.api)),
+              ),
+              child: const Text('Plugins'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -160,9 +351,14 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       magnetic: _magnetic,
       pickPlace: widget.pickPlace,
       pickArea: widget.pickArea,
+      areaFromView: widget.viewArea != null,
       units: widget.units,
+      live: widget.live,
+      plugin: widget.plugin,
     );
     final title = widget.title;
+    final name = widget.pluginName;
+    final heading = title == null || title.isEmpty ? name : title;
     final items = _items;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -177,21 +373,13 @@ class _PluginPanelViewState extends State<PluginPanelView> {
           child: Row(
             children: [
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      widget.pluginName,
-                      key: const Key('pluginPanelName'),
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    if (title != null &&
-                        title.isNotEmpty &&
-                        title != widget.pluginName)
-                      Text(title, style: theme.textTheme.titleSmall),
-                  ],
+                child: Text(
+                  heading,
+                  key: const Key('pluginPanelName'),
+                  semanticsLabel: heading == name ? name : '$heading, $name',
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
               if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
@@ -224,8 +412,11 @@ class _PluginPanelViewState extends State<PluginPanelView> {
               ),
             ),
           ),
+        if (_menuPanel && _stopped == null) _showSwitch(context),
         Expanded(
-          child: _tree == null
+          child: _stopped != null
+              ? _stoppedBody(context, _stopped!)
+              : _tree == null
               ? Padding(
                   padding: EdgeInsets.all(sizes.gap),
                   child: Text(
@@ -233,25 +424,110 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                     style: sizes.rowDetail(theme.textTheme),
                   ),
                 )
-              : ListView.builder(
-                  padding: EdgeInsets.symmetric(horizontal: sizes.gap),
-                  itemCount: items.length,
-                  itemBuilder: (context, i) {
-                    PanelStats.built++;
-                    final item = items[i];
-                    final n = item.node;
-                    if (n == null) return OffReason(item.reason ?? '');
-                    // A section's own row is its title: its children follow
-                    // as rows of their own.
-                    if (n.kind == UiKindDto.section) {
-                      return SectionHeading(n.label ?? '');
-                    }
-                    return buildPanelNode(n, ctx, off: item.off);
-                  },
-                ),
+              : _body(items, ctx),
         ),
       ],
     );
+  }
+
+  /// The panel's items in a lazy list, but for the one the plugin pins
+  /// (hint `pin` = `bottom`), which sits under it while that leaves the list
+  /// at least half the room.
+  Widget _body(List<PanelItem> items, PanelContext ctx) {
+    final sizes = DhruvaSizes.of(context);
+    final padding = EdgeInsets.symmetric(horizontal: sizes.gap);
+    final pin = items
+        .where((i) => i.node != null && hasHint(i.node!, 'pin', 'bottom'))
+        .firstOrNull;
+    if (pin?.node?.id != _pinId) {
+      _pinId = pin?.node?.id;
+      _pinHeight = null;
+    }
+    Widget item(PanelItem item) {
+      PanelStats.built++;
+      final n = item.node;
+      if (n == null) return OffReason(item.reason ?? '');
+      // A section's own row is its title: its children follow as rows of
+      // their own (unless it is pinned, and so kept whole).
+      if (n.kind == UiKindDto.section && !hasHint(n, 'pin', 'bottom')) {
+        return SectionHeading(n.label ?? '');
+      }
+      final w = buildPanelNode(n, ctx, off: item.off);
+      return item == pin ? _Measured(onHeight: _pinMeasured, child: w) : w;
+    }
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        final pinned =
+            pin != null &&
+            (_pinHeight == null || _pinHeight! <= box.maxHeight / 2);
+        final list = pinned
+            ? [
+                for (final i in items)
+                  if (i != pin) i,
+              ]
+            : items;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Expanded(
+              child: ListView.builder(
+                controller: _scroll,
+                padding: padding,
+                itemCount: list.length,
+                itemBuilder: (context, i) => item(list[i]),
+              ),
+            ),
+            if (pinned)
+              ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: box.maxHeight),
+                child: ClipRect(
+                  child: Padding(padding: padding, child: item(pin)),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  void _pinMeasured(double height) {
+    if (height == _pinHeight) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && height != _pinHeight) setState(() => _pinHeight = height);
+    });
+  }
+}
+
+/// Says how tall its child wants to be, however little room there is.
+class _Measured extends SingleChildRenderObjectWidget {
+  const _Measured({required this.onHeight, required Widget super.child});
+
+  final ValueChanged<double> onHeight;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderMeasured(onHeight);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderMeasured render) =>
+      render.onHeight = onHeight;
+}
+
+class _RenderMeasured extends RenderProxyBox {
+  _RenderMeasured(this.onHeight);
+
+  ValueChanged<double> onHeight;
+
+  @override
+  void performLayout() {
+    final child = this.child!;
+    child.layout(
+      constraints.copyWith(minHeight: 0, maxHeight: double.infinity),
+      parentUsesSize: true,
+    );
+    size = constraints.constrain(child.size);
+    onHeight(child.size.height);
   }
 }
 
@@ -270,9 +546,15 @@ class PluginSidePanel extends StatelessWidget {
     required this.onClose,
     this.pickPlace,
     this.pickArea,
+    this.viewArea,
     this.units = const PanelUnits(),
+    this.live,
+    this.onActed,
   });
 
+  final VoidCallback? onActed;
+  final LiveValues? live;
+  final ViewAreaController? viewArea;
   final double availableWidth;
   final EngineApi api;
   final String plugin;
@@ -303,7 +585,10 @@ class PluginSidePanel extends StatelessWidget {
           onClose: onClose,
           pickPlace: pickPlace,
           pickArea: pickArea,
+          viewArea: viewArea,
           units: units,
+          live: live,
+          onActed: onActed,
         ),
       ),
     );
@@ -312,7 +597,8 @@ class PluginSidePanel extends StatelessWidget {
 
 /// A panel as a bottom sheet, at most `sheetMaxScreenFraction` of the screen
 /// tall, so the strips at the top stay in view. Its header carries the MOB
-/// button, as every sheet's does.
+/// button, as every sheet's does. The chart behind is not dimmed, and
+/// [takeTap] may use a tap on it (see [showBesideStrips]).
 Future<void> showPluginPanelSheet(
   BuildContext context, {
   required EngineApi api,
@@ -324,42 +610,71 @@ Future<void> showPluginPanelSheet(
   PickPlace? pickPlace,
   Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea,
   PanelUnits units = const PanelUnits(),
+  LiveValues? live,
+  bool hideButton = false,
+  VoidCallback? onActed,
+  ValueChanged<VoidCallback>? onOpened,
+  VoidCallback? onPicking,
+  Future<bool> Function(Offset at)? takeTap,
 }) {
   final sizes = DhruvaSizes.of(context);
   final height =
       MediaQuery.sizeOf(context).height * sizes.sheetMaxScreenFraction;
+  var told = false;
   return showBesideStrips<void>(
     context: context,
     isScrollControlled: true,
-    constraints: BoxConstraints(maxHeight: height),
-    builder: (sheet) => SizedBox(
-      key: const Key('pluginPanelSheet'),
-      height: height,
-      child: PluginPanelView(
-        api: api,
-        plugin: plugin,
-        pluginName: pluginName,
-        panel: panel,
-        title: title,
-        bearings: bearings,
-        mobInHeader: true,
-        onClose: () => Navigator.of(sheet).pop(),
-        // The sheet covers the chart: it closes while a place is picked or
-        // the box is drawn.
-        pickPlace: pickPlace == null
-            ? null
-            : (node) {
-                Navigator.of(sheet).pop();
-                return pickPlace(node);
-              },
-        pickArea: pickArea == null
-            ? null
-            : (initial) {
-                Navigator.of(sheet).pop();
-                return pickArea(initial);
-              },
-        units: units,
-      ),
-    ),
+    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height),
+    takeTap: takeTap,
+    builder: (sheet) {
+      if (!told) {
+        told = true;
+        final route = ModalRoute.of(sheet);
+        final navigator = Navigator.of(sheet);
+        onOpened?.call(() {
+          if (route != null && route.isActive) navigator.removeRoute(route);
+        });
+      }
+      // Above the keyboard, and still clear of the top of the screen.
+      final keyboard = MediaQuery.viewInsetsOf(sheet).bottom;
+      final media = MediaQueryData.fromView(View.of(sheet));
+      final room = media.size.height - keyboard - media.padding.top;
+      return Padding(
+        padding: EdgeInsets.only(bottom: keyboard),
+        child: SizedBox(
+          key: const Key('pluginPanelSheet'),
+          height: math.min(height, math.max(room, 0)),
+          child: PluginPanelView(
+            api: api,
+            plugin: plugin,
+            pluginName: pluginName,
+            panel: panel,
+            title: title,
+            bearings: bearings,
+            mobInHeader: true,
+            onActed: onActed,
+            onClose: () => Navigator.of(sheet).pop(),
+            // The sheet covers the chart: it closes while a place is picked
+            // or the box is drawn.
+            pickPlace: pickPlace == null
+                ? null
+                : (node) {
+                    onPicking?.call();
+                    Navigator.of(sheet).pop();
+                    return pickPlace(node);
+                  },
+            pickArea: pickArea == null
+                ? null
+                : (initial) {
+                    onPicking?.call();
+                    Navigator.of(sheet).pop();
+                    return pickArea(initial);
+                  },
+            units: units,
+            live: live,
+          ),
+        ),
+      );
+    },
   );
 }

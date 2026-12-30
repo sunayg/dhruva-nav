@@ -41,6 +41,8 @@ UiNodeDto _node(
   rows: const [],
   options: const [],
   cells: const [],
+  hints: const [],
+  pickRows: const [],
 );
 
 UiNodeDto _root({String? off, bool field = true, bool area = false}) => _node(
@@ -60,7 +62,12 @@ void main() {
     api = FakeEngineApi();
     await installInto(api, offerOf());
     api.pluginPanelList = const [
-      PluginPanelInfoDto(plugin: ringsId, panel: _panel, title: 'Rings panel'),
+      PluginPanelInfoDto(
+        menu: true,
+        plugin: ringsId,
+        panel: _panel,
+        title: 'Rings panel',
+      ),
     ];
     api.panels[(ringsId, _panel)] = _root();
   });

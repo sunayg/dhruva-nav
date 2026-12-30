@@ -35,8 +35,18 @@ interface types {
         rate-limited,
         too-large,
         busy,
+        /// The text is for logs only: match on the case, never on words.
         unavailable(string),
+        /// The text is for logs only.
         failed(string),
+        /// There is no internet.
+        offline,
+        /// It took too long.
+        timed-out,
+        /// No room in the plugin's quota or on the disk.
+        no-room,
+        /// There is no such file.
+        not-found,
     }
 
     // ---- log
@@ -138,6 +148,9 @@ interface types {
     record panel-info {
         id: string,
         title: string,
+        /// Listed in the app's menu. A panel only reached from a chart
+        /// button or `open-panel` says false.
+        menu: bool,
     }
 
     /// `reads` only reads data; `computes` works on data with no outside
@@ -169,7 +182,7 @@ interface types {
     /// What the host tells a plugin when it starts. These are not in the
     /// protocol: the host fills them from what it was loaded with.
     record init-context {
-        /// The API version the host speaks, for example "0.1.0".
+        /// The API version the host speaks, for example "0.2.0".
         api-version: string,
         /// The whole settings object as JSON.
         settings-json: string,
@@ -485,6 +498,7 @@ interface types {
         area(ui-area),
         data-table(ui-data-table),
         data-chart(ui-data-chart),
+        rows(ui-rows),
     }
 
     record ui-text {
@@ -517,14 +531,60 @@ interface types {
         at: option<geo-box>,
     }
 
-    /// One cell of a data table, shown in the user's units, position format
-    /// and time zone.
+    /// An age the app keeps counting from `since-ms`, such as "6 h old",
+    /// also while the plugin is stopped.
+    record age {
+        since-ms: s64,
+        /// Shown in the caution colour once older than this.
+        old-after-ms: option<u64>,
+    }
+
+    /// One cell of a data table, a row or a chart button, shown in the
+    /// user's units, position format and time zone.
     variant cell {
         number(tuple<f64, quantity>),
         /// UTC ms.
         time(s64),
         position(lat-lon),
         text(string),
+        /// "6 h old".
+        age(age),
+        /// The value of the first of these fields that has data at the boat,
+        /// or at mid-chart when none has data at the boat, at the chart time.
+        /// The plugin is not told the place or the value. At most 8 fields,
+        /// each one of its own or one it may read.
+        field-here(list<string>),
+    }
+
+    /// One row of `ui-rows`.
+    record ui-row {
+        id: string,
+        title: string,
+        /// At most 6 cells.
+        detail: list<cell>,
+        value: option<cell>,
+        level: level,
+    }
+
+    /// Rows a person picks from (at most 200). A pick is `pick-row` with the
+    /// row's id.
+    record ui-rows {
+        label: string,
+        rows: list<ui-row>,
+        selected: option<string>,
+    }
+
+    /// A button on the chart.
+    record chart-button {
+        id: string,
+        /// At most 4 cells, and 40 characters of text between them.
+        label: list<cell>,
+        level: level,
+        /// The panel it opens. None: `on-ui("chart-buttons", id, press)`.
+        opens: option<string>,
+        /// Only shown when mid-chart is outside every field the plugin
+        /// shows.
+        outside-only: bool,
     }
 
     /// Like `ui-table`, with typed cells (at most 500 rows).
@@ -650,5 +710,25 @@ interface types {
         set-position(picked-place),
         /// The person drew or typed a box for an `area` node.
         set-area(geo-box),
+        /// The person picked the row with this id of a `rows` node.
+        pick-row(string),
+    }
+
+    /// A press that reached a job through `jobs.wait`.
+    record panel-press {
+        panel: string,
+        node: string,
+        action: ui-action,
+    }
+
+    /// What `jobs.wait` returns.
+    variant wake {
+        /// The time was up.
+        nothing,
+        cancelled,
+        /// Counts as `on-ui` until the next `wait`.
+        press(panel-press),
+        /// A fetch started with `net.start-fetch`, by the number it gave.
+        fetched(tuple<u64, result<fetch-response, host-error>>),
     }
 }

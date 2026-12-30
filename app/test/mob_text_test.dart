@@ -2,6 +2,7 @@
 
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/mob/mob_text.dart';
 import 'package:dhruva/mob/mob_watch.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -284,5 +285,198 @@ void main() {
       );
       expect(mobReason(_state()), 'MAN OVERBOARD\nMOB 1 marked. Tap to open.');
     });
+  });
+
+  group('direction words', () {
+    test('relative_to_the_course', () {
+      final table = <double, String>{
+        0: 'Ahead',
+        22.4: 'Ahead',
+        22.5: 'Ahead, to starboard',
+        45: 'Ahead, to starboard',
+        67.5: 'To starboard',
+        90: 'To starboard',
+        135: 'Behind, to starboard',
+        180: 'Behind',
+        225: 'Behind, to port',
+        270: 'To port',
+        315: 'Ahead, to port',
+        337.4: 'Ahead, to port',
+        337.5: 'Ahead',
+        359.9: 'Ahead',
+        360: 'Ahead',
+        -90: 'To port',
+      };
+      table.forEach((a, words) {
+        expect(mobDirectionWords(a, northUp: false), words, reason: '$a');
+      });
+    });
+
+    test('north_up', () {
+      final table = <double, String>{
+        0: 'To the north',
+        45: 'To the north-east',
+        90: 'To the east',
+        135: 'To the south-east',
+        180: 'To the south',
+        225: 'To the south-west',
+        270: 'To the west',
+        315: 'To the north-west',
+        338: 'To the north',
+      };
+      table.forEach((a, words) {
+        expect(mobDirectionWords(a, northUp: true), words, reason: '$a');
+      });
+    });
+  });
+
+  group('at the mark (10 m)', () {
+    MobStateDto at(
+      double metres, {
+      List<MobCauseKind> causes = const [],
+      bool guidance = true,
+    }) => MobStateDto(
+      active: true,
+      marks: [_mark(1)],
+      targetId: 'mob-mark-1',
+      guidance: guidance
+          ? MobGuidanceDto(
+              distanceNm: metres / 1852,
+              bearingDeg: 10,
+              boat: const LatLonDto(lat: 10, lon: 70),
+            )
+          : null,
+      causes: [for (final k in causes) _c(k, ack: true)],
+      sounding: false,
+      elapsedS: 0,
+      tickSeq: 0,
+      restored: false,
+      simulatorNote: false,
+    );
+
+    test('within_10_m_with_a_good_live_fix', () {
+      expect(mobAtMark(at(0)), isTrue);
+      expect(mobAtMark(at(9.9)), isTrue);
+      expect(mobAtMark(at(10)), isTrue);
+      expect(mobAtMark(at(10.1)), isFalse);
+      expect(mobAtMark(at(500)), isFalse);
+      expect(mobAtMark(at(3, causes: [MobCauseKind.press])), isTrue);
+    });
+
+    test('never_with_gps_lost_or_poor_or_no_live_fix', () {
+      expect(mobAtMark(at(3, causes: [MobCauseKind.gpsLost])), isFalse);
+      expect(mobAtMark(at(3, causes: [MobCauseKind.poorAccuracy])), isFalse);
+      expect(mobAtMark(at(3, guidance: false)), isFalse);
+      expect(mobAtMark(at(3), stale: true), isFalse);
+    });
+  });
+
+  group('why there is no position', () {
+    test('table', () {
+      const off = GpsOff.locationOff;
+      const table = <(GpsOff?, int), String>{
+        (null, 0): 'No position yet. Looking for GPS.',
+        (null, 599): 'No position yet. Looking for GPS.',
+        (null, 600): 'No position.',
+        (off, 0): 'No position. Location is off on this device.',
+        (off, 900): 'No position. Location is off on this device.',
+        (GpsOff.notAllowed, 0): 'No position. GPS is off.',
+        (GpsOff.stopped, 0):
+            'No position. GPS gives no positions. Dhruva keeps trying.',
+      };
+      table.forEach((k, words) {
+        expect(mobNoPositionReason(k.$1, k.$2), words, reason: '$k');
+      });
+    });
+
+    test('no_bearing_to_a_placed_mark', () {
+      const table = <GpsOff?, String>{
+        null: mobWaitingForGpsText,
+        GpsOff.locationOff: 'Location is off on this device.',
+        GpsOff.notAllowed: 'GPS is off.',
+      };
+      table.forEach((k, words) => expect(mobNoGpsText(k), words));
+    });
+  });
+
+  group('the clear question', () {
+    MobMarkDto m(int n, {bool pos = true}) => MobMarkDto(
+      id: 'mob-mark-$n',
+      number: n,
+      pressedAtMs: n,
+      pos: pos ? const LatLonDto(lat: 1, lon: 2) : null,
+      placedByHand: false,
+      movedByHand: false,
+      simulated: false,
+    );
+
+    test('table', () {
+      expect(mobClearQuestion([m(1)]), (
+        title: 'Clear MOB 1?',
+        body: 'The alarm and the arrow stop. The place is kept in Marks.',
+      ));
+      expect(mobClearQuestion([m(2)]).title, 'Clear MOB 2?');
+      expect(mobClearQuestion([m(1, pos: false)]), (
+        title: 'Clear MOB 1?',
+        body:
+            'The alarm and the arrow stop. MOB 1 has no position, so it is '
+            'not kept.',
+      ));
+      expect(mobClearQuestion([m(1), m(2)]), (
+        title: 'Clear all MOBs?',
+        body: 'The alarm and the arrow stop. The places are kept in Marks.',
+      ));
+      expect(mobClearQuestion([m(1), m(2, pos: false)]), (
+        title: 'Clear all MOBs?',
+        body:
+            'The alarm and the arrow stop. The place is kept in Marks. '
+            'MOB 2 has no position, so it is not kept.',
+      ));
+      expect(
+        mobClearQuestion([m(1, pos: false), m(2, pos: false)]).body,
+        'The alarm and the arrow stop. MOB 1, 2 have no position, so they '
+        'are not kept.',
+      );
+      expect(mobClearQuestion(const []), (
+        title: 'Clear MOB?',
+        body: 'The alarm stops.',
+      ));
+    });
+  });
+
+  test('a_block_with_no_position_says_so', () {
+    MobStateDto none(int marks) => MobStateDto(
+      active: true,
+      marks: [
+        for (var i = 1; i <= marks; i++)
+          MobMarkDto(
+            id: 'mob-mark-$i',
+            number: i,
+            pressedAtMs: i,
+            placedByHand: false,
+            movedByHand: false,
+            simulated: false,
+          ),
+      ],
+      targetId: 'mob-mark-$marks',
+      causes: const [],
+      sounding: true,
+      elapsedS: 0,
+      tickSeq: 0,
+      restored: false,
+      simulatorNote: false,
+    );
+    expect(mobCauseText(MobAlarmCause.press, none(1)), (
+      title: 'MOB 1, NO POSITION',
+      line: 'Keep pointing at them.',
+    ));
+    expect(mobCauseText(MobAlarmCause.secondMark, none(2)), (
+      title: 'MOB 2, NO POSITION',
+      line: 'Keep pointing at them.',
+    ));
+    expect(mobCauseText(MobAlarmCause.gpsLost, none(1)), (
+      title: 'GPS LOST',
+      line: 'MOB 1 has no position yet.',
+    ));
   });
 }
