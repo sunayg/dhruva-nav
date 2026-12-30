@@ -14,8 +14,9 @@ use std::sync::{Arc, Mutex};
 use dhruva_core::ColourMode;
 use dhruva_core::LatLon as GeoLatLon;
 use dhruva_engine::PluginStore;
-use dhruva_engine::plugins::{PanelPick, PluginState};
+use dhruva_engine::plugins::{PanelPick, PluginPlace, PluginState};
 use dhruva_plugin_protocol::*;
+use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
 use fake_host::FakeHost;
 use rig::*;
 
@@ -37,11 +38,11 @@ fn layer_tiles_contain_features_in_that_tile_only() {
     let b = r
         .tile(A, RING, z, bx, by)
         .expect("a tile with the second dot");
-    // One dot each: a filled shape of triangles.
-    assert_eq!(triangles(&a).len(), 1, "{a:?}");
-    assert_eq!(triangles(&b).len(), 1);
+    // One dot each: a filled shape of triangles over its outline.
+    assert_eq!(triangles(&a).len(), 2, "{a:?}");
+    assert_eq!(triangles(&b).len(), 2);
     // The colour id is the role's place in the palette: primary is 0.
-    assert_eq!(triangles(&a)[0].0, 0);
+    assert_eq!(triangles(&a)[1].0, 0);
     // A tile with nothing in it has no list.
     assert!(r.tile(A, RING, z, 0, 0).is_none());
     // A layer that is not there has none either.
@@ -431,7 +432,7 @@ fn an_s52_symbol_is_found_by_name_and_an_unknown_name_is_a_dot() {
     for (lat, lon) in [(20.0, 20.0), (30.0, 30.0), (40.0, 40.0)] {
         let (x, y, _, _) = tile_at(lat, lon, z);
         let l = r.tile(A, RING, z, x, y).unwrap();
-        assert_eq!(triangles(&l).len(), 1, "the plugin's dot instead: {l:?}");
+        assert_eq!(triangles(&l).len(), 2, "the plugin's dot instead: {l:?}");
         assert!(!l.items.iter().any(|i| matches!(i, DrawItem::Symbol { .. })));
     }
 }
@@ -1907,4 +1908,321 @@ fn points_are_picked_and_a_line_wins_over_the_area_it_crosses() {
     assert_eq!(pick(&r, 10.2, 20.5).as_deref(), Some("area"));
     assert_eq!(pick(&r, 12.0, 20.505).as_deref(), Some("mark"));
     assert_eq!(pick(&r, 11.0, 20.5), None);
+}
+
+// ---------------------------------------------------------------- flags
+
+fn flag(lat: f64, lon: f64, rotation_deg: f32, label: Option<&str>) -> Feature {
+    Feature {
+        geometry: Geometry::Point {
+            at: pt(lat, lon),
+            symbol: Symbol::Plugin(PluginSymbol::Flag),
+            rotation_deg,
+            label: label.map(Into::into),
+        },
+        ..dot(lat, lon)
+    }
+}
+
+/// The palette id of the marks' outline, as the wind barbs'.
+const OUTLINE: u16 = 17;
+
+fn colour_of(i: &DrawItem) -> Option<u16> {
+    match i {
+        DrawItem::Line { colour, .. }
+        | DrawItem::Triangles { colour, .. }
+        | DrawItem::Text { colour, .. } => Some(*colour),
+        _ => None,
+    }
+}
+
+/// Every corner of a list's lines and filled shapes, in tile units from
+/// `(cx, cy)`, over the size of a symbol (6 mm).
+/// The outline is left out ([`the_dot_and_the_flag_have_an_outline_under_them`]).
+fn shape(l: &DrawList, cx: f64, cy: f64) -> Vec<[f64; 2]> {
+    let size = 6.0 * f64::from(PPM) * 16.0;
+    l.items
+        .iter()
+        .filter(|i| colour_of(i) != Some(OUTLINE))
+        .flat_map(|i| match i {
+            DrawItem::Line { points, .. } => points.clone(),
+            DrawItem::Triangles { vertices, .. } => vertices.clone(),
+            _ => Vec::new(),
+        })
+        .map(|p| [(f64::from(p[0]) - cx) / size, (f64::from(p[1]) - cy) / size])
+        .collect()
+}
+
+/// (west, north, east, south) of the corners.
+fn extent(points: &[[f64; 2]]) -> (f64, f64, f64, f64) {
+    points.iter().fold(
+        (f64::MAX, f64::MAX, f64::MIN, f64::MIN),
+        |(w, n, e, s), p| (w.min(p[0]), n.min(p[1]), e.max(p[0]), s.max(p[1])),
+    )
+}
+
+/// The position at a world pixel of zoom `z`.
+fn at_px(x: f64, y: f64, z: u8) -> (f64, f64) {
+    let world = 256.0 * f64::from(1u32 << z);
+    let lat = (std::f64::consts::PI * (1.0 - 2.0 * y / world))
+        .sinh()
+        .atan()
+        .to_degrees();
+    (lat, x / world * 360.0 - 180.0)
+}
+
+#[test]
+fn a_flag_stands_on_its_place_and_turns_about_it() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let z = 5;
+    let (x, y, px, py) = tile_at(20.0, 20.0, z);
+    let (cx, cy) = (px * 16.0, py * 16.0);
+    let drawn = |turn: f32| {
+        r.set_layer(&h, A, RING, vec![flag(20.0, 20.0, turn, None)])
+            .unwrap();
+        r.advance_ms(1000);
+        r.tile(A, RING, z, x, y).expect("a tile with the flag")
+    };
+    let upright = drawn(0.0);
+    // The pole: from the place straight up.
+    let pole = lines(&DrawList {
+        items: upright
+            .items
+            .iter()
+            .filter(|i| colour_of(i) != Some(OUTLINE))
+            .cloned()
+            .collect(),
+    })[0]
+        .clone();
+    let pole = shape(
+        &DrawList {
+            items: vec![DrawItem::Line {
+                colour: 0,
+                width_px: 1.0,
+                dash: LineKind::Solid,
+                points: pole.clone(),
+            }],
+        },
+        cx,
+        cy,
+    );
+    assert!(
+        pole[0][0].abs() < 0.01 && pole[0][1].abs() < 0.01,
+        "{pole:?}"
+    );
+    assert!(
+        pole[1][0].abs() < 0.01 && (pole[1][1] + 1.0).abs() < 0.01,
+        "{pole:?}"
+    );
+    // The pennant and the base dot: nothing below the dot, and the whole
+    // about 1 high and 0.65 wide.
+    let (w, n, e, s) = extent(&shape(&upright, cx, cy));
+    assert!((w + 0.1).abs() < 0.01, "{w}");
+    assert!((n + 1.0).abs() < 0.01, "{n}");
+    assert!((e - 0.55).abs() < 0.01, "{e}");
+    assert!((s - 0.1).abs() < 0.01, "{s}");
+    // The dot is filled, about the place.
+    let dot_corners = shape(&upright, cx, cy)
+        .into_iter()
+        .filter(|p| (p[0].hypot(p[1]) - 0.1).abs() < 0.01)
+        .count();
+    assert!(dot_corners >= 8, "{dot_corners}");
+    // Turned a quarter: it lies to the east of the place.
+    let (w, n, e, s) = extent(&shape(&drawn(90.0), cx, cy));
+    assert!((w + 0.1).abs() < 0.01, "{w}");
+    assert!((e - 1.0).abs() < 0.01, "{e}");
+    assert!((n + 0.1).abs() < 0.01, "{n}");
+    assert!((s - 0.55).abs() < 0.01, "{s}");
+}
+
+/// They stand out on any chart, as the wind barbs do.
+#[test]
+fn the_dot_and_the_flag_have_an_outline_under_them() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let (x, y, ..) = tile_at(20.0, 20.0, 5);
+    for symbol in [PluginSymbol::Dot, PluginSymbol::Flag] {
+        let mut f = flag(20.0, 20.0, 0.0, Some("To"));
+        if let Geometry::Point { symbol: s, .. } = &mut f.geometry {
+            *s = Symbol::Plugin(symbol);
+        }
+        r.set_layer(&h, A, RING, vec![f]).unwrap();
+        r.advance_ms(1000);
+        let l = r.tile(A, RING, 5, x, y).expect("its tile");
+        let ids: Vec<u16> = l.items.iter().filter_map(colour_of).collect();
+        let under = ids.iter().take_while(|c| **c == OUTLINE).count();
+        assert!(under > 0, "{symbol:?} {ids:?}");
+        assert!(ids[under..].iter().all(|c| *c != OUTLINE), "{ids:?}");
+    }
+}
+
+#[test]
+fn a_flag_by_a_tile_edge_is_drawn_in_both_tiles_and_named_once() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let z = 5;
+    let (tx, ty) = (17u32, 11u32);
+    let (left, top) = (f64::from(tx) * 256.0, f64::from(ty) * 256.0);
+    let world = 256.0 * f64::from(1u32 << z);
+    // (the place in world pixels, turn, the other tile it reaches)
+    let cases = [
+        // Just below the top edge: the pole goes up into the tile above.
+        ((left + 100.0, top + 5.0), 0.0, (tx, ty - 1)),
+        // Just left of the right edge: the pennant goes east.
+        ((left + 253.0, top + 100.0), 0.0, (tx + 1, ty)),
+        // Turned upside down, just above the bottom edge.
+        ((left + 100.0, top + 251.0), 180.0, (tx, ty + 1)),
+        // At 180°: the pennant goes over into the first column.
+        ((world - 2.0, top + 100.0), 0.0, (0, ty)),
+    ];
+    for ((wx, wy), turn, (ox, oy)) in cases {
+        let (lat, lon) = at_px(wx, wy, z);
+        r.set_layer(&h, A, RING, vec![flag(lat, lon, turn, Some("From"))])
+            .unwrap();
+        r.advance_ms(1000);
+        let (x, y) = ((wx / 256.0).floor() as u32, (wy / 256.0).floor() as u32);
+        let own = r.tile(A, RING, z, x, y).expect("its own tile");
+        assert_eq!(texts(&own), ["From"], "{wx} {wy}");
+        let other = r
+            .tile(A, RING, z, ox, oy)
+            .unwrap_or_else(|| panic!("the tile it reaches into, {wx} {wy}"));
+        assert!(!lines(&other).is_empty(), "{wx} {wy}");
+        assert_eq!(texts(&other), Vec::<String>::new(), "{wx} {wy}");
+    }
+    // Well inside a tile, it is drawn there only.
+    let (lat, lon) = at_px(left + 100.0, top + 100.0, z);
+    r.set_layer(&h, A, RING, vec![flag(lat, lon, 0.0, None)])
+        .unwrap();
+    r.advance_ms(1000);
+    assert!(r.tile(A, RING, z, tx, ty).is_some());
+    for (x, y) in [(tx, ty - 1), (tx + 1, ty), (tx - 1, ty), (tx, ty + 1)] {
+        assert!(r.tile(A, RING, z, x, y).is_none(), "{x} {y}");
+    }
+}
+
+// ------------------------------------------------------- places to drag
+
+fn position(id: &str, at: Option<(f64, f64)>, hint: Option<&str>) -> UiNode {
+    let mut n = UiNode::new(
+        id,
+        UiKind::Position {
+            label: id.to_uppercase(),
+            at: at.map(|(lat, lon)| pt(lat, lon)),
+            name: None,
+        },
+        vec![],
+    );
+    n.hints = hint
+        .map(|v| ("chart".into(), v.into()))
+        .into_iter()
+        .collect();
+    n
+}
+
+fn set_places(r: &Rig, h: &FakeHost, off: Option<&str>, nodes: Vec<UiNode>) {
+    let mut tree = UiNode::new("root", UiKind::Column, nodes);
+    tree.off = off.map(Into::into);
+    r.ask(
+        h,
+        A,
+        Request::SetPanel {
+            panel: "main".into(),
+            tree,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn places_to_drag_are_those_of_a_shown_layer() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    r.set_layer(&h, A, LINES, two_tracks()).unwrap();
+    let from = PluginPlace {
+        plugin: A.into(),
+        panel: "main".into(),
+        node: "from".into(),
+        label: "FROM".into(),
+        at: GeoLatLon {
+            lat: 10.0,
+            lon: 20.0,
+        },
+    };
+    let to = PluginPlace {
+        node: "to".into(),
+        label: "TO".into(),
+        at: GeoLatLon {
+            lat: -5.0,
+            lon: 179.5,
+        },
+        ..from.clone()
+    };
+    let both = || {
+        vec![
+            position("from", Some((10.0, 20.0)), Some(LINES)),
+            position("to", Some((-5.0, 179.5)), Some(LINES)),
+        ]
+    };
+    // No panel yet.
+    assert_eq!(r.engine.plugin_places(), vec![]);
+    set_places(&r, &h, None, both());
+    assert_eq!(r.engine.plugin_places(), vec![from.clone(), to.clone()]);
+
+    // Not without a place, the hint, or a layer of that name; nor greyed out.
+    let mut off = position("off", Some((1.0, 1.0)), Some(LINES));
+    off.off = Some("Working".into());
+    let mut held = UiNode::new(
+        "held",
+        UiKind::Column,
+        vec![position("in", Some((1.0, 1.0)), Some(LINES))],
+    );
+    held.off = Some(String::new());
+    set_places(
+        &r,
+        &h,
+        None,
+        vec![
+            position("unset", None, Some(LINES)),
+            position("plain", Some((1.0, 1.0)), None),
+            position("other", Some((1.0, 1.0)), Some("nothing")),
+            off,
+            held,
+            position("from", Some((10.0, 20.0)), Some(LINES)),
+        ],
+    );
+    assert_eq!(r.engine.plugin_places(), vec![from.clone()]);
+    set_places(&r, &h, Some("Working"), both());
+    assert_eq!(r.engine.plugin_places(), vec![]);
+    set_places(&r, &h, None, both());
+
+    // The layer switched off under Layers, or the plugin's one switch.
+    r.engine.set_plugin_layer(A, LINES, false, 1.0).unwrap();
+    assert_eq!(r.engine.plugin_places(), vec![]);
+    r.engine.set_plugin_layer(A, LINES, true, 1.0).unwrap();
+    r.engine.set_plugin_shown(A, false).unwrap();
+    assert_eq!(r.engine.plugin_places(), vec![]);
+    r.engine.set_plugin_shown(A, true).unwrap();
+    assert_eq!(r.engine.plugin_places().len(), 2);
+
+    // The layer taken away: nothing shows.
+    assert_eq!(
+        r.ask(&h, A, Request::RemoveLayer(LINES.into())),
+        Ok(Reply::Done)
+    );
+    assert_eq!(r.engine.plugin_places(), vec![]);
+    r.advance_ms(1_100);
+    r.set_layer(&h, A, LINES, two_tracks()).unwrap();
+    assert_eq!(r.engine.plugin_places().len(), 2);
+
+    // A fault: the layer is still drawn, but nobody is there to hear.
+    h.send(&FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Trap,
+        text: "boom".into(),
+    });
+    wait_until("stopped", || {
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    assert_eq!(r.engine.plugin_places(), vec![]);
 }

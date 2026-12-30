@@ -2913,6 +2913,43 @@ class FakeEngineApi extends EngineApi {
     return panelPick;
   }
 
+  /// As the engine lists them, from [panels]: a position with the hint
+  /// `chart`, set and not greyed out, of a listed panel of a plugin that is
+  /// not hidden, whose layer is in [pluginLayerList] and on.
+  @override
+  Future<List<PluginPlaceDto>> pluginPlaces() async {
+    final out = <PluginPlaceDto>[];
+    for (final p in pluginPanelList) {
+      final tree = panels[(p.plugin, p.panel)];
+      if (tree == null || hiddenPlugins.contains(p.plugin)) continue;
+      void walk(UiNodeDto n) {
+        if (n.off != null) return;
+        final layer = n.hints.where((h) => h.name == 'chart').firstOrNull;
+        if (n.at case final at?
+            when n.kind == UiKindDto.position &&
+                layer != null &&
+                pluginLayerList.any(
+                  (l) =>
+                      l.plugin == p.plugin && l.layer == layer.value && l.on_,
+                )) {
+          out.add(
+            PluginPlaceDto(
+              plugin: p.plugin,
+              panel: p.panel,
+              node: n.id,
+              label: n.label ?? '',
+              at: at,
+            ),
+          );
+        }
+        n.children.forEach(walk);
+      }
+
+      walk(tree);
+    }
+    return out;
+  }
+
   @override
   List<PlaceButtonDto> pluginPlaceButtons() => placeButtonList;
 
