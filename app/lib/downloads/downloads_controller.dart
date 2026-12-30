@@ -336,14 +336,19 @@ ChartRegion? regionOfJob(List<ChartRegion> all, DownloadJobDto j) => all
     )
     .firstOrNull;
 
+/// A publisher's short name, as the engine cuts it too: "NOAA Office of
+/// Coast Survey" is "NOAA".
+String shortPublisher(String publisher) {
+  final first = publisher.split(' ').first;
+  return first == first.toUpperCase() ? first : publisher;
+}
+
 /// Who a source's charts are from, as the lists say it: "Official, NOAA"
 /// or "OpenSeaMap". Charts not to sail by say so.
 String sourceLine(SourceDto s) {
   if (s.planningOnly) return '${s.publisher} · for planning only';
   if (!s.official) return s.publisher;
-  final first = s.publisher.split(' ').first;
-  final short = first == first.toUpperCase() ? first : s.publisher;
-  return 'Official, $short';
+  return 'Official, ${shortPublisher(s.publisher)}';
 }
 
 /// The source list as rows. A region with more than one form (KAP and

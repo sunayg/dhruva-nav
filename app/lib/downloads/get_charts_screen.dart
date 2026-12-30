@@ -349,7 +349,11 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
         if (e.kind == BridgeErrorKind.noInternet) {
           _offline = true;
         } else {
-          _actionError = errorText(e);
+          _actionError = serverErrorText(
+            e,
+            'the chart list',
+            answered: "Can't refresh the list. Try again later.",
+          );
         }
       });
     } finally {

@@ -421,14 +421,139 @@ void main() {
             expect(find.byKey(const Key('tryAgainButton')), findsOneWidget);
           });
 
-          testWidgets('server_error_is_shown_as_it_is_$where', (tester) async {
+          testWidgets('a_server_that_fails_is_said_in_plain_words_$where', (
+            tester,
+          ) async {
+            for (final (kind, shown) in [
+              (
+                BridgeErrorKind.serverError,
+                'OpenSeaMap answered with an error. Try again later.',
+              ),
+              (
+                BridgeErrorKind.unreachable,
+                "Can't reach OpenSeaMap. Check the internet and try again.",
+              ),
+              (
+                BridgeErrorKind.badArchive,
+                "This download can't be used. Try again later.",
+              ),
+            ]) {
+              api.downloadErrors['checkPack'] = BridgeError(
+                kind: kind,
+                message: 'proxy answered 403 for ${kind.name}',
+              );
+              await tester.pumpWidget(const SizedBox());
+              await pump(tester, density: density, linux: linux);
+              expect(find.text(shown), findsOneWidget);
+              expect(find.textContaining('403'), findsNothing);
+              expect(enabled(tester, 'downloadButton'), isFalse);
+              await details(tester);
+              expect(find.text('Reason'), findsOneWidget);
+              expect(
+                text(tester, 'failReason'),
+                'proxy answered 403 for ${kind.name}',
+              );
+            }
+          });
+
+          testWidgets('a_failed_start_gives_its_reason_$where', (tester) async {
+            api.downloadErrors['downloadPack'] = const BridgeError(
+              kind: BridgeErrorKind.unreachable,
+              message: 'CONNECT proxy failed: 403',
+            );
+            await pump(tester, density: density, linux: linux);
+            await details(tester);
+            expect(find.byKey(const Key('failReason')), findsNothing);
+            await tester.tap(find.byKey(const Key('downloadButton')));
+            await tester.pump();
+            await tester.pump();
+            expect(
+              find.text(
+                "Can't reach OpenSeaMap. Check the internet and try again.",
+              ),
+              findsOneWidget,
+            );
+            expect(text(tester, 'failReason'), 'CONNECT proxy failed: 403');
+          });
+
+          testWidgets('the_publisher_is_named_short_$where', (tester) async {
             api.downloadErrors['checkPack'] = const BridgeError(
               kind: BridgeErrorKind.serverError,
               message: 'The server answered 503.',
             );
-            await pump(tester, density: density, linux: linux);
-            expect(find.text('The server answered 503.'), findsOneWidget);
-            expect(enabled(tester, 'downloadButton'), isFalse);
+            final noaa = regionsOf([
+              source(
+                'noaa-enc',
+                'NOAA ENC',
+                SourceFormatDto.s57,
+                [pack('ri', 'Rhode Island', size: 9)],
+                publisher: 'NOAA Office of Coast Survey',
+                official: true,
+                planningOnly: false,
+              ),
+            ]).regions.single;
+            await pump(tester, density: density, linux: linux, region: noaa);
+            expect(
+              find.text('NOAA answered with an error. Try again later.'),
+              findsOneWidget,
+            );
+          });
+
+          testWidgets('no_reason_when_the_text_says_it_all_$where', (
+            tester,
+          ) async {
+            for (final kind in [
+              BridgeErrorKind.busy,
+              BridgeErrorKind.noInternet,
+            ]) {
+              api.downloadErrors['checkPack'] = BridgeError(
+                kind: kind,
+                message: 'No internet.',
+              );
+              await tester.pumpWidget(const SizedBox());
+              await pump(tester, density: density, linux: linux);
+              await details(tester);
+              expect(find.byKey(const Key('failReason')), findsNothing);
+              expect(find.text('Reason'), findsNothing);
+            }
+          });
+
+          testWidgets('a_long_reason_wraps_at_large_text_$where', (
+            tester,
+          ) async {
+            api.downloadErrors['checkPack'] = BridgeError(
+              kind: BridgeErrorKind.unreachable,
+              message: 'CONNECT proxy failed: ${'x' * 120} and more words',
+            );
+            tester.platformDispatcher.textScaleFactorTestValue = 2;
+            addTearDown(
+              tester.platformDispatcher.clearTextScaleFactorTestValue,
+            );
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              size: const Size(360, 1400),
+            );
+            Future<void> scrollTo(String key) => tester.scrollUntilVisible(
+              find.byKey(Key(key)),
+              100,
+              scrollable: find.byType(Scrollable).first,
+            );
+            await scrollTo('detailsButton');
+            await tester.pump();
+            await details(tester);
+            await scrollTo('failReason');
+            expect(tester.takeException(), isNull, reason: 'no overflow');
+            final reason = find.byKey(const Key('failReason'));
+            expect(tester.getSize(reason).width, lessThanOrEqualTo(360));
+            // Under its label, not beside it.
+            expect(
+              tester.getTopLeft(reason).dy,
+              greaterThanOrEqualTo(
+                tester.getBottomLeft(find.text('Reason')).dy,
+              ),
+            );
           });
 
           testWidgets('download_error_stays_on_screen_$where', (tester) async {

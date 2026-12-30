@@ -902,6 +902,38 @@ void main() {
             expect(find.text('815 MB'), findsOneWidget);
           });
 
+          testWidgets('a_failed_refresh_is_said_in_plain_words_$where', (
+            tester,
+          ) async {
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              size: const Size(500, 2000),
+            );
+            for (final (kind, shown) in [
+              (
+                BridgeErrorKind.unreachable,
+                "Can't reach the chart list. Check the internet and try again.",
+              ),
+              (
+                BridgeErrorKind.serverError,
+                "Can't refresh the list. Try again later.",
+              ),
+              (BridgeErrorKind.busy, 'proxy answered 403'),
+            ]) {
+              api.downloadErrors['refreshChartSources'] = BridgeError(
+                kind: kind,
+                message: 'proxy answered 403',
+              );
+              await tester.tap(find.byKey(const Key('refreshListButton')));
+              await tester.pump();
+              await tester.pump();
+              expect(find.text(shown), findsOneWidget);
+              expect(find.text('Baltic'), findsOneWidget);
+            }
+          });
+
           testWidgets('pack_crossing_180_drawn_and_listed_$where', (
             tester,
           ) async {
