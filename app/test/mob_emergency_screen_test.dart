@@ -187,6 +187,35 @@ void main() {
       expect(inStrip('247°T'), findsOneWidget);
     });
 
+    check('a_placed_mark_with_location_off_says_why_no_bearing', (
+      tester,
+    ) async {
+      await app(tester);
+      gpsOff.value = _locationOff;
+      await show(tester, _state(noGuidance: true));
+      expect(onScreen('Location is off on this device.'), findsOneWidget);
+      expect(onScreen('Waiting for GPS'), findsNothing);
+      gpsOff.value = null;
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(onScreen('Waiting for GPS'), findsOneWidget);
+    });
+
+    check('the_target_is_chosen_above_the_arrow', (tester) async {
+      await app(tester);
+      await show(tester, _state(marks: [_mark(1), _mark(2)]));
+      final target = onScreen('Target: MOB 2');
+      expect(target, findsOneWidget);
+      expect(
+        tester.getBottomLeft(target).dy,
+        lessThan(tester.getTopLeft(find.byType(MobArrow)).dy),
+      );
+      await show(
+        tester,
+        _state(marks: [_mark(1), _mark(2)], sounding: true, tick: 2),
+      );
+      expect(target, findsNothing);
+    });
+
     check('never_at_the_mark_by_doubtful_numbers', (tester) async {
       await app(tester);
       Future<void> expectArrow(String why) async {

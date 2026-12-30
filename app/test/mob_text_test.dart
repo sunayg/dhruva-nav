@@ -390,6 +390,17 @@ void main() {
       });
     });
 
+    test('no_bearing_to_a_placed_mark', () {
+      const table = <String?, String>{
+        null: mobWaitingForGpsText,
+        'Location is turned off on this device':
+            'Location is off on this device.',
+        'Location permission refused': 'Location permission refused.',
+        'Device GPS error: x.': 'Device GPS error: x.',
+      };
+      table.forEach((k, words) => expect(mobNoGpsText(k), words));
+    });
+
     test('the_location_off_words_match_what_the_device_gps_says', () async {
       final gps = DeviceGps(
         api,

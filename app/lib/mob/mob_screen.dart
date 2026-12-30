@@ -491,7 +491,10 @@ class _MobScreenState extends State<MobScreen> {
     final size = MediaQuery.sizeOf(context);
     final large =
         size.width >= mobLargeMinWidth && size.height >= mobLargeMinHeight;
-    final gap = SizedBox(height: look.sizes.gapLarge);
+    // With the simulator on, the device's GPS being off is not why.
+    final gpsOff = mob.api.simulating.value && !s.simulatorNote
+        ? null
+        : widget.gpsOff?.value;
     final repeated = mobCauseNotice(cause);
     Widget note(String text, {Key? key}) => Padding(
       padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
@@ -502,7 +505,8 @@ class _MobScreenState extends State<MobScreen> {
     ];
     final notices = [
       for (final n in mobScreenNotices(mob))
-        if (n != repeated) note(n),
+        if (n != repeated)
+          note(n == mobWaitingForGpsText ? mobNoGpsText(gpsOff) : n),
     ];
     final toPlace = _toPlace;
     final aim = _aim(look, sounding: sounding, large: large);
@@ -511,16 +515,22 @@ class _MobScreenState extends State<MobScreen> {
       // While it sounds the failed call is what matters first.
       ...sounding ? error : notices,
       ...sounding ? notices : error,
-      if (toPlace != null) ...[
-        note(
-          mobNoPositionReason(
-            // With the simulator on, the device's GPS being off is not why.
-            mob.api.simulating.value && !s.simulatorNote
-                ? null
-                : widget.gpsOff?.value,
-            mobMarkAgeS(s, toPlace),
-          ),
+      // Who the arrow points to, before the arrow.
+      if (!sounding && s.marks.length > 1 && target != null) ...[
+        Text('Target: MOB ${target.number}', style: look.body),
+        SizedBox(height: look.sizes.gapSmall),
+        Wrap(
+          spacing: look.sizes.gap,
+          runSpacing: look.sizes.gap,
+          children: [
+            for (final m in s.marks)
+              _targetButton(look, m, chosen: m.id == target.id),
+          ],
         ),
+        SizedBox(height: look.sizes.gap),
+      ],
+      if (toPlace != null) ...[
+        note(mobNoPositionReason(gpsOff, mobMarkAgeS(s, toPlace))),
         Padding(
           padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
           child: Text(
@@ -543,19 +553,6 @@ class _MobScreenState extends State<MobScreen> {
         if (target != null) figures,
       ],
       if (!sounding) ...[
-        if (s.marks.length > 1 && target != null) ...[
-          gap,
-          Text('Target: MOB ${target.number}', style: look.body),
-          SizedBox(height: look.sizes.gapSmall),
-          Wrap(
-            spacing: look.sizes.gap,
-            runSpacing: look.sizes.gap,
-            children: [
-              for (final m in s.marks)
-                _targetButton(look, m, chosen: m.id == target.id),
-            ],
-          ),
-        ],
         // Keyed, so a hold on it outlives notices coming and going above.
         KeyedSubtree(
           key: const ValueKey('mobClear'),
