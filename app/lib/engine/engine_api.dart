@@ -288,6 +288,9 @@ abstract class EngineApi {
   /// name is used in the sheet, the messages and its automatic group.
   Future<void> renameChartFolder(String folder, String name);
 
+  /// The name shown for [folder]: the given one, or its own.
+  String chartFolderName(String folder);
+
   /// Whether any chart is switched off (the group button's mark).
   bool anyChartSwitched();
   List<ChartHereDto> chartsHere(
@@ -1094,6 +1097,10 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> renameChartFolder(String folder, String name) =>
       _engine.renameChartFolder(folder: folder, name: name);
+
+  @override
+  String chartFolderName(String folder) =>
+      _engine.chartFolderName(folder: folder);
   @override
   bool anyChartSwitched() => _engine.anyChartSwitched();
   @override

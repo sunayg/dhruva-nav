@@ -170,6 +170,7 @@ use dhruva_s57::{
 use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
+use crate::chart_problem::{CM93_SKIPPED, OPEN_FAILED, VECTOR_FAILED};
 use crate::data_slot::{
     Aux, DataSlot, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE, open_main,
 };
@@ -316,7 +317,9 @@ const LIBRARY_KNOWN_MAX: usize = 8;
 const LIBRARY_FORGET_MS: i64 = 30 * 24 * 3600 * 1000;
 /// Start of the message for a saved folder the platform does not let the
 /// app read (a v0.1.0 folder on Android 11+).
-pub const NO_ACCESS_PREFIX: &str = "No access to ";
+pub const NO_ACCESS_PREFIX: &str = dhruva_charts::NO_ACCESS_PREFIX;
+/// Start of the message for a saved Charts folder that is not there.
+pub(crate) const MISSING_PREFIX: &str = dhruva_charts::MISSING_PREFIX;
 const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 /// "true" / "false": automatic groups per chart folder (missing: on).
 const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
@@ -931,10 +934,10 @@ struct Charts {
 }
 
 /// What has been reported of one CM93 set's bad cells.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Cm93Bad {
     /// Cells already reported (at most [`CM93_BAD_SEEN_MAX`]).
-    seen: HashSet<PathBuf>,
+    seen: HashMap<PathBuf, BadCell>,
     /// Cell lines in `errors`.
     listed: usize,
     /// Cells beyond the listed ones.
@@ -951,6 +954,102 @@ const CM93_BAD_SEEN_MAX: usize = 4096;
 const CM93_OFFSET_MAX_M: f64 = 10_000.0;
 /// Settings key prefix of a set's offsets; the set's id follows.
 const KEY_CM93_OFFSETS: &str = "cm93_offsets/";
+
+/// One bad CM93 cell as met.
+#[derive(Clone)]
+struct BadCell {
+    /// The file when it failed, to see whether it has changed since.
+    stamp: Option<FileStamp>,
+    /// Why, for a cell with its own line in the errors.
+    why: Option<String>,
+}
+
+/// Size and modified time.
+type FileStamp = (u64, Option<std::time::SystemTime>);
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()))
+}
+
+/// What drawing found wrong and a new scan has not put right (see
+/// [`recheck`]).
+#[derive(Default)]
+struct DrawErrors {
+    /// The charts still failing, and their lines.
+    charts: Vec<(PathBuf, String)>,
+    cm93: HashMap<PathBuf, Cm93Bad>,
+}
+
+impl DrawErrors {
+    fn lines(&self) -> Vec<(PathBuf, String)> {
+        let mut lines = self.charts.clone();
+        for (set, bad) in &self.cm93 {
+            let mut cells: Vec<_> = bad
+                .seen
+                .iter()
+                .filter_map(|(p, c)| Some((p.clone(), c.why.clone()?)))
+                .collect();
+            cells.sort();
+            lines.extend(cells);
+            if bad.more > 0 {
+                lines.push((set.clone(), format!("and {} more CM93 cells", bad.more)));
+            }
+        }
+        lines
+    }
+}
+
+/// The problems found by drawing (`failed` chart lines and `cm93` cells)
+/// that still hold for the new scan's `catalog`. A chart still there is
+/// read again, so one put right, or gone, is dropped. A CM93 cell stays
+/// while its set is there and its file is unchanged. Reads files: called
+/// with no lock held.
+fn recheck(
+    failed: Vec<(PathBuf, String)>,
+    mut cm93: HashMap<PathBuf, Cm93Bad>,
+    catalog: &Catalog,
+) -> DrawErrors {
+    let charts = failed
+        .into_iter()
+        .filter_map(|(path, old)| {
+            let why = catalog.check_chart(&path)?.err()?;
+            let wrapper = if old.starts_with(VECTOR_FAILED) {
+                VECTOR_FAILED
+            } else {
+                OPEN_FAILED
+            };
+            Some((path, format!("{wrapper}{why}")))
+        })
+        .collect();
+    // Those are listed here: not to be reported again by the next draw.
+    catalog.take_open_failures();
+    let live: HashSet<PathBuf> = catalog
+        .cm93_sets()
+        .iter()
+        .map(|s| s.info().path.clone())
+        .collect();
+    cm93.retain(|set, bad| {
+        if !live.contains(set) {
+            return false;
+        }
+        let (listed, more) = (&mut bad.listed, &mut bad.more);
+        bad.seen.retain(|cell, c| {
+            let same = c.stamp.is_some() && file_stamp(cell) == c.stamp;
+            if !same {
+                let n = if c.why.is_some() {
+                    &mut *listed
+                } else {
+                    &mut *more
+                };
+                *n = n.saturating_sub(1);
+            }
+            same
+        });
+        !bad.seen.is_empty()
+    });
+    DrawErrors { charts, cm93 }
+}
 
 /// Bad cells of CM93 sets met in one piece of work: (set root, cell, why).
 type Cm93BadCells = Vec<(PathBuf, PathBuf, String)>;
@@ -1209,10 +1308,8 @@ impl Charts {
         if !self.failed_cells.insert(path.to_path_buf()) {
             return false;
         }
-        self.errors.push((
-            path.to_path_buf(),
-            format!("vector chart could not be loaded: {why}"),
-        ));
+        self.errors
+            .push((path.to_path_buf(), format!("{VECTOR_FAILED}{why}")));
         self.rebuild();
         true
     }
@@ -1224,10 +1321,8 @@ impl Charts {
         if !self.failed_cells.insert(path.to_path_buf()) {
             return false;
         }
-        self.errors.push((
-            path.to_path_buf(),
-            format!("chart could not be opened: {why}"),
-        ));
+        self.errors
+            .push((path.to_path_buf(), format!("{OPEN_FAILED}{why}")));
         self.rebuild();
         true
     }
@@ -1273,15 +1368,19 @@ impl Charts {
             let bad = self.cm93_bad.entry(set.clone()).or_default();
             // Past the memory of seen cells a repeat cannot be told from a
             // new cell: it is dropped (the count is then short).
-            if bad.seen.contains(&cell) || bad.seen.len() >= CM93_BAD_SEEN_MAX {
+            if bad.seen.contains_key(&cell) || bad.seen.len() >= CM93_BAD_SEEN_MAX {
                 continue;
             }
-            bad.seen.insert(cell.clone());
+            let listed = bad.listed < CM93_BAD_LISTED_MAX;
+            let seen = BadCell {
+                stamp: file_stamp(&cell),
+                why: listed.then(|| format!("{CM93_SKIPPED}{why}")),
+            };
+            bad.seen.insert(cell.clone(), seen);
             new = true;
-            if bad.listed < CM93_BAD_LISTED_MAX {
+            if listed {
                 bad.listed += 1;
-                self.errors
-                    .push((cell, format!("CM93 cell skipped: {why}")));
+                self.errors.push((cell, format!("{CM93_SKIPPED}{why}")));
             } else {
                 bad.more += 1;
                 let line = format!("and {} more CM93 cells", bad.more);
@@ -1303,6 +1402,20 @@ impl Charts {
         self.vectors.clear();
     }
 
+    /// The problems drawing has found so far, for [`recheck`].
+    fn draw_errors(&self) -> (Vec<(PathBuf, String)>, HashMap<PathBuf, Cm93Bad>) {
+        let failed = self
+            .errors
+            .iter()
+            .filter(|(p, m)| {
+                self.failed_cells.contains(p)
+                    && (m.starts_with(VECTOR_FAILED) || m.starts_with(OPEN_FAILED))
+            })
+            .cloned()
+            .collect();
+        (failed, self.cm93_bad.clone())
+    }
+
     /// Install a scan's result: swap the catalog and rebuild the quilts
     /// and the automatic groups. Slow on a large chart set, so called with
     /// `charts` held and NOT `core` (the anchor tick and `push_fix` take
@@ -1314,12 +1427,15 @@ impl Charts {
         &mut self,
         catalog: Arc<Catalog>,
         errors: Vec<(PathBuf, String)>,
+        drawn: DrawErrors,
         pause: Option<&(dyn Fn() + Send + Sync)>,
     ) {
         self.catalog = catalog;
         self.errors = errors;
-        self.failed_cells.clear();
-        self.cm93_bad.clear();
+        self.errors.extend(drawn.lines());
+        // Still failing: left out, as when drawing found them.
+        self.failed_cells = drawn.charts.into_iter().map(|(p, _)| p).collect();
+        self.cm93_bad = drawn.cm93;
         self.scanned = true;
         self.rebuild_auto();
         if let Some(g) = self
@@ -1426,7 +1542,17 @@ impl Charts {
             let Some(folder) = auto_group_ids::auto_group_folder(&id) else {
                 return extra;
             };
-            if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+            if self.repeats_all_charts(&folder) {
+                // While another folder cannot be read it only seems to hold
+                // every chart: the group stays.
+                if unreadable.is_empty() {
+                    // Not listed any more, and nothing on the chart changes:
+                    // All charts, saved, without a notice.
+                    self.group = None;
+                    self.pending_auto = None;
+                    forget_group(store, db_path, &mut extra);
+                }
+            } else if let Some(g) = self.auto.iter().find(|g| g.id == id) {
                 // Still has charts: stays, whatever is unreadable below it.
                 self.group = Some(g.clone());
             } else if self.folder_unreadable(&folder, unreadable) {
@@ -1437,17 +1563,18 @@ impl Charts {
                 self.group = None;
                 self.pending_auto = None;
                 self.notice = Some(GroupNotice::Gone { name });
-                if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
-                    extra.push((
-                        db_path.to_path_buf(),
-                        format!("could not save the chart group: {e}"),
-                    ));
-                }
+                forget_group(store, db_path, &mut extra);
             }
         } else if self.group.is_none()
             && let Some(id) = self.pending_auto.clone()
         {
-            if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+            if auto_group_ids::auto_group_folder(&id).is_some_and(|f| self.repeats_all_charts(&f)) {
+                // As above: only when every folder could be read.
+                if unreadable.is_empty() {
+                    self.pending_auto = None;
+                    forget_group(store, db_path, &mut extra);
+                }
+            } else if let Some(g) = self.auto.iter().find(|g| g.id == id) {
                 self.group = Some(g.clone());
                 self.pending_auto = None;
             } else if auto_group_ids::auto_group_folder(&id)
@@ -1460,15 +1587,25 @@ impl Charts {
                     .and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .unwrap_or_else(|| id.clone());
                 self.notice = Some(GroupNotice::Gone { name });
-                if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
-                    extra.push((
-                        db_path.to_path_buf(),
-                        format!("could not save the chart group: {e}"),
-                    ));
-                }
+                forget_group(store, db_path, &mut extra);
             }
         }
         extra
+    }
+
+    /// Whether `folder` is the app's own Charts folder and holds every
+    /// chart: a group of it would only be All charts again.
+    fn repeats_all_charts(&self, folder: &Path) -> bool {
+        let folder = normalise(folder);
+        let mut charts = self
+            .catalog
+            .charts()
+            .into_iter()
+            .filter(|c| c.kind != ChartKind::Basemap)
+            .peekable();
+        self.library.iter().any(|l| normalise(l) == folder)
+            && charts.peek().is_some()
+            && charts.all(|c| c.path.starts_with(&folder))
     }
 
     /// Work out the automatic groups from the chart folders and the
@@ -1482,12 +1619,28 @@ impl Charts {
             .collect();
         let charts = self.catalog.charts();
         self.folders = dhruva_charts::auto_groups::chart_folders(&dirs, &charts);
-        self.auto = if self.auto_on {
+        let mut auto = if self.auto_on {
             dhruva_charts::auto_groups::auto_groups(&dirs, &charts)
         } else {
             Vec::new()
         };
+        auto.retain(|g| {
+            !g.elements
+                .first()
+                .is_some_and(|e| self.repeats_all_charts(&e.path))
+        });
+        self.auto = auto;
         self.name_auto_groups();
+    }
+}
+
+/// Save All charts as the active group; a failure goes in `extra`.
+fn forget_group(store: &Store, db_path: &Path, extra: &mut Vec<(PathBuf, String)>) {
+    if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
+        extra.push((
+            db_path.to_path_buf(),
+            format!("could not save the chart group: {e}"),
+        ));
     }
 }
 
@@ -1909,7 +2062,7 @@ fn add_library_out(scanned: &mut Scanned, out: &[PathBuf]) {
         scanned.errors.push((
             o.clone(),
             format!(
-                "Cannot find {}. If it is on a memory card, put the card back in.",
+                "{MISSING_PREFIX}{}. If it is on a memory card, put the card back in.",
                 o.display()
             ),
         ));
@@ -3905,7 +4058,8 @@ impl Engine {
     }
 
     /// Automatic groups, one per chart folder (empty while the switch is
-    /// off). They change with each scan.
+    /// off), but none for the app's own Charts folder while it holds every
+    /// chart. They change with each scan.
     ///
     /// Before the first scan ends the list holds the groups of the saved
     /// chart list, or with no list is empty; then, if an automatic group
@@ -4231,6 +4385,17 @@ impl Engine {
         self.save_switch(&members, on, centre)
     }
 
+    /// The name shown for chart folder `folder`: the one it was given, or
+    /// its own.
+    pub fn chart_folder_name(&self, folder: &Path) -> String {
+        let folder = normalise(folder);
+        let c = lock(&self.inner.charts);
+        c.folder_names
+            .get(&folder)
+            .cloned()
+            .unwrap_or_else(|| own_folder_name(&folder))
+    }
+
     /// Give chart folder `folder` a name, saved: shown in "Charts here", in
     /// the empty-map messages and as its automatic group's name. A blank
     /// name goes back to the folder's own.
@@ -4248,14 +4413,7 @@ impl Engine {
         if !changed {
             return Ok(());
         }
-        let sorted: std::collections::BTreeMap<&PathBuf, &String> = names.iter().collect();
-        let json = serde_json::to_string(&sorted).map_err(|e| EngineError::Store(e.to_string()))?;
-        data.store()?.set_setting(KEY_FOLDER_NAMES, &json)?;
-        {
-            let mut c = lock(&self.inner.charts);
-            c.folder_names = names;
-            c.name_auto_groups();
-        }
+        self.inner.save_folder_names(&mut data, names)?;
         drop(data);
         self.inner.emit(EngineEvent::ChartsChanged);
         Ok(())
@@ -5996,6 +6154,13 @@ fn first_scan(
         Some(catalog) => scanned.catalog = catalog.clone(),
         None => inner.apply_cm93_offsets(&scanned.catalog),
     }
+    let drawn = match &kept {
+        Some(_) => DrawErrors::default(),
+        None => {
+            let (failed, cm93) = lock(&inner.charts).draw_errors();
+            recheck(failed, cm93, &scanned.catalog)
+        }
+    };
     let pause = lock(&inner.install_pause).clone();
     let fresh = {
         // The install holds `charts` only (see `set_chart_dirs`).
@@ -6008,7 +6173,12 @@ fn first_scan(
             // Its errors are the list's; cells that failed since stay.
             c.scanned = true;
         } else if fresh {
-            c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
+            c.install(
+                scanned.catalog.clone(),
+                scanned.errors,
+                drawn,
+                pause.as_deref(),
+            );
         }
         fresh
     };
@@ -7522,6 +7692,35 @@ impl Inner {
         true
     }
 
+    /// Name `folder`, a finished download's, unless it has a name already.
+    pub(crate) fn name_new_folder(&self, folder: &Path, name: &str) -> Result<()> {
+        let folder = normalise(folder);
+        // `data` before `charts`, as every setter.
+        let mut data = lock_data(&self.data);
+        let mut names = lock(&self.charts).folder_names.clone();
+        if names.contains_key(&folder) {
+            return Ok(());
+        }
+        names.insert(folder, name.to_string());
+        self.save_folder_names(&mut data, names)
+    }
+
+    /// Save the folders' names, then use them. Nothing changes when the
+    /// save fails.
+    fn save_folder_names(
+        &self,
+        data: &mut DataSlot,
+        names: HashMap<PathBuf, String>,
+    ) -> Result<()> {
+        let sorted: std::collections::BTreeMap<&PathBuf, &String> = names.iter().collect();
+        let json = serde_json::to_string(&sorted).map_err(|e| EngineError::Store(e.to_string()))?;
+        data.store()?.set_setting(KEY_FOLDER_NAMES, &json)?;
+        let mut c = lock(&self.charts);
+        c.folder_names = names;
+        c.name_auto_groups();
+        Ok(())
+    }
+
     /// Scan the folders again (with the library) and send `ChartsChanged`.
     pub(crate) fn rescan_library(&self) {
         let dirs = lock(&self.charts).dirs.clone();
@@ -7582,13 +7781,21 @@ impl Inner {
         add_library_out(&mut scanned, &library_out);
         errors.extend(scanned.errors.iter().cloned());
         self.apply_cm93_offsets(&scanned.catalog);
+        let (failed, cm93) = lock(&self.charts).draw_errors();
+        let drawn = recheck(failed, cm93, &scanned.catalog);
+        errors.extend(drawn.lines());
         let pause = lock(&self.install_pause).clone();
         // The install holds `charts` only: it is slow, and `core` serves
         // the anchor tick and `push_fix`.
         {
             let mut c = lock(&self.charts);
             c.dirs = dirs;
-            c.install(scanned.catalog.clone(), scanned.errors, pause.as_deref());
+            c.install(
+                scanned.catalog.clone(),
+                scanned.errors,
+                drawn,
+                pause.as_deref(),
+            );
         }
         let renderer = {
             // `data` first, then `charts`: settling may save the group.

@@ -151,6 +151,7 @@ pub fn pack(id: &str, name: &str, url: String) -> Pack {
     Pack {
         id: id.into(),
         name: name.into(),
+        title: None,
         url,
         bytes: 1,
         unpacked_bytes: 1,

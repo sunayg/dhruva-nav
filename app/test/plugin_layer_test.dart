@@ -410,13 +410,15 @@ void main() {
         final row = find.byKey(const Key('pluginLayer_${ringsId}_ring'));
         expect(row, findsOneWidget);
         expect(find.text('Range rings'), findsWidgets);
-        // The row sits under Layers, with tides, above Charts here; there is
-        // no heading of its own.
+        // The row sits under Layers, with tides, above the last row; there
+        // is no heading of its own.
         final rowTop = tester.getTopLeft(row).dy;
         expect(rowTop, greaterThan(tester.getTopLeft(find.text('Layers')).dy));
         expect(
           rowTop,
-          lessThan(tester.getTopLeft(find.text('Charts here')).dy),
+          lessThan(
+            tester.getTopLeft(find.byKey(const Key('chartSettingsRow'))).dy,
+          ),
         );
         expect(find.text('Overlays'), findsNothing);
         // Off: no opacity slider.
