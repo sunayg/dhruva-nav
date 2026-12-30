@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../plugins/plugin_widgets.dart' show PluginSwitchRow;
 import '../plugins/time_bar.dart';
+import '../settings/rename_dialog.dart';
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tides_layer_switch.dart';
@@ -334,10 +335,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
   }
 
   Future<void> _rename(String folder, String name) async {
-    final newName = await showDialog<String>(
-      context: context,
-      builder: (context) => _RenameDialog(name: name),
-    );
+    final newName = await askFolderName(context, name);
     if (newName == null) return;
     try {
       await widget.api.renameChartFolder(folder, newName);
@@ -720,57 +718,6 @@ class _PluginLayerRowState extends State<_PluginLayerRow> {
               ),
             ),
           ),
-      ],
-    );
-  }
-}
-
-/// Asks for a folder's new name; pops with it, or null.
-class _RenameDialog extends StatefulWidget {
-  const _RenameDialog({required this.name});
-
-  final String name;
-
-  @override
-  State<_RenameDialog> createState() => _RenameDialogState();
-}
-
-class _RenameDialogState extends State<_RenameDialog> {
-  late final _controller = TextEditingController(text: widget.name);
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    final style = TextButton.styleFrom(
-      minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-    );
-    return AlertDialog(
-      title: const Text('Rename folder'),
-      content: TextField(
-        key: const Key('folderNameField'),
-        controller: _controller,
-        autofocus: true,
-        decoration: const InputDecoration(labelText: 'Name'),
-        onSubmitted: (v) => Navigator.of(context).pop(v),
-      ),
-      actions: [
-        TextButton(
-          style: style,
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        TextButton(
-          key: const Key('folderNameSave'),
-          style: style,
-          onPressed: () => Navigator.of(context).pop(_controller.text),
-          child: const Text('Save'),
-        ),
       ],
     );
   }
