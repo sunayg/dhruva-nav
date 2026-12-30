@@ -310,6 +310,15 @@ class _DhruvaAppState extends State<DhruvaApp> {
     _mob.showChart();
   }
 
+  /// Chart on the MOB screen: close the pages and sheets that hide the chart
+  /// (never a dialog, which may hold a decision), then show it.
+  void _showChart() {
+    if (!_routes.hasDialog) {
+      _navKey.currentState?.popUntil((r) => r.isFirst);
+    }
+    _mob.showChart();
+  }
+
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Dhruva',
@@ -495,6 +504,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
                             bearings: _bearingsNotifier,
                             gpsOff: widget.gpsOff,
                             onPlaceByHand: _placeByHand,
+                            onChart: _showChart,
                           ),
                         ),
                       ],

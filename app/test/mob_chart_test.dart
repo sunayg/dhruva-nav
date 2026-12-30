@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Chart on the MOB screen shows who is searched for (#313), never while the
-// crew is placing the mark.
+// crew is placing the mark, and closes the pages that hide the chart (#332),
+// never a dialog.
+
+import 'dart:async';
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -222,6 +225,111 @@ void main() {
           await settle(tester);
           expect(find.byKey(const Key('pickBar')), findsOneWidget);
           expectCentre(tester, _away.latitude, _away.longitude);
+          done(tester);
+        });
+
+        // #332: a page open over the chart (on the sidebar's side when wide).
+        final wide = size.width > 600;
+        final settings = find.byKey(const Key('settingsPage'));
+
+        Future<void> openSettings(WidgetTester tester) async {
+          if (!wide) {
+            await tester.tap(find.byKey(const Key('menuButton')));
+            await settle(tester);
+          }
+          final row = find.byKey(const Key('menuPlace_settings'));
+          await tester.ensureVisible(row);
+          await settle(tester);
+          await tester.tap(row);
+          await settle(tester);
+          expect(settings, findsOneWidget);
+          // On the phone the page hides the chart.
+          expect(find.byType(FlutterMap), wide ? findsOneWidget : findsNothing);
+        }
+
+        testWidgets('chart_from_a_page_shows_the_mark_$where', (tester) async {
+          await pump(tester);
+          await moveTo(tester, _away);
+          await openSettings(tester);
+          await toChart(tester, _state([_mark(1, pos: _one)]));
+          expect(find.byKey(const Key('mobScreen')), findsNothing);
+          expect(find.byType(FlutterMap), findsOneWidget);
+          expectAt(tester, _one);
+          expect(settings, wide ? findsOneWidget : findsNothing);
+          done(tester);
+        });
+
+        if (!wide) {
+          testWidgets('chart_from_two_pages_deep_shows_the_mark_$where', (
+            tester,
+          ) async {
+            await pump(tester);
+            await moveTo(tester, _away);
+            await openSettings(tester);
+            final row = find.byKey(const Key('settingsRow_charts'));
+            await tester.ensureVisible(row);
+            await settle(tester);
+            await tester.tap(row);
+            await settle(tester);
+            expect(settings, findsNothing);
+            await toChart(tester, _state([_mark(1, pos: _one)]));
+            expect(find.byType(FlutterMap), findsOneWidget);
+            expectAt(tester, _one);
+            expect(
+              find.byKey(const Key('settingsPage'), skipOffstage: false),
+              findsNothing,
+            );
+            done(tester);
+          });
+        }
+
+        testWidgets('chart_leaves_an_open_dialog_$where', (tester) async {
+          await pump(tester);
+          unawaited(
+            showDialog<void>(
+              context: tester.element(find.byType(FlutterMap)),
+              builder: (_) => const AlertDialog(
+                key: Key('someDialog'),
+                title: Text('Delete something?'),
+              ),
+            ),
+          );
+          await settle(tester);
+          await toChart(tester, _state([_mark(1, pos: _one)]));
+          expect(find.byKey(const Key('mobScreen')), findsNothing);
+          expect(find.byKey(const Key('someDialog')), findsOneWidget);
+          done(tester);
+        });
+
+        // Silence also gives the MOB screen away when the anchor alarm is up:
+        // that is not a press of Chart, and closes nothing.
+        testWidgets('silence_under_the_anchor_alarm_keeps_the_page_$where', (
+          tester,
+        ) async {
+          api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
+          api.anchor = const AnchorStateDto(
+            kind: AnchorStateKind.watching,
+            isAlarm: false,
+            distanceM: 5,
+            bearingDeg: 0,
+          );
+          await pump(tester);
+          await openSettings(tester);
+          api.emitAnchor(
+            const AnchorStateDto(
+              kind: AnchorStateKind.dragging,
+              isAlarm: true,
+              distanceM: 87,
+            ),
+          );
+          await settle(tester);
+          api.emitMob(_state([_mark(1, pos: _one)]));
+          await settle(tester);
+          await tester.tap(find.byKey(const Key('mobSilenceButton')));
+          await settle(tester);
+          expect(find.byKey(const Key('mobScreen')), findsNothing);
+          expect(find.byKey(const Key('alarmScreen')), findsOneWidget);
+          expect(settings, findsOneWidget);
           done(tester);
         });
       }
