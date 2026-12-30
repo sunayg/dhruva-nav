@@ -109,7 +109,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       widget.platform ?? DefaultSettingsPlatform();
   late final Future<String> _version = _platform.version();
   StreamSubscription<EngineEventDto>? _sub;
-  int _groups = 0;
 
   /// The rows of the Charts page: sets and folders.
   int _folders = 0;
@@ -166,12 +165,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadGroups() async {
     try {
-      final n = (await widget.api.listChartGroups()).length;
-      if (mounted && n != _groups) setState(() => _groups = n);
-    } catch (e) {
-      debugPrint('Dhruva: no chart group count: $e');
-    }
-    try {
       final sets = await widget.api.librarySets();
       final n = chartSetsOf(widget.api, sets: sets, sources: const []).length;
       if (mounted && n != _folders) setState(() => _folders = n);
@@ -223,7 +216,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             'charts',
             'Charts',
             Text(
-              chartsSummary(folders: _folders, groups: _groups),
+              chartsSummary(folders: _folders),
               key: const Key('settingsRowLine_charts'),
             ),
             () => _open(ChartSettingsPage(deps: _deps)),

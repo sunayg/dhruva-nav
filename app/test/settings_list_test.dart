@@ -20,10 +20,9 @@ import 'helpers/open_settings_row.dart';
 
 void main() {
   test('chartsSummary', () {
-    expect(chartsSummary(folders: 3, groups: 2), '3 folders · 2 groups');
-    expect(chartsSummary(folders: 1, groups: 1), '1 folder · 1 group');
-    expect(chartsSummary(folders: 0, groups: 0), 'No folders');
-    expect(chartsSummary(folders: 2, groups: 0), '2 folders');
+    expect(chartsSummary(folders: 3), '3 folders');
+    expect(chartsSummary(folders: 1), '1 folder');
+    expect(chartsSummary(folders: 0), 'No folders');
   });
 
   test('gpsSummary', () {

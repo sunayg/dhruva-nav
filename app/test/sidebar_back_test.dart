@@ -2,7 +2,7 @@
 
 // Part 3 (#116), whole-branch review I1: Esc and Android back in the
 // sidebar ask the page first (PopScope), as narrow Back and the ‹ do. The
-// chart group editor saves its ticks only through its PopScope; the GPX
+// GPX
 // import sheet refuses to close while it imports.
 
 import 'dart:async';
@@ -24,17 +24,6 @@ Future<void> settleSome(WidgetTester tester) async {
     await tester.pump(const Duration(milliseconds: 100));
   }
 }
-
-ChartInfoDto _chart(String path) => ChartInfoDto(
-  path: path,
-  name: path.split('/').last.split('.').first,
-  kind: ChartKindDto.bsb,
-  south: 0,
-  west: 0,
-  north: 1,
-  east: 1,
-  scale: 50000,
-);
 
 void main() {
   late FakeEngineApi api;
@@ -71,49 +60,6 @@ void main() {
         await tester.tap(f);
         await settleSome(tester);
       }
-
-      /// Opens the group editor in the sidebar and ticks one folder.
-      Future<void> editGroupAndTick(WidgetTester tester) async {
-        api.dirs = ['/c'];
-        api.chartList = [_chart('/c/A/a1.kap'), _chart('/c/B/b1.kap')];
-        api.groups.add(
-          const ChartGroupDto(id: 'g1', name: 'West', elements: []),
-        );
-        await pump(tester);
-        for (final key in [
-          'menuPlace_settings',
-          'settingsRow_charts',
-          'chartGroupsButton',
-          'editGroup_g1',
-          'tick_/c/A',
-        ]) {
-          await tapKey(tester, key);
-        }
-        expect(find.text('1 chart in this group'), findsOneWidget);
-        expect(api.groups.single.elements, isEmpty, reason: 'not saved yet');
-      }
-
-      testWidgets('esc_in_the_group_editor_saves_the_ticks_$where', (
-        tester,
-      ) async {
-        await editGroupAndTick(tester);
-        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-        await settleSome(tester);
-        expect(tester.takeException(), isNull);
-        expect(api.groups.single.elements.map((e) => e.path), ['/c/A']);
-        expect(find.byKey(const Key('groupChartCount')), findsNothing);
-      });
-
-      testWidgets('android_back_in_the_group_editor_saves_the_ticks_$where', (
-        tester,
-      ) async {
-        await editGroupAndTick(tester);
-        await tester.binding.handlePopRoute();
-        await settleSome(tester);
-        expect(tester.takeException(), isNull);
-        expect(api.groups.single.elements.map((e) => e.path), ['/c/A']);
-        expect(find.byKey(const Key('groupChartCount')), findsNothing);
-      });
 
       /// Marks › Import GPX › Import, held open by the engine.
       Future<Finder> importing(WidgetTester tester) async {

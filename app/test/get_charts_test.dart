@@ -2061,6 +2061,15 @@ void main() {
         scale: 50000,
       ),
     ];
+    api.chartsHereList = [
+      ChartHereDto(
+        info: api.chartList.single,
+        state: ChartHereStateDto.on_,
+        folder: '/c/west',
+        folderName: 'west',
+        onTop: false,
+      ),
+    ];
     tester.view.physicalSize = const Size(800, 2400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);

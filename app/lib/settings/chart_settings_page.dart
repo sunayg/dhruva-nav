@@ -17,8 +17,6 @@ import 'add_files_dialog.dart';
 import 'chart_dirs.dart';
 import 'chart_folder_page.dart';
 import 'chart_folder_row.dart';
-import 'chart_group_edit_screen.dart' show normPath;
-import 'chart_groups_screen.dart';
 import 'chart_import_controller.dart';
 import 'chart_import_screen.dart';
 import 'chart_set.dart';
@@ -77,7 +75,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   /// lets the app read.
   List<ChartSet> _sets = const [];
   List<String> _noAccess = const [];
-  List<String> _groups = const [];
   int _problems = 0;
   S52SettingsDto? _s52;
   bool _lostDepths = false;
@@ -170,7 +167,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     final gen = ++_gen;
     var library = _library;
     var sources = _sources;
-    var groups = _groups;
     String? failed;
     try {
       library = await _api.librarySets();
@@ -180,7 +176,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
       )) {
         sources = await _api.chartSources();
       }
-      groups = [for (final g in await _api.listChartGroups()) g.name];
     } catch (e) {
       failed = failedText('Could not read the charts', e);
     }
@@ -188,7 +183,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     _library = library;
     _sources = sources;
     setState(() {
-      _groups = groups;
       _loaded = true;
       if (failed != null) _error = failed;
       try {
@@ -613,13 +607,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
                     ),
               onTap: () => _open(() => DetailPage(deps: _deps)),
             ),
-            if (charts)
-              SettingsRow(
-                key: const Key('chartGroupsButton'),
-                title: 'Groups',
-                line: Text(_groups.isEmpty ? 'None yet' : _groups.join(', ')),
-                onTap: () => _open(() => ChartGroupsScreen(api: _api)),
-              ),
           ],
         ),
       ),

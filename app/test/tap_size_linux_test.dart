@@ -157,7 +157,6 @@ void main() {
         ('display', null, 'Display'),
         ('tides', null, 'Tides'),
         ('about', null, 'About'),
-        ('charts', 'chartGroupsButton', 'Groups'),
         ('charts', 'depthsRow', 'Depths'),
       ]) {
         testWidgets('settings_${row}_${key ?? 'page'}', (tester) async {

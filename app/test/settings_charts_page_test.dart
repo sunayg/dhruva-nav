@@ -208,7 +208,6 @@ void main() {
           'setRow1',
           'depthsRow',
           'detailRow',
-          'chartGroupsButton',
         ]);
         expect(k('noChartsText'), findsNothing);
         expect(find.text('On this device'), findsOneWidget);
@@ -220,7 +219,6 @@ void main() {
         expect(find.text('Your other charts work'), findsOneWidget);
         expect(within('depthsRow', 'Safety depth 3 m'), findsOneWidget);
         expect(within('detailRow', 'Standard'), findsOneWidget);
-        expect(within('chartGroupsButton', 'None yet'), findsOneWidget);
         final floor = DhruvaSizes.forDensity(density).tapFloor;
         for (final key in [
           'getChartsButton',
@@ -257,7 +255,6 @@ void main() {
         'detailRow',
       ]);
       expect(find.text('On this device'), findsNothing);
-      expect(k('chartGroupsButton'), findsNothing);
       expect(k('chartsMenu'), findsNothing);
       expect(k('problemFilesRow'), findsNothing);
       // No folder and no library: nothing to read.
@@ -297,14 +294,9 @@ void main() {
     }
   });
 
-  testWidgets('groups_line_names_the_groups_and_rows_open', (tester) async {
+  testWidgets('rows_open', (tester) async {
     withCharts();
-    api.groups.addAll(const [
-      ChartGroupDto(id: 'g1', name: 'Bay', elements: []),
-      ChartGroupDto(id: 'g2', name: 'West', elements: []),
-    ]);
     await pump(tester, UiDensity.compact);
-    expect(within('chartGroupsButton', 'Bay, West'), findsOneWidget);
     for (final (row, page) in [
       ('depthsRow', 'depthsPage'),
       ('detailRow', 'detailPage'),
@@ -519,7 +511,7 @@ void main() {
           );
           expect(tester.takeException(), isNull);
           await tester.scrollUntilVisible(
-            k('chartGroupsButton'),
+            k('detailRow'),
             200,
             scrollable: find.byType(Scrollable).first,
           );

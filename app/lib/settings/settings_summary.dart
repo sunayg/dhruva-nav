@@ -5,12 +5,9 @@ import 'ui_prefs.dart';
 
 String _count(int n, String one, String many) => n == 1 ? '1 $one' : '$n $many';
 
-/// The grey line under Charts: "3 folders · 2 groups".
-String chartsSummary({required int folders, required int groups}) {
-  if (folders == 0) return 'No folders';
-  final f = _count(folders, 'folder', 'folders');
-  return groups == 0 ? f : '$f · ${_count(groups, 'group', 'groups')}';
-}
+/// The grey line under Charts: "3 folders".
+String chartsSummary({required int folders}) =>
+    folders == 0 ? 'No folders' : _count(folders, 'folder', 'folders');
 
 /// The grey line under GPS.
 String gpsSummary({required bool simulating, required bool boatGps}) =>

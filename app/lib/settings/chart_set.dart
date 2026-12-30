@@ -6,7 +6,7 @@ library;
 
 import '../downloads/downloads_controller.dart' show sourceLine;
 import '../engine/engine_api.dart';
-import 'chart_group_edit_screen.dart' show normPath;
+import 'chart_dirs.dart';
 
 /// The record source of a chart set a download made.
 const downloadSourcePrefix = 'download:';

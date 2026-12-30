@@ -10,7 +10,6 @@ import '../layout/places.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_dirs.dart';
-import 'chart_group_edit_screen.dart' show normPath;
 import 'chart_import_controller.dart';
 import 'chart_import_screen.dart';
 import 'chart_set.dart';

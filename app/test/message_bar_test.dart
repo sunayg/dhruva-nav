@@ -11,7 +11,6 @@ import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -23,20 +22,12 @@ import 'fakes/test_view.dart';
 import 'plugins/weather_support.dart' show stepsFrom;
 
 const _credit = '© OpenStreetMap contributors, © OpenSeaMap';
-const _sat = ChartFolderDto(path: '/c/sat', name: 'Satellite');
 
 void main() {
   late FakeEngineApi api;
 
   setUp(() {
     api = FakeEngineApi();
-    api.groups.add(
-      const ChartGroupDto(
-        id: 'g1',
-        name: 'West coast',
-        elements: [GroupElementDto(path: '/c/sat', excluded: [])],
-      ),
-    );
     api.chartList = const [
       ChartInfoDto(
         path: '/c/sat/a.kap',
@@ -216,9 +207,10 @@ void main() {
       testWidgets('message_without_button_is_as_slim_$where', (tester) async {
         if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
         await start(tester, ui, const Size(412, 915));
-        await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+        api.dataNoticeText = 'Saved';
+        api.emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
         await settle(tester);
-        final text = find.text('Group: West coast');
+        final text = find.text('Saved');
         final sizes = DhruvaSizes.of(tester.element(text));
         expect(action, findsNothing);
         expect(tester.getRect(bar).height, closeTo(sizes.button, 1));
@@ -231,15 +223,11 @@ void main() {
         tester,
       ) async {
         if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-        api.groups[0] = ChartGroupDto(
-          id: 'g1',
-          name: 'A very long name for a group of charts ' * 3,
-          elements: const [GroupElementDto(path: '/c/sat', excluded: [])],
-        );
         await start(tester, ui, const Size(1366, 768));
-        await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+        api.dataNoticeText = 'A very long message about the charts ' * 4;
+        api.emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
         await settle(tester);
-        final text = find.textContaining('Group: ');
+        final text = find.textContaining('A very long message');
         final sizes = DhruvaSizes.of(tester.element(text));
         expect(tester.getRect(bar).width, sizes.messageMaxWidth);
         expect(tester.widget<Text>(text).overflow, isNull);
@@ -252,16 +240,13 @@ void main() {
         if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
         tester.platformDispatcher.textScaleFactorTestValue = 2;
         addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-        api.coverage = coverageOf(
-          ViewCoverageKind.off,
-          offFolders: const [_sat],
-        );
         await start(tester, ui, const Size(320, 700));
         tester.takeException(); // Only the message is looked at here.
-        await tester.sendKeyEvent(LogicalKeyboardKey.digit1);
+        api.chartNotices.add(ChartNoticeDto.groupCleared);
+        api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
         await settle(tester);
         expect(tester.takeException(), isNull);
-        final text = find.textContaining('switched off');
+        final text = find.textContaining('Chart groups are gone');
         expect(text, findsOneWidget);
         final line = tester.getRect(bar);
         final button = tester.getRect(action);

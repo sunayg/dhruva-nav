@@ -21,8 +21,6 @@ import 'fakes/test_view.dart';
 
 const _sat = ChartFolderDto(path: '/c/sat', name: 'Satellite');
 
-final _off = coverageOf(ViewCoverageKind.off, offFolders: const [_sat]);
-
 // Around the test view (18.92, 72.83), drawn from zoom 12.
 final _zoomIn = coverageOf(
   ViewCoverageKind.zoomIn,
@@ -41,11 +39,6 @@ void main() {
 
   setUp(() {
     api = FakeEngineApi();
-    api.groups.addAll([
-      const ChartGroupDto(id: 'g1', name: 'West coast', elements: []),
-      const ChartGroupDto(id: 'sat', name: 'Satellite', elements: []),
-    ]);
-    // A chart in view: with none, the sheet offers Get charts, not groups.
     api.chartList = const [
       ChartInfoDto(
         path: '/c/sat/a.kap',
@@ -95,110 +88,28 @@ void main() {
     );
   }
 
-  /// Pick group `id` in the chart sheet and let the message come up.
-  Future<void> switchTo(WidgetTester tester, String id) async {
-    // The Charts button on a narrow window, the Charts row in the sidebar
-    // on a wide one.
+  /// Open "Charts on screen" and close it again: the message follows.
+  Future<void> closeCharts(WidgetTester tester) async {
     await openCharts(tester);
     await tester.pumpAndSettle();
-    // The groups are one tap down.
-    await tester.ensureVisible(find.byKey(const Key('showingRow')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('showingRow')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(Key('groupChoice_$id')));
+    final back = find.byKey(const Key('backButton'));
+    // In the sidebar ‹ closes it; a tap outside closes the sheet.
+    back.evaluate().isNotEmpty
+        ? await tester.tap(back)
+        : await tester.tapAt(const Offset(5, 5));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
   }
 
-  final switchOn = find.widgetWithText(TextButton, 'Switch on');
   final zoomTo = find.widgetWithText(TextButton, 'Zoom');
   final outline = find.byKey(const Key('folderOutline'));
-
-  testWidgets('switched_off_says_so_and_switch_on_turns_the_folder_on', (
-    tester,
-  ) async {
-    api.coverage = _off;
-    await pumpApp(tester);
-    await switchTo(tester, 'sat');
-    expect(api.coverageRequests, isNotEmpty);
-    expect(find.text('Your charts here are switched off'), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byType(SnackBar),
-        matching: find.textContaining('No charts'),
-      ),
-      findsNothing,
-    );
-    expect(switchOn, findsOneWidget);
-    final bar = tester.widget<SnackBar>(find.byType(SnackBar));
-    expect(bar.duration, greaterThanOrEqualTo(const Duration(seconds: 8)));
-
-    await tester.tap(switchOn);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(api.folderCalls, [('/c/sat', true)]);
-    expect(tester.takeException(), isNull);
-  });
-
-  testWidgets('wide_message_and_action_are_clear_of_the_sidebar', (
-    tester,
-  ) async {
-    api.coverage = _off;
-    await pumpApp(tester);
-    expect(find.byKey(const Key('sidebar')), findsOneWidget);
-    await switchTo(tester, 'sat');
-    final bar = tester.getRect(find.byKey(const Key('sidebar')));
-    final message = find.text('Your charts here are switched off');
-    expect(message, findsOneWidget);
-    expect(tester.getRect(message).overlaps(bar), isFalse);
-    expect(tester.getRect(switchOn).overlaps(bar), isFalse);
-    expect(switchOn.hitTestable(), findsOneWidget);
-    await tester.tap(switchOn);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(api.folderCalls, [('/c/sat', true)]);
-  });
-
-  testWidgets('several_folders_off_switch_them_all_on', (tester) async {
-    api.coverage = coverageOf(
-      ViewCoverageKind.off,
-      offFolders: const [
-        _sat,
-        ChartFolderDto(path: '/c/kap', name: 'kap'),
-      ],
-    );
-    await pumpApp(tester);
-    await switchTo(tester, 'sat');
-    await tester.tap(find.widgetWithText(TextButton, 'Switch on'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(api.folderCalls, [('/c/sat', true), ('/c/kap', true)]);
-  });
-
-  testWidgets('switch_on_that_fails_says_why', (tester) async {
-    api.coverage = _off;
-    api.failFolder = const BridgeError(
-      kind: BridgeErrorKind.store,
-      message: 'disk full',
-    );
-    await pumpApp(tester);
-    await switchTo(tester, 'sat');
-    await tester.tap(switchOn);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(
-      find.text('Could not switch the charts on: disk full'),
-      findsOneWidget,
-    );
-  });
 
   testWidgets('zoomed_out_says_zoom_in_outlines_and_zooms_to_the_folder', (
     tester,
   ) async {
     api.coverage = _zoomIn;
     await pumpApp(tester);
-    await switchTo(tester, 'sat');
+    await closeCharts(tester);
     expect(find.text('Zoom in to see your charts'), findsOneWidget);
     expect(
       find.descendant(
@@ -229,7 +140,7 @@ void main() {
   testWidgets('outline_goes_with_the_message', (tester) async {
     api.coverage = _zoomIn;
     await pumpApp(tester);
-    await switchTo(tester, 'sat');
+    await closeCharts(tester);
     expect(outline, findsOneWidget);
     await tester.pump(const Duration(seconds: 11));
     await tester.pumpAndSettle();
@@ -237,87 +148,27 @@ void main() {
     expect(outline, findsNothing);
   });
 
-  testWidgets('nothing_here_keeps_no_charts_message', (tester) async {
-    api.coverage = coverageOf(ViewCoverageKind.nothing);
+  testWidgets('nothing_here_and_switched_off_are_left_to_the_cards', (
+    tester,
+  ) async {
     await pumpApp(tester);
-    await switchTo(tester, 'sat');
-    expect(find.text('No charts in Satellite cover this area'), findsOne);
-    expect(find.byKey(const Key('messageAction')), findsNothing);
+    for (final kind in [ViewCoverageKind.nothing, ViewCoverageKind.off]) {
+      api.coverage = coverageOf(kind);
+      await closeCharts(tester);
+      expect(find.byType(SnackBar), findsNothing);
+    }
   });
 
   testWidgets('shown_says_nothing', (tester) async {
     api.coverage = coverageOf(ViewCoverageKind.shown);
     await pumpApp(tester);
-    await switchTo(tester, 'sat');
+    await closeCharts(tester);
     expect(find.byType(SnackBar), findsNothing);
-  });
-
-  testWidgets('closing_the_sheet_says_switched_off_not_nothing', (
-    tester,
-  ) async {
-    await pumpApp(tester);
-    api.coverage = coverageOf(ViewCoverageKind.nothing);
-    await openCharts(tester);
-    await tester.pumpAndSettle();
-    // The sheet is in the sidebar on this wide window: ‹ closes it.
-    await tester.tap(find.byKey(const Key('backButton')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.byType(SnackBar), findsNothing);
-
-    api.coverage = _off;
-    await openCharts(tester);
-    await tester.pumpAndSettle();
-    // The sheet is in the sidebar on this wide window: ‹ closes it.
-    await tester.tap(find.byKey(const Key('backButton')));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(find.text('Your charts here are switched off'), findsOneWidget);
-  });
-
-  testWidgets('bar_with_action_goes_by_itself', (tester) async {
-    api.coverage = _off;
-    await pumpApp(tester);
-    await switchTo(tester, 'sat');
-    expect(switchOn, findsOneWidget);
-    await tester.pump(const Duration(seconds: 11));
-    await tester.pumpAndSettle();
-    expect(find.byType(SnackBar), findsNothing);
-    expect(api.folderCalls, isEmpty);
-  });
-
-  testWidgets('narrow_phone_long_folder_name_fits', (tester) async {
-    debugDefaultTargetPlatformOverride = TargetPlatform.android;
-    try {
-      api.coverage = coverageOf(
-        ViewCoverageKind.off,
-        offFolders: const [
-          ChartFolderDto(
-            path: '/c/long',
-            name: 'Satellite images of the outer islands, summer survey',
-          ),
-        ],
-      );
-      await pumpApp(
-        tester,
-        size: UiSize.comfortable,
-        view: const Size(360, 740),
-      );
-      await switchTo(tester, 'sat');
-      final action = find.byKey(const Key('messageAction'));
-      expect(action, findsOneWidget);
-      expect(tester.takeException(), isNull, reason: 'no overflow');
-      final target = tester.getRect(action);
-      expect(target.height, greaterThanOrEqualTo(48));
-      expect(target.right, lessThanOrEqualTo(360));
-    } finally {
-      debugDefaultTargetPlatformOverride = null;
-    }
   });
 
   for (final size in const [UiSize.compact, UiSize.comfortable]) {
     for (final mode in const [ColourModeDto.day, ColourModeDto.night]) {
-      for (final (name, coverage) in [('off', _off), ('zoom', _zoomIn)]) {
+      for (final (name, coverage) in [('zoom', _zoomIn)]) {
         testWidgets('message_fits_${name}_${size.name}_${mode.name}', (
           tester,
         ) async {
@@ -326,7 +177,7 @@ void main() {
           try {
             api.coverage = coverage;
             await pumpApp(tester, size: size, mode: mode);
-            await switchTo(tester, 'sat');
+            await closeCharts(tester);
             _checkBar(tester, size, mode);
             if (name == 'zoom' && mode == ColourModeDto.night) {
               final line = tester
