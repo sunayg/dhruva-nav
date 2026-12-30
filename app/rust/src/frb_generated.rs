@@ -14500,6 +14500,7 @@ impl SseDecode for crate::api::PluginInfoDto {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_icon = <Option<String>>::sse_decode(deserializer);
         let mut var_version = <String>::sse_decode(deserializer);
         let mut var_author = <String>::sse_decode(deserializer);
         let mut var_licence = <String>::sse_decode(deserializer);
@@ -14517,6 +14518,7 @@ impl SseDecode for crate::api::PluginInfoDto {
         return crate::api::PluginInfoDto {
             id: var_id,
             name: var_name,
+            icon: var_icon,
             version: var_version,
             author: var_author,
             licence: var_licence,
@@ -14613,6 +14615,7 @@ impl SseDecode for crate::api::PluginManifestDto {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_id = <String>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
+        let mut var_icon = <Option<String>>::sse_decode(deserializer);
         let mut var_version = <String>::sse_decode(deserializer);
         let mut var_api = <String>::sse_decode(deserializer);
         let mut var_author = <String>::sse_decode(deserializer);
@@ -14626,6 +14629,7 @@ impl SseDecode for crate::api::PluginManifestDto {
         return crate::api::PluginManifestDto {
             id: var_id,
             name: var_name,
+            icon: var_icon,
             version: var_version,
             api: var_api,
             author: var_author,
@@ -18096,6 +18100,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::PluginInfoDto {
         [
             self.id.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
+            self.icon.into_into_dart().into_dart(),
             self.version.into_into_dart().into_dart(),
             self.author.into_into_dart().into_dart(),
             self.licence.into_into_dart().into_dart(),
@@ -18209,6 +18214,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::PluginManifestDto {
         [
             self.id.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
+            self.icon.into_into_dart().into_dart(),
             self.version.into_into_dart().into_dart(),
             self.api.into_into_dart().into_dart(),
             self.author.into_into_dart().into_dart(),
@@ -21886,6 +21892,7 @@ impl SseEncode for crate::api::PluginInfoDto {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.name, serializer);
+        <Option<String>>::sse_encode(self.icon, serializer);
         <String>::sse_encode(self.version, serializer);
         <String>::sse_encode(self.author, serializer);
         <String>::sse_encode(self.licence, serializer);
@@ -21970,6 +21977,7 @@ impl SseEncode for crate::api::PluginManifestDto {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.id, serializer);
         <String>::sse_encode(self.name, serializer);
+        <Option<String>>::sse_encode(self.icon, serializer);
         <String>::sse_encode(self.version, serializer);
         <String>::sse_encode(self.api, serializer);
         <String>::sse_encode(self.author, serializer);

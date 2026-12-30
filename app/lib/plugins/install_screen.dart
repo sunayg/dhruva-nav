@@ -9,6 +9,8 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
+import '../widgets/icon_title.dart';
+import 'plugin_icon.dart';
 import 'plugin_widgets.dart';
 
 /// How the install screen ended.
@@ -119,8 +121,9 @@ class _InstallScreenState extends State<InstallScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              m.name,
+            IconTitle(
+              icon: pluginIcon(m.icon),
+              title: m.name,
               style: theme.textTheme.headlineSmall?.copyWith(
                 fontWeight: FontWeight.w800,
               ),

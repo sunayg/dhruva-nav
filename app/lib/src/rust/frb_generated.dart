@@ -11763,25 +11763,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PluginInfoDto dco_decode_plugin_info_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 16)
-      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return PluginInfoDto(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
-      version: dco_decode_String(arr[2]),
-      author: dco_decode_String(arr[3]),
-      licence: dco_decode_String(arr[4]),
-      signed: dco_decode_bool(arr[5]),
-      keyFingerprint: dco_decode_opt_String(arr[6]),
-      state: dco_decode_plugin_state_dto(arr[7]),
-      stateReason: dco_decode_opt_String(arr[8]),
-      permissions: dco_decode_list_plugin_permission_dto(arr[9]),
-      memoryBytes: dco_decode_i_64(arr[10]),
-      storageUsedBytes: dco_decode_i_64(arr[11]),
-      storageBytes: dco_decode_i_64(arr[12]),
-      builtIn: dco_decode_bool(arr[13]),
-      host: dco_decode_plugin_host_dto(arr[14]),
-      noticesMuted: dco_decode_bool(arr[15]),
+      icon: dco_decode_opt_String(arr[2]),
+      version: dco_decode_String(arr[3]),
+      author: dco_decode_String(arr[4]),
+      licence: dco_decode_String(arr[5]),
+      signed: dco_decode_bool(arr[6]),
+      keyFingerprint: dco_decode_opt_String(arr[7]),
+      state: dco_decode_plugin_state_dto(arr[8]),
+      stateReason: dco_decode_opt_String(arr[9]),
+      permissions: dco_decode_list_plugin_permission_dto(arr[10]),
+      memoryBytes: dco_decode_i_64(arr[11]),
+      storageUsedBytes: dco_decode_i_64(arr[12]),
+      storageBytes: dco_decode_i_64(arr[13]),
+      builtIn: dco_decode_bool(arr[14]),
+      host: dco_decode_plugin_host_dto(arr[15]),
+      noticesMuted: dco_decode_bool(arr[16]),
     );
   }
 
@@ -11836,21 +11837,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   PluginManifestDto dco_decode_plugin_manifest_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 12)
-      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    if (arr.length != 13)
+      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
     return PluginManifestDto(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
-      version: dco_decode_String(arr[2]),
-      api: dco_decode_String(arr[3]),
-      author: dco_decode_String(arr[4]),
-      licence: dco_decode_String(arr[5]),
-      source: dco_decode_opt_String(arr[6]),
-      description: dco_decode_String(arr[7]),
-      permissions: dco_decode_list_plugin_permission_dto(arr[8]),
-      hosts: dco_decode_list_String(arr[9]),
-      memoryBytes: dco_decode_i_64(arr[10]),
-      storageBytes: dco_decode_i_64(arr[11]),
+      icon: dco_decode_opt_String(arr[2]),
+      version: dco_decode_String(arr[3]),
+      api: dco_decode_String(arr[4]),
+      author: dco_decode_String(arr[5]),
+      licence: dco_decode_String(arr[6]),
+      source: dco_decode_opt_String(arr[7]),
+      description: dco_decode_String(arr[8]),
+      permissions: dco_decode_list_plugin_permission_dto(arr[9]),
+      hosts: dco_decode_list_String(arr[10]),
+      memoryBytes: dco_decode_i_64(arr[11]),
+      storageBytes: dco_decode_i_64(arr[12]),
     );
   }
 
@@ -16034,6 +16036,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
     var var_name = sse_decode_String(deserializer);
+    var var_icon = sse_decode_opt_String(deserializer);
     var var_version = sse_decode_String(deserializer);
     var var_author = sse_decode_String(deserializer);
     var var_licence = sse_decode_String(deserializer);
@@ -16051,6 +16054,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return PluginInfoDto(
       id: var_id,
       name: var_name,
+      icon: var_icon,
       version: var_version,
       author: var_author,
       licence: var_licence,
@@ -16135,6 +16139,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
     var var_name = sse_decode_String(deserializer);
+    var var_icon = sse_decode_opt_String(deserializer);
     var var_version = sse_decode_String(deserializer);
     var var_api = sse_decode_String(deserializer);
     var var_author = sse_decode_String(deserializer);
@@ -16148,6 +16153,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return PluginManifestDto(
       id: var_id,
       name: var_name,
+      icon: var_icon,
       version: var_version,
       api: var_api,
       author: var_author,
@@ -20124,6 +20130,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.id, serializer);
     sse_encode_String(self.name, serializer);
+    sse_encode_opt_String(self.icon, serializer);
     sse_encode_String(self.version, serializer);
     sse_encode_String(self.author, serializer);
     sse_encode_String(self.licence, serializer);
@@ -20194,6 +20201,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.id, serializer);
     sse_encode_String(self.name, serializer);
+    sse_encode_opt_String(self.icon, serializer);
     sse_encode_String(self.version, serializer);
     sse_encode_String(self.api, serializer);
     sse_encode_String(self.author, serializer);
