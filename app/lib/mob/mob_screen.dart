@@ -15,7 +15,7 @@ import '../gps/gps_off.dart';
 import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
-import '../widgets/dhruva_page.dart' show confirmDelete, errorText;
+import '../widgets/dhruva_page.dart' show confirmDelete, failedText;
 import '../widgets/simulator_banner.dart';
 import 'hold_detector.dart';
 import 'mob_button.dart';
@@ -886,7 +886,7 @@ class _ClearedPanelState extends State<_ClearedPanel> {
     try {
       call();
     } catch (e) {
-      setState(() => _error = 'Could not $what: ${errorText(e)}');
+      setState(() => _error = failedText('Could not $what', e));
       return;
     }
     widget.onDone();

@@ -1752,7 +1752,7 @@ void main() {
             gpsOff.value = GpsOff.unavailable;
             await tester.pump(const Duration(milliseconds: 100));
             expect(
-              inScreen(find.text("No position. No GPS. Can't get location.")),
+              inScreen(find.text("No position. Can't get location.")),
               findsOneWidget,
             );
           });

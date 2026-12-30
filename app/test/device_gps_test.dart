@@ -438,7 +438,7 @@ void main() {
         detail: "Can't get location",
         button: 'Turn on',
       ));
-      expect(gpsOffSentence(GpsOff.unavailable), "No GPS. Can't get location.");
+      expect(gpsOffSentence(GpsOff.unavailable), "Can't get location.");
       // The others, and Linux, are as before.
       expect(gpsOffSentence(GpsOff.notAllowed), 'GPS is off.');
       expect(gpsOffWords(GpsOff.notAllowed, linux: false).title, 'GPS is off');
