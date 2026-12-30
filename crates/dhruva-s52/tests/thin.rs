@@ -465,3 +465,134 @@ fn a_danger_area_keeps_its_centre_symbol() {
         "the obstruction lost its symbol"
     );
 }
+
+/// The sizes of the symbols drawn.
+fn sizes(list: &DrawList) -> Vec<f32> {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Symbol { size, .. } => Some(*size),
+            _ => None,
+        })
+        .collect()
+}
+
+fn longest_mm(list: &DrawList) -> f64 {
+    list.items
+        .iter()
+        .filter_map(|i| match i {
+            DrawItem::Symbol { id, .. } => lib().symbols().get(usize::from(*id)),
+            _ => None,
+        })
+        .map(|d| f64::from(d.size_mm[0]).max(f64::from(d.size_mm[1])))
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn symbols_are_full_size_up_to_1_in_160000() {
+    let s = standard();
+    for source in [CellSource::Cm93, CellSource::S57] {
+        for scale in [20_000.0, 159_000.0] {
+            let list = list_of(source, "BOYLAT", Point, BUOY.2, &s, scale);
+            assert!(!sizes(&list).is_empty());
+            assert!(sizes(&list).iter().all(|&k| k == 1.0), "{source:?} {scale}");
+        }
+    }
+}
+
+#[test]
+fn symbols_are_smaller_above_1_in_160000_in_every_vector_chart() {
+    let s = standard();
+    for source in [CellSource::Cm93, CellSource::S57] {
+        let list = list_of(source, "BOYLAT", Point, BUOY.2, &s, 161_000.0);
+        let got = sizes(&list);
+        assert!(!got.is_empty(), "{source:?}");
+        let floor = (3.0 / longest_mm(&list)).min(1.0);
+        let want = 0.65f64.max(floor);
+        for k in got {
+            assert!((f64::from(k) - want).abs() < 1e-6, "{source:?} {k} {want}");
+        }
+    }
+}
+
+#[test]
+fn a_danger_is_drawn_at_half_size_but_never_under_3_mm() {
+    let s = standard();
+    let list = list_of(
+        CellSource::S57,
+        "WRECKS",
+        Point,
+        &[("CATWRK", "1")],
+        &s,
+        400_000.0,
+    );
+    let got = sizes(&list);
+    assert!(!got.is_empty());
+    let mm = longest_mm(&list);
+    let want = 0.5f64.max(3.0 / mm).min(1.0);
+    for k in got {
+        assert!((f64::from(k) - want).abs() < 1e-6, "{k}, want {want}");
+        assert!(f64::from(k) * mm >= 3.0 - 1e-6 || k == 1.0);
+    }
+}
+
+#[test]
+fn depth_figures_stay_full_size() {
+    let t = view(400_000.0);
+    let (tile, ppm) = t;
+    let f = feature("SOUNDG", Point, &[], tile);
+    let at = at_units(tile, 2048.0, 2048.0);
+    let sounding = Feature {
+        geometry: Geometry::Soundings(vec![(at, 12.4)]),
+        ..f
+    };
+    let c = cell(CellSource::S57, tile, vec![sounding]);
+    let req = VectorRequest {
+        tile,
+        // Soundings are shown at the detail "All".
+        settings: S52Settings {
+            category: DisplayCategory::Other,
+            ..standard()
+        },
+        px_per_mm: ppm,
+        clip_out: Vec::new(),
+    };
+    let list = build_draw_list(&[&c], &req, lib());
+    let got = sizes(&list);
+    assert!(!got.is_empty(), "no sounding drawn");
+    assert!(got.iter().all(|&k| k == 1.0), "{got:?}");
+}
+
+#[test]
+fn a_tap_gives_the_same_hits_whatever_the_symbol_size() {
+    // 1:160 000 is where symbols change size; a tap does not know of it.
+    let hits = |ppm_scale: f64| {
+        let (t, ppm) = view(ppm_scale);
+        let c = cell(
+            CellSource::Cm93,
+            t,
+            vec![
+                backdrop(t),
+                feature("BOYLAT", Point, BUOY.2, t),
+                feature("WRECKS", Point, &[("CATWRK", "1")], t),
+            ],
+        );
+        // The tap is 12 px beside the buoy, at the same pixel radius.
+        let at = at_units(t, 2048.0 + 12.0 * 16.0, 2048.0);
+        let req = PickRequest {
+            at,
+            zoom: f64::from(t.z),
+            radius_px: 20.0,
+            px_per_mm: ppm,
+            settings: standard(),
+            clip_out: Vec::new(),
+        };
+        pick(&[&c], &req, lib())
+            .iter()
+            .map(|p| c.cell.features[p.feature].class.clone())
+            .collect::<Vec<_>>()
+    };
+    let (small, full) = (hits(150_000.0), hits(170_000.0));
+    assert!(!small.is_empty());
+    assert_eq!(small, full);
+}

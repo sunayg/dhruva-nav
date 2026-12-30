@@ -100,6 +100,33 @@ fn thin_instructions(f: &Feature, scale: f64, instructions: &mut Vec<(Instructio
     }
 }
 
+/// At a view scale above this (1:160 000) symbols are drawn smaller.
+const SMALL_SYMBOLS_ABOVE: f64 = MID;
+/// The factors, by what the symbol is.
+const DANGER_SIZE: f32 = 0.5;
+const TOPMARK_SIZE: f32 = 0.8;
+const OTHER_SIZE: f32 = 0.65;
+/// A symbol is not drawn under this many millimetres on its longest side
+/// unless it is already smaller at full size.
+const MIN_SYMBOL_MM: f64 = 3.0;
+
+/// The size factor (0 excluded, at most 1) of the symbols of one feature of
+/// `class` whose largest symbol is `largest_mm` on its longest side at full
+/// size, at view scale `scale`. Depth figures keep their full size.
+pub(crate) fn symbol_size(class: &str, largest_mm: f64, has_depth: bool, scale: f64) -> f32 {
+    let small = scale > SMALL_SYMBOLS_ABOVE;
+    if !small || has_depth || !(largest_mm > 0.0 && largest_mm.is_finite()) {
+        return 1.0;
+    }
+    let want = match class {
+        "WRECKS" | "OBSTRN" | "UWTROC" => DANGER_SIZE,
+        "TOPMAR" | "DAYMAR" => TOPMARK_SIZE,
+        _ => OTHER_SIZE,
+    };
+    let floor = (MIN_SYMBOL_MM / largest_mm) as f32;
+    want.max(floor).min(1.0)
+}
+
 /// `shown`, thinned for view scale `scale`, or `None` when the object is
 /// left out of the drawing. Only CM93 is thinned (an ENC gives its own
 /// limits), and not at the detail "All".
@@ -293,5 +320,62 @@ mod tests {
         let mut v = vec![symbol("BOYLAT14")];
         thin_instructions(&f, 5_000_000.0, &mut v);
         assert_eq!(v.len(), 1);
+    }
+
+    #[test]
+    fn symbols_are_full_size_up_to_160000() {
+        for scale in [1.0, 20_000.0, 160_000.0] {
+            for class in ["BOYLAT", "WRECKS", "TOPMAR", "LIGHTS"] {
+                assert_eq!(symbol_size(class, 8.0, false, scale), 1.0, "{class}");
+            }
+        }
+    }
+
+    #[test]
+    fn symbols_shrink_by_class_above_160000() {
+        let just_over = 160_001.0;
+        for (class, want) in [
+            ("WRECKS", 0.5),
+            ("OBSTRN", 0.5),
+            ("UWTROC", 0.5),
+            ("TOPMAR", 0.8),
+            ("DAYMAR", 0.8),
+            ("BOYLAT", 0.65),
+            ("LIGHTS", 0.65),
+            ("LNDMRK", 0.65),
+        ] {
+            for scale in [just_over, 400_000.0, 5_000_000.0] {
+                assert_eq!(symbol_size(class, 10.0, false, scale), want, "{class}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_symbol_is_never_drawn_under_3_mm() {
+        let scale = 400_000.0;
+        // 5 mm at 0.5 would be 2.5 mm: the floor lifts it to 3 / 5.
+        let got = symbol_size("WRECKS", 5.0, false, scale);
+        assert!((got - 0.6).abs() < 1e-6, "{got}");
+        let got = symbol_size("BOYLAT", 4.0, false, scale);
+        assert!((got - 0.75).abs() < 1e-6, "{got}");
+        // 6 mm at 0.5 is exactly 3 mm.
+        assert_eq!(symbol_size("WRECKS", 6.0, false, scale), 0.5);
+        // Already under 3 mm: full size, never bigger.
+        assert_eq!(symbol_size("WRECKS", 3.0, false, scale), 1.0);
+        assert_eq!(symbol_size("BOYLAT", 2.0, false, scale), 1.0);
+        for mm in [3.0, 3.1, 4.0, 7.0, 20.0, 100.0] {
+            let k = f64::from(symbol_size("WRECKS", mm, false, scale));
+            assert!(k * mm >= 3.0 - 1e-6 && k <= 1.0, "{mm}: {k}");
+        }
+    }
+
+    #[test]
+    fn depth_figures_and_bad_sizes_stay_full_size() {
+        assert_eq!(symbol_size("WRECKS", 10.0, true, 400_000.0), 1.0);
+        assert_eq!(symbol_size("BOYLAT", 10.0, true, 400_000.0), 1.0);
+        for mm in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(symbol_size("BOYLAT", mm, false, 400_000.0), 1.0, "{mm}");
+        }
+        assert_eq!(symbol_size("BOYLAT", 10.0, false, f64::NAN), 1.0);
     }
 }
