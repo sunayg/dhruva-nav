@@ -64,15 +64,21 @@ class PackOutline {
   );
 }
 
-/// What Get charts and the chart tell each other when the page is beside
-/// the chart: the chart's view (once it has been still), the outlines to
-/// draw, and "fit the chart to this box".
+/// What Get charts and the chart tell each other: that the page is there,
+/// and, when it is beside the chart, the chart's view (once it has been
+/// still), the outlines to draw, and "fit the chart to this box".
 class ChartLink {
   const ChartLink({
     required this.view,
     required this.onOutlines,
     required this.onFit,
+    required this.onOpen,
   });
+
+  /// A Get charts page came (true) or went (false): once each, per page. It
+  /// is called while the tree is built or taken down, so not the place for a
+  /// setState.
+  final ValueChanged<bool> onOpen;
 
   final ValueListenable<LatLngBounds> view;
   final ValueChanged<List<PackOutline>> onOutlines;
@@ -91,18 +97,54 @@ Future<void> openGetCharts(
   ChartLink? chart,
 }) => openPlace<void>(
   context,
-  (_) => GetChartsScreen(
-    api: api,
-    controller: downloads,
-    network: network,
-    mode: mode,
-    centre: centre,
-    onShowOnChart: onShowOnChart,
-    view: chart?.view,
-    onOutlines: chart?.onOutlines,
-    onFit: chart?.onFit,
+  (_) => _Announced(
+    onOpen: chart?.onOpen,
+    child: GetChartsScreen(
+      api: api,
+      controller: downloads,
+      network: network,
+      mode: mode,
+      centre: centre,
+      onShowOnChart: onShowOnChart,
+      view: chart?.view,
+      onOutlines: chart?.onOutlines,
+      onFit: chart?.onFit,
+    ),
   ),
 );
+
+/// Says when the page it wraps is there and when it is gone. Not the future
+/// of the route: that never completes when the sidebar goes away, and the
+/// page opens again on the other side.
+class _Announced extends StatefulWidget {
+  const _Announced({required this.onOpen, required this.child});
+
+  final ValueChanged<bool>? onOpen;
+  final Widget child;
+
+  @override
+  State<_Announced> createState() => _AnnouncedState();
+}
+
+class _AnnouncedState extends State<_Announced> {
+  /// The one told that the page came, to be told that it went.
+  late final ValueChanged<bool>? _onOpen = widget.onOpen;
+
+  @override
+  void initState() {
+    super.initState();
+    _onOpen?.call(true);
+  }
+
+  @override
+  void dispose() {
+    _onOpen?.call(false);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
 
 class GetChartsScreen extends StatefulWidget {
   const GetChartsScreen({

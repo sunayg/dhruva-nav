@@ -389,6 +389,11 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    Future<void> openMore(WidgetTester tester) async {
+      await tester.tap(find.byKey(const Key('pluginLayersMore')));
+      await tester.pumpAndSettle();
+    }
+
     eachVariant(
       'a plugin layer row sits under Layers, toggles and shows opacity',
       (tester, v) async {
@@ -407,6 +412,7 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 100));
         await openSheet(tester);
+        await openMore(tester);
         final row = find.byKey(const Key('pluginLayer_${ringsId}_ring'));
         expect(row, findsOneWidget);
         expect(find.text('Range rings'), findsWidgets);
@@ -472,7 +478,19 @@ void main() {
       api.pluginLayerList = [layerInfo(stopped: true)];
       await pumpApp(tester);
       await openSheet(tester);
-      expect(find.text('Range rings (stopped)'), findsOneWidget);
+      // The plugin and its layer share a name here. Closed, the plugin's
+      // own switch says it.
+      final stopped = find.text('Range rings (stopped)');
+      expect(stopped, findsOneWidget);
+      await openMore(tester);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('pluginLayerRow_${ringsId}_ring')),
+          matching: stopped,
+        ),
+        findsOneWidget,
+      );
+      expect(stopped, findsNWidgets(2));
     });
   });
 }

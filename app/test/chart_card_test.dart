@@ -9,6 +9,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/downloads/downloads_controller.dart';
 import 'package:dhruva/downloads/get_charts_screen.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/map/chart_card.dart';
 import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/settings/chart_view.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
@@ -252,6 +253,122 @@ void main() {
     await tester.tap(_close);
     await settle(tester);
     expect(_card, findsNothing);
+  });
+
+  // On Get charts the card would only say what the page is there for.
+  group('away while Get charts is open', () {
+    final anyCard = find.byKey(const Key('noChartCard'), skipOffstage: false);
+    final back = find.byKey(const Key('backButton'));
+    const phone = Size(412, 820);
+    const wide = Size(1280, 800);
+
+    Future<void> tapKey(WidgetTester tester, String key) async {
+      final f = find.byKey(Key(key));
+      await tester.ensureVisible(f);
+      await tester.pumpAndSettle();
+      await tester.tap(f);
+      await tester.pumpAndSettle();
+    }
+
+    for (final ui in [UiSize.comfortable, UiSize.compact]) {
+      for (final linux in [false, true]) {
+        final at = '${ui.name}${linux ? '_linux' : ''}';
+
+        void platform() {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          }
+        }
+
+        for (final kind in ChartCardKind.values) {
+          for (final size in [phone, wide]) {
+            testWidgets(
+              'from_the_card_${kind.name}_${size.width.toInt()}_$at',
+              (tester) async {
+                platform();
+                api.card = kind;
+                await pump(tester, size: size, ui: ui);
+                await tester.tap(_get);
+                await tester.pumpAndSettle();
+                expect(find.byType(GetChartsScreen), findsOneWidget);
+                expect(anyCard, findsNothing);
+                // Still away after the chart moves.
+                api.emit(
+                  const EngineEventDto(kind: EngineEventKind.chartsChanged),
+                );
+                await settle(tester);
+                expect(anyCard, findsNothing);
+                await tester.tap(back.last);
+                await tester.pumpAndSettle();
+                expect(_card, findsOneWidget);
+                debugDefaultTargetPlatformOverride = null;
+              },
+            );
+          }
+        }
+
+        testWidgets('from_chart_settings_$at', (tester) async {
+          platform();
+          api.card = ChartCardKind.noCharts;
+          await pump(tester, size: wide, ui: ui);
+          await tapKey(tester, 'menuPlace_charts');
+          await tapKey(tester, 'chartSettingsRow');
+          expect(_card, findsOneWidget);
+          await tapKey(tester, 'getChartsButton');
+          expect(find.byType(GetChartsScreen), findsOneWidget);
+          expect(anyCard, findsNothing);
+          await tester.tap(back.last);
+          await tester.pumpAndSettle();
+          expect(_card, findsOneWidget);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        // The page moves between the sidebar and a full page.
+        testWidgets('across_the_wide_narrow_cut_off_$at', (tester) async {
+          platform();
+          api.card = ChartCardKind.noCharts;
+          await pump(tester, size: wide, ui: ui);
+          await tester.tap(_get);
+          await tester.pumpAndSettle();
+          for (final size in [phone, wide]) {
+            tester.view.physicalSize = size;
+            await tester.pumpAndSettle();
+            expect(find.byType(GetChartsScreen), findsOneWidget);
+            expect(anyCard, findsNothing, reason: '$size');
+          }
+          await tester.tap(back.last);
+          await tester.pumpAndSettle();
+          expect(_card, findsOneWidget);
+          debugDefaultTargetPlatformOverride = null;
+        });
+      }
+    }
+
+    testWidgets('opened_twice_it_waits_for_both', (tester) async {
+      api.card = ChartCardKind.noCharts;
+      await pump(tester, size: wide);
+      final get = tester.widget<NoChartCard>(find.byType(NoChartCard)).onGet!;
+      get();
+      get();
+      await tester.pumpAndSettle();
+      await tester.tap(back.last);
+      await tester.pumpAndSettle();
+      expect(find.byType(GetChartsScreen), findsOneWidget);
+      expect(anyCard, findsNothing);
+      await tester.tap(back.last);
+      await tester.pumpAndSettle();
+      expect(_card, findsOneWidget);
+    });
+
+    testWidgets('the_app_taken_down_with_it_open', (tester) async {
+      api.card = ChartCardKind.noCharts;
+      await pump(tester);
+      await tester.tap(_get);
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('one notice, not two', () {

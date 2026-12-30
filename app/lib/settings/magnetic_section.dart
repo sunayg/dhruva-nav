@@ -9,6 +9,7 @@ import '../widgets/auto_save_field.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/dhruva_page.dart'
     show errorText, isDataFileError, notAvailable;
+import '../widgets/segments.dart';
 import 'settings_platform.dart';
 import 'ui_prefs.dart';
 
@@ -191,15 +192,13 @@ class _MagneticSectionState extends State<MagneticSection> {
         SizedBox(height: sizes.gapSmall),
         ValueListenableBuilder<BearingMode>(
           valueListenable: widget.bearings,
-          builder: (context, current, _) => _choice<BearingMode>(
-            current: current,
-            values: BearingMode.values,
-            keyPrefix: 'bearings',
-            name: (b) => switch (b) {
-              BearingMode.trueOnly => 'True',
-              BearingMode.magnetic => 'Magnetic',
-              BearingMode.both => 'Both',
-            },
+          builder: (context, current, _) => Segments<BearingMode>(
+            value: current,
+            choices: const [
+              (BearingMode.trueOnly, 'bearings_trueOnly', 'True'),
+              (BearingMode.magnetic, 'bearings_magnetic', 'Magnetic'),
+              (BearingMode.both, 'bearings_both', 'Both'),
+            ],
             onChanged: widget.onBearingsChanged,
           ),
         ),
@@ -213,12 +212,12 @@ class _MagneticSectionState extends State<MagneticSection> {
                     SizedBox(height: sizes.gapLarge),
                     Text('Variation', style: theme.textTheme.titleLarge),
                     SizedBox(height: sizes.gapSmall),
-                    _choice<bool>(
-                      current: _isManual,
-                      values: const [false, true],
-                      keyPrefix: 'variation',
-                      name: (manual) => manual ? 'Manual' : 'Automatic (WMM)',
-                      keyName: (manual) => manual ? 'manual' : 'auto',
+                    Segments<bool>(
+                      value: _isManual,
+                      choices: const [
+                        (false, 'variation_auto', 'Automatic (WMM)'),
+                        (true, 'variation_manual', 'Manual'),
+                      ],
                       onChanged: (manual) =>
                           manual ? _useManual() : _useAutomatic(),
                     ),
@@ -330,49 +329,4 @@ class _MagneticSectionState extends State<MagneticSection> {
     ),
     child: Text(text, style: theme.textTheme.titleMedium),
   );
-
-  /// One button per value; the current one filled.
-  Widget _choice<T>({
-    required T current,
-    required List<T> values,
-    required String keyPrefix,
-    required String Function(T) name,
-    String Function(T)? keyName,
-    required ValueChanged<T> onChanged,
-  }) => Row(
-    children: [
-      for (final v in values) ...[
-        if (v != values.first) SizedBox(width: DhruvaSizes.of(context).gap),
-        Expanded(
-          child: SizedBox(
-            height: DhruvaSizes.of(context).button,
-            child: _choiceButton(
-              key: Key(
-                '${keyPrefix}_${keyName != null ? keyName(v) : (v as Enum).name}',
-              ),
-              selected: v == current,
-              label: name(v),
-              onPressed: () => onChanged(v),
-            ),
-          ),
-        ),
-      ],
-    ],
-  );
-
-  Widget _choiceButton({
-    required Key key,
-    required bool selected,
-    required String label,
-    required VoidCallback onPressed,
-  }) {
-    // Shrinks to fit a narrow phone, never wraps or clips.
-    final child = FittedBox(
-      fit: BoxFit.scaleDown,
-      child: Text(label, maxLines: 1),
-    );
-    return selected
-        ? FilledButton(key: key, onPressed: onPressed, child: child)
-        : OutlinedButton(key: key, onPressed: onPressed, child: child);
-  }
 }
