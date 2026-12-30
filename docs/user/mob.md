@@ -107,5 +107,5 @@ pressed again. After **Clear MOB**, Dhruva says `MOB cleared`. Each mark is save
 waypoint named like `MOB 1 14:32Z` (the UTC time of the press). A mark
 still pending is saved at its last known position, with a note. A mark
 with no position at all is named in a note and not saved. If a route
-was paused by the MOB, Dhruva asks `Resume route …?`: **Resume** or
+was paused by the MOB, Dhruva asks `Resume …?`, with the route's name: **Resume** or
 **Not now**. The track keeps recording until you stop it.
