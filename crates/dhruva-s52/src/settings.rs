@@ -30,6 +30,9 @@ pub struct S52Settings {
     /// Whether light descriptions (`Fl G 4s`) are drawn. Off by default,
     /// as in OpenCPN (ruling R32).
     pub show_light_descriptions: bool,
+    /// Whether depth numbers are drawn below the detail All; at All they
+    /// always are.
+    pub show_soundings: bool,
 }
 
 impl Default for S52Settings {
@@ -42,6 +45,7 @@ impl Default for S52Settings {
             text: true,
             show_names: false,
             show_light_descriptions: false,
+            show_soundings: false,
         }
     }
 }

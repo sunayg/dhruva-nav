@@ -93,16 +93,31 @@ bool hasChartObjectsSheet(
 ChartObjectDto? mainObjectOf(List<ChartObjectDto> objects, int? i) =>
     i != null && i >= 0 && i < objects.length ? objects[i] : null;
 
+/// A wreck, a rock or an obstruction.
+bool _isDanger(ChartObjectDto o) =>
+    const {'WRECKS', 'UWTROC', 'OBSTRN'}.contains(o.classAcronym);
+
+/// What an "Also here" notice adds after the object's name.
+String _noticeDepth(ChartObjectDto o) {
+  final sounding = o.soundingM;
+  final level = o.waterLevel;
+  final danger = _isDanger(o);
+  return [
+    if (sounding != null)
+      ', ${depthText(sounding, sounding)}'
+    else if (danger && o.depthUnknown)
+      ', depth not known',
+    if (danger && level != null) ', ${level.toLowerCase()}',
+  ].join();
+}
+
 /// What a boat must not miss among [objects] besides [main]; null with
 /// nothing.
 String? alsoHereText(List<ChartObjectDto> objects, ChartObjectDto? main) {
   final notices = {
     for (final o in objects)
       if (o.notice && !identical(o, main))
-        (o.name ?? o.kind ?? o.className) +
-            (o.soundingM == null
-                ? ''
-                : ', ${depthText(o.soundingM!, o.soundingM)}'),
+        (o.name ?? o.kind ?? o.className) + _noticeDepth(o),
   };
   return notices.isEmpty ? null : 'Also here: ${notices.join('; ')}';
 }
@@ -266,10 +281,10 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
     );
     Widget small(String text) =>
         padded(Text(text, style: theme.textTheme.bodyMedium));
-    List<Widget> value(List<String> lines, String caption) => [
+    List<Widget> value(List<String> lines, [String? caption]) => [
       SizedBox(height: sizes.gap),
       for (final l in lines) padded(Text(l, style: theme.textTheme.titleLarge)),
-      small(caption),
+      if (caption != null) small(caption),
     ];
     // What a boat must not miss is never only under Details.
     final notices = alsoHereText(widget.objects, main);
@@ -290,11 +305,20 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
     final name = main.name;
     final kind = main.kind ?? main.className;
     final over = main.soundingM;
+    // A danger says its own depth first: the depth of the water around it
+    // must not be read as the depth over it.
+    final danger = _isDanger(main);
+    final level = main.waterLevel;
     return [
       if (name != null) small(kind),
       if (main.lightLines.isNotEmpty) ...value(main.lightLines, 'Light'),
-      if (over != null) ...value([depthText(over, over)], 'Depth over it'),
-      if (depth != null) ...value([depth], 'Depth here'),
+      if (over != null)
+        ...value([depthText(over, over)], 'Depth over it')
+      else if (danger && main.depthUnknown)
+        ...value(['Not known'], 'Depth over it'),
+      if (danger && level != null) ...value([level]),
+      if (depth != null)
+        ...value([depth], danger ? 'Depth around it' : 'Depth here'),
       ?alsoHere,
       SizedBox(height: sizes.gapSmall),
     ];
