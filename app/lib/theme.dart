@@ -186,6 +186,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.gapLarge,
     required this.noteBorder,
     required this.mobButton,
+    required this.dialogMaxWidth,
+    required this.dialogComfortWidth,
+    required this.dialogLeastWidth,
+    required this.dialogLeastHeight,
     required this.sidebarWidth,
     required this.sidebarFoldedWidth,
     required this.alarmButton,
@@ -290,6 +294,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 16,
     noteBorder: 3,
     mobButton: 64,
+    dialogMaxWidth: 560,
+    dialogComfortWidth: 400,
+    dialogLeastWidth: 240,
+    dialogLeastHeight: 240,
     sidebarWidth: 360,
     sidebarFoldedWidth: 96,
     alarmButton: 56,
@@ -394,6 +402,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     gapLarge: 12,
     noteBorder: 2,
     mobButton: 48,
+    dialogMaxWidth: 560,
+    dialogComfortWidth: 400,
+    dialogLeastWidth: 240,
+    dialogLeastHeight: 240,
     sidebarWidth: 300,
     sidebarFoldedWidth: 76,
     alarmButton: 56,
@@ -560,6 +572,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The man-overboard button: round, and its whole area is the hold target.
   final double mobButton;
+
+  /// Dialogs (see `showClearDialog`): the widest one; the room beside the
+  /// MOB button that is comfortable for one; and the least width and height
+  /// that still do. Widths and heights include the space round the dialog.
+  final double dialogMaxWidth;
+  final double dialogComfortWidth;
+  final double dialogLeastWidth;
+  final double dialogLeastHeight;
 
   /// Width of the sidebar on a wide window, and folded to icons.
   final double sidebarWidth;

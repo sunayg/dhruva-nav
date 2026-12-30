@@ -244,6 +244,43 @@ Rect? coveredMobRect(BuildContext context) {
   return box.localToGlobal(Offset.zero) & box.size;
 }
 
+/// Whether the app's MOB over a cover of [under] is at the sidebar's MOB
+/// slot: the chart is the one under it on a wide window. Else it is at the
+/// covered route's own MOB place.
+bool _atSlot(BuildContext context, Route<dynamic>? under) =>
+    under == null || (isWide(context) && under.isFirst);
+
+/// Where (in global coordinates) [DialogMob] draws its button, for a dialog
+/// that is open: what the dialog must keep clear of. It follows what the app
+/// covers, not the dialog's opener, which may have no MOB button of its own.
+/// [screen] is the app's Navigator. Null when nothing covers.
+Rect? dialogMobRect(BuildContext context, BuildContext screen) {
+  final link = SidebarMobLinkScope.maybeOf(context);
+  if (link == null || !link.dialogOpen.value) return null;
+  final under = link.under.value;
+  final at = _atSlot(context, under)
+      ? link.slot.currentContext
+      : link._placeContext(under!);
+  final sizes = DhruvaSizes.of(context);
+  // DialogMob draws a full button from the place's top left corner, also
+  // where the page has squeezed the place itself.
+  final size = Size.square(sizes.mobButton);
+  final box = at?.findRenderObject();
+  if (box is RenderBox && box.attached && box.hasSize) {
+    return box.localToGlobal(Offset.zero) & size;
+  }
+  // No place to follow: DialogMob's bottom right corner.
+  final area = screen.findRenderObject();
+  if (area is! RenderBox || !area.hasSize) return null;
+  final pad =
+      screen.getInheritedWidgetOfExactType<MediaQuery>()?.data.padding ??
+      EdgeInsets.zero;
+  final corner =
+      area.localToGlobal(area.size.bottomRight(Offset.zero)) -
+      Offset(pad.right + sizes.gapSmall, pad.bottom + sizes.gapSmall);
+  return (corner - size.bottomRight(Offset.zero)) & size;
+}
+
 /// The MOB button the app draws over a dialog (or pop-up menu, or a sheet
 /// without a MOB of its own). With a sidebar up it is at the sidebar's MOB
 /// slot; on a narrow window it is where the covered MOB button is (the
@@ -259,12 +296,10 @@ class DialogMob extends StatelessWidget {
     listenable: Listenable.merge([link.dialogOpen, link.under]),
     builder: (context, _) {
       if (!link.dialogOpen.value) return const SizedBox.shrink();
-      // The sidebar's MOB slot while the chart is the one under it on a
-      // wide window; else the covered route's own MOB place.
       final under = link.under.value;
-      final leader = under == null || (isWide(context) && under.isFirst)
+      final leader = _atSlot(context, under)
           ? link.link
-          : link.leaderFor(under);
+          : link.leaderFor(under!);
       final pad = MediaQuery.paddingOf(context);
       final gap = DhruvaSizes.of(context).gapSmall;
       return Stack(
