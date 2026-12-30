@@ -255,6 +255,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sliderNowWidth,
     required this.sliderTickWidth,
     required this.sliderLabelInset,
+    required this.anchorDrawing,
+    required this.anchorDrawingMin,
+    required this.anchorColumnsMin,
+    required this.anchorPickBeside,
+    required this.anchorText,
+    required this.anchorSmallText,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -364,6 +370,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    anchorDrawing: 360,
+    anchorDrawingMin: 96,
+    anchorColumnsMin: 600,
+    anchorPickBeside: 300,
+    anchorText: 20,
+    anchorSmallText: 16,
   );
 
   static const compact = DhruvaSizes._(
@@ -473,6 +485,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    anchorDrawing: 320,
+    anchorDrawingMin: 96,
+    anchorColumnsMin: 600,
+    anchorPickBeside: 300,
+    anchorText: 18,
+    anchorSmallText: 14,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -742,6 +760,18 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sliderNowWidth;
   final double sliderTickWidth;
   final double sliderLabelInset;
+
+  /// The anchor alarm screen: the largest and least side of its drawing,
+  /// the width at which the figures go beside it, and the least width (at
+  /// normal text) for a choice's words beside its button.
+  final double anchorDrawing;
+  final double anchorDrawingMin;
+  final double anchorColumnsMin;
+  final double anchorPickBeside;
+
+  /// That screen's lines and buttons, and its smaller words.
+  final double anchorText;
+  final double anchorSmallText;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
