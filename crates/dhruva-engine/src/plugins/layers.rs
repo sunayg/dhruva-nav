@@ -70,6 +70,7 @@ use dhruva_s52::{
     tile_clip_line, tile_clip_ring,
 };
 
+use super::field_render::glyphs;
 use super::lock;
 use super::services::{LOG_LINES_PER_SECOND, LogGate, strip_text};
 use super::validate::{MAX_DETAILS_CHARS, MAX_LABEL_CHARS};
@@ -2180,7 +2181,7 @@ fn symbol_items(
         vertices: pts.iter().map(|p| at_(*p)).collect(),
     };
     // A filled circle about the place.
-    let disc = |radius: f64| {
+    let disc = |radius: f64, colour: u16| {
         let n = 12;
         let ring = |k: usize| {
             let a = std::f64::consts::TAU * k as f64 / n as f64;
@@ -2196,8 +2197,20 @@ fn symbol_items(
             vertices: v,
         }
     };
+    // The dot and the flag mark a place: an outline under them, as under
+    // the wind barbs, so that they stand out on any chart.
+    let edge = f64::from(glyphs::OUTLINE_PX) / (SYMBOL_MM * c.ppm);
+    let under = |pts: &[[f64; 2]]| DrawItem::Line {
+        colour: glyphs::OUTLINE,
+        width_px: stroke + 2.0 * glyphs::OUTLINE_PX,
+        dash: LineKind::Solid,
+        points: pts.iter().map(|p| at_(*p)).collect(),
+    };
     match plugin {
-        PluginSymbol::Dot => out.push(disc(0.22)),
+        PluginSymbol::Dot => {
+            out.push(disc(0.22 + edge, glyphs::OUTLINE));
+            out.push(disc(0.22, colour));
+        }
         PluginSymbol::Cross => {
             out.push(line(&[[-0.4, 0.0], [0.4, 0.0]]));
             out.push(line(&[[0.0, -0.4], [0.0, 0.4]]));
@@ -2212,9 +2225,18 @@ fn symbol_items(
             out.push(line(&[[0.0, -0.3], [0.3, -0.15]]));
         }
         PluginSymbol::Flag => {
+            let pennant = [FLAG_TOP, FLAG_TIP, [0.0, -0.6]];
+            out.push(under(&[
+                [0.0, 0.0],
+                pennant[2],
+                FLAG_TIP,
+                FLAG_TOP,
+                pennant[2],
+            ]));
+            out.push(disc(FLAG_DOT + edge, glyphs::OUTLINE));
             out.push(line(&[[0.0, 0.0], FLAG_TOP]));
-            out.push(fill(&[FLAG_TOP, FLAG_TIP, [0.0, -0.6]]));
-            out.push(disc(FLAG_DOT));
+            out.push(fill(&pennant));
+            out.push(disc(FLAG_DOT, colour));
         }
         PluginSymbol::Boat => {
             out.push(line(&[

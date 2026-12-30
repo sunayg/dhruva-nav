@@ -38,11 +38,11 @@ fn layer_tiles_contain_features_in_that_tile_only() {
     let b = r
         .tile(A, RING, z, bx, by)
         .expect("a tile with the second dot");
-    // One dot each: a filled shape of triangles.
-    assert_eq!(triangles(&a).len(), 1, "{a:?}");
-    assert_eq!(triangles(&b).len(), 1);
+    // One dot each: a filled shape of triangles over its outline.
+    assert_eq!(triangles(&a).len(), 2, "{a:?}");
+    assert_eq!(triangles(&b).len(), 2);
     // The colour id is the role's place in the palette: primary is 0.
-    assert_eq!(triangles(&a)[0].0, 0);
+    assert_eq!(triangles(&a)[1].0, 0);
     // A tile with nothing in it has no list.
     assert!(r.tile(A, RING, z, 0, 0).is_none());
     // A layer that is not there has none either.
@@ -432,7 +432,7 @@ fn an_s52_symbol_is_found_by_name_and_an_unknown_name_is_a_dot() {
     for (lat, lon) in [(20.0, 20.0), (30.0, 30.0), (40.0, 40.0)] {
         let (x, y, _, _) = tile_at(lat, lon, z);
         let l = r.tile(A, RING, z, x, y).unwrap();
-        assert_eq!(triangles(&l).len(), 1, "the plugin's dot instead: {l:?}");
+        assert_eq!(triangles(&l).len(), 2, "the plugin's dot instead: {l:?}");
         assert!(!l.items.iter().any(|i| matches!(i, DrawItem::Symbol { .. })));
     }
 }
@@ -1924,12 +1924,26 @@ fn flag(lat: f64, lon: f64, rotation_deg: f32, label: Option<&str>) -> Feature {
     }
 }
 
+/// The palette id of the marks' outline, as the wind barbs'.
+const OUTLINE: u16 = 17;
+
+fn colour_of(i: &DrawItem) -> Option<u16> {
+    match i {
+        DrawItem::Line { colour, .. }
+        | DrawItem::Triangles { colour, .. }
+        | DrawItem::Text { colour, .. } => Some(*colour),
+        _ => None,
+    }
+}
+
 /// Every corner of a list's lines and filled shapes, in tile units from
 /// `(cx, cy)`, over the size of a symbol (6 mm).
+/// The outline is left out ([`the_dot_and_the_flag_have_an_outline_under_them`]).
 fn shape(l: &DrawList, cx: f64, cy: f64) -> Vec<[f64; 2]> {
     let size = 6.0 * f64::from(PPM) * 16.0;
     l.items
         .iter()
+        .filter(|i| colour_of(i) != Some(OUTLINE))
         .flat_map(|i| match i {
             DrawItem::Line { points, .. } => points.clone(),
             DrawItem::Triangles { vertices, .. } => vertices.clone(),
@@ -1972,7 +1986,15 @@ fn a_flag_stands_on_its_place_and_turns_about_it() {
     };
     let upright = drawn(0.0);
     // The pole: from the place straight up.
-    let pole = lines(&upright)[0];
+    let pole = lines(&DrawList {
+        items: upright
+            .items
+            .iter()
+            .filter(|i| colour_of(i) != Some(OUTLINE))
+            .cloned()
+            .collect(),
+    })[0]
+        .clone();
     let pole = shape(
         &DrawList {
             items: vec![DrawItem::Line {
@@ -2012,6 +2034,27 @@ fn a_flag_stands_on_its_place_and_turns_about_it() {
     assert!((e - 1.0).abs() < 0.01, "{e}");
     assert!((n + 0.1).abs() < 0.01, "{n}");
     assert!((s - 0.55).abs() < 0.01, "{s}");
+}
+
+/// They stand out on any chart, as the wind barbs do.
+#[test]
+fn the_dot_and_the_flag_have_an_outline_under_them() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let (x, y, ..) = tile_at(20.0, 20.0, 5);
+    for symbol in [PluginSymbol::Dot, PluginSymbol::Flag] {
+        let mut f = flag(20.0, 20.0, 0.0, Some("To"));
+        if let Geometry::Point { symbol: s, .. } = &mut f.geometry {
+            *s = Symbol::Plugin(symbol);
+        }
+        r.set_layer(&h, A, RING, vec![f]).unwrap();
+        r.advance_ms(1000);
+        let l = r.tile(A, RING, 5, x, y).expect("its tile");
+        let ids: Vec<u16> = l.items.iter().filter_map(colour_of).collect();
+        let under = ids.iter().take_while(|c| **c == OUTLINE).count();
+        assert!(under > 0, "{symbol:?} {ids:?}");
+        assert!(ids[under..].iter().all(|c| *c != OUTLINE), "{ids:?}");
+    }
 }
 
 #[test]

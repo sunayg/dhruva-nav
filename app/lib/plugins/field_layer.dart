@@ -65,7 +65,7 @@ Future<FieldTileDto?> _askTile(
 }
 
 /// The palette id of the marks' outline.
-const _outlineColour = 17;
+const fieldOutlineColour = 17;
 
 /// The sizes of barbs and arrows in the theme.
 FieldMarkSizesDto fieldMarkSizes(DhruvaSizes s) => FieldMarkSizesDto(
@@ -237,7 +237,7 @@ class FieldLayer extends StatelessWidget {
         final glyphs = api.fieldGlyphs(m, scale, logicalPxPerMm());
         return (glyphs.png, glyphs.symbols);
       },
-      textOutline: _outlineColour,
+      textOutline: fieldOutlineColour,
       inFlight: 2,
       keepStale: true,
     );

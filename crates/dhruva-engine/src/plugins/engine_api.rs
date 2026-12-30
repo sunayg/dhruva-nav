@@ -894,7 +894,7 @@ impl Engine {
             return Ok(png);
         }
         let mut canvas = tiny_skia::Pixmap::decode_png(&png).map_err(|e| bad(e.to_string()))?;
-        let palette = dhruva_s52::plugin_palette(mode);
+        let palette = super::field_render::glyphs::palette(mode);
         let paint = |canvas: &mut tiny_skia::Pixmap, bytes: &[u8]| -> Result<()> {
             let list = dhruva_s52::DrawList::decode(bytes).map_err(bad)?;
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
