@@ -176,6 +176,7 @@ void main() {
         path: '/c/bad.kap',
         message: 'bad header',
         noAccess: false,
+        kind: ChartProblemDto.unreadable,
       ),
     ];
     api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
@@ -192,11 +193,13 @@ void main() {
         path: '/c/bad.kap',
         message: 'bad header',
         noAccess: false,
+        kind: ChartProblemDto.unreadable,
       ),
       const ChartErrorDto(
         path: '/c/odd.mbtiles',
         message: 'not a database',
         noAccess: false,
+        kind: ChartProblemDto.unreadable,
       ),
     ];
     platform.picked = '/c';
@@ -222,6 +225,7 @@ void main() {
           path: '/a/bad.kap',
           message: 'bad header',
           noAccess: false,
+          kind: ChartProblemDto.unreadable,
         ),
       ];
       await pumpSettings(tester, density: density);

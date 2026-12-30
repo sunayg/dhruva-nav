@@ -8862,12 +8862,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChartErrorDto dco_decode_chart_error_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return ChartErrorDto(
       path: dco_decode_String(arr[0]),
       message: dco_decode_String(arr[1]),
       noAccess: dco_decode_bool(arr[2]),
+      kind: dco_decode_chart_problem_dto(arr[3]),
     );
   }
 
@@ -8958,6 +8959,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       text: dco_decode_opt_String(arr[5]),
       areaIndex: dco_decode_opt_box_autoadd_u_32(arr[6]),
     );
+  }
+
+  @protected
+  ChartProblemDto dco_decode_chart_problem_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return ChartProblemDto.values[raw as int];
   }
 
   @protected
@@ -11970,10 +11977,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_path = sse_decode_String(deserializer);
     var var_message = sse_decode_String(deserializer);
     var var_noAccess = sse_decode_bool(deserializer);
+    var var_kind = sse_decode_chart_problem_dto(deserializer);
     return ChartErrorDto(
       path: var_path,
       message: var_message,
       noAccess: var_noAccess,
+      kind: var_kind,
     );
   }
 
@@ -12073,6 +12082,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       text: var_text,
       areaIndex: var_areaIndex,
     );
+  }
+
+  @protected
+  ChartProblemDto sse_decode_chart_problem_dto(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return ChartProblemDto.values[inner];
   }
 
   @protected
@@ -16185,6 +16201,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.path, serializer);
     sse_encode_String(self.message, serializer);
     sse_encode_bool(self.noAccess, serializer);
+    sse_encode_chart_problem_dto(self.kind, serializer);
   }
 
   @protected
@@ -16261,6 +16278,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_object_attribute_dto(self.attributes, serializer);
     sse_encode_opt_String(self.text, serializer);
     sse_encode_opt_box_autoadd_u_32(self.areaIndex, serializer);
+  }
+
+  @protected
+  void sse_encode_chart_problem_dto(
+    ChartProblemDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected

@@ -16,13 +16,13 @@ use dhruva_engine::downloads::PackUpdate;
 use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::import_job::{self, JobEnd};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, Cm93AreaInfo,
-    DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
-    FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack, JobPhase, MarkItem, MarkView,
-    MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX,
-    ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route, RouteSummary,
-    SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage,
-    Waypoint,
+    AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, ChartProblem,
+    Cm93AreaInfo, DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError,
+    EngineEvent, FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack, JobPhase,
+    MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource,
+    NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route,
+    RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea,
+    ViewCoverage, Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -768,6 +768,36 @@ pub struct ChartErrorDto {
     /// folder on Android 11 or later), not a broken file. The app offers
     /// to import it instead.
     pub no_access: bool,
+    /// What is wrong, so the app never reads `message` to decide.
+    pub kind: ChartProblemDto,
+}
+
+/// The kind of a chart error (the engine's `ChartProblem`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartProblemDto {
+    PartlyDamaged,
+    Unreadable,
+    Unsupported,
+    Cancelled,
+    UpdateIgnored,
+    Missing,
+    NoAccess,
+    Other,
+}
+
+impl From<ChartProblem> for ChartProblemDto {
+    fn from(p: ChartProblem) -> Self {
+        match p {
+            ChartProblem::PartlyDamaged => Self::PartlyDamaged,
+            ChartProblem::Unreadable => Self::Unreadable,
+            ChartProblem::Unsupported => Self::Unsupported,
+            ChartProblem::Cancelled => Self::Cancelled,
+            ChartProblem::UpdateIgnored => Self::UpdateIgnored,
+            ChartProblem::Missing => Self::Missing,
+            ChartProblem::NoAccess => Self::NoAccess,
+            ChartProblem::Other => Self::Other,
+        }
+    }
 }
 
 fn chart_errors(v: Vec<(PathBuf, String)>) -> Vec<ChartErrorDto> {
@@ -775,6 +805,7 @@ fn chart_errors(v: Vec<(PathBuf, String)>) -> Vec<ChartErrorDto> {
         .map(|(p, message)| ChartErrorDto {
             path: p.to_string_lossy().into_owned(),
             no_access: message.starts_with(NO_ACCESS_PREFIX),
+            kind: chart_problem(&message).into(),
             message,
         })
         .collect()
@@ -8176,6 +8207,8 @@ mod tests {
         ]);
         assert!(v[0].no_access);
         assert!(!v[1].no_access);
+        assert_eq!(v[0].kind, ChartProblemDto::NoAccess);
+        assert_eq!(v[1].kind, ChartProblemDto::Other);
     }
 
     #[test]

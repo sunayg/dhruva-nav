@@ -115,6 +115,7 @@ void main() {
             path: '/storage/emulated/0/Charts',
             message: 'No access to /storage/emulated/0/Charts',
             noAccess: true,
+            kind: ChartProblemDto.noAccess,
           ),
         ];
         await pump(tester, d, m);
@@ -185,6 +186,7 @@ void main() {
           path: '/storage/emulated/0/Charts',
           message: 'No access to /storage/emulated/0/Charts',
           noAccess: true,
+          kind: ChartProblemDto.noAccess,
         ),
       ];
       await pump(tester, d, m);
@@ -245,11 +247,13 @@ void main() {
           path: '/storage/emulated/0/Charts',
           message: 'Android does not let Dhruva read this folder',
           noAccess: true,
+          kind: ChartProblemDto.noAccess,
         ),
         ChartErrorDto(
           path: '/storage/AAAA-BBBB/Maps/No access to.kap',
           message: 'No access to the header',
           noAccess: false,
+          kind: ChartProblemDto.other,
         ),
       ];
       await pump(tester, d, m);
@@ -276,6 +280,7 @@ void main() {
               'Cannot find $card. If it is on a memory card, put the card '
               'back in.',
           noAccess: false,
+          kind: ChartProblemDto.missing,
         ),
       ];
       await pump(tester, d, m);
@@ -484,6 +489,7 @@ void main() {
           path: '/storage/emulated/0/Charts',
           message: 'No access to /storage/emulated/0/Charts',
           noAccess: true,
+          kind: ChartProblemDto.noAccess,
         ),
       ];
       await pump(tester, density, ColourModeDto.day);

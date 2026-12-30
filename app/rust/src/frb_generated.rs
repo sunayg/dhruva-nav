@@ -10372,10 +10372,12 @@ impl SseDecode for crate::api::ChartErrorDto {
         let mut var_path = <String>::sse_decode(deserializer);
         let mut var_message = <String>::sse_decode(deserializer);
         let mut var_noAccess = <bool>::sse_decode(deserializer);
+        let mut var_kind = <crate::api::ChartProblemDto>::sse_decode(deserializer);
         return crate::api::ChartErrorDto {
             path: var_path,
             message: var_message,
             no_access: var_noAccess,
+            kind: var_kind,
         };
     }
 }
@@ -10500,6 +10502,24 @@ impl SseDecode for crate::api::ChartObjectDto {
             attributes: var_attributes,
             text: var_text,
             area_index: var_areaIndex,
+        };
+    }
+}
+
+impl SseDecode for crate::api::ChartProblemDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::ChartProblemDto::PartlyDamaged,
+            1 => crate::api::ChartProblemDto::Unreadable,
+            2 => crate::api::ChartProblemDto::Unsupported,
+            3 => crate::api::ChartProblemDto::Cancelled,
+            4 => crate::api::ChartProblemDto::UpdateIgnored,
+            5 => crate::api::ChartProblemDto::Missing,
+            6 => crate::api::ChartProblemDto::NoAccess,
+            7 => crate::api::ChartProblemDto::Other,
+            _ => unreachable!("Invalid variant for ChartProblemDto: {}", inner),
         };
     }
 }
@@ -14888,6 +14908,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChartErrorDto {
             self.path.into_into_dart().into_dart(),
             self.message.into_into_dart().into_dart(),
             self.no_access.into_into_dart().into_dart(),
+            self.kind.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -15032,6 +15053,30 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChartObjectDto {
 impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::ChartObjectDto {}
 impl flutter_rust_bridge::IntoIntoDart<crate::api::ChartObjectDto> for crate::api::ChartObjectDto {
     fn into_into_dart(self) -> crate::api::ChartObjectDto {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::ChartProblemDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::PartlyDamaged => 0.into_dart(),
+            Self::Unreadable => 1.into_dart(),
+            Self::Unsupported => 2.into_dart(),
+            Self::Cancelled => 3.into_dart(),
+            Self::UpdateIgnored => 4.into_dart(),
+            Self::Missing => 5.into_dart(),
+            Self::NoAccess => 6.into_dart(),
+            Self::Other => 7.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::api::ChartProblemDto {}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::ChartProblemDto>
+    for crate::api::ChartProblemDto
+{
+    fn into_into_dart(self) -> crate::api::ChartProblemDto {
         self
     }
 }
@@ -17820,6 +17865,7 @@ impl SseEncode for crate::api::ChartErrorDto {
         <String>::sse_encode(self.path, serializer);
         <String>::sse_encode(self.message, serializer);
         <bool>::sse_encode(self.no_access, serializer);
+        <crate::api::ChartProblemDto>::sse_encode(self.kind, serializer);
     }
 }
 
@@ -17915,6 +17961,28 @@ impl SseEncode for crate::api::ChartObjectDto {
         <Vec<crate::api::ObjectAttributeDto>>::sse_encode(self.attributes, serializer);
         <Option<String>>::sse_encode(self.text, serializer);
         <Option<u32>>::sse_encode(self.area_index, serializer);
+    }
+}
+
+impl SseEncode for crate::api::ChartProblemDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::ChartProblemDto::PartlyDamaged => 0,
+                crate::api::ChartProblemDto::Unreadable => 1,
+                crate::api::ChartProblemDto::Unsupported => 2,
+                crate::api::ChartProblemDto::Cancelled => 3,
+                crate::api::ChartProblemDto::UpdateIgnored => 4,
+                crate::api::ChartProblemDto::Missing => 5,
+                crate::api::ChartProblemDto::NoAccess => 6,
+                crate::api::ChartProblemDto::Other => 7,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
     }
 }
 

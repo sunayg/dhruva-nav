@@ -316,6 +316,7 @@ void main() {
           path: '/storage/emulated/0/Charts',
           message: 'No access to /storage/emulated/0/Charts',
           noAccess: true,
+          kind: ChartProblemDto.noAccess,
         ),
       ];
       await pump(tester, density, android: true);

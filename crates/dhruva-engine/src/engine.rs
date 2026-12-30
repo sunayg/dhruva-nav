@@ -170,6 +170,7 @@ use dhruva_s57::{
 use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
+use crate::chart_problem::{CM93_SKIPPED, OPEN_FAILED, VECTOR_FAILED};
 use crate::data_slot::{
     Aux, DataSlot, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE, open_main,
 };
@@ -317,6 +318,8 @@ const LIBRARY_FORGET_MS: i64 = 30 * 24 * 3600 * 1000;
 /// Start of the message for a saved folder the platform does not let the
 /// app read (a v0.1.0 folder on Android 11+).
 pub const NO_ACCESS_PREFIX: &str = "No access to ";
+/// Start of the message for a saved Charts folder that is not there.
+pub(crate) const MISSING_PREFIX: &str = "Cannot find ";
 const KEY_GROUP_ACTIVE: &str = "chart_group_active";
 /// "true" / "false": automatic groups per chart folder (missing: on).
 const KEY_GROUPS_AUTO: &str = "chart_groups_auto";
@@ -1182,10 +1185,8 @@ impl Charts {
         if !self.failed_cells.insert(path.to_path_buf()) {
             return false;
         }
-        self.errors.push((
-            path.to_path_buf(),
-            format!("vector chart could not be loaded: {why}"),
-        ));
+        self.errors
+            .push((path.to_path_buf(), format!("{VECTOR_FAILED}{why}")));
         self.rebuild();
         true
     }
@@ -1197,10 +1198,8 @@ impl Charts {
         if !self.failed_cells.insert(path.to_path_buf()) {
             return false;
         }
-        self.errors.push((
-            path.to_path_buf(),
-            format!("chart could not be opened: {why}"),
-        ));
+        self.errors
+            .push((path.to_path_buf(), format!("{OPEN_FAILED}{why}")));
         self.rebuild();
         true
     }
@@ -1253,8 +1252,7 @@ impl Charts {
             new = true;
             if bad.listed < CM93_BAD_LISTED_MAX {
                 bad.listed += 1;
-                self.errors
-                    .push((cell, format!("CM93 cell skipped: {why}")));
+                self.errors.push((cell, format!("{CM93_SKIPPED}{why}")));
             } else {
                 bad.more += 1;
                 let line = format!("and {} more CM93 cells", bad.more);
@@ -1882,7 +1880,7 @@ fn add_library_out(scanned: &mut Scanned, out: &[PathBuf]) {
         scanned.errors.push((
             o.clone(),
             format!(
-                "Cannot find {}. If it is on a memory card, put the card back in.",
+                "{MISSING_PREFIX}{}. If it is on a memory card, put the card back in.",
                 o.display()
             ),
         ));
