@@ -160,7 +160,7 @@ fn every_pack_has_a_box() {
 fn holds(l: &SourceList, pack: &str, lat: f64, lon: f64) -> bool {
     let noaa = l.sources.iter().find(|s| s.id == "noaa-enc").unwrap();
     let p = noaa.packs.iter().find(|p| p.id == pack).unwrap();
-    assert!(p.bbox_approx, "{pack}");
+    assert!(!p.bbox_approx, "{pack}");
     let [w, s, e, n] = p.bbox_deg.unwrap();
     let lon_in = if w <= e {
         (w..=e).contains(&lon)
@@ -193,6 +193,8 @@ fn noaa_boxes_hold_their_ports() {
         }
     }
     assert!(!holds(&l, "state-nv", 42.36, -71.05));
+    // The stray charts of Panama are not in the box of Hawaii.
+    assert!(!holds(&l, "state-hi", 9.3, -79.9));
 }
 
 #[test]

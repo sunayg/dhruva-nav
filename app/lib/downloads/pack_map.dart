@@ -52,7 +52,9 @@ class PackMap extends StatefulWidget {
   final PackBoxDto? still;
 
   /// What a map of [size] shows when it opens on [view] (the chart's view):
-  /// all of it, zoom 9 at most. Without a usable view (none, or one across
+  /// its whole width (this map is much lower than a phone's chart, so
+  /// fitting the height too would show far more sea than the chart did),
+  /// zoom 9 at most. Without a usable view (none, or one across
   /// 180°), [centre] at zoom 6.
   static LatLngBounds openingView(
     LatLngBounds? view,
@@ -89,6 +91,7 @@ class PackMap extends StatefulWidget {
     required Size size,
     required double minZoom,
     double fill = 1,
+    bool byWidth = false,
   }) {
     final south = _mercator(southDeg);
     final north = _mercator(northDeg);
@@ -100,7 +103,8 @@ class PackMap extends StatefulWidget {
     final across = size.width * 360 / (256 * math.max(widthDeg, 1e-6));
     final up =
         size.height * 2 * math.pi / (256 * math.max(north - south, 1e-8));
-    final zoom = math.log(math.min(across, up) * fill) / math.ln2;
+    final zoom =
+        math.log((byWidth ? across : math.min(across, up)) * fill) / math.ln2;
     return (LatLng(lat, lonDeg), zoom.clamp(minZoom, 9).toDouble());
   }
 
@@ -111,6 +115,7 @@ class PackMap extends StatefulWidget {
     northDeg: view.north,
     size: size,
     minZoom: 1,
+    byWidth: true,
   );
 
   /// The same for a pack's box, with a little left round it.

@@ -933,8 +933,10 @@ class _DownloadScreenState extends State<DownloadScreen> {
           style: small,
         ),
       if (counts != null) ...[
-        KvRow('Skipped (not chart files)', '${counts.skipped}'),
-        KvRow('Could not be read', '${counts.unreadable}'),
+        if (counts.skipped > BigInt.zero)
+          KvRow('Skipped (not chart files)', '${counts.skipped}'),
+        if (counts.unreadable > BigInt.zero)
+          KvRow('Could not be read', '${counts.unreadable}'),
         for (final f in files) Text(f, style: small),
         if (more > 0) Text('$more more', style: small),
         if (counts.unreadable > BigInt.zero)

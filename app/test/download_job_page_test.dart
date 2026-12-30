@@ -265,8 +265,8 @@ void main() {
             find.text('On this device. 300 charts, 1.6 GB.'),
             findsOneWidget,
           );
-          expect(find.text('Skipped (not chart files)'), findsOneWidget);
-          expect(find.text('0'), findsOneWidget);
+          // Nothing was skipped, so no line about it.
+          expect(find.text('Skipped (not chart files)'), findsNothing);
           expect(find.text('Could not be read'), findsOneWidget);
           expect(find.text('3'), findsOneWidget);
           expect(find.text('L16-8-16_16.kap: bad header'), findsOneWidget);

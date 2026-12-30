@@ -308,7 +308,7 @@ void main() {
           expect(find.byKey(const Key('packMapBox')), findsNothing);
           // What covers the chart's view.
           expect(find.text('In this area'), findsOneWidget);
-          expect(textOf(tester, 'areaLine'), 'Around 60°00′ N, 020°00′ E');
+          expect(textOf(tester, 'areaLine'), '60°00′ N, 020°00′ E');
           expect(find.text('Bigger areas'), findsOneWidget);
           expect(
             find.byKey(const Key('region_OpenSeaMap|baltic')),
@@ -339,7 +339,7 @@ void main() {
           view.value = around(const LatLng(-15, 175));
           await tester.pump();
           await tester.pump();
-          expect(textOf(tester, 'areaLine'), 'Around 15°00′ S, 175°00′ E');
+          expect(textOf(tester, 'areaLine'), '15°00′ S, 175°00′ E');
           expect(
             find.byKey(const Key('region_OpenSeaMap|baltic')),
             findsNothing,
@@ -352,11 +352,19 @@ void main() {
           expect(now, hasLength(1));
           expect(now.single.box.westDeg, 170.0);
           expect(now.single.box.eastDeg, -170.0);
-          // A tap on a row fits the chart to it and opens its page.
+          // A tap on a row opens its page. It is one of this area, so the
+          // chart stays, and the list is the same on the way back.
           await tester.tap(find.byKey(const Key('rowName_OpenSeaMap|fiji')));
           await tester.pumpAndSettle();
-          expect(fits.single.westDeg, 170.0);
+          expect(fits, isEmpty);
           expect(find.byType(DownloadScreen), findsOneWidget);
+          await tester.tap(find.byKey(const Key('backButton')));
+          await tester.pumpAndSettle();
+          // One found by name, far from here: the chart goes there.
+          await search(tester, 'baltic');
+          await tester.tap(find.byKey(const Key('rowName_OpenSeaMap|baltic')));
+          await tester.pumpAndSettle();
+          expect(fits.single.westDeg, 10.0);
         });
 
         testWidgets('wide_view_across_180_$where', (tester) async {
@@ -378,7 +386,7 @@ void main() {
             linux: linux,
           );
           expect(rowOf('fiji'), findsOneWidget);
-          expect(textOf(tester, 'areaLine'), 'Around 15°00′ S, 178°00′ W');
+          expect(textOf(tester, 'areaLine'), '15°00′ S, 178°00′ W');
           view.value = LatLngBounds.worldSafe(
             north: -10,
             south: -20,
@@ -975,12 +983,12 @@ void main() {
             expect(rowOf('baltic'), findsOneWidget);
             expect(rowOf('europa1'), findsOneWidget);
             expect(rowOf('fiji'), findsNothing);
-            // The page's map shows the whole of the chart's view.
+            // The page's map is as wide as the chart's view, no wider: it is
+            // low, and all of a tall chart in it would show far more sea.
             final seen = camera(tester).visibleBounds;
-            expect(seen.west, lessThanOrEqualTo(15.1));
-            expect(seen.east, greaterThanOrEqualTo(24.9));
-            expect(seen.south, lessThanOrEqualTo(55.1));
-            expect(seen.north, greaterThanOrEqualTo(64.9));
+            expect(seen.west, closeTo(15, 0.1));
+            expect(seen.east, closeTo(25, 0.1));
+            expect(camera(tester).center.latitude, closeTo(60.2, 0.3));
             expect(camera(tester).center.longitude, closeTo(20, 0.1));
             // It opens there; the map is then its own.
             view.value = around(const LatLng(-15, 175));
@@ -1062,7 +1070,7 @@ void main() {
               size: const Size(500, 2000),
             );
             expect(find.text('In this area'), findsOneWidget);
-            expect(textOf(tester, 'areaLine'), 'Around 18°57′ N, 072°50′ E');
+            expect(textOf(tester, 'areaLine'), '18°57′ N, 072°50′ E');
             expect(
               textOf(tester, 'noOfficialHere'),
               'No official charts to download for this area.',

@@ -330,10 +330,15 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     if (mounted) await _loadLocal();
   }
 
-  /// A row: beside the chart it also fits the chart to the pack.
+  /// A row: beside the chart, one found by name or in "All areas" also fits
+  /// the chart to its pack. One of this area is in view already: the chart,
+  /// and so the list to come back to, stays where it is.
   void _tapRow(ChartRegion region) {
     final box = region.bbox;
-    if (_side && box != null && !region.isWorld) widget.onFit?.call(box);
+    final fromAfar = _all || _search.text.trim().isNotEmpty;
+    if (_side && fromAfar && box != null && !region.isWorld) {
+      widget.onFit?.call(box);
+    }
     unawaited(_openRegion(region));
   }
 
@@ -546,7 +551,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
         header(
           'In this area',
           const Key('areaLine'),
-          'Around $lat, $lon',
+          '$lat, $lon',
           modeButton(const Key('allAreasButton'), 'All areas', all: true),
         ),
         // Nothing is said about an area before the list has been read.
@@ -798,42 +803,48 @@ class _RegionTile extends StatelessWidget {
             horizontal: sizes.pagePad,
             vertical: sizes.rowPadV,
           ),
-          child: Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(region.title, style: theme.textTheme.titleMedium),
-                    Text(sourceLine(source), style: theme.textTheme.bodyMedium),
-                  ],
-                ),
-              ),
-              SizedBox(width: sizes.gap),
-              Flexible(
-                flex: 2,
-                child: status == null
-                    ? Text(
-                        formatBytes(region.bytes.toInt()),
-                        textAlign: TextAlign.end,
+          child: LayoutBuilder(
+            builder: (context, room) => Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(region.title, style: theme.textTheme.titleMedium),
+                      Text(
+                        sourceLine(source),
                         style: theme.textTheme.bodyMedium,
-                      )
-                    : Text(
-                        status,
-                        key: Key('rowStatus_${region.key}'),
-                        textAlign: TextAlign.end,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: j != null && jobInTrouble(j) ? warning : null,
-                        ),
                       ),
-              ),
-              if (j == null && onDevice)
-                Icon(Icons.check, size: sizes.icon)
-              else
-                Icon(Icons.chevron_right, size: sizes.icon),
-            ],
+                    ],
+                  ),
+                ),
+                SizedBox(width: sizes.gap),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: room.maxWidth * 0.4),
+                  child: status == null
+                      ? Text(
+                          formatBytes(region.bytes.toInt()),
+                          textAlign: TextAlign.end,
+                          style: theme.textTheme.bodyMedium,
+                        )
+                      : Text(
+                          status,
+                          key: Key('rowStatus_${region.key}'),
+                          textAlign: TextAlign.end,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: j != null && jobInTrouble(j)
+                                ? warning
+                                : null,
+                          ),
+                        ),
+                ),
+                if (j == null && onDevice)
+                  Icon(Icons.check, size: sizes.icon)
+                else
+                  Icon(Icons.chevron_right, size: sizes.icon),
+              ],
+            ),
           ),
         ),
       ),

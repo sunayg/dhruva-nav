@@ -110,11 +110,18 @@ A partly damaged chart is found when it is drawn, so it can appear later.
 ### Get charts
 
 - "Search a place" on top: finds packs by name.
-- Phone: the map with the cross, then "At the cross". Laptop: the chart is
-  the map, "At the middle of the chart"; the outlines stay as today.
-- Smallest **area** first. Packs of 100 square degrees or more are under
-  "Bigger areas". A pack with no box is under "Whole world" (GSHHG, "for
-  planning only").
+- It lists what covers the **area in view** (Sunay, 2026-12-30: "it should be
+  showing me what's available for the region I'm looking at"). This replaces
+  the cross of the prototype. Phone: a map that opens as wide as the chart
+  was. Laptop: the chart is the map; the outlines stay as today.
+- "In this area" with the place, then the packs, smallest **area** first.
+  Packs of 100 square degrees or more are under "Bigger areas", a world pack
+  under "Whole world", and one with no box under "Area not known", so none
+  goes missing.
+- **All areas** lists everything by source; **This area** goes back. Search
+  always looks through the whole world.
+- More than 12 in view: the nearest first, and "Zoom in to see fewer."
+- No official pack here, or no pack at all: it says so.
 - A row: name, "Official, NOAA" or "OpenSeaMap", and the size, "On device" or
   what its download is doing. A tap opens its page. No Download buttons and no
   format badges in the list.
@@ -184,8 +191,8 @@ One line on what a group is, **New group** (its dialog's button is
 - `Pack.title` (optional) in the source list: the name to show. `name` stays,
   because the folder on disk is made from it: a new `name` would leave an
   installed pack behind at its next update. Only the districts need a title.
-- Boxes for the 45 US packs, by hand and a little generous, `bbox_approx`.
-  A box that is too small would hide a pack; search still finds it.
+- Boxes for the 45 US packs, from the chart outlines in NOAA's product
+  catalogue (`tools/chart-sources/noaa_boxes.py`).
 - `list_version` 2.
 
 ## Failure and safety

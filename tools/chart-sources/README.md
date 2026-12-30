@@ -3,7 +3,7 @@
 
 The list is data, not code. A maintainer edits the JSON by hand, raises
 `list_version`, and checks it with `cargo test -p dhruva-download --test sources`.
-There is no script that rewrites it.
+Only the NOAA boxes are written by a script (see Boxes).
 
 ## Sizes and dates
 
@@ -36,9 +36,12 @@ There is no script that rewrites it.
   the min/max box is the whole world (SouthPacificIslands,
   NorthWestPassage). Draw those by hand and add `"bbox_approx": true`.
 - The MBTiles pack of a region uses the same box and edition as its KAP pack.
-- The NOAA boxes are drawn by hand round each state's or district's waters,
-  a little generous, with `"bbox_approx": true`. Too small is worse than too
-  big: a pack is listed only where its box is.
+- The NOAA boxes come from NOAA's product catalogue, which has the outline of
+  every chart: save https://charts.noaa.gov/ENCs/ENCProdCat.xml and run
+  `python3 noaa_boxes.py ENCProdCat.xml ../../data/chart-sources.json`. The
+  boxes hold the charts of 1:600,000 or better; the script says what it
+  leaves out and why. Last run with the catalogue of 2026-12-29.
+- A world pack has the box `[-180, -90, 180, 90]`.
 
 ## Names
 

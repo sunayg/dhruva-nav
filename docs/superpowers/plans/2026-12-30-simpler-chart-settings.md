@@ -17,6 +17,10 @@ calls for scanning, downloading and saving stay as they are.
 and the prototype next to it (`…-mocks.html`, plain HTML and JS: its `PG`
 object holds each page's layout and words). Read both.
 
+**Changed while building:** Get charts lists what covers the area in view, not
+what is under a cross, and the NOAA boxes come from NOAA's catalogue. Where a
+task below says otherwise, the spec wins.
+
 ## Global Constraints
 
 - Words come from the spec, then the prototype. Button labels are one or two
