@@ -11,6 +11,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/gps/device_gps.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:material_ui/material_ui.dart';
@@ -288,25 +289,58 @@ void main() {
       final centre = find.byKey(const Key('centreButton'));
       expect(find.byTooltip('No position'), findsOneWidget);
       await tester.tap(centre);
-      await openMenu(tester);
-      expect(enabled(tester, 'menuMarkHere'), isFalse);
-      expect(enabled(tester, 'menuTrack'), isFalse);
-      expect(find.text('Mark here and Start track need GPS.'), findsOneWidget);
+
+      /// A finger held on the middle of the chart, where the boat is.
+      Future<void> holdBoat({bool boat = false, bool old = false}) async {
+        final g = await tester.startGesture(
+          tester.getCenter(find.byType(FlutterMap)),
+        );
+        await tester.pump(const Duration(milliseconds: 700));
+        await g.up();
+        await _settle(tester);
+        expect(find.byKey(const Key('placeMenu')), findsOneWidget);
+        expect(find.text('Your boat'), boat ? findsOneWidget : findsNothing);
+        expect(
+          find.text('GPS is old: a mark goes where you held.'),
+          old ? findsOneWidget : findsNothing,
+        );
+        await tester.binding.handlePopRoute();
+        await _settle(tester);
+      }
+
+      Future<void> onTracks(void Function() check) async {
+        await openMenu(tester);
+        await tester.tap(find.byKey(const Key('menuPlace_tracks')));
+        await _settle(tester);
+        check();
+        await tester.tap(find.byKey(const Key('backButton')));
+        await _settle(tester);
+        // The menu stays up beside the chart, or closed with the sheet.
+      }
+
+      await holdBoat();
+      await onTracks(() {
+        expect(enabled(tester, 'trackToggleButton'), isFalse);
+        expect(find.text('Start track needs GPS.'), findsOneWidget);
+      });
 
       api.emitFix(_fix);
       await _settle(tester);
-      expect(enabled(tester, 'menuMarkHere'), isTrue);
-      expect(enabled(tester, 'menuTrack'), isTrue);
-      expect(find.text('Mark here and Start track need GPS.'), findsNothing);
       expect(find.byTooltip('No position'), findsNothing);
+      await holdBoat(boat: true);
+      await onTracks(() {
+        expect(enabled(tester, 'trackToggleButton'), isTrue);
+        expect(find.text('Start track needs GPS.'), findsNothing);
+      });
 
       // A recording can always be stopped.
       api.recording = 'rec';
       api.emitPositionOld();
       await _settle(tester);
-      expect(enabled(tester, 'menuTrack'), isTrue);
-      expect(enabled(tester, 'menuMarkHere'), isFalse);
-      expect(find.text('Mark here needs GPS.'), findsOneWidget);
+      await holdBoat(old: true);
+      await onTracks(() {
+        expect(enabled(tester, 'trackToggleButton'), isTrue);
+      });
     });
   }
 

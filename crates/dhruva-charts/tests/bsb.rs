@@ -737,3 +737,73 @@ fn a_kap_scale_far_from_its_picture_is_replaced() {
     let s = scale_of_kap(500.0, Some(1_000));
     assert!(about(s, 2_500_000), "{s}");
 }
+
+/// The scale of a 200 x 200 KAP of 5 m a pixel (1:25,000) with these corner
+/// places, with `scale` in its header.
+fn scale_of_placed_kap(corners: [(f64, f64); 4], scale: u32) -> u32 {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.kap");
+    let px = [(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)];
+    let refs: Vec<Ref> = px
+        .iter()
+        .zip(corners)
+        .map(|(&(x, y), (lat, lon))| (x, y, lat, lon))
+        .collect();
+    let pal = palette(2);
+    let mut spec = Spec::new(200, 200, 1, &pal, &[], &refs);
+    spec.uniform = Some(1);
+    spec.scale = scale;
+    std::fs::write(&path, bsb_bytes(&spec)).unwrap();
+    BsbChart::open(&path).unwrap().info().scale
+}
+
+/// A header of 1:`good` (within ten times of 1:25,000 either way) is kept,
+/// and with none the picture gives about 1:25,000.
+fn keeps_a_good_header(corners: [(f64, f64); 4]) {
+    for good in [3_000, 25_000, 240_000] {
+        assert_eq!(scale_of_placed_kap(corners, good), good);
+    }
+    let s = scale_of_placed_kap(corners, 0);
+    assert!(about(s, 25_000), "{s}");
+}
+
+/// Degrees of latitude of 200 pixels of 5 m.
+const KAP_SPAN: f64 = 1000.0 / (60.0 * 1852.0);
+
+#[test]
+fn a_kap_at_70_north_keeps_a_good_header() {
+    let lon = KAP_SPAN / 70f64.to_radians().cos();
+    let (s, n) = (70.0 - KAP_SPAN / 2.0, 70.0 + KAP_SPAN / 2.0);
+    keeps_a_good_header([(n, 20.0), (n, 20.0 + lon), (s, 20.0 + lon), (s, 20.0)]);
+}
+
+#[test]
+fn a_kap_across_180_keeps_a_good_header() {
+    let (s, n) = (-KAP_SPAN / 2.0, KAP_SPAN / 2.0);
+    let (w, e) = (180.0 - KAP_SPAN / 2.0, -180.0 + KAP_SPAN / 2.0);
+    keeps_a_good_header([(n, w), (n, e), (s, e), (s, w)]);
+}
+
+#[test]
+fn a_rotated_kap_keeps_a_good_header() {
+    // Turned 45 degrees, at 30 north.
+    let origin = lonlat_to_world_px(
+        LatLon {
+            lat: 30.0,
+            lon: 60.0,
+        },
+        0,
+    );
+    // World pixels (zoom 0) of one chart pixel of 5 m there.
+    let k = 5.0 * 256.0 / (360.0 * 60.0 * 1852.0 * 30f64.to_radians().cos());
+    let (c, s) = (45f64.to_radians().cos(), 45f64.to_radians().sin());
+    let corners = [(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)].map(|(x, y)| {
+        let l = dhruva_core::world_px_to_lonlat(
+            origin.0 + (c * x - s * y) * k,
+            origin.1 + (s * x + c * y) * k,
+            0,
+        );
+        (l.lat, l.lon)
+    });
+    keeps_a_good_header(corners);
+}

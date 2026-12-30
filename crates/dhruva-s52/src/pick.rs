@@ -96,17 +96,23 @@ pub fn pick(cells: &[&PreparedCell], req: &PickRequest, lib: &Library) -> Vec<Pi
     // without coverage covers its bounds rectangle). A raster that wins
     // over it (each ring alone) is what is drawn there, so nothing is
     // picked; but a tile pack hides only CM93, so an ENC under a CM93 cell
-    // it hides is still drawn, and asked.
+    // it hides is still drawn, and asked, unless the pack's folder is above
+    // the ENC's: then the pack is drawn over it.
     let holding = cells
         .iter()
         .enumerate()
         .rev()
         .filter(|(_, c)| covers(&fr, c, at, req.at));
     let mut found = None;
+    // The top folder of the packs met so far.
+    let mut pack_rank = u32::MAX;
     for (index, cell) in holding {
         let scale = cell.cell.rank_scale();
         let cell_scale = req.cell_scales.get(index).copied().unwrap_or(scale);
         let cell_rank = req.cell_ranks.get(index).copied().unwrap_or(u32::MAX);
+        if pack_rank < cell_rank {
+            break;
+        }
         let winners: Vec<&RasterClip> = req
             .clip_out
             .iter()
@@ -124,6 +130,7 @@ pub fn pick(cells: &[&PreparedCell], req: &PickRequest, lib: &Library) -> Vec<Pi
         if winners.iter().any(|c| c.scale != PACK_OVER_CM93_RANK) {
             break;
         }
+        pack_rank = winners.iter().map(|c| c.rank).fold(pack_rank, u32::min);
     }
     let Some((index, cell)) = found else {
         return Vec::new();

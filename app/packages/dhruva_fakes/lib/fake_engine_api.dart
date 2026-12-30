@@ -1117,6 +1117,26 @@ class FakeEngineApi extends EngineApi {
   @override
   bool positionIsOld() => positionOld && fix != null;
 
+  /// Every question put to [coloursNow], in order.
+  final coloursAsks = <ColoursAskDto>[];
+
+  /// The answer of [coloursNow]. The fake works out no sun: left null, it
+  /// keeps the hand choice, or else what is shown, with no place.
+  ColoursNowDto Function(ColoursAskDto ask)? coloursAnswer;
+
+  @override
+  ColoursNowDto coloursNow(ColoursAskDto ask) {
+    coloursAsks.add(ask);
+    return coloursAnswer?.call(ask) ??
+        ColoursNowDto(
+          mode: ask.hand?.mode ?? ask.shown,
+          hand: ask.hand,
+          place: ColourPlaceDto.none,
+          waiting: false,
+          checkInMs: 60000,
+        );
+  }
+
   @override
   PositionFixDto? lastFix() {
     calls.add('lastFix');

@@ -149,7 +149,7 @@ void main() {
       api.boat = true;
       await tester.tap(find.byKey(const Key('menuButton')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menuAnchor')));
+      await tester.tap(find.byKey(const Key('menuPlace_anchor')));
       await tester.pumpAndSettle();
     }
 

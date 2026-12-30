@@ -93,7 +93,7 @@ fn same_family(a: ChartKind, b: ChartKind) -> bool {
 
 /// A chart stretched more than this many times past its own scale is too
 /// rough for the view: it goes under every finer chart.
-pub const TOO_ROUGH: f64 = 8.0;
+pub const TOO_ROUGH: f64 = 4.0;
 
 /// Whether a chart of 1:`scale` is too rough for tiles of zoom `z`. It asks
 /// only the zoom, never the latitude, so every tile of one zoom agrees.
@@ -107,14 +107,18 @@ pub fn too_rough(scale: u32, z: u8) -> bool {
 /// - then coarse under fine (a CM93 set counts as the coarsest);
 /// - then the larger area under the smaller;
 /// - then by path.
+///
+/// `scale` is the chart's own, or for a tile pack what it draws in the tile
+/// ([`ChartSource::scale_at`]).
 pub fn draw_key(
     info: &ChartInfo,
+    scale: u32,
     overlay: bool,
     z: u8,
 ) -> (u8, Reverse<u32>, Reverse<u64>, PathBuf) {
     (
-        tier(info, overlay, z),
-        Reverse(info.scale),
+        tier(info, scale, overlay, z),
+        Reverse(scale),
         Reverse(area_m2(&info.bounds)),
         info.path.clone(),
     )
@@ -125,19 +129,19 @@ pub fn draw_key(
 /// above, as the KAP is cut where the ENC covers.
 pub fn stack_key(info: &ChartInfo, overlay: bool, z: u8) -> (u8, Reverse<u32>, bool, Reverse<u64>) {
     (
-        tier(info, overlay, z),
+        tier(info, info.scale, overlay, z),
         Reverse(info.scale),
         info.kind == ChartKind::Enc,
         Reverse(area_m2(&info.bounds)),
     )
 }
 
-fn tier(info: &ChartInfo, overlay: bool, z: u8) -> u8 {
+fn tier(info: &ChartInfo, scale: u32, overlay: bool, z: u8) -> u8 {
     match info.kind {
         _ if overlay => 4,
         ChartKind::Basemap => 0,
         ChartKind::Cm93 => 1,
-        _ if too_rough(info.scale, z) => 1,
+        _ if too_rough(scale, z) => 1,
         ChartKind::MbTiles => 2,
         ChartKind::Bsb | ChartKind::Enc => 3,
     }
@@ -449,7 +453,7 @@ impl Quilt {
             (
                 i.kind != ChartKind::Basemap,
                 Reverse(self.rank_of(&i.path)),
-                draw_key(i, c.is_overlay_pack(), z),
+                draw_key(i, i.scale, c.is_overlay_pack(), z),
             )
         });
         out
@@ -476,14 +480,18 @@ mod tests {
             scale,
         };
         // Zoom 16: the overlay and the KAP below are far too rough.
-        let overlay = draw_key(&info(ChartKind::MbTiles, 1_000_000), true, 16);
+        let overlay = draw_key(&info(ChartKind::MbTiles, 1_000_000), 1_000_000, true, 16);
         for under in [
             info(ChartKind::Cm93, u32::MAX - 1),
             info(ChartKind::MbTiles, 1_000),
             info(ChartKind::Enc, 1_000),
             info(ChartKind::Bsb, 1_000_000),
         ] {
-            assert!(draw_key(&under, false, 16) < overlay, "{:?}", under.kind);
+            assert!(
+                draw_key(&under, under.scale, false, 16) < overlay,
+                "{:?}",
+                under.kind
+            );
         }
     }
 

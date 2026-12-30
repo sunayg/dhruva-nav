@@ -496,3 +496,35 @@ fn a_rebuild_ignores_the_list_and_opens_every_chart() {
         .unwrap();
     assert_eq!(c.scale, 40_000);
 }
+
+/// A list from before KAPs took their scale from the picture still shows its
+/// KAPs at once, and the scan opens them again.
+#[test]
+fn kaps_of_an_older_list_show_at_start_and_are_opened_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let charts = dir.path().join("charts");
+    fs::create_dir(&charts).unwrap();
+    solid_kap(
+        &charts.join("a.kap"),
+        bounds(10.0, 10.0, 11.0, 11.0),
+        [255, 0, 0],
+        3_000_000,
+    );
+    let list = dir.path().join("charts.list");
+    let opts = ScanOptions {
+        list_file: Some(list.clone()),
+        ..ScanOptions::new(dir.path().join("prepared"))
+    };
+    let dirs = vec![charts];
+    Catalog::scan_with_options(&dirs, &opts);
+    // Version 2 (bytes 8..12) holds the same body as version 3.
+    let mut bytes = fs::read(&list).unwrap();
+    bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+    fs::write(&list, bytes).unwrap();
+
+    let saved = Catalog::from_saved_list(&dirs, &opts).expect("a list");
+    assert_eq!(saved.catalog.charts().len(), 1);
+    assert_eq!(Catalog::scan_with_options(&dirs, &opts).opened, 1);
+    // And once only.
+    assert_eq!(Catalog::scan_with_options(&dirs, &opts).opened, 0);
+}

@@ -3373,7 +3373,7 @@ mod vectors {
             let list = e.charts_here(here_at(z));
             let keys: Vec<_> = list
                 .iter()
-                .map(|c| dhruva_charts::quilt::draw_key(&c.info, c.on_top, z))
+                .map(|c| dhruva_charts::quilt::draw_key(&c.info, c.info.scale, c.on_top, z))
                 .collect();
             assert!(keys.windows(2).all(|w| w[0] > w[1]), "zoom {z}: {keys:?}");
         }

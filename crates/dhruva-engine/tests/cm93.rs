@@ -754,7 +754,7 @@ fn a_bad_cell_stays_listed_after_a_rescan_until_replaced() {
     assert!(cm93_errors(&e).is_empty(), "{:?}", cm93_errors(&e));
 }
 
-// Charts far too rough for the zoom (more than 8 times their own scale) go
+// Charts far too rough for the zoom (more than 4 times their own scale) go
 // under finer CM93 cells. The CM93 set here has only E cells, 1:50 000.
 
 /// Where the blue KAP is, in degrees round the CM93 buoy. It reaches well
@@ -806,19 +806,19 @@ fn a_kap_goes_under_cm93_once_it_is_too_rough() {
     add_kap(&f, 100_000);
     let e = open(&f);
     let at = buoy_at(home_index());
-    // Zoom 15: stretched less than 8 times, the KAP lies over CM93.
-    assert!(!cm93_shows_at(&e, 15));
-    // Zoom 16: past it, CM93 shows.
-    assert!(cm93_shows_at(&e, 16));
+    // Zoom 14: stretched less than 4 times, the KAP lies over CM93.
+    assert!(!cm93_shows_at(&e, 14));
+    // Zoom 15: past it, CM93 shows.
+    assert!(cm93_shows_at(&e, 15));
     // The KAP is still drawn underneath, whole.
-    assert!(all_kap(&e, tile_at(at, 16)));
+    assert!(all_kap(&e, tile_at(at, 15)));
     // Outside the CM93 cells nothing is drawn over it.
     let beside = LatLon {
         lat: at.lat,
         lon: at.lon + 0.5,
     };
-    assert!(tile(&e, tile_at(beside, 16)).is_none());
-    assert!(all_kap(&e, tile_at(beside, 16)));
+    assert!(tile(&e, tile_at(beside, 15)).is_none());
+    assert!(all_kap(&e, tile_at(beside, 15)));
 }
 
 #[test]
@@ -829,6 +829,57 @@ fn a_rough_kap_stays_over_a_coarser_cm93_cell() {
     // Zoom 18: too rough, but CM93 has only 1:50 000 here.
     assert!(!cm93_shows_at(&e, 18));
     assert!(all_kap(&e, tile_at(buoy_at(home_index()), 18)));
+}
+
+/// A pack with one z8 tile round the CM93 buoy and one z16 tile at
+/// `harbour`.
+fn add_patchy_pack(f: &Fx, harbour: LatLon) {
+    let db = rusqlite::Connection::open(f.charts.join("patchy.mbtiles")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE metadata (name TEXT, value TEXT);
+         CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);",
+    )
+    .unwrap();
+    let at = buoy_at(home_index());
+    let bounds = format!(
+        "{},{},{},{}",
+        at.lon - KAP_HALF_DEG,
+        at.lat - KAP_HALF_DEG,
+        at.lon + KAP_HALF_DEG,
+        at.lat + KAP_HALF_DEG
+    );
+    db.execute("INSERT INTO metadata VALUES ('bounds', ?1)", [bounds])
+        .unwrap();
+    let img = image::RgbaImage::from_pixel(256, 256, image::Rgba(KAP_BLUE));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for (z, x, y) in [tile_at(buoy_at(home_index()), 8), tile_at(harbour, 16)] {
+        db.execute(
+            "INSERT INTO tiles VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![z, x, (1u32 << z) - 1 - y, png.get_ref()],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_pack_magnified_far_leaves_a_finer_cm93_cell_on_top() {
+    let buoy = buoy_at(home_index());
+    let elsewhere = LatLon {
+        lat: buoy.lat,
+        lon: buoy.lon + 0.05,
+    };
+    let f = home_fixture(false);
+    add_patchy_pack(&f, elsewhere);
+    let e = open(&f);
+    // Only the z8 tile here, enlarged far: CM93 is finer.
+    assert!(cm93_shows_at(&e, 15));
+    assert!(cm93_shows_at(&e, 16));
+    // The pack's own z16 tile still covers CM93.
+    let f = home_fixture(false);
+    add_patchy_pack(&f, buoy);
+    let e = open(&f);
+    assert!(!cm93_shows_at(&e, 16));
 }
 
 /// Whether the ENC test cell is the chart asked at its buoy at tile zoom

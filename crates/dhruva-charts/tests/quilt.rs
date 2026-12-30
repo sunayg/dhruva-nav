@@ -591,7 +591,7 @@ fn ranked(all: &[Arc<dyn ChartSource>], ranks: &[(&Arc<dyn ChartSource>, u32)], 
 
 #[test]
 fn select_default_rank_keeps_scale_order() {
-    let all = vec![bsb(10_000), bsb(80_000), pack(40_000, 3, 100)];
+    let all = vec![bsb(10_000), bsb(60_000), pack(40_000, 3, 100)];
     let q = quilt(&all, 0);
     assert_eq!(q.rank_of(&all[0].info().path), u32::MAX);
     let got = q.select(&drawable(&all, 15), 15);
@@ -911,11 +911,11 @@ fn first_zoom_of_a_cm93_set_is_zero() {
 // The order of charts of one scale, and charts too rough for the zoom.
 
 #[test]
-fn a_chart_stretched_more_than_8_times_is_too_rough() {
-    assert!(too_rough(10_000_000, 9));
-    assert!(!too_rough(10_000_000, 8));
-    assert!(too_rough(100_000, 16));
-    assert!(!too_rough(100_000, 15));
+fn a_chart_stretched_more_than_4_times_is_too_rough() {
+    assert!(too_rough(10_000_000, 8));
+    assert!(!too_rough(10_000_000, 7));
+    assert!(too_rough(100_000, 15));
+    assert!(!too_rough(100_000, 14));
 }
 
 fn names_of(v: &[Arc<dyn ChartSource>]) -> Vec<String> {
@@ -963,8 +963,8 @@ fn a_too_rough_chart_goes_under_cm93_and_finer_packs() {
     let d = tempfile::tempdir().unwrap();
     let b = area(0.0, 0.0, 1.0, 1.0);
     let all = vec![
-        chart("kap", ChartKind::Bsb, 100_000, b),
-        chart("enc", ChartKind::Enc, 90_000, b),
+        chart("kap", ChartKind::Bsb, 60_000, b),
+        chart("enc", ChartKind::Enc, 50_000, b),
         chart("pack", ChartKind::MbTiles, 8_000, b),
         cm93(&d, "set"),
     ];
@@ -973,7 +973,7 @@ fn a_too_rough_chart_goes_under_cm93_and_finer_packs() {
         drawn_in_order(&all, 15),
         ["CM93: set", "pack", "kap", "enc"]
     );
-    // Zoom 16: the KAP is; the ENC (1:90 000) is too.
+    // Zoom 16: the KAP is; the ENC (1:50 000) is too.
     assert_eq!(
         drawn_in_order(&all, 16),
         ["CM93: set", "kap", "enc", "pack"]
@@ -985,7 +985,7 @@ fn every_tile_of_one_zoom_has_the_same_order() {
     for lat in [0.0, 45.0, 70.0] {
         let b = area(lat - 1.0, 0.0, lat + 1.0, 2.0);
         let all = vec![
-            chart("kap", ChartKind::Bsb, 100_000, b),
+            chart("kap", ChartKind::Bsb, 60_000, b),
             chart("pack", ChartKind::MbTiles, 8_000, b),
         ];
         let cat = catalog(&all);

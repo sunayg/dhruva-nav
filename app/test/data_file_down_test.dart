@@ -14,6 +14,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
+import 'helpers/menu_pages.dart';
+
 const _reason =
     'Marks, routes and tracks could not be opened: database is locked. '
     'The file has not been changed.';
@@ -155,7 +157,7 @@ void main() {
     await pumpApp(tester);
     api.emitFix(_fix); // Start track needs a position
     await tester.pump();
-    await menu(tester, 'menuTrack');
+    await toggleTrackFromMenu(tester);
     expect(find.widgetWithText(SnackBar, 'Not available'), findsOneWidget);
     expect(find.textContaining('database is locked'), findsNothing);
   });
@@ -171,7 +173,7 @@ void main() {
     );
     api.emitFix(_fix); // Start track needs a position
     await tester.pump();
-    await menu(tester, 'menuTrack');
+    await toggleTrackFromMenu(tester);
     expect(find.widgetWithText(SnackBar, 'disk full'), findsOneWidget);
   });
 

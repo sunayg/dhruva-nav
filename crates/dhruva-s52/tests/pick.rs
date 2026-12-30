@@ -731,3 +731,30 @@ fn pick_where_a_pack_hides_cm93_asks_the_enc_under_it() {
     let got = pick(&[&enc, &cm93], &req, lib());
     assert_eq!(got.iter().map(|p| p.cell).collect::<Vec<_>>(), [0]);
 }
+
+#[test]
+fn pick_under_a_pack_of_a_higher_folder_stops_above_a_lower_enc() {
+    let at = ll(40.05, -73.95);
+    let enc = hand_cell(3_000_000, square(at, 0.05), vec![buoy(at)]);
+    let cm93 = cm93_cell(square(at, 0.05), vec![buoy(at)]);
+    let picked = |pack_rank: u32| {
+        let req = PickRequest {
+            clip_out: vec![RasterClip {
+                rank: pack_rank,
+                scale: dhruva_s57::PACK_OVER_CM93_RANK,
+                chart_scale: 8_000,
+                rough: false,
+                rings: vec![square(at, 0.01)],
+            }],
+            cell_scales: vec![3_000_000, 50_000],
+            cell_ranks: vec![1, 2],
+            ..request(at, 16.0)
+        };
+        pick(&[&enc, &cm93], &req, lib()).len()
+    };
+    // The pack's folder is above the ENC's: the pack is what is drawn.
+    assert_eq!(picked(0), 0);
+    // In the ENC's folder or below it, the ENC is drawn over the pack.
+    assert_eq!(picked(1), 1);
+    assert_eq!(picked(2), 1);
+}

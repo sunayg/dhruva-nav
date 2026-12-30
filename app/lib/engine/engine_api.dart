@@ -378,6 +378,11 @@ abstract class EngineApi {
   /// Whether [lastFix] is too old to be where the boat is now.
   bool positionIsOld();
 
+  /// Which colours to show now. The engine keeps no state for this: keep the
+  /// `hand` choice and `savePlace` of the answer, and ask again after
+  /// `checkInMs`.
+  ColoursNowDto coloursNow(ColoursAskDto ask);
+
   /// The smoothed speed and course shown with the last fix.
   MotionDto lastMotion();
 
@@ -1338,6 +1343,9 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   bool positionIsOld() => _engine.positionIsOld();
+
+  @override
+  ColoursNowDto coloursNow(ColoursAskDto ask) => _engine.coloursNow(ask: ask);
 
   @override
   MotionDto lastMotion() => _engine.lastMotion();

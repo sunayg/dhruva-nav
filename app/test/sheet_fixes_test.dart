@@ -255,22 +255,18 @@ void main() {
       expect(t.left, greaterThanOrEqualTo(back.right));
     });
 
-    // The menu's actions.
-    const actions = ['menuMarkHere', 'menuTrack', 'menuNewRoute'];
-    List<Rect> actionRects(WidgetTester tester) => [
-      for (final k in actions) tester.getRect(find.byKey(Key(k))),
-    ];
+    // The menu's rows.
+    const rows = ['routes', 'tracks', 'marks', 'settings'];
 
     /// No label is broken inside a word, cut, or shrunk.
     void expectWholeLabels(WidgetTester tester) {
-      for (final k in actions) {
+      for (final k in rows) {
+        final row = find.byKey(Key('menuPlace_$k'));
         final p = tester.renderObject<RenderParagraph>(
           find
-              .descendant(
-                of: find.byKey(Key(k)),
-                matching: find.byType(RichText),
-              )
-              .last,
+              .descendant(of: row, matching: find.byType(RichText))
+              // The icons are text too: the label comes after the first.
+              .at(1),
         );
         expect(p.didExceedMaxLines, isFalse, reason: k);
         expect(
@@ -279,57 +275,37 @@ void main() {
           reason: k,
         );
         expect(
-          find.descendant(
-            of: find.byKey(Key(k)),
-            matching: find.byType(FittedBox),
-          ),
+          find.descendant(of: row, matching: find.byType(FittedBox)),
           findsNothing,
         );
       }
     }
 
     for (final width in [320.0, 360.0, 412.0]) {
-      testWidgets('menu_actions_are_one_row_${n}_${width.toInt()}', (
-        tester,
-      ) async {
+      testWidgets('menu_rows_are_whole_${n}_${width.toInt()}', (tester) async {
         // A phone: it runs no anchor watch.
         api.anchorAllowedHere = false;
         await pumpApp(tester, size, view: Size(width, 820));
         api.emitFix(_fix());
         await openMenu(tester);
-        final r = actionRects(tester);
-        expect(r.map((x) => x.top).toSet(), hasLength(1));
-        expect(r.map((x) => x.height).toSet(), hasLength(1));
-        for (final x in r) {
-          expect(x.height, greaterThanOrEqualTo(sizes.tapFloor));
-          expect(x.width, greaterThanOrEqualTo(sizes.tapFloor));
+        for (final k in rows) {
+          final r = tester.getRect(find.byKey(Key('menuPlace_$k')));
+          expect(r.height, greaterThanOrEqualTo(sizes.tapFloor));
         }
         expectWholeLabels(tester);
         expect(tester.takeException(), isNull);
       });
     }
 
-    testWidgets('menu_actions_wrap_for_large_text_$n', (tester) async {
+    testWidgets('menu_rows_are_whole_with_large_text_$n', (tester) async {
       api.anchorAllowedHere = false;
       await largeText(() async {
         await pumpApp(tester, size, view: const Size(320, 700), textScale: 3);
         api.emitFix(_fix());
         await openMenu(tester);
       });
-      final r = actionRects(tester);
-      expect(r.map((x) => x.top).toSet().length, greaterThan(1));
       expectWholeLabels(tester);
       expect(tester.takeException(), isNull);
-    });
-
-    testWidgets('menu_reason_stays_under_the_row_$n', (tester) async {
-      await pumpApp(tester, size);
-      await openMenu(tester);
-      final why = find.text('Mark here and Start track need GPS.');
-      expect(
-        tester.getRect(why).top,
-        greaterThanOrEqualTo(actionRects(tester).first.bottom),
-      );
     });
 
     // A mark's distance and bearing.
@@ -373,8 +349,8 @@ void main() {
     });
 
     for (final (platform, how) in [
-      (TargetPlatform.android, 'Press and hold the chart to add one.'),
-      (TargetPlatform.linux, 'Right click the chart to add one.'),
+      (TargetPlatform.android, 'Hold the boat or the chart to add one.'),
+      (TargetPlatform.linux, 'Right click the boat or the chart to add one.'),
     ]) {
       testWidgets('empty_marks_page_says_how_to_add_one_${platform.name}_$n', (
         tester,
@@ -390,7 +366,8 @@ void main() {
           await tester.enterText(find.byKey(const Key('marksSearch')), 'x');
           await tester.pumpAndSettle(const Duration(milliseconds: 400));
           expect(find.text('No marks found'), findsOneWidget);
-          expect(find.text(how), findsNothing);
+          // The line at the top stays.
+          expect(find.text(how), findsOneWidget);
           expect(tester.takeException(), isNull);
         } finally {
           debugDefaultTargetPlatformOverride = null;

@@ -95,12 +95,14 @@ the order the files were found in.
 
 - *Stretch* is the chart's scale divided by the scale of the view
   (`view_scale(z)`, the figure the app uses everywhere). A chart is too rough
-  when it is stretched **more than 8 times**, which is three zoom levels past
+  when it is stretched **more than 4 times**, which is two zoom levels past
   its own.
 - A chart that is too rough goes under every finer chart below it in the
   list: CM93 and picture packs. It is compared with what is really there: with
   a CM93 cell's own level, not with CM93 as a whole. Where CM93 has only a
   coarser cell, the KAP stays on top.
+- A picture pack is judged by what it draws in the tile: where it has no
+  fine pictures and enlarges coarse ones, the coarse level's scale counts.
 - It holds for KAPs, ENCs and picture packs. Overlay packs always stay on top.
   A pack still never cuts an ENC: a pack's outline says little of where it has
   tiles. So a too rough ENC still lies over a finer pack.
@@ -112,14 +114,12 @@ the order the files were found in.
   left out on purpose: with it, neighbouring tiles could decide differently.
 - A tap for chart information asks the chart that is drawn.
 
-Is 8 a good start? Worked out for typical scales: a 1:10,000,000 chart goes
-under from zoom 9, 1:1,300,000 from 12, 1:400,000 from 14, 1:100,000 from 16
-and 1:25,000 from 18. Chart series step by about 4, so the next finer chart
-has long taken over by then. At 4, a 1:100,000 chart that is still readable
-would go under one zoom level earlier; at 16, an ocean chart would still hide
-a coast at zoom 9. So 8 is a sound first value. It is one constant, to be
-checked on real charts before the change is merged. At 60° N the picture is
-really stretched twice as much as the figure says; look there too.
+The limit was 8 at first. Tried on real charts (CM93, KAPs and picture packs
+round Mumbai and Mormugao, zoom 6 to 18), pictures stretched 5 to 6 times were
+blocky and still hid CM93's depths, so it is 4. The finest KAPs, stretched 3
+times at zoom 18, stay on top. A 1:10,000,000 chart goes under from zoom 8,
+1:1,300,000 from 11, 1:400,000 from 13, 1:100,000 from 15 and 1:25,000 from
+17. At 60° N the picture is really stretched twice as much as the figure says.
 
 **A missing or wrong scale.** A KAP with scale 0 counts as 1:100,000,000
 today, so it would always be too rough. When a KAP has no scale, or one more

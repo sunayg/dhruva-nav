@@ -67,6 +67,13 @@ pub trait ChartSource: Send + Sync {
         self.info().scale
     }
 
+    /// Scale (1:N) of what the source really draws in `tile`, which says
+    /// whether it is too rough there. A tile pack that enlarges a coarse
+    /// level answers that level's scale; other charts their own.
+    fn scale_at(&self, _tile: TileId) -> u32 {
+        self.info().scale
+    }
+
     /// Where the chart has data: rings of lat/lon, closed whether or not
     /// the first point is repeated, in any winding, read together
     /// even-odd (a ring inside a ring is a hole). Different charts'

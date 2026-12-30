@@ -22,7 +22,7 @@
 //! The file is a magic, a version, a checksum and the list (postcard).
 //! A file that is missing, damaged, of another version or too large is not
 //! used: the scan then opens every chart, as with no list. A list of an
-//! older version is read without its KAPs and folder fingerprints. It is
+//! older version is read without its folder fingerprints and KAP stamps. It is
 //! written beside and renamed into place, so a kill leaves the old list
 //! or the new.
 
@@ -43,9 +43,10 @@ use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"DHCLIST\0";
 const VERSION: u32 = 3;
-/// Older lists: still read, but without their KAPs, whose scale may now be
-/// another (version 3 takes a wrong one from the picture), and without
-/// folder fingerprints, so the next scan opens those files again.
+/// Older lists: still read, but the scale of their KAPs may now be another
+/// (version 3 takes a wrong one from the picture), so they keep no file
+/// stamps for them and no folder fingerprints: the next scan opens those
+/// files again.
 const VERSION_2: u32 = 2;
 /// The version before folder fingerprints.
 const VERSION_1: u32 = 1;
@@ -284,6 +285,14 @@ pub(crate) struct ListFile {
     pub(crate) reader: String,
 }
 
+/// Forget the files of the KAPs, so that a scan opens them again. They
+/// still show at once from the list.
+fn reopen_kaps(records: &mut [Record]) {
+    for r in records.iter_mut().filter(|r| r.kind == ChartKind::Bsb) {
+        r.stamps.clear();
+    }
+}
+
 /// A list of version 1.
 #[derive(Serialize, Deserialize)]
 struct ListFileV1 {
@@ -323,13 +332,13 @@ impl ListFile {
             VERSION_2 => {
                 let mut v2: ListFile = postcard::from_bytes(body).ok()?;
                 v2.folders = Vec::new();
-                v2.records.retain(|r| r.kind != ChartKind::Bsb);
+                reopen_kaps(&mut v2.records);
                 Some(v2)
             }
             VERSION_1 => {
                 let v1: ListFileV1 = postcard::from_bytes(body).ok()?;
                 let mut records = v1.records;
-                records.retain(|r| r.kind != ChartKind::Bsb);
+                reopen_kaps(&mut records);
                 Some(ListFile {
                     dirs: v1.dirs,
                     records,
@@ -496,6 +505,14 @@ impl ChartSource for ListedChart {
         self.record.coarsest_scale
     }
 
+    fn scale_at(&self, tile: TileId) -> u32 {
+        // Only tile packs differ from tile to tile.
+        if self.info.kind != ChartKind::MbTiles {
+            return self.info.scale;
+        }
+        self.chart().map_or(self.info.scale, |c| c.scale_at(tile))
+    }
+
     fn coverage(&self) -> Vec<Vec<LatLon>> {
         if let Some(c) = self.if_open() {
             return c.coverage();
@@ -602,10 +619,10 @@ mod tests {
     }
 
     /// A list saved before KAPs took their scale from the picture: its KAPs
-    /// (and the folder fingerprints that would skip them) are left out, so
-    /// the next scan reads them again.
+    /// are kept, to show at once, but without stamps (and folder
+    /// fingerprints), so the next scan opens their files again.
     #[test]
-    fn an_older_list_is_read_without_its_kaps() {
+    fn an_older_list_keeps_its_kaps_to_be_opened_again() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("charts.list");
         let record = |name: &str, kind| Record {
@@ -624,7 +641,7 @@ mod tests {
             overlay: false,
             coarsest_scale: 100_000_000,
             opener: Opener::File,
-            stamps: Vec::new(),
+            stamps: vec![(String::new(), FileStamp::of(&fs::metadata(".").unwrap()))],
             issues: Vec::new(),
         };
         let old = ListFile {
@@ -643,8 +660,12 @@ mod tests {
         };
         write_body(&path, VERSION_2, &postcard::to_stdvec(&old).unwrap()).unwrap();
         let read = ListFile::read(&path).expect("a version 2 list is read");
-        let names: Vec<&str> = read.records.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["b.000"]);
+        let stamped: Vec<(&str, bool)> = read
+            .records
+            .iter()
+            .map(|r| (r.name.as_str(), !r.stamps.is_empty()))
+            .collect();
+        assert_eq!(stamped, [("a.kap", false), ("b.000", true)]);
         assert!(read.folders.is_empty());
     }
 
