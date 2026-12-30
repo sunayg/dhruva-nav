@@ -523,7 +523,7 @@ fn a_group_with_no_chart_left_switches_every_chart_off() {
     w.store().save_chart_group(&group).unwrap();
     w.set("chart_group_active", "g1");
     let e = w.open();
-    assert_eq!(off(&w), [a.clone()]);
+    assert_eq!(off(&w), std::slice::from_ref(&a));
     assert_eq!(notices(&e), [GroupCleared]);
     drop(e);
     let e = w.open();
