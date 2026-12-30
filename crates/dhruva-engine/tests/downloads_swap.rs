@@ -351,7 +351,9 @@ fn folder_not_made_by_a_download_is_kept() {
     let j = wait_job(&rx, &mut seen, &id, "Failed", |j| {
         matches!(j.phase, JobPhase::Failed(_) | JobPhase::Done)
     });
+    // It says what is wrong: there is no other reason to show.
     assert_eq!(j.phase, JobPhase::Failed(want));
+    assert_eq!(j.failed_detail, None);
     assert_eq!(files_in(&mine), ["my.kap"]);
     assert!(!f.lib.join(format!(".importing-{id}")).exists());
 }
@@ -679,7 +681,7 @@ fn update_failed_both_renames_with(f: &Fx, l: &SourceList, hooks: OpenHooks) -> 
         matches!(j.phase, JobPhase::Failed(_) | JobPhase::Done)
     });
     assert!(
-        matches!(&j.phase, JobPhase::Failed(m) if m.starts_with("Could not move the charts into place")),
+        matches!(&j.phase, JobPhase::Failed(m) if m == "Could not save the charts. Try again."),
         "{j:?}"
     );
     assert_eq!(fails.load(Ordering::SeqCst), 2);

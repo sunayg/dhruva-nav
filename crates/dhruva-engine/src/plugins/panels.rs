@@ -108,6 +108,16 @@ impl Gate {
     }
 }
 
+/// A place that says (hint `chart`) which layer draws it.
+pub(super) struct ChartPlace {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    pub layer: String,
+    pub label: String,
+    pub at: LatLon,
+}
+
 /// A list of rows that says (hint `chart`) which layer draws its rows.
 pub(super) struct ChartList {
     pub plugin: String,
@@ -375,6 +385,41 @@ impl Panels {
         out
     }
 
+    /// Every place with a `chart` hint and a position that can be changed:
+    /// not greyed out, and in nothing that is. By panel, in tree order.
+    pub(super) fn chart_places(&self) -> Vec<ChartPlace> {
+        let g = lock(&self.m);
+        let mut panels: Vec<_> = g.iter().collect();
+        panels.sort_by(|a, b| a.0.cmp(b.0));
+        let mut out = Vec::new();
+        for ((plugin, panel), e) in panels {
+            let mut todo = vec![&e.tree];
+            while let Some(n) = todo.pop() {
+                if n.off.is_some() {
+                    continue;
+                }
+                if let UiKind::Position {
+                    label,
+                    at: Some(at),
+                    ..
+                } = &n.kind
+                    && let Some((_, layer)) = n.hints.iter().find(|(k, _)| k == "chart")
+                {
+                    out.push(ChartPlace {
+                        plugin: plugin.clone(),
+                        panel: panel.clone(),
+                        node: n.id.clone(),
+                        layer: layer.clone(),
+                        label: label.clone(),
+                        at: *at,
+                    });
+                }
+                todo.extend(n.children.iter().rev());
+            }
+        }
+        out
+    }
+
     /// Panels with a change the app has not been told of, whose 100 ms are
     /// over. Each is returned once.
     pub fn due(&self, now: Duration) -> Vec<(String, String)> {
@@ -408,6 +453,23 @@ impl Panels {
         node: &str,
         action: &UiAction,
     ) -> Result<(), ActionError> {
+        self.check_press(plugin, panel, node, action, None)
+            .map(|_| ())
+    }
+
+    /// [`Panels::check_action`] for a press the app says was on a button
+    /// that saves a route, showing `shown`. Ok(true) only if the node as it
+    /// is now is that button: a `Button` with the hint `saves` = `route`
+    /// whose label is `shown` and says Save ([`says_save`]). Both are
+    /// looked at under one lock: a plugin may change its tree at any time.
+    pub fn check_press(
+        &self,
+        plugin: &str,
+        panel: &str,
+        node: &str,
+        action: &UiAction,
+        shown: Option<&str>,
+    ) -> Result<bool, ActionError> {
         let g = lock(&self.m);
         let e = g
             .get(&(plugin.to_string(), panel.to_string()))
@@ -427,12 +489,26 @@ impl Panels {
         // greyed control is.
         if let (UiKind::Rows { rows, .. }, UiAction::PickRow(id)) = (&n.kind, action) {
             return match rows.iter().any(|r| r.id == *id) {
-                true => Ok(()),
+                true => Ok(false),
                 false => Err(ActionError::Off),
             };
         }
-        action_fits(&n.kind, action).map_err(ActionError::Misfit)
+        action_fits(&n.kind, action).map_err(ActionError::Misfit)?;
+        Ok(match (&n.kind, action, shown) {
+            (UiKind::Button { label, .. }, UiAction::Press, Some(shown)) => {
+                label == shown
+                    && says_save(label)
+                    && n.hints.iter().any(|(k, v)| k == "saves" && v == "route")
+            }
+            _ => false,
+        })
     }
+}
+
+/// A label whose first word is "Save", exactly: what a person reads before
+/// a press that saves without asking again.
+fn says_save(label: &str) -> bool {
+    label == "Save" || label.starts_with("Save ")
 }
 
 /// Why `plugin_ui` refused an action.

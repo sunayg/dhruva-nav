@@ -12,6 +12,7 @@ import 'package:dhruva/map/vector/vector_layer.dart';
 import 'package:dhruva/plugins/field_layer.dart';
 import 'package:dhruva/plugins/view_area.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/tides/tide_layer.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
@@ -305,6 +306,46 @@ void main() {
           } finally {
             debugDefaultTargetPlatformOverride = null;
           }
+        });
+      }
+
+      // The bar is gone, so nothing on the chart may show another time.
+      for (final (name, chosen, timed, drawn) in [
+        ('at now', false, false, true),
+        ('at another time with no bar', true, false, false),
+        ('at another time with the bar', true, true, true),
+      ]) {
+        testWidgets('the tide markers $name', (tester) async {
+          showFields();
+          if (timed) {
+            api.pluginLayerList = [
+              const PluginLayerInfoDto(
+                plugin: 'org.example.other',
+                layer: 'boats',
+                name: 'Boats',
+                on_: true,
+                opacity: 1,
+                stopped: false,
+                timed: true,
+                timeState: 0,
+              ),
+            ];
+          }
+          if (chosen) api.chartTimeMs = api.pluginNowMs + 3600000;
+          await open(tester);
+          expect(sheet, findsOneWidget);
+          expect(
+            find.byType(TideStationsLayer),
+            drawn ? findsOneWidget : findsNothing,
+          );
+          await tester.tap(
+            find.descendant(
+              of: sheet,
+              matching: find.byKey(const Key('pluginPanelClose')),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(TideStationsLayer), findsOneWidget);
         });
       }
 

@@ -19,6 +19,20 @@ import 'tide_refresh.dart';
 /// Speed text under a current marker shows from this map zoom.
 const tideSpeedTextZoom = 12.0;
 
+/// From this map zoom up, markers are full size and thinned by their tap box
+/// only. Zoomed out below it they get smaller and fewer.
+const tideFullZoom = 12.0;
+
+/// How many zoom levels below [tideFullZoom] they keep shrinking.
+const tideShrinkZooms = 3.0;
+
+/// How much of its size a painted marker loses when fully shrunk. The tap
+/// box does not shrink.
+const tideShrink = 0.45;
+
+/// Fully shrunk, markers are kept this much further apart: 1 is twice as far.
+const tideExtraGap = 1.0;
+
 const _ftPerM = 1 / 0.3048;
 
 /// "1.23 m" or "4.0 ft".
@@ -77,10 +91,15 @@ class TideStationsLayer extends StatelessWidget {
         return const SizedBox.shrink();
       }
       final sizes = DhruvaSizes.of(context);
+      // 0 from tideFullZoom up, 1 when fully zoomed out.
+      final out = ((tideFullZoom - camera.zoom) / tideShrinkZooms).clamp(
+        0.0,
+        1.0,
+      );
       final shown = thinStations(
         controller.stations,
         (lat, lon) => camera.latLngToScreenOffset(LatLng(lat, lon)),
-        sizes.tideMarker,
+        sizes.tideMarker * (1 + tideExtraGap * out),
       );
       return MarkerLayer(
         markers: [
@@ -91,6 +110,7 @@ class TideStationsLayer extends StatelessWidget {
               height: sizes.tideMarker,
               child: _TideMarker(
                 station: s,
+                paintedSize: sizes.tideMarker * (1 - tideShrink * out),
                 showSpeed: camera.zoom >= tideSpeedTextZoom,
                 onTap: () => onTap(s.info.id),
               ),
@@ -104,11 +124,15 @@ class TideStationsLayer extends StatelessWidget {
 class _TideMarker extends StatelessWidget {
   const _TideMarker({
     required this.station,
+    required this.paintedSize,
     required this.showSpeed,
     required this.onTap,
   });
 
   final TideStationStateDto station;
+
+  /// The side of the painted marker, centred in the tap box.
+  final double paintedSize;
   final bool showSpeed;
   final VoidCallback onTap;
 
@@ -126,8 +150,13 @@ class _TideMarker extends StatelessWidget {
         alignment: Alignment.center,
         children: [
           Positioned.fill(
-            child: CustomPaint(
-              painter: TideMarkerPainter(station: s, colors: colors),
+            child: Center(
+              child: SizedBox.square(
+                dimension: paintedSize,
+                child: CustomPaint(
+                  painter: TideMarkerPainter(station: s, colors: colors),
+                ),
+              ),
             ),
           ),
           if (isCurrent &&

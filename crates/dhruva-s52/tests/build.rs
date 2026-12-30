@@ -776,6 +776,53 @@ fn isolated_danger_is_never_dropped() {
     assert!(ids.contains(&symbol_id("ISODGR01")), "{ids:?}");
 }
 
+/// The depth numbers switch: soundings below the detail All, and nothing
+/// else of that category.
+#[test]
+fn depth_numbers_can_be_drawn_at_every_detail() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let count = |category, show_soundings, scamin: Option<u32>| {
+        let mut soundg = feature("SOUNDG", Geometry::Soundings(vec![(at, 4.2)]), &[]);
+        soundg.scamin = scamin;
+        // A seabed point is in the Other category too.
+        let seabed = feature(
+            "SBDARE",
+            Geometry::Point(ll(40.0705, -73.95)),
+            &[("NATSUR", "4")],
+        );
+        let cell = hand_cell(10_000, square(at, 0.05), vec![soundg, seabed]);
+        let settings = S52Settings {
+            category,
+            show_soundings,
+            ..S52Settings::default()
+        };
+        let list = build_draw_list(
+            &[&cell],
+            &VectorRequest {
+                settings,
+                ..request(t)
+            },
+            lib(),
+        );
+        let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+        let soundings = [symbol_id("SOUNDG14"), symbol_id("SOUNDG52")];
+        let drawn = ids.iter().filter(|i| soundings.contains(i)).count();
+        if category != DisplayCategory::Other {
+            assert_eq!(ids.len(), drawn, "only depth numbers: {ids:?}");
+        }
+        drawn
+    };
+    for category in [DisplayCategory::Base, DisplayCategory::Standard] {
+        assert_eq!(count(category, false, None), 0, "{category:?}");
+        assert_eq!(count(category, true, None), 2, "{category:?}");
+        // SCAMIN still thins them.
+        assert_eq!(count(category, true, Some(1_000)), 0, "{category:?}");
+    }
+    assert_eq!(count(DisplayCategory::Other, false, None), 2);
+    assert_eq!(count(DisplayCategory::Other, true, None), 2);
+}
+
 #[test]
 fn scamin_hides_feature_when_zoomed_out() {
     // The writer's buoy has SCAMIN 22 000.
@@ -1713,6 +1760,11 @@ fn cache_key_changes_with_settings_density_and_generation() {
     assert_ne!(base, names_key);
     assert_ne!(base, lights_key);
     assert_ne!(names_key, lights_key);
+    let soundings = S52Settings {
+        show_soundings: true,
+        ..s.clone()
+    };
+    assert_ne!(base, CacheKey::new(t, &soundings, LOGICAL_PX_PER_MM, 1));
     assert_ne!(base, CacheKey::new(t, &s, 1.0, 1));
     assert_ne!(base, CacheKey::new(t, &s, LOGICAL_PX_PER_MM, 2));
 }
@@ -4734,16 +4786,93 @@ fn dangers_say_what_a_tint_leaves_clear() {
         assert!(covered(&l, id, at), "{id} at {at:?}");
     }
 
-    // A buoy and a coastline are no dangers.
+    // A landmark, a coastline and a depth area are neither dangers nor
+    // aids to navigation.
     let l = list(vec![
-        feature("BOYCAR", Geometry::Point(c), &[("CATCAM", "1")]),
+        feature("LNDMRK", Geometry::Point(c), &[("CATLMK", "17")]),
         feature("COALNE", Geometry::Line(vec![line.clone()]), &[]),
+        feature(
+            "DEPARE",
+            Geometry::Area(vec![square(c, 0.001)]),
+            &[("DRVAL1", "5"), ("DRVAL2", "10")],
+        ),
     ]);
+    assert!(!symbols(&l).is_empty());
     assert!(clears(&l).is_empty());
 
     // The list round trips.
     let l = list(vec![feature("OBSTRN", Geometry::Line(vec![line]), &[])]);
     assert_eq!(DrawList::decode(&l.encode()).unwrap(), l);
+}
+
+#[test]
+fn aids_to_navigation_say_what_a_tint_leaves_clear() {
+    let c = ll(40.05, -73.95);
+    // Close in: topmarks are left out when zoomed out.
+    let t = tile_at(c, 16);
+    let cover = square(c, 0.05);
+    let list = |source: CellSource, features: Vec<Feature>| {
+        let mut cell = hand_cell(20_000, cover.clone(), features);
+        cell.cell.source = source;
+        let r = VectorRequest {
+            settings: S52Settings {
+                show_names: true,
+                show_light_descriptions: true,
+                ..other()
+            },
+            ..request(t)
+        };
+        build_draw_list(&[&cell], &r, lib())
+    };
+
+    // Marks: a disc on each symbol, none for the name.
+    for (class, attrs) in [
+        ("BOYCAR", &[("CATCAM", "1"), ("OBJNAM", "Nine")][..]),
+        ("BCNLAT", &[("CATLAM", "1"), ("COLOUR", "3")][..]),
+        ("DAYMAR", &[("TOPSHP", "1")][..]),
+    ] {
+        let l = list(
+            CellSource::S57,
+            vec![feature(class, Geometry::Point(c), attrs)],
+        );
+        let marks = symbols(&l);
+        assert!(!marks.is_empty(), "{class}");
+        assert_eq!(clears(&l).len(), marks.len(), "{class}");
+        for (id, at) in marks {
+            assert!(covered(&l, id, at), "{class}: {id} at {at:?}");
+        }
+    }
+
+    // A topmark: whatever it draws (the simplified point style draws no
+    // topmark by itself) has its disc.
+    let l = list(
+        CellSource::S57,
+        vec![feature("TOPMAR", Geometry::Point(c), &[("TOPSHP", "1")])],
+    );
+    assert_eq!(clears(&l).len(), symbols(&l).len());
+
+    // A sector light: a band no wider than each of its lines.
+    let light = feature(
+        "LIGHTS",
+        Geometry::Point(c),
+        &[("SECTR1", "0"), ("SECTR2", "90"), ("COLOUR", "3")],
+    );
+    let l = list(CellSource::S57, vec![light]);
+    let lines = all_lines(&l);
+    assert!(lines.iter().any(|(_, p)| p.len() > 2), "no arc: {lines:?}");
+    assert!(lines.iter().any(|(_, p)| p.len() == 2), "no leg: {lines:?}");
+    let want: Vec<(f32, Vec<[f32; 2]>)> = lines
+        .iter()
+        .map(|(w, p)| (w / 2.0 + 0.5, p.clone()))
+        .collect();
+    let bands: Vec<_> = clears(&l).into_iter().filter(|c| c.1.len() > 1).collect();
+    assert_eq!(bands, want);
+
+    // CM93's own aids, in a CM93 cell only.
+    let tower = || vec![feature("TOWERS", Geometry::Point(c), &[])];
+    let l = list(CellSource::Cm93, tower());
+    assert_eq!(clears(&l).len(), symbols(&l).len());
+    assert!(clears(&list(CellSource::S57, tower())).is_empty());
 }
 
 /// A danger drawn smaller when zoomed out keeps a hole that covers it and

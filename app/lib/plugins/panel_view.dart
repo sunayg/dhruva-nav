@@ -243,7 +243,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
   }
 
-  Future<void> _act(String node, UiActionDto a) async {
+  Future<void> _act(String node, UiActionDto a, {String? saves}) async {
     widget.onActed?.call();
     try {
       if (widget.viewArea case final view?) {
@@ -251,7 +251,16 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         await view.flush();
         view.acted();
       }
-      await widget.api.pluginUi(widget.plugin, widget.panel, node, a);
+      if (saves == null) {
+        await widget.api.pluginUi(widget.plugin, widget.panel, node, a);
+      } else {
+        await widget.api.pluginPressSave(
+          widget.plugin,
+          widget.panel,
+          node,
+          saves,
+        );
+      }
       if (mounted && _error != null) setState(() => _error = null);
     } on BridgeError catch (e) {
       if (!mounted) return;
@@ -616,6 +625,7 @@ Future<void> showPluginPanelSheet(
   ValueChanged<VoidCallback>? onOpened,
   VoidCallback? onPicking,
   Future<bool> Function(Offset at)? takeTap,
+  void Function(Rect sheet)? onCovers,
 }) {
   final sizes = DhruvaSizes.of(context);
   final height =
@@ -639,39 +649,42 @@ Future<void> showPluginPanelSheet(
       final keyboard = MediaQuery.viewInsetsOf(sheet).bottom;
       final media = MediaQueryData.fromView(View.of(sheet));
       final room = media.size.height - keyboard - media.padding.top;
-      return Padding(
-        padding: EdgeInsets.only(bottom: keyboard),
-        child: SizedBox(
-          key: const Key('pluginPanelSheet'),
-          height: math.min(height, math.max(room, 0)),
-          child: PluginPanelView(
-            api: api,
-            plugin: plugin,
-            pluginName: pluginName,
-            panel: panel,
-            title: title,
-            bearings: bearings,
-            mobInHeader: true,
-            onActed: onActed,
-            onClose: () => Navigator.of(sheet).pop(),
-            // The sheet covers the chart: it closes while a place is picked
-            // or the box is drawn.
-            pickPlace: pickPlace == null
-                ? null
-                : (node) {
-                    onPicking?.call();
-                    Navigator.of(sheet).pop();
-                    return pickPlace(node);
-                  },
-            pickArea: pickArea == null
-                ? null
-                : (initial) {
-                    onPicking?.call();
-                    Navigator.of(sheet).pop();
-                    return pickArea(initial);
-                  },
-            units: units,
-            live: live,
+      return SheetCovers(
+        onCovers: onCovers,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: keyboard),
+          child: SizedBox(
+            key: const Key('pluginPanelSheet'),
+            height: math.min(height, math.max(room, 0)),
+            child: PluginPanelView(
+              api: api,
+              plugin: plugin,
+              pluginName: pluginName,
+              panel: panel,
+              title: title,
+              bearings: bearings,
+              mobInHeader: true,
+              onActed: onActed,
+              onClose: () => Navigator.of(sheet).pop(),
+              // The sheet covers the chart: it closes while a place is picked
+              // or the box is drawn.
+              pickPlace: pickPlace == null
+                  ? null
+                  : (node) {
+                      onPicking?.call();
+                      Navigator.of(sheet).pop();
+                      return pickPlace(node);
+                    },
+              pickArea: pickArea == null
+                  ? null
+                  : (initial) {
+                      onPicking?.call();
+                      Navigator.of(sheet).pop();
+                      return pickArea(initial);
+                    },
+              units: units,
+              live: live,
+            ),
           ),
         ),
       );

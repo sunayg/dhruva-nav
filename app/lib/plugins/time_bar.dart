@@ -4,7 +4,8 @@
 /// §5.3). The time lives in the engine; [ChartTimeController] only asks for
 /// it and asks to change it. The bar shows while a field layer
 /// or a time-based plugin layer is on. The boat, track, route and alarms
-/// always stay at now: only fields and timed layers move.
+/// always stay at now: what moves is the fields, the timed layers, the tides
+/// and what a tapped place says.
 ///
 /// The engine's `set_chart_time` does nothing where there is no plugin
 /// system. The controller therefore never assumes a change took: after each
@@ -33,8 +34,9 @@ class ChartTimeController extends ChangeNotifier {
     this.playEvery = const Duration(milliseconds: 500),
     int Function()? nowMs,
     this.place,
-  }) : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
-       time = api.chartTime();
+  }) : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch) {
+    _time = api.chartTime();
+  }
 
   final EngineApi api;
 
@@ -59,7 +61,17 @@ class ChartTimeController extends ChangeNotifier {
   List<int> steps = const [];
 
   /// The chart time as the engine has it.
-  ChartTimeDto time;
+  ChartTimeDto get time => _shown;
+  late ChartTimeDto _shown;
+  set _time(ChartTimeDto t) {
+    _shown = t;
+    _chosen.value = t.isNow ? null : t.utcMs;
+  }
+
+  final _chosen = ValueNotifier<int?>(null);
+
+  /// The UTC ms the chart was moved to; null while it is on now.
+  ValueListenable<int?> get chosen => _chosen;
   bool playing = false;
 
   Timer? _play;
@@ -105,16 +117,17 @@ class ChartTimeController extends ChangeNotifier {
       fields = f;
       timedPlugin = p.any((l) => l.on_ && l.timed && api.pluginShown(l.plugin));
       steps = s;
-      time = api.chartTime();
+      var t = api.chartTime();
       if (!visible) {
         // Nothing moves with time any more: the chart goes back to now, so
         // no later time is left behind where no bar can bring it back.
         _stopPlaying();
-        if (!time.isNow) {
+        if (!t.isNow) {
           api.setChartTime(null);
-          time = api.chartTime();
+          t = api.chartTime();
         }
       }
+      _time = t;
       _syncMinute();
       _findGaps();
       notifyListeners();
@@ -158,7 +171,7 @@ class ChartTimeController extends ChangeNotifier {
     api.setChartTime(ms);
     final t = api.chartTime();
     final took = ms == null ? t.isNow : !t.isNow && t.utcMs == ms;
-    time = t;
+    _time = t;
     _findGaps();
     notifyListeners();
     return took;
@@ -238,6 +251,7 @@ class ChartTimeController extends ChangeNotifier {
     _disposed = true;
     _play?.cancel();
     _minute?.cancel();
+    _chosen.dispose();
     super.dispose();
   }
 }

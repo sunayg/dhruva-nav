@@ -8,7 +8,20 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
-import '../widgets/dhruva_page.dart' show confirmDelete;
+import '../widgets/dhruva_page.dart' show confirmDelete, errorText;
+
+/// What to say for an error [e] from the chart server [who]: what a person
+/// can do about it. The error's own text is the technical reason. [answered]
+/// stands in where "[who] answered with an error" would not read well.
+String serverErrorText(Object e, String who, {String? answered}) => switch (e) {
+  BridgeError(kind: BridgeErrorKind.unreachable) =>
+    "Can't reach $who. Check the internet and try again.",
+  BridgeError(kind: BridgeErrorKind.serverError) =>
+    answered ?? '$who answered with an error. Try again later.',
+  BridgeError(kind: BridgeErrorKind.badArchive) =>
+    "This download can't be used. Try again later.",
+  _ => errorText(e),
+};
 
 /// A small label: the source, "Not official", "Planning only".
 class ChartChip extends StatelessWidget {

@@ -73,6 +73,15 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// The row may be below the 800 x 600 test screen: scroll first, as a
+  /// person would.
+  Future<void> tapGroup(WidgetTester tester, String id) async {
+    final row = find.byKey(Key('groupChoice_$id'));
+    await tester.ensureVisible(row);
+    await tester.pumpAndSettle();
+    await tester.tap(row);
+  }
+
   /// The chart shows no group name: open the sheet and see which row is
   /// marked as current, then close it.
   Future<void> expectCurrent(WidgetTester tester, String id) async {
@@ -109,11 +118,7 @@ void main() {
     expect(find.byKey(const Key('groupChoice_all')), findsOneWidget);
     expect(find.byKey(const Key('groupCurrent_all')), findsOneWidget);
 
-    // The rows may start off the 800 x 600 test screen: scroll first,
-    // as a person would.
-    await tester.ensureVisible(find.byKey(const Key('groupChoice_g2')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('groupChoice_g2')));
+    await tapGroup(tester, 'g2');
     await tester.pumpAndSettle();
     expect(api.setCalls, ['g2']);
     expect(api.activeGroup, 'g2');
@@ -123,7 +128,7 @@ void main() {
     await openSheet(tester);
     await openChoice(tester);
     expect(find.byKey(const Key('groupCurrent_g2')), findsOneWidget);
-    await tester.tap(find.byKey(const Key('groupChoice_g2')));
+    await tapGroup(tester, 'g2');
     await tester.pumpAndSettle();
     expect(api.setCalls, ['g2']);
   });
@@ -148,13 +153,13 @@ void main() {
 
     await openSheet(tester);
     await openChoice(tester);
-    await tester.tap(find.byKey(const Key('groupChoice_g1')));
+    await tapGroup(tester, 'g1');
     await tester.pumpAndSettle();
     expect(find.textContaining('No charts in'), findsNothing);
 
     await openSheet(tester);
     await openChoice(tester);
-    await tester.tap(find.byKey(const Key('groupChoice_g2')));
+    await tapGroup(tester, 'g2');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('No charts in Islands cover this area'), findsOneWidget);
@@ -256,7 +261,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.text('West coast: zoom in to see your charts'), findsOneWidget);
-    expect(find.text('Zoom to Satellite'), findsOneWidget);
+    expect(find.text('Zoom'), findsOneWidget);
     expect(find.textContaining('Group:'), findsNothing);
   });
 
@@ -273,7 +278,7 @@ void main() {
       find.text('West coast: your charts here are switched off'),
       findsOneWidget,
     );
-    expect(find.text('Switch Satellite on'), findsOneWidget);
+    expect(find.text('Switch on'), findsOneWidget);
     expect(find.textContaining('Group:'), findsNothing);
   });
 
@@ -312,7 +317,7 @@ void main() {
     await openChoice(tester);
     // The group is deleted behind the sheet's back.
     api.groups.removeWhere((g) => g.id == 'g2');
-    await tester.tap(find.byKey(const Key('groupChoice_g2')));
+    await tapGroup(tester, 'g2');
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(api.activeGroup, isNull);

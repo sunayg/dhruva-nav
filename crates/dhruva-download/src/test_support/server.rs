@@ -210,6 +210,11 @@ impl Server {
             .insert(path.to_string(), code);
     }
 
+    /// Serve `path` as usual again after [`Server::status`].
+    pub fn clear_status(&self, path: &str) {
+        self.state.lock().unwrap().status.remove(path);
+    }
+
     /// Answer ranged GETs for `path` with a `Content-Range` that starts
     /// one byte later than asked (a faulty server or proxy).
     pub fn bad_content_range(&self, path: &str) {

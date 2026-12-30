@@ -10,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../map/overlays.dart';
+import '../marks/mark_here.dart';
 import '../settings/ui_prefs.dart';
 import '../widgets/instrument_strip.dart';
 import '../theme.dart';
@@ -29,7 +30,7 @@ class RouteEdit extends ChangeNotifier {
   /// A route being drawn, not a saved one opened for editing.
   final bool isNew;
 
-  /// Null for a new route: [toRoute] then names it "Route" plus the date.
+  /// Null for a new route: [toRoute] then names it "Route" plus the time.
   final String? name;
   final List<WaypointDto> points;
 
@@ -131,7 +132,7 @@ class RouteEdit extends ChangeNotifier {
 
   RouteDto toRoute(DateTime now) => RouteDto(
     id: id,
-    name: name ?? 'Route ${dateStamp(now)}',
+    name: name ?? 'Route ${stampText(now)}',
     points: List.of(points),
   );
 }

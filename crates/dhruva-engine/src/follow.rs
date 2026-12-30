@@ -141,6 +141,11 @@ impl RouteFollower {
             })
     }
 
+    /// Take a new name for the route. The points and the progress stay.
+    pub(crate) fn rename(&mut self, name: &str) {
+        self.route.name = name.to_string();
+    }
+
     /// Take `r`'s names and positions, keeping the progress. Only for a
     /// route with the same course (see `same_course`).
     pub fn set_route(&mut self, r: Route) {

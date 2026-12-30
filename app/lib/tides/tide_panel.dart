@@ -5,6 +5,9 @@
 /// curve and events, the folded time and units, source and disclaimer. All
 /// numbers come from the engine; this file only shows them. Tides are
 /// information, not an alarm.
+///
+/// With a time chosen on the time bar, the value, the next turn and the line
+/// on the curve are for that time, and the panel says "not now".
 library;
 
 import 'dart:async';
@@ -90,6 +93,7 @@ Future<void> showTidePanel(
   required String id,
   required ValueChanged<String> openSide,
   void Function(Rect sheet)? onCovers,
+  ValueListenable<int?>? at,
 }) {
   // Wide window: the panel opens in the sidebar, under a ‹ and the one MOB.
   final inSidebar = openSheetInSidebar<void>(
@@ -98,6 +102,7 @@ Future<void> showTidePanel(
       api: api,
       stationId: id,
       prefs: prefs,
+      at: at,
       onClose: () => Navigator.of(sheet).pop(),
     ),
     bodyScrolls: true,
@@ -126,6 +131,7 @@ Future<void> showTidePanel(
           api: api,
           stationId: id,
           prefs: prefs,
+          at: at,
           scrollController: scroll,
           mobInHeader: true,
           onClose: () => Navigator.of(sheet).pop(),
@@ -147,6 +153,7 @@ class TideBeside extends StatelessWidget {
     required this.stationId,
     required this.onClose,
     this.sidePanel,
+    this.at,
   });
 
   final Widget child;
@@ -154,6 +161,9 @@ class TideBeside extends StatelessWidget {
   final TidePrefsController prefs;
   final String? stationId;
   final VoidCallback onClose;
+
+  /// The time chosen on the time bar; null while the chart is on now.
+  final ValueListenable<int?>? at;
 
   /// Another panel beside the chart (a plugin's); never shown together with
   /// a station panel.
@@ -177,6 +187,7 @@ class TideBeside extends StatelessWidget {
                 prefs: prefs,
                 stationId: id,
                 onClose: onClose,
+                at: at,
               ),
             ?sidePanel?.call(box.maxWidth),
           ],
@@ -196,6 +207,7 @@ class TideSidePanel extends StatelessWidget {
     required this.prefs,
     required this.stationId,
     required this.onClose,
+    this.at,
   });
 
   /// The width the chart and the panel share; the panel takes at most 60%.
@@ -204,6 +216,7 @@ class TideSidePanel extends StatelessWidget {
   final TidePrefsController prefs;
   final String stationId;
   final VoidCallback onClose;
+  final ValueListenable<int?>? at;
 
   @override
   Widget build(BuildContext context) {
@@ -221,6 +234,7 @@ class TideSidePanel extends StatelessWidget {
           stationId: stationId,
           prefs: prefs,
           onClose: onClose,
+          at: at,
         ),
       ),
     );
@@ -238,6 +252,7 @@ class TidePanel extends StatefulWidget {
     this.mobInHeader = false,
     this.now,
     this.deviceOffset,
+    this.at,
   });
 
   final EngineApi api;
@@ -257,6 +272,9 @@ class TidePanel extends StatefulWidget {
   /// The device zone's offset at a UTC time; tests set it.
   final Duration Function(DateTime utc)? deviceOffset;
 
+  /// The time chosen on the time bar; null while the chart is on now.
+  final ValueListenable<int?>? at;
+
   @override
   State<TidePanel> createState() => _TidePanelState();
 }
@@ -272,10 +290,23 @@ class _TidePanelState extends State<TidePanel> {
   int _toMs = 0;
   late TideTimeZone _zone = widget.prefs.value.zone;
 
-  /// The station now; null before the first reply and after a failure.
+  /// The value shown: for now, or for the chosen time [_nowFor]. Null before
+  /// the first reply and after a failure.
   TideNowDto? _now;
+
+  /// The chosen time the last reply was asked for; null if asked for now.
+  int? _nowFor;
   bool _nowFailed = false;
   int _nowRequest = 0;
+
+  /// The newest request whose reply was used.
+  int _nowApplied = 0;
+
+  /// Bumped when the panel turns to another station.
+  int _station = 0;
+
+  /// When the time bar last came back to now.
+  int? _backAtNowMs;
 
   /// The shown day was not picked with the arrows: it moves at midnight.
   bool _followToday = true;
@@ -291,11 +322,20 @@ class _TidePanelState extends State<TidePanel> {
     return off.inMilliseconds;
   }
 
+  int? get _chosen => widget.at?.value;
+
+  /// The time the panel is about.
+  DateTime _target() => switch (_chosen) {
+    final ms? => DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true),
+    null => _nowUtc(),
+  };
+
   @override
   void initState() {
     super.initState();
-    _setToday();
+    _setDay(_target());
     widget.prefs.addListener(_prefsChanged);
+    widget.at?.addListener(_chosenChanged);
     _load();
     _loadNow();
     _minute = Timer.periodic(tideNowEvery, (_) => _tick());
@@ -310,14 +350,21 @@ class _TidePanelState extends State<TidePanel> {
       old.prefs.removeListener(_prefsChanged);
       widget.prefs.addListener(_prefsChanged);
     }
+    if (old.at != widget.at) {
+      old.at?.removeListener(_chosenChanged);
+      widget.at?.addListener(_chosenChanged);
+      _chosenChanged();
+    }
     if (old.stationId != widget.stationId || old.api != widget.api) {
       // Nothing of the old station stays, and its late replies are dropped.
+      _station++;
       _now = null;
+      _nowFor = null;
       _nowFailed = false;
       _result = null;
       _error = null;
       _followToday = true;
-      _setToday();
+      _setDay(_target());
       _load();
       _loadNow();
     }
@@ -328,48 +375,83 @@ class _TidePanelState extends State<TidePanel> {
     _minute?.cancel();
     _lifecycle.dispose();
     widget.prefs.removeListener(_prefsChanged);
+    widget.at?.removeListener(_chosenChanged);
     _request++;
-    _nowRequest++;
     super.dispose();
   }
 
   void _tick() {
     final nowMs = _nowUtc().millisecondsSinceEpoch;
-    final at = _now?.atMs;
+    // A value for now ages. One for a chosen time does not, until the bar is
+    // back at now and nothing newer has come.
+    final since = _nowFor == null
+        ? _now?.atMs
+        : _chosen == null
+        ? _backAtNowMs
+        : null;
     // Also redraws what is past and where now is on the curve.
     setState(() {
-      if (at != null && nowMs - at > _tideNowOldest.inMilliseconds) {
+      if (since != null && nowMs - since > _tideNowOldest.inMilliseconds) {
         _now = null;
       }
     });
     _loadNow();
-    if (_followToday && _toMs != 0 && nowMs >= _toMs) {
+    if (_followToday && _chosen == null && _toMs != 0 && nowMs >= _toMs) {
       final before = (_y, _m, _d);
-      _setToday();
+      _setDay(_nowUtc());
       if (before != (_y, _m, _d)) _load();
     }
   }
 
+  /// The time bar moved: read the value again and show the day of that time.
+  void _chosenChanged() {
+    final chosen = _chosen;
+    if (chosen == null) _backAtNowMs = _nowUtc().millisecondsSinceEpoch;
+    _followToday = true;
+    var newDay = false;
+    // Play moves often: nothing to work out while the day shown holds it.
+    if (chosen == null || chosen < _fromMs || chosen >= _toMs) {
+      final before = (_y, _m, _d);
+      _setDay(_target());
+      newDay = before != (_y, _m, _d);
+    }
+    if (newDay) {
+      _load();
+    } else {
+      setState(() {});
+    }
+    _loadNow();
+  }
+
   Future<void> _loadNow() async {
     final request = ++_nowRequest;
+    final station = _station;
+    final chosen = _chosen;
+    final asked = chosen ?? _nowUtc().millisecondsSinceEpoch;
     TideNowDto? got;
     try {
-      got = await widget.api.tideNow(
-        widget.stationId,
-        _nowUtc().millisecondsSinceEpoch,
-      );
+      got = await widget.api.tideNow(widget.stationId, asked);
     } catch (e) {
       debugPrint('Tide now not read: $e');
     }
-    if (!mounted || request != _nowRequest) return;
+    // A reply carries its own time, so an older one may show while nothing
+    // newer has: under Play a slow device still updates.
+    if (!mounted || station != _station || request < _nowApplied) return;
+    if (chosen == null &&
+        _nowUtc().millisecondsSinceEpoch - asked >
+            _tideNowOldest.inMilliseconds) {
+      return;
+    }
+    _nowApplied = request;
     setState(() {
       _now = got;
+      _nowFor = chosen;
       _nowFailed = got == null;
     });
   }
 
-  void _setToday() {
-    final now = _nowUtc();
+  /// Show the day, in the panel's zone, that holds [now] (a UTC time).
+  void _setDay(DateTime now) {
     final shifted = _zone == TideTimeZone.utc
         ? now
         : now.add(
@@ -408,7 +490,7 @@ class _TidePanelState extends State<TidePanel> {
     if (z != _zone) {
       _zone = z;
       _followToday = true;
-      _setToday();
+      _setDay(_target());
       _load();
     } else {
       setState(() {});
@@ -426,7 +508,7 @@ class _TidePanelState extends State<TidePanel> {
 
   void _today() {
     _followToday = true;
-    _setToday();
+    _setDay(_nowUtc());
     _load();
   }
 
@@ -572,8 +654,8 @@ class _TidePanelState extends State<TidePanel> {
           onPressed: onTap,
         );
 
-    /// The value now and the next turn. No number without a fresh answer
-    /// from the engine.
+    /// The value and the next turn, now or at the chosen time. No number
+    /// without an answer from the engine.
     List<Widget> nowBlock() {
       if (now == null) {
         return [
@@ -581,7 +663,7 @@ class _TidePanelState extends State<TidePanel> {
             padding: EdgeInsets.symmetric(vertical: sizes.gap),
             child: _nowFailed
                 ? Text(
-                    'No prediction for now',
+                    'No prediction for ${_nowFor == null ? 'now' : 'this time'}',
                     style: theme.textTheme.titleLarge,
                   )
                 : SizedBox(height: sizes.tideNowText),
@@ -605,12 +687,21 @@ class _TidePanelState extends State<TidePanel> {
           _zone != TideTimeZone.station ||
           stationOffsetS != null ||
           zoneUnknown;
-      final at = timed
-          ? ', ${clockText(now.atMs, _offsetMs(now.atMs, info, stationOffsetS))}'
-          : '';
+      // What this reply was asked for, so a late one is never mislabelled.
+      final chosen = _nowFor != null;
+      final off = _offsetMs(now.atMs, info, stationOffsetS);
+      final day = DateTime.fromMillisecondsSinceEpoch(
+        now.atMs + off,
+        isUtc: true,
+      );
+      final what = isCurrent ? 'Current' : 'Height';
+      final clock = clockText(now.atMs, off);
+      final when = chosen
+          ? '$what${timed ? ' ${_days[day.weekday - 1]} $clock' : ''}, not now'
+          : '$what now${timed ? ', $clock' : ''}';
       String? nextText;
       if (next != null) {
-        final what = switch (next.kind) {
+        final turn = switch (next.kind) {
           TideEventKindDto.high => 'High',
           TideEventKindDto.low => 'Low',
           TideEventKindDto.slack => 'Slack',
@@ -621,9 +712,10 @@ class _TidePanelState extends State<TidePanel> {
             ? ''
             : ' ${formatHeight(next.value, prefs.unit)}';
         final off = _offsetMs(next.tMs, info, next.stationOffsetS);
+        final wait = _until(next.tMs - now.atMs);
         nextText =
-            '$what$height at ${clockText(next.tMs, off)}, '
-            'in ${_until(next.tMs - now.atMs)}';
+            '$turn$height at ${clockText(next.tMs, off)}, '
+            '${chosen ? '$wait later' : 'in $wait'}';
       }
       return [
         SizedBox(height: sizes.gap),
@@ -675,8 +767,13 @@ class _TidePanelState extends State<TidePanel> {
                   ],
                 ),
                 Text(
-                  '${isCurrent ? 'Current' : 'Height'} now$at',
-                  style: small,
+                  when,
+                  style: chosen
+                      ? small?.copyWith(
+                          color: colors.warning,
+                          fontWeight: FontWeight.bold,
+                        )
+                      : small,
                 ),
               ],
             ),
@@ -762,6 +859,22 @@ class _TidePanelState extends State<TidePanel> {
           child: Text('No predictions for this day', style: body),
         );
       }
+      int offsetAt(int ms) {
+        // Station time: the offset of the nearest event, so a day that
+        // changes summer time labels right.
+        int? near;
+        var best = double.infinity;
+        for (final e in p.events) {
+          final dist = (e.tMs - ms).abs().toDouble();
+          if (dist < best) {
+            best = dist;
+            near = e.stationOffsetS;
+          }
+        }
+        return _offsetMs(ms, p.info, near ?? p.stationOffsetS);
+      }
+
+      final chosen = _chosen;
       return SizedBox(
         key: const Key('tideGraph'),
         height: sizes.tideGraphHeight,
@@ -772,8 +885,14 @@ class _TidePanelState extends State<TidePanel> {
             values: p.values,
             fromMs: _fromMs,
             toMs: _toMs,
-            nowMs: nowMs,
-            nowValue: isToday ? now?.value : null,
+            nowMs: chosen ?? nowMs,
+            nowLabel: chosen == null
+                ? 'Now'
+                : clockText(chosen, offsetAt(chosen)),
+            // The dot only when the value held is of the line's time.
+            nowValue: _nowFor == chosen && (chosen != null || isToday)
+                ? now?.value
+                : null,
             scaleFactor: isCurrent ? 1 : heightFactor(prefs.unit),
             scaleUnit: isCurrent
                 ? 'kn'
@@ -787,20 +906,7 @@ class _TidePanelState extends State<TidePanel> {
             zeroLine: isCurrent,
             colors: colors,
             axisColor: theme.colorScheme.onSurface,
-            offsetMsAt: (ms) {
-              // Station time: the offset of the nearest event, so a day that
-              // changes summer time labels right.
-              int? near;
-              var best = double.infinity;
-              for (final e in p.events) {
-                final dist = (e.tMs - ms).abs().toDouble();
-                if (dist < best) {
-                  best = dist;
-                  near = e.stationOffsetS;
-                }
-              }
-              return _offsetMs(ms, p.info, near ?? p.stationOffsetS);
-            },
+            offsetMsAt: offsetAt,
           ),
         ),
       );
@@ -1046,6 +1152,7 @@ class TideGraphPainter extends CustomPainter {
     required this.colors,
     required this.axisColor,
     this.offsetMsAt,
+    this.nowLabel = 'Now',
     this.nowValue,
     this.scaleFactor = 1,
     this.scaleUnit = '',
@@ -1057,7 +1164,10 @@ class TideGraphPainter extends CustomPainter {
   final Float64List values;
   final int fromMs;
   final int toMs;
+
+  /// Where the line is: now, or the chosen time, under [nowLabel].
   final int nowMs;
+  final String nowLabel;
   final List<int> eventTimesMs;
   final List<double> eventValues;
 
@@ -1284,7 +1394,7 @@ class TideGraphPainter extends CustomPainter {
           ..color = nowColor
           ..strokeWidth = 2 * unit,
       );
-      final tp = words('Now', bold: true);
+      final tp = words(nowLabel, bold: true);
       tp.paint(
         canvas,
         Offset(

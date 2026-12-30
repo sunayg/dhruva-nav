@@ -320,6 +320,53 @@ void main() {
     expect(enabled(tester, 'checkUpdatesButton'), isTrue);
   });
 
+  for (final (density, linux) in variants) {
+    testWidgets('a_server_that_fails_is_said_in_plain_words ${density.name}', (
+      tester,
+    ) async {
+      await pump(tester, density: density, linux: linux);
+      for (final (kind, shown) in [
+        (
+          BridgeErrorKind.unreachable,
+          "Can't reach the chart list. Check the internet and try again.",
+        ),
+        (
+          BridgeErrorKind.serverError,
+          "Can't check for updates. Try again later.",
+        ),
+      ]) {
+        api.downloadErrors['checkUpdates'] = BridgeError(
+          kind: kind,
+          message: 'proxy answered 403',
+        );
+        await tapKey(tester, 'checkUpdatesButton');
+        expect(find.text(shown), findsOneWidget);
+        expect(find.textContaining('403'), findsNothing);
+      }
+    });
+
+    testWidgets('an_update_that_cannot_start_is_plain ${density.name}', (
+      tester,
+    ) async {
+      api
+        ..updates = [update(baltic)]
+        ..downloadErrors['downloadPack'] = const BridgeError(
+          kind: BridgeErrorKind.unreachable,
+          message: 'proxy answered 403',
+        );
+      await pump(tester, density: density, linux: linux);
+      await tapKey(tester, 'checkUpdatesButton');
+      await tapKey(tester, 'updateAllButton');
+      expect(
+        find.text(
+          "Baltic: Can't reach the chart server. Check the internet and try "
+          'again.',
+        ),
+        findsOneWidget,
+      );
+    });
+  }
+
   testWidgets('a_refused_update_is_said_and_the_rest_go_on', (tester) async {
     api
       ..updates = [update(baltic), update(north)]

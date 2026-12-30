@@ -955,6 +955,15 @@ the same queue (main design §7.1), so there is one approval path, not two
 - Weather routing's "Save as route" is the main case: OpenCPN's routing
   plugin only ever *adds* routes (R1.9), and here adding is a draft too.
 
+**Exception (2026-12-30, Sunay's yes).** When the person's press was on a
+panel button that says it saves a route (hint `saves` = `route`, label
+starting "Save"), the route the plugin proposes in that `on-ui` call is saved
+at once, with Undo: that press was the yes. The engine decides, on the button
+as it is at the press; the plugin cannot claim it. One route per press, never
+marks or tracks, never from a job, an event or `jobs.wait`. Undo deletes the
+route only while it is unchanged and not followed. Everything else a plugin
+proposes still waits for Approve.
+
 ### 9.6 Notices (decided by the user)
 
 - A plugin with `notices` can raise a notice: a title, a line of text, a

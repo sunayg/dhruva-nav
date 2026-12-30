@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../plugins/field_format.dart';
+import '../plugins/place_fields.dart';
 import '../plugins/place_pick.dart' show PickedPlaceResult;
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
@@ -21,7 +23,8 @@ import '../widgets/position_text.dart';
 ///
 /// [fields] is what the fields plugins show say at the tapped point, one
 /// block under each plugin's name. They sit above the chart objects; with no
-/// vector chart under the tap either, and no block, there is no sheet.
+/// vector chart under the tap either, and no block, there is no sheet. The
+/// blocks may change while it is open (the chart time moved).
 ///
 /// [offers] is what plugins offer for a tap outside all they show, with its
 /// own room across.
@@ -33,7 +36,7 @@ Future<void> showChartObjectsSheet(
   BuildContext context,
   ObjectsAtDto found, {
   void Function(Cm93AreaDto)? onAdjust,
-  List<(String, FieldBlock)> fields = const [],
+  ValueListenable<NamedFieldBlocks> fields = const NoFields(),
   Widget Function(BuildContext sheet, double width)? offers,
   List<PlaceButtonDto> places = const [],
   PickedPlaceResult? place,
@@ -43,7 +46,7 @@ Future<void> showChartObjectsSheet(
   final cell = found.cell;
   if (!hasChartObjectsSheet(
     found,
-    fields: fields,
+    fields: fields.value,
     offers: offers != null,
     places: places.isNotEmpty,
   )) {
@@ -90,14 +93,43 @@ bool hasChartObjectsSheet(
 }) => found.cell != null || fields.isNotEmpty || offers || places;
 
 /// The object the tap was for; null in open water.
-ChartObjectDto? _mainOf(List<ChartObjectDto> objects, int? i) =>
+ChartObjectDto? mainObjectOf(List<ChartObjectDto> objects, int? i) =>
     i != null && i >= 0 && i < objects.length ? objects[i] : null;
+
+/// A wreck, a rock or an obstruction.
+bool _isDanger(ChartObjectDto o) =>
+    const {'WRECKS', 'UWTROC', 'OBSTRN'}.contains(o.classAcronym);
+
+/// What an "Also here" notice adds after the object's name.
+String _noticeDepth(ChartObjectDto o) {
+  final sounding = o.soundingM;
+  final level = o.waterLevel;
+  final danger = _isDanger(o);
+  return [
+    if (sounding != null)
+      ', ${depthText(sounding, sounding)}'
+    else if (danger && o.depthUnknown)
+      ', depth not known',
+    if (danger && level != null) ', ${level.toLowerCase()}',
+  ].join();
+}
+
+/// What a boat must not miss among [objects] besides [main]; null with
+/// nothing.
+String? alsoHereText(List<ChartObjectDto> objects, ChartObjectDto? main) {
+  final notices = {
+    for (final o in objects)
+      if (o.notice && !identical(o, main))
+        (o.name ?? o.kind ?? o.className) + _noticeDepth(o),
+  };
+  return notices.isEmpty ? null : 'Also here: ${notices.join('; ')}';
+}
 
 /// The sheet's title: the name (or what it is) of the object the tap was
 /// for; in open water the depth.
 String? chartObjectsTitle(ObjectsAtDto found) {
   if (found.cell == null) return null;
-  final main = _mainOf(found.objects, found.main);
+  final main = mainObjectOf(found.objects, found.main);
   if (main != null) return main.name ?? main.kind ?? main.className;
   final minM = found.depthMinM;
   return minM == null ? null : depthText(minM, found.depthMaxM);
@@ -113,7 +145,7 @@ class ChartObjectsSheet extends StatefulWidget {
     this.depthMaxM,
     this.areas = const [],
     this.onAdjust,
-    this.fields = const [],
+    this.fields = const NoFields(),
     this.offers,
     this.places = const [],
     this.place,
@@ -134,7 +166,7 @@ class ChartObjectsSheet extends StatefulWidget {
   final CellSummaryDto? cell;
 
   /// The plugin's name and what its fields say.
-  final List<(String, FieldBlock)> fields;
+  final ValueListenable<NamedFieldBlocks> fields;
   final List<ChartObjectDto> objects;
 
   /// The index in [objects] of the one the tap was for; null in open water.
@@ -153,7 +185,36 @@ class ChartObjectsSheet extends StatefulWidget {
 class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
   bool _details = false;
 
-  ChartObjectDto? get _main => _mainOf(widget.objects, widget.main);
+  /// Blocks were shown: with none left, the sheet says so.
+  bool _hadFields = false;
+
+  void _noteFields() {
+    if (widget.fields.value.isNotEmpty) _hadFields = true;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _noteFields();
+    widget.fields.addListener(_noteFields);
+  }
+
+  @override
+  void didUpdateWidget(ChartObjectsSheet old) {
+    super.didUpdateWidget(old);
+    if (old.fields == widget.fields) return;
+    old.fields.removeListener(_noteFields);
+    widget.fields.addListener(_noteFields);
+    _noteFields();
+  }
+
+  @override
+  void dispose() {
+    widget.fields.removeListener(_noteFields);
+    super.dispose();
+  }
+
+  ChartObjectDto? get _main => mainObjectOf(widget.objects, widget.main);
 
   @override
   Widget build(BuildContext context) {
@@ -187,8 +248,26 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
                 ),
               ),
             ),
-          for (final (name, block) in widget.fields)
-            _FieldsHere(name: name, block: block),
+          ValueListenableBuilder(
+            valueListenable: widget.fields,
+            builder: (context, fields, _) => Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final (name, block) in fields)
+                  _FieldsHere(name: name, block: block),
+                if (fields.isEmpty && _hadFields)
+                  Padding(
+                    key: const Key('fieldsNone'),
+                    padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gapSmall),
+                    child: Text(
+                      'No data here at this time',
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ),
+              ],
+            ),
+          ),
           if (cell != null) ...[
             ListTile(
               key: const Key('chartDetails'),
@@ -252,29 +331,19 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
     );
     Widget small(String text) =>
         padded(Text(text, style: theme.textTheme.bodyMedium));
-    List<Widget> value(List<String> lines, String caption) => [
+    List<Widget> value(List<String> lines, [String? caption]) => [
       SizedBox(height: sizes.gap),
       for (final l in lines) padded(Text(l, style: theme.textTheme.titleLarge)),
-      small(caption),
+      if (caption != null) small(caption),
     ];
     // What a boat must not miss is never only under Details.
-    final notices = {
-      for (final o in widget.objects)
-        if (o.notice && !identical(o, main))
-          (o.name ?? o.kind ?? o.className) +
-              (o.soundingM == null
-                  ? ''
-                  : ', ${depthText(o.soundingM!, o.soundingM)}'),
-    };
-    final alsoHere = notices.isEmpty
+    final notices = alsoHereText(widget.objects, main);
+    final alsoHere = notices == null
         ? null
         : Padding(
             key: const Key('alsoHere'),
             padding: EdgeInsets.fromLTRB(24, sizes.gap, 24, 0),
-            child: Text(
-              'Also here: ${notices.join('; ')}',
-              style: theme.textTheme.titleMedium,
-            ),
+            child: Text(notices, style: theme.textTheme.titleMedium),
           );
     if (main == null) {
       return [
@@ -286,11 +355,20 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
     final name = main.name;
     final kind = main.kind ?? main.className;
     final over = main.soundingM;
+    // A danger says its own depth first: the depth of the water around it
+    // must not be read as the depth over it.
+    final danger = _isDanger(main);
+    final level = main.waterLevel;
     return [
       if (name != null) small(kind),
       if (main.lightLines.isNotEmpty) ...value(main.lightLines, 'Light'),
-      if (over != null) ...value([depthText(over, over)], 'Depth over it'),
-      if (depth != null) ...value([depth], 'Depth here'),
+      if (over != null)
+        ...value([depthText(over, over)], 'Depth over it')
+      else if (danger && main.depthUnknown)
+        ...value(['Not known'], 'Depth over it'),
+      if (danger && level != null) ...value([level]),
+      if (depth != null)
+        ...value([depth], danger ? 'Depth around it' : 'Depth here'),
       ?alsoHere,
       SizedBox(height: sizes.gapSmall),
     ];

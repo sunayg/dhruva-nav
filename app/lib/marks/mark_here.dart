@@ -18,13 +18,16 @@ const _months = [
   'Dec',
 ];
 
-/// The name of a "Mark here" mark: "Mark 25 Dec 14:32", from the device's
-/// local time.
-String markHereName(DateTime local) {
+/// The time in the name of a new mark, route or track: "25 Dec 14:32", from
+/// the device's local time.
+String stampText(DateTime local) {
   String two(int n) => n.toString().padLeft(2, '0');
-  return 'Mark ${local.day} ${_months[local.month - 1]} '
+  return '${local.day} ${_months[local.month - 1]} '
       '${two(local.hour)}:${two(local.minute)}';
 }
+
+/// The name of a "Mark here" mark.
+String markHereName(DateTime local) => 'Mark ${stampText(local)}';
 
 /// Why "Mark here" is off, or null when it can drop a mark. [gpsOff] is why
 /// the device GPS is off (non-null while that strip shows). While

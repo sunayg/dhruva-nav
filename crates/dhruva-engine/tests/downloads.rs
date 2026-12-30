@@ -626,10 +626,12 @@ fn damaged_archive_fails_and_deletes() {
     let j = wait_job(&rx, &mut Vec::new(), &id, "Failed", |j| {
         matches!(j.phase, JobPhase::Failed(_) | JobPhase::Done)
     });
-    match &j.phase {
-        JobPhase::Failed(m) => assert!(m.contains("damaged") && m.contains("a.kap"), "{m}"),
-        p => panic!("{p:?}"),
-    }
+    assert_eq!(
+        j.phase,
+        JobPhase::Failed("Download damaged. Try again.".into())
+    );
+    let m = j.failed_detail.clone().unwrap_or_default();
+    assert!(m.contains("damaged") && m.contains("a.kap"), "{m}");
     let dl = f.lib.join(format!(".download-{id}"));
     assert!(
         !dl.join("pack.part").exists(),
@@ -875,7 +877,10 @@ fn panicking_job_fails_and_queue_moves_on() {
     let j = wait_job(&rx, &mut seen, &one, "Failed", |j| {
         matches!(j.phase, JobPhase::Failed(_) | JobPhase::Done)
     });
-    assert_eq!(j.phase, JobPhase::Failed("Internal error".into()));
+    assert_eq!(
+        j.phase,
+        JobPhase::Failed("Something went wrong. Try again.".into())
+    );
     wait_job(&rx, &mut seen, &two, "Done", is_done);
     // The failed one can run again.
     e.resume_download(&one, false).unwrap();
