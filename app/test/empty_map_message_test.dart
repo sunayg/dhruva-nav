@@ -45,6 +45,19 @@ void main() {
       const ChartGroupDto(id: 'g1', name: 'West coast', elements: []),
       const ChartGroupDto(id: 'sat', name: 'Satellite', elements: []),
     ]);
+    // A chart in view: with none, the sheet offers Get charts, not groups.
+    api.chartList = const [
+      ChartInfoDto(
+        path: '/c/sat/a.kap',
+        name: 'a',
+        kind: ChartKindDto.bsb,
+        south: 18,
+        west: 72,
+        north: 20,
+        east: 74,
+        scale: 50000,
+      ),
+    ];
   });
   tearDown(() {
     debugDefaultTargetPlatformOverride = null;
@@ -87,6 +100,11 @@ void main() {
     // The Charts button on a narrow window, the Charts row in the sidebar
     // on a wide one.
     await openCharts(tester);
+    await tester.pumpAndSettle();
+    // The groups are one tap down.
+    await tester.ensureVisible(find.byKey(const Key('showingRow')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('showingRow')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(Key('groupChoice_$id')));
     await tester.pump();

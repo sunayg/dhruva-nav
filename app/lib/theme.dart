@@ -41,6 +41,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.tidePast,
     required this.currentMarker,
     this.filledButtons = true,
+    this.shore = ShoreColours.day,
   });
 
   /// Boat icon fill and outline.
@@ -94,6 +95,9 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   /// MOB only, so a main button is outlined instead.
   final bool filledButtons;
 
+  /// Depths: the picture of the shore and its colour boxes.
+  final ShoreColours shore;
+
   @override
   DhruvaColors copyWith() => this;
 
@@ -144,8 +148,59 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
       )!,
       currentMarker: Color.lerp(currentMarker, other.currentMarker, t)!,
       filledButtons: t < 0.5 ? filledButtons : other.filledButtons,
+      shore: t < 0.5 ? shore : other.shore,
     );
   }
+}
+
+/// The S-52 colours of land, the four water depths and the depth contour,
+/// from crates/dhruva-s52/data/chartsymbols.xml (LANDA, DEPVS, DEPMS, DEPMD,
+/// DEPDW, DEPSC). The bridge gives the colours only by number, so the app
+/// keeps these by name.
+@immutable
+class ShoreColours {
+  const ShoreColours({
+    required this.land,
+    required this.veryShallow,
+    required this.mediumShallow,
+    required this.mediumDeep,
+    required this.deep,
+    required this.contour,
+  });
+
+  static const day = ShoreColours(
+    land: Color(0xFFC9B97A),
+    veryShallow: Color(0xFF73B6EF),
+    mediumShallow: Color(0xFF98C5F2),
+    mediumDeep: Color(0xFFBAD5E1),
+    deep: Color(0xFFD4EAEE),
+    contour: Color(0xFF525A5C),
+  );
+
+  static const dusk = ShoreColours(
+    land: Color(0xFF2C291B),
+    veryShallow: Color(0xFF16232F),
+    mediumShallow: Color(0xFF151B21),
+    mediumDeep: Color(0xFF0C0E0F),
+    deep: Color(0xFF070707),
+    contour: Color(0xFF363C3D),
+  );
+
+  static const night = ShoreColours(
+    land: Color(0xFF0D0A08),
+    veryShallow: Color(0xFF030413),
+    mediumShallow: Color(0xFF030413),
+    mediumDeep: Color(0xFF070707),
+    deep: Color(0xFF070707),
+    contour: Color(0xFF252929),
+  );
+
+  final Color land;
+  final Color veryShallow;
+  final Color mediumShallow;
+  final Color mediumDeep;
+  final Color deep;
+  final Color contour;
 }
 
 /// Control sizes for the Size setting. Comfortable is the touch-first
@@ -242,7 +297,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.draftStripMin,
     required this.noticeMin,
     required this.packOutline,
-    required this.packOutlineSelected,
     required this.mapPreviewHeight,
     required this.dashOn,
     required this.dashOff,
@@ -262,6 +316,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sliderNowWidth,
     required this.sliderTickWidth,
     required this.sliderLabelInset,
+    required this.depthPictureWidth,
+    required this.depthFieldWidth,
+    required this.packStillMapHeight,
     required this.anchorDrawing,
     required this.anchorDrawingMin,
     required this.anchorColumnsMin,
@@ -359,7 +416,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     draftStripMin: 56,
     noticeMin: 48,
     packOutline: 2,
-    packOutlineSelected: 4,
     mapPreviewHeight: 280,
     dashOn: 12,
     dashOff: 8,
@@ -379,6 +435,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    depthPictureWidth: 480,
+    depthFieldWidth: 80,
+    packStillMapHeight: 160,
     anchorDrawing: 360,
     anchorDrawingMin: 96,
     anchorColumnsMin: 600,
@@ -476,7 +535,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     draftStripMin: 40,
     noticeMin: 40,
     packOutline: 1.5,
-    packOutlineSelected: 3,
     mapPreviewHeight: 220,
     dashOn: 9,
     dashOff: 6,
@@ -496,6 +554,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    depthPictureWidth: 420,
+    depthFieldWidth: 64,
+    packStillMapHeight: 130,
     anchorDrawing: 320,
     anchorDrawingMin: 96,
     anchorColumnsMin: 600,
@@ -735,7 +796,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// selected one; the map's height above the list (it never takes more
   /// than about half the screen).
   final double packOutline;
-  final double packOutlineSelected;
   final double mapPreviewHeight;
 
   /// Dashed lines drawn on the chart (the anchor radius preview, the outline
@@ -775,6 +835,14 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sliderNowWidth;
   final double sliderTickWidth;
   final double sliderLabelInset;
+
+  /// Depths: the widest the picture of the shore grows, and the width of a
+  /// depth's box.
+  final double depthPictureWidth;
+  final double depthFieldWidth;
+
+  /// The map on a Download page that only shows the pack's box.
+  final double packStillMapHeight;
 
   /// The anchor alarm screen: the largest and least side of its drawing,
   /// the width at which the figures go beside it, and the least width (at
@@ -883,6 +951,7 @@ abstract final class DhruvaTheme {
         tideMarkerOutline: Color(0xFF000000),
         tidePast: Color(0xFFAD9871),
         currentMarker: Color(0xFFE0A050),
+        shore: ShoreColours.dusk,
       ),
     ),
     ColourModeDto.night => _build(
@@ -917,6 +986,7 @@ abstract final class DhruvaTheme {
         tidePast: Color(0xFF900000),
         currentMarker: nightRed,
         filledButtons: false,
+        shore: ShoreColours.night,
       ),
     ),
   };

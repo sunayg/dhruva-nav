@@ -48,6 +48,10 @@ pub enum ArchiveKind {
 pub struct Pack {
     pub id: String,
     pub name: String,
+    /// The name to show instead of `name`. The folder on disk is made
+    /// from `name`, which therefore never changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub url: String,
     pub bytes: u64,
     pub unpacked_bytes: u64,
@@ -65,6 +69,16 @@ pub struct Pack {
     /// What kind of pack this is, for the list ("state pack").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+}
+
+impl Pack {
+    /// The name to show: the title or, without one, the name.
+    pub fn shown_name(&self) -> &str {
+        self.title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(&self.name)
+    }
 }
 
 fn default_ratio() -> u32 {

@@ -395,3 +395,54 @@ fn the_start_skips_unchanged_folders_and_a_rescan_reads_them() {
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(names(&e), ["a.kap", "b.kap", "c.kap"]);
 }
+
+/// Write `bytes` over `path`, keeping its modified time.
+fn overwrite_keeping_time(path: &Path, bytes: &[u8]) {
+    let old = std::fs::metadata(path).unwrap().modified().unwrap();
+    std::fs::write(path, bytes).unwrap();
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(old).unwrap();
+}
+
+/// A chart that only drawing finds bad (same size and time as the list
+/// has) stays listed when the folders are checked again, until the file
+/// is put right.
+#[test]
+fn a_problem_found_drawing_outlives_a_rescan() {
+    let f = fixture();
+    let b = f.charts.join("b.kap");
+    let good = std::fs::read(&b).unwrap();
+    overwrite_keeping_time(&b, &vec![b'x'; good.len()]);
+    let e = Engine::open(config(&f.data(), &f.clock)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    let listed = |e: &Engine| {
+        e.chart_errors()
+            .into_iter()
+            .filter(|(p, _)| *p == b)
+            .map(|(_, m)| m)
+            .collect::<Vec<_>>()
+    };
+    assert!(listed(&e).is_empty(), "only drawing finds it");
+    let t = tile_at(15.3, 73.3, 16);
+    let _ = chart_pixels(&e, t);
+    assert_eq!(listed(&e).len(), 1, "{:?}", e.chart_errors());
+
+    let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+    assert!(errs.iter().any(|(p, _)| *p == b), "{errs:?}");
+    assert_eq!(listed(&e).len(), 1);
+    // Still left out, and drawing it again adds no second line.
+    assert!(chart_pixels(&e, t) > 1000);
+    assert_eq!(listed(&e).len(), 1);
+    assert!(listed(&e)[0].starts_with("chart could not be opened: "));
+
+    // Reload opens every chart: it is still named.
+    let errs = e.rebuild_chart_list();
+    assert!(errs.iter().any(|(p, _)| *p == b), "{errs:?}");
+    assert_eq!(listed(&e).len(), 1);
+
+    // A good file in its place: gone.
+    std::fs::write(&b, &good).unwrap();
+    let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(listed(&e).is_empty(), "{:?}", e.chart_errors());
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 pub mod anchor;
+mod chart_problem;
 mod checkpoint;
 mod data_slot;
 pub mod downloads;
@@ -28,6 +29,7 @@ mod track_writer;
 pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
+pub use chart_problem::{ChartProblem, chart_problem};
 pub use data_slot::{DataStoreCause, DataStoreError};
 pub use dhruva_charts::Drawn;
 pub use dhruva_download::sources::SourceList;

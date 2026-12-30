@@ -157,19 +157,12 @@ void main() {
 
         testWidgets('one_mob_over_a_popup_menu_$where', (tester) async {
           await pump(tester, size: size, ui: ui, linux: linux);
-          await openPlace(tester, 'settings');
-          for (final key in ['settingsRow_charts', 'getChartsButton']) {
-            final f = find.byKey(Key(key));
-            await tester.ensureVisible(f);
-            await settleSome(tester);
-            await tester.tap(f);
-            await settleSome(tester);
-          }
-          await tester.tap(find.byKey(const Key('moreButton')));
+          await openPlace(tester, 'routes');
+          await tester.tap(find.byKey(const Key('pageMenu')));
           await settleSome(tester);
-          expect(find.byKey(const Key('refreshListButton')), findsOneWidget);
+          expect(find.byKey(const Key('importGpxButton')), findsOneWidget);
           await oneMobThatWorks(tester, 'pop-up menu on a page');
-          expect(find.byKey(const Key('refreshListButton')), findsOneWidget);
+          expect(find.byKey(const Key('importGpxButton')), findsOneWidget);
         });
 
         testWidgets('one_mob_over_a_sheet_with_its_own_mob_$where', (

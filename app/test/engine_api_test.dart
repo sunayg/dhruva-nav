@@ -570,10 +570,13 @@ void main() {
     await api.setFolderOn('/c', true, 1, 2);
     expect(api.switchedOff, isEmpty);
     expect(api.anyChartSwitched(), isFalse);
+    expect(api.chartFolderName('/c/KAP/'), 'KAP');
     await api.renameChartFolder('/c/KAP', ' Harbour ');
     expect(api.folderNames, {'/c/KAP': 'Harbour'});
+    expect(api.chartFolderName('/c/KAP/'), 'Harbour');
     await api.renameChartFolder('/c/KAP', '');
     expect(api.folderNames, isEmpty);
+    expect(api.chartFolderName('/c/KAP'), 'KAP');
     await Future<void>.delayed(Duration.zero);
     expect(kinds, isNotEmpty);
     expect(kinds, everyElement(EngineEventKind.chartsChanged));
