@@ -7,7 +7,7 @@
 
 use crate::engine::{ChartObject, DepthRange};
 use dhruva_core::{Bounds, LatLon};
-use dhruva_s52::light_description;
+use dhruva_s52::{is_major_light, light_description};
 use dhruva_s57::{Feature, Geometry, Prim};
 
 /// How far apart two points may be and still be one place, degrees (about
@@ -45,6 +45,20 @@ pub(crate) fn light_lines<'a>(f: &Feature, near: impl Iterator<Item = &'a Featur
         }
     }
     lines
+}
+
+/// Whether a light known to reach 10 nm or more stands at the place of point
+/// feature `f`; `near` as for [`light_lines`].
+pub(crate) fn at_lighthouse<'a>(f: &Feature, mut near: impl Iterator<Item = &'a Feature>) -> bool {
+    let Geometry::Point(at) = f.geometry else {
+        return false;
+    };
+    near.any(|l| {
+        is_major_light(l)
+            && matches!(l.geometry, Geometry::Point(p)
+                if (p.lat - at.lat).abs() <= SAME_PLACE_DEG
+                    && (p.lon - at.lon).abs() <= SAME_PLACE_DEG)
+    })
 }
 
 /// What a person calls an object of this class: `Red buoy`, or else the
@@ -147,6 +161,15 @@ fn rank(o: &ChartObject) -> Option<u8> {
     }
 }
 
+/// Whether `o` is the rock (or other danger) a lighthouse stands on: a tap
+/// there is for the lighthouse, if its light is among the tapped `objects`.
+/// A danger beside it still comes first.
+fn under_lighthouse(o: &ChartObject, objects: &[ChartObject]) -> bool {
+    o.lighthouse
+        && objects.iter().any(|l| l.lighthouse && l.class == "LIGHTS")
+        && matches!(o.class.as_str(), "WRECKS" | "UWTROC" | "OBSTRN")
+}
+
 /// Whether the class is about the chart and not about the place.
 fn is_meta(class: &str) -> bool {
     ["M_", "C_", "$", "_"].iter().any(|p| class.starts_with(p))
@@ -157,7 +180,16 @@ pub(crate) fn main_and_depth(objects: &[ChartObject]) -> (Option<usize>, Option<
     let main = objects
         .iter()
         .enumerate()
-        .filter_map(|(i, o)| Some((rank(o)?, i)))
+        .filter_map(|(i, o)| {
+            Some((
+                if under_lighthouse(o, objects) {
+                    3
+                } else {
+                    rank(o)?
+                },
+                i,
+            ))
+        })
         .min()
         .map(|(_, i)| i);
     let sounding = objects
@@ -233,6 +265,7 @@ mod tests {
             text: None,
             area: None,
             light_lines: Vec::new(),
+            lighthouse: false,
             depth_min_m: None,
             depth_max_m: None,
             sounding_m: None,
@@ -416,6 +449,39 @@ mod tests {
             depare(Some(6.0), Some(10.0)),
         ];
         assert_eq!(main_and_depth(&objects), (Some(2), range(6.0, Some(10.0))));
+    }
+
+    #[test]
+    fn a_lighthouse_comes_before_the_rock_it_stands_on_only() {
+        let rock = feature("UWTROC", AT, &[]);
+        let light = |at, range| feature("LIGHTS", at, &[("VALNMR", range), ("LITCHR", "2")]);
+        assert!(at_lighthouse(&rock, [light(AT, "23")].iter()));
+        assert!(!at_lighthouse(
+            &rock,
+            [light((AT.0 + 0.0001, AT.1), "23")].iter()
+        ));
+        for range in ["9", "", "x"] {
+            assert!(
+                !at_lighthouse(&rock, [light(AT, range)].iter()),
+                "{range:?}"
+            );
+        }
+        let at = |class| ChartObject {
+            lighthouse: true,
+            ..object(class, Prim::Point)
+        };
+        let own = [at("UWTROC"), at("TOWERS"), at("LIGHTS")];
+        assert_eq!(main_and_depth(&own).0, Some(2));
+        // A wreck beside it, and a buoy, still come first.
+        let beside = [at("UWTROC"), at("LIGHTS"), object("WRECKS", Prim::Point)];
+        assert_eq!(main_and_depth(&beside).0, Some(2));
+        let buoy = [at("UWTROC"), at("LIGHTS"), object("BOYLAT", Prim::Point)];
+        assert_eq!(main_and_depth(&buoy).0, Some(2));
+        // The light is not shown: the rock is what was tapped.
+        let hidden = [at("TOWERS"), object("LIGHTS", Prim::Point), at("UWTROC")];
+        assert_eq!(main_and_depth(&hidden).0, Some(2));
+        // The rock is still told.
+        assert!(is_notice("UWTROC"));
     }
 
     #[test]
