@@ -423,6 +423,27 @@ bool boxIntersects(PackBoxDto box, LatLngBounds view) {
   return false;
 }
 
+/// Whether [a] and [b] share ground: an edge in common is not enough. A box
+/// with west > east crosses 180°; a box without size is a point.
+bool boxesOverlap(PackBoxDto a, PackBoxDto b) {
+  if (a.southDeg >= b.northDeg || b.southDeg >= a.northDeg) return false;
+  double east(PackBoxDto x) =>
+      x.eastDeg < x.westDeg ? x.eastDeg + 360 : x.eastDeg;
+  // One turn each way, so longitudes across 180° meet.
+  return const [
+    -360.0,
+    0.0,
+    360.0,
+  ].any((turn) => a.westDeg < east(b) + turn && b.westDeg + turn < east(a));
+}
+
+/// The regions for a place's area [at], smallest first. A pack of the whole
+/// world is for no place in particular.
+List<ChartRegion> regionsFor(List<ChartRegion> all, PackBoxDto at) => [
+  for (final r in all)
+    if (r.bbox != null && !r.isWorld && boxesOverlap(r.bbox!, at)) r,
+]..sort(_byArea);
+
 /// The regions that cover [p], smallest area first.
 List<ChartRegion> regionsAt(List<ChartRegion> all, LatLng p) {
   final here = [

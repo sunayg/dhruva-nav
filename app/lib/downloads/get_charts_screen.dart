@@ -2,13 +2,15 @@
 
 /// Get charts: the packs that cover the area in view (beside the chart, the
 /// chart's view; on a full page, its map's), smallest area first; "All
-/// areas" by source; or found by name. A row opens its Download page.
+/// areas" by source; or searched: packs by name, then those of a place the
+/// engine knows. A row opens its Download page.
 /// Narrow, a map sits over the list; wide (in the sidebar) the chart is the
 /// map and the page draws the pack outlines on it. Nothing here uses the
 /// network except "Refresh", and only when tapped.
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart' show LatLngBounds;
@@ -31,6 +33,30 @@ import 'pack_map.dart';
 
 /// More small areas in view than this are listed nearest first.
 const _manyAreas = 12;
+
+/// A town is a point, which the chart would zoom right in on: fit half a
+/// degree round it.
+const _pointHalfDeg = 0.25;
+
+PackBoxDto _fitBox(PackBoxDto b) {
+  if (b.westDeg != b.eastDeg || b.southDeg != b.northDeg) return b;
+  double turned(double lon) => (lon + 180) % 360 - 180;
+  return PackBoxDto(
+    westDeg: turned(b.westDeg - _pointHalfDeg),
+    southDeg: math.max(b.southDeg - _pointHalfDeg, -85),
+    eastDeg: turned(b.eastDeg + _pointHalfDeg),
+    northDeg: math.min(b.northDeg + _pointHalfDeg, 85),
+  );
+}
+
+/// What a search lists: the packs with that name, then the chosen place and
+/// its packs not already listed. [covered]: some pack covers the place.
+typedef _Found = ({
+  List<ChartRegion> byName,
+  PlaceDto? place,
+  List<ChartRegion> there,
+  bool covered,
+});
 
 const offlineLine =
     'No internet. This is the saved list. Your charts and alarms work as '
@@ -210,6 +236,17 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   /// Installed packs (source/pack).
   final _installed = <String>{};
   final _search = TextEditingController();
+  final _scroll = ScrollController();
+
+  /// The text the places were last asked for.
+  String _asked = '';
+
+  /// The places of [_answered]: kept until the answer for a newer text.
+  List<PlaceDto> _places = const [];
+  String? _answered;
+
+  /// The place shown, by its index in [_places].
+  int _chosen = 0;
 
   /// The chart's view when the page opened.
   late final LatLngBounds? _openedOn = widget.view?.value;
@@ -273,6 +310,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     unawaited(_events?.cancel());
     _ownMode?.dispose();
     _search.dispose();
+    _scroll.dispose();
     if (_counted) {
       _live--;
       final report = widget.onOutlines;
@@ -376,7 +414,59 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     if (mounted) await _loadLocal();
   }
 
-  /// A row: beside the chart, one found by name or in "All areas" also fits
+  /// Ask the engine for the places of the search text. The newest text
+  /// wins; an engine error means no places.
+  Future<void> _askPlaces() async {
+    final query = _search.text.trim();
+    if (query == _asked) return;
+    _asked = query;
+    if (query.isEmpty) {
+      _places = const [];
+      _answered = null;
+      _chosen = 0;
+      return;
+    }
+    var places = const <PlaceDto>[];
+    try {
+      places = await widget.api.searchPlaces(query);
+    } catch (e) {
+      // The packs by name still show.
+      debugPrint('Could not search the places: $e');
+    }
+    if (!mounted || query != _asked) return;
+    setState(() {
+      _places = places;
+      _answered = query;
+      _chosen = 0;
+    });
+  }
+
+  /// Another place is the one shown: the list goes back to its top, where
+  /// it is, and the chart beside it moves there.
+  void _choose(int i) {
+    setState(() => _chosen = i);
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    if (_side) widget.onFit?.call(_fitBox(_places[i].area));
+  }
+
+  _Found _find(String query) {
+    final byName = searchRegions(_regions, query);
+    final place = _places.elementAtOrNull(_chosen);
+    final covering = place == null
+        ? const <ChartRegion>[]
+        : regionsFor(_regions, place.area);
+    return (
+      byName: byName,
+      place: place,
+      there: [
+        for (final r in covering)
+          if (!byName.contains(r)) r,
+      ],
+      covered: covering.isNotEmpty,
+    );
+  }
+
+  /// A row: beside the chart, one found by a search or in "All areas" also fits
   /// the chart to its pack. One of this area is in view already: the chart,
   /// and so the list to come back to, stays where it is.
   void _tapRow(ChartRegion region) {
@@ -421,8 +511,8 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   @override
   Widget build(BuildContext context) {
     final query = _search.text.trim();
-    final found = query.isEmpty ? null : searchRegions(_regions, query);
-    _reportOutlines(found);
+    final found = query.isEmpty ? null : _find(query);
+    _reportOutlines(found == null ? null : [...found.byName, ...found.there]);
 
     final mapHeight = [
       DhruvaSizes.of(context).mapPreviewHeight,
@@ -457,7 +547,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   Widget _body(
     BuildContext context,
     LatLngBounds view,
-    List<ChartRegion>? found,
+    _Found? found,
     double mapHeight,
   ) {
     final sizes = DhruvaSizes.of(context);
@@ -536,19 +626,46 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     var rows = <ChartRegion>[];
     final listed = <Widget>[];
     if (found != null) {
-      rows = found;
-      if (found.isEmpty) {
+      final (:byName, :place, :there, :covered) = found;
+      rows = [...byName, ...there];
+      listed.addAll(
+        section(
+          '${byName.length} ${byName.length == 1 ? 'area' : 'areas'}',
+          byName,
+        ),
+      );
+      if (place != null) {
+        final name = place.within.isEmpty
+            ? place.name
+            : '${place.name}, ${place.within}';
+        listed.addAll(section(name, there));
+        if (!covered && byName.isEmpty) {
+          listed.addAll([
+            heading(name),
+            words(
+              const Key('noPacksForPlace'),
+              'No charts to download for ${place.name}.',
+            ),
+          ]);
+        }
+        if (_places.length > 1) {
+          listed.addAll([
+            heading('Other places'),
+            for (var i = 0; i < _places.length; i++)
+              if (i != _chosen)
+                _PlaceRow(
+                  key: Key('place_$i'),
+                  place: _places[i],
+                  onTap: () => _choose(i),
+                ),
+          ]);
+        }
+      } else if (byName.isEmpty && _answered == query) {
+        // Never before the answer for this text is in.
         listed.add(
           words(
             const Key('nothingFound'),
-            'Nothing named “$query”. Try a sea, a coast or a state.',
-          ),
-        );
-      } else {
-        listed.addAll(
-          section(
-            '${found.length} ${found.length == 1 ? 'area' : 'areas'}',
-            found,
+            'Nothing found. Try a town, a sea or a country.',
           ),
         );
       }
@@ -684,7 +801,10 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           child: TextField(
             key: const Key('searchPlace'),
             controller: _search,
-            onChanged: (_) => setState(() {}),
+            onChanged: (_) {
+              unawaited(_askPlaces());
+              setState(() {});
+            },
             textInputAction: TextInputAction.search,
             decoration: InputDecoration(
               hintText: 'Search a place',
@@ -717,6 +837,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
 
     return TopThenList(
       key: const Key('regionList'),
+      controller: _scroll,
       top: top,
       itemCount: items.length,
       itemBuilder: (_, i) => items[i],
@@ -805,6 +926,49 @@ String _formatName(SourceFormatDto f) => switch (f) {
   SourceFormatDto.shapefile => 'Shapefile',
   SourceFormatDto.pmtiles => 'PMTiles',
 };
+
+/// One other place a search found: a tap shows it.
+class _PlaceRow extends StatelessWidget {
+  const _PlaceRow({super.key, required this.place, required this.onTap});
+
+  final PlaceDto place;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
+    return InkWell(
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: sizes.tile),
+        child: Padding(
+          padding: EdgeInsets.symmetric(
+            horizontal: sizes.pagePad,
+            vertical: sizes.rowPadV,
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(place.name, style: theme.textTheme.titleMedium),
+                    if (place.within.isNotEmpty)
+                      Text(place.within, style: theme.textTheme.bodyMedium),
+                  ],
+                ),
+              ),
+              SizedBox(width: sizes.gap),
+              Icon(Icons.chevron_right, size: sizes.icon),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
 
 /// One pack of the list: its name and who makes it, then its size, that it
 /// is on the device, or what its download is doing. A tap opens its page.
