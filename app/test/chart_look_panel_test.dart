@@ -287,7 +287,8 @@ void main() {
           expect(text(tester, _deep), '12.25');
           for (final words in [
             'Depths',
-            'Your draught plus a margin. The bold line.',
+            'Your draught plus a margin. The bold line. The line follows the '
+                'next depth line on your chart, so it can sit a little deeper.',
             'The water right by the shore.',
             'Open water, from this depth on.',
           ]) {
