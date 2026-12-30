@@ -15,6 +15,7 @@ use dhruva_download::sources::{Format, Pack, Source, SourceList};
 use dhruva_engine::downloads::PackUpdate;
 use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::import_job::{self, JobEnd};
+use dhruva_engine::places::{self, Place};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartCard, ChartHere, ChartHereState, ChartObject,
     ChartProblem, Cm93AreaInfo, DataStoreCause, DataStoreError, DoneCounts, DownloadJob, Engine,
@@ -82,6 +83,8 @@ pub enum BridgeErrorKind {
     /// A download cannot do this now (the pack is already in Downloads,
     /// or it is being moved into place); the message says why.
     Busy,
+    /// A chart server was not reached; the message is the technical reason.
+    Unreachable,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +118,7 @@ impl From<EngineError> for BridgeError {
             EngineError::ImportBusy => BridgeErrorKind::ImportBusy,
             EngineError::NoInternet => BridgeErrorKind::NoInternet,
             EngineError::NoAnswer => BridgeErrorKind::NoAnswer,
+            EngineError::Unreachable(_) => BridgeErrorKind::Unreachable,
             EngineError::Server(_) => BridgeErrorKind::ServerError,
             EngineError::NoRoom { .. } => BridgeErrorKind::NoRoom,
             EngineError::BadArchive(_) => BridgeErrorKind::BadArchive,
@@ -2216,6 +2220,32 @@ pub struct PackBoxDto {
     pub north_deg: f64,
 }
 
+/// A place found by "Search a place".
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceDto {
+    pub name: String,
+    /// "Rhode Island, United States" for a town, the country for a region,
+    /// "" for waters and countries.
+    pub within: String,
+    /// Its area; a town's is a point.
+    pub area: PackBoxDto,
+}
+
+impl From<Place> for PlaceDto {
+    fn from(p: Place) -> Self {
+        PlaceDto {
+            name: p.name,
+            within: p.within,
+            area: PackBoxDto {
+                west_deg: p.west_deg,
+                south_deg: p.south_deg,
+                east_deg: p.east_deg,
+                north_deg: p.north_deg,
+            },
+        }
+    }
+}
+
 /// One downloadable pack of a source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackDto {
@@ -2406,6 +2436,8 @@ pub struct DownloadJobDto {
     pub pause_why: Option<PauseWhyDto>,
     /// Set when `phase` is Failed: why, in plain words.
     pub failed_why: Option<String>,
+    /// The technical reason of a failure, apart from `failed_why`.
+    pub failed_detail: Option<String>,
     pub done_bytes: u64,
     pub total_bytes: u64,
     /// What the pack added; set when `phase` is Done in this run.
@@ -2481,6 +2513,7 @@ impl From<DownloadJob> for DownloadJobDto {
             phase,
             pause_why,
             failed_why,
+            failed_detail: j.failed_detail,
             done_bytes: j.done_bytes,
             total_bytes: j.total_bytes,
             counts: j.counts.map(Into::into),
@@ -2543,6 +2576,9 @@ impl From<PackUpdate> for PackUpdateDto {
         }
     }
 }
+
+/// Places "Search a place" shows at most.
+const MAX_PLACES: usize = 6;
 
 // The engine.
 
@@ -3589,6 +3625,16 @@ impl DhruvaEngine {
     /// built-in one. No network.
     pub fn chart_sources(&self) -> Vec<SourceDto> {
         sources_dto(self.engine.chart_sources())
+    }
+
+    /// At most 6 places for what the user typed, best first, from the list
+    /// built into the engine. No network. Words after a comma narrow by
+    /// what the place is in ("newport, wales").
+    pub fn search_places(&self, query: String) -> Vec<PlaceDto> {
+        places::search(&query, MAX_PLACES)
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
 
     /// Fetch the newest source list ("Refresh list"). `true` when it was
@@ -9014,6 +9060,7 @@ mod tests {
             pack_id: "baltic-kap".into(),
             name: "OpenSeaMap Baltic".into(),
             phase,
+            failed_detail: None,
             done_bytes: 10,
             total_bytes: 100,
             counts: None,
@@ -9047,6 +9094,11 @@ mod tests {
         assert_eq!(j.phase, JobPhaseDto::Failed);
         assert_eq!(j.pause_why, None);
         assert_eq!(j.failed_why.as_deref(), Some("Download damaged: a.kap"));
+        assert_eq!(j.failed_detail, None);
+        let mut why = job(JobPhase::Failed("Download damaged. Try again.".into()));
+        why.failed_detail = Some("a.kap: bad CRC".into());
+        let why = DownloadJobDto::from(why);
+        assert_eq!(why.failed_detail.as_deref(), Some("a.kap: bad CRC"));
 
         assert_eq!(j.counts, None);
         assert_eq!(j.no_room, None);
@@ -9184,6 +9236,19 @@ mod tests {
     }
 
     #[test]
+    fn search_places_gives_at_most_six_with_their_areas() {
+        let (e, dir) = open_test_engine();
+        let found = e.search_places("Mumbai".into());
+        assert_eq!(found[0].name, "Mumbai");
+        assert_eq!(found[0].within, "Maharashtra, India");
+        assert_eq!(found[0].area.west_deg, found[0].area.east_deg);
+        assert_eq!(e.search_places("san".into()).len(), 6);
+        assert!(e.search_places("".into()).is_empty());
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn error_kinds_map() {
         let b = BridgeError::from;
         let e = b(EngineError::NoInternet);
@@ -9192,6 +9257,9 @@ mod tests {
         let e = b(EngineError::NoAnswer);
         assert_eq!(e.kind, BridgeErrorKind::NoAnswer);
         assert_eq!(e.message, "The server stopped responding. Try again.");
+        let e = b(EngineError::Unreachable("CONNECT proxy failed".into()));
+        assert_eq!(e.kind, BridgeErrorKind::Unreachable);
+        assert_eq!(e.message, "CONNECT proxy failed");
         let e = b(EngineError::Server(
             "Server not reachable: example.org".into(),
         ));

@@ -50,6 +50,10 @@ pub enum EngineError {
     /// time limit ran out (#100). The internet may be fine.
     #[error("The server stopped responding. Try again.")]
     NoAnswer,
+    /// A chart server was not reached: a reason other than the two above,
+    /// or no secure connection. The text is the technical reason.
+    #[error("{0}")]
+    Unreachable(String),
     /// A chart server answered with an error or not as asked. The text is
     /// meant to be shown to the user as it is.
     #[error("{0}")]

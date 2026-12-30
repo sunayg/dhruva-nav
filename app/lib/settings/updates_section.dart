@@ -9,6 +9,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../downloads/download_widgets.dart' show serverErrorText;
 import '../downloads/downloads_controller.dart';
 import '../downloads/network_state.dart';
 import '../engine/engine_api.dart';
@@ -174,7 +175,12 @@ class _UpdatesSectionState extends State<UpdatesSection> {
       // A pack may have been removed while the server was asked.
       await _loadPacks();
     } on BridgeError catch (e) {
-      if (mounted) setState(() => _error = errorText(e));
+      final said = serverErrorText(
+        e,
+        'the chart list',
+        answered: "Can't check for updates. Try again later.",
+      );
+      if (mounted) setState(() => _error = said);
     } finally {
       if (mounted) setState(() => _checking = false);
     }
@@ -211,7 +217,8 @@ class _UpdatesSectionState extends State<UpdatesSection> {
             await network.metered() || (await network.unknown() && !anyway);
         await downloads.start(u.pack.sourceId, u.pack.packId, metered: metered);
       } on BridgeError catch (e) {
-        error ??= '${api.chartFolderName(u.pack.folder)}: ${errorText(e)}';
+        final said = serverErrorText(e, 'the chart server');
+        error ??= '${api.chartFolderName(u.pack.folder)}: $said';
       }
     }
     if (mounted) {

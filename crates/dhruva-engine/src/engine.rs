@@ -632,6 +632,10 @@ pub struct OpenHooks {
     /// folders, before it touches them.
     #[doc(hidden)]
     pub before_download_discard: Option<InstallPause>,
+    /// How long a job's commit waits for an open chart import to end, in
+    /// place of the ten minutes.
+    #[doc(hidden)]
+    pub download_import_wait: Option<std::time::Duration>,
 }
 
 impl std::fmt::Debug for OpenHooks {
