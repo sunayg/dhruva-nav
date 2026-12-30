@@ -8,7 +8,7 @@ import '../theme.dart';
 import '../widgets/auto_save_field.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/dhruva_page.dart'
-    show errorText, isDataFileError, notAvailable;
+    show errorText, isDataFileError, notAvailable, notSavedText;
 import '../widgets/segments.dart';
 import 'settings_platform.dart';
 import 'ui_prefs.dart';
@@ -137,7 +137,7 @@ class _MagneticSectionState extends State<MagneticSection> {
     // is done.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!messenger.mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text('Not saved: $message')));
+      messenger.showSnackBar(SnackBar(content: Text(notSavedText(message))));
     });
   }
 
@@ -215,7 +215,7 @@ class _MagneticSectionState extends State<MagneticSection> {
                     Segments<bool>(
                       value: _isManual,
                       choices: const [
-                        (false, 'variation_auto', 'Automatic (WMM)'),
+                        (false, 'variation_auto', 'Automatic'),
                         (true, 'variation_manual', 'Manual'),
                       ],
                       onChanged: (manual) =>
@@ -245,10 +245,26 @@ class _MagneticSectionState extends State<MagneticSection> {
                       ),
                     if (!_isManual) ...[
                       SizedBox(height: sizes.gapLarge),
-                      Text(
-                        '${_model.name}, valid to ${validToText(_model.validToYear)}',
-                        key: const Key('modelLine'),
-                        style: theme.textTheme.titleLarge,
+                      // The button is beside the line where there is room,
+                      // else just under it.
+                      Wrap(
+                        spacing: sizes.gap,
+                        runSpacing: sizes.gapSmall,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            'Magnetic model, valid to '
+                            '${validToText(_model.validToYear)}',
+                            key: const Key('modelLine'),
+                            style: theme.textTheme.titleLarge,
+                          ),
+                          _fileButton(
+                            sizes,
+                            const Key('loadModelFile'),
+                            'Update',
+                            _busy ? null : _loadFile,
+                          ),
+                        ],
                       ),
                       if (_model.fromFile)
                         Text(
@@ -271,40 +287,18 @@ class _MagneticSectionState extends State<MagneticSection> {
                           key: const Key('modelError'),
                           color: warning,
                         ),
-                      SizedBox(height: sizes.gapSmall),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: SizedBox(
-                              height: sizes.button,
-                              child: OutlinedButton(
-                                key: const Key('loadModelFile'),
-                                onPressed: _busy ? null : _loadFile,
-                                child: const FittedBox(
-                                  fit: BoxFit.scaleDown,
-                                  child: Text('Load WMM file', maxLines: 1),
-                                ),
-                              ),
-                            ),
+                      if (_model.fromFile) ...[
+                        SizedBox(height: sizes.gapSmall),
+                        Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: _fileButton(
+                            sizes,
+                            const Key('removeModelFile'),
+                            'Remove file',
+                            _busy ? null : _removeFile,
                           ),
-                          if (_model.fromFile) ...[
-                            SizedBox(width: sizes.gap),
-                            Expanded(
-                              child: SizedBox(
-                                height: sizes.button,
-                                child: OutlinedButton(
-                                  key: const Key('removeModelFile'),
-                                  onPressed: _busy ? null : _removeFile,
-                                  child: const FittedBox(
-                                    fit: BoxFit.scaleDown,
-                                    child: Text('Remove file', maxLines: 1),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
+                        ),
+                      ],
                     ],
                   ],
                 ),
@@ -312,6 +306,20 @@ class _MagneticSectionState extends State<MagneticSection> {
       ],
     );
   }
+
+  Widget _fileButton(
+    DhruvaSizes sizes,
+    Key key,
+    String label,
+    VoidCallback? onPressed,
+  ) => SizedBox(
+    height: sizes.button,
+    child: OutlinedButton(
+      key: key,
+      onPressed: onPressed,
+      child: FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1)),
+    ),
+  );
 
   Widget _note(
     ThemeData theme,

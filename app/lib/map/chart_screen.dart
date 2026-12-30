@@ -66,6 +66,7 @@ import '../plugins/notice_sound.dart';
 import '../plugins/area_pick.dart';
 import '../plugins/panel_units.dart';
 import '../plugins/panel_view.dart';
+import '../plugins/plugin_icon.dart';
 import '../plugins/view_area.dart';
 import '../plugins/panel_widgets.dart' show canPickPlace;
 import '../plugins/place_drag.dart';
@@ -326,6 +327,9 @@ class _ChartScreenState extends State<ChartScreen> {
     boat: () => _fix?.pos,
   );
   Map<String, String> _pluginNames = const {};
+
+  /// The icon names the plugins ask for, read with [_pluginNames].
+  Map<String, String?> _pluginIcons = const {};
   int _pluginReadGen = 0;
   AppLifecycleListener? _lifecycle;
   late final TideStationsController _tides = TideStationsController(
@@ -1398,7 +1402,7 @@ class _ChartScreenState extends State<ChartScreen> {
         (e is BridgeError && e.message == strip?.message)) {
       return;
     }
-    _say('Could not read the marks: ${errorText(e)}');
+    _say(failedText('Could not read the marks', e));
   }
 
   /// Show [message] at the bottom of the map: one slim line, the [action]
@@ -2006,6 +2010,7 @@ class _ChartScreenState extends State<ChartScreen> {
                       api: widget.api,
                       plugin: open.plugin,
                       pluginName: _pluginNames[open.plugin] ?? open.plugin,
+                      icon: _pluginIcons[open.plugin],
                       panel: open.panel,
                       title: info?.title,
                       bearings: mode,
@@ -2278,7 +2283,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void _draftApproved(DraftKindDto kind) {
     if (!mounted) return;
     if (kind != DraftKindDto.route) {
-      _say('Approved');
+      _say('Saved');
       return;
     }
     _sayRouteSaved('Open', () {
@@ -2326,6 +2331,7 @@ class _ChartScreenState extends State<ChartScreen> {
       setState(() {
         _pluginPanels = panels;
         _pluginNames = {for (final i in infos) i.id: i.name};
+        _pluginIcons = {for (final i in infos) i.id: i.icon};
         final side = _pluginSide;
         if (side != null &&
             !panels.any(
@@ -2494,7 +2500,7 @@ class _ChartScreenState extends State<ChartScreen> {
     } catch (e) {
       // Unknown: say so, with no button, rather than stay silent.
       _dataStoreError = DataStoreErrorDto(
-        message: 'Marks, routes and tracks state unknown: ${errorText(e)}',
+        message: failedText('Marks, routes and tracks state unknown', e),
         canStartNew: false,
         cause: DataStoreCauseDto.other,
       );
@@ -4250,6 +4256,7 @@ class _ChartScreenState extends State<ChartScreen> {
             (
               id: '${p.plugin}/${p.panel}',
               label: _panelRowName(p),
+              icon: pluginIcon(_pluginIcons[p.plugin]),
               onTap: () => choose(() => _openPluginPanel(p)),
             ),
         ],
@@ -4460,6 +4467,7 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           plugin: open.plugin,
           pluginName: _pluginNames[open.plugin] ?? open.plugin,
+          icon: _pluginIcons[open.plugin],
           panel: open.panel,
           title: open.title,
           bearings: mode,
@@ -4533,6 +4541,7 @@ class _ChartScreenState extends State<ChartScreen> {
       api: widget.api,
       plugin: p.plugin,
       pluginName: name,
+      icon: _pluginIcons[p.plugin],
       panel: p.panel,
       title: p.title,
       bearings: widget.bearingsListenable?.value ?? BearingMode.trueOnly,
@@ -5231,6 +5240,7 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           plugin: side.plugin,
           pluginName: _pluginNames[side.plugin] ?? side.plugin,
+          icon: _pluginIcons[side.plugin],
           panel: side.panel,
           title: info?.title,
           bearings: mode,

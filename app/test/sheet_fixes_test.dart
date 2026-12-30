@@ -402,12 +402,12 @@ void main() {
       await addMark(tester, at: const LatLonDto(lat: 18.902, lon: 72.83));
       map.move(toLatLngOf(_boat), 14);
       await tester.pump(const Duration(milliseconds: 500));
-      expect(find.byTooltip('Following boat'), findsOneWidget);
+      expect(find.byTooltip('Centred on boat'), findsOneWidget);
       await tapMark(tester);
-      expect(find.byTooltip('Following boat'), findsNothing);
+      expect(find.byTooltip('Centred on boat'), findsNothing);
       await tester.tapAt(const Offset(10, 100));
       await tester.pumpAndSettle();
-      expect(find.byTooltip('Following boat'), findsOneWidget);
+      expect(find.byTooltip('Centred on boat'), findsOneWidget);
     });
 
     testWidgets('station_under_the_tide_sheet_moves_up_$n', (tester) async {

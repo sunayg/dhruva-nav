@@ -307,6 +307,8 @@ void main() {
         expect(find.text('f1.kap: read failed'), findsOneWidget);
         expect(find.byKey(const Key('importResumeButton')), findsOneWidget);
         expect(find.byKey(const Key('importDiscardButton')), findsOneWidget);
+        expect(find.widgetWithText(OutlinedButton, 'Remove'), findsOneWidget);
+        expect(find.text('Discard'), findsNothing);
         expect(
           find.text('Your original files stay where they are.'),
           findsOneWidget,
@@ -322,7 +324,7 @@ void main() {
         await pumpProgress(tester, density, mode);
         await tester.tap(find.byKey(const Key('importDiscardButton')));
         await tester.pumpAndSettle();
-        expect(find.text('Discard the 1.3 GB copied so far?'), findsOneWidget);
+        expect(find.text('Remove the 1.3 GB copied so far?'), findsOneWidget);
         expect(
           find.text('Your original files stay where they are.'),
           findsNWidgets(2),
@@ -336,6 +338,13 @@ void main() {
         // Discard deletes it and leaves the screen.
         await tester.tap(find.byKey(const Key('importDiscardButton')));
         await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('discardConfirm')),
+            matching: find.text('Remove'),
+          ),
+          findsOneWidget,
+        );
         await tester.tap(find.byKey(const Key('discardConfirm')));
         await tester.pumpAndSettle();
         expect(api.importCalls, contains('importDiscard imp1'));

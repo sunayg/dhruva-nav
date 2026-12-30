@@ -18,6 +18,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../engine/engine_api.dart';
+import '../widgets/dhruva_page.dart' show errorText;
 import 'chart_import_platform.dart';
 
 enum ChartImportState {
@@ -552,7 +553,7 @@ class ChartImportController extends ChangeNotifier {
       // Never silent: say why nothing happens.
       _stoppedAgain(
         'Dhruva lost track of where these charts came from. '
-        'Discard this import and import the charts again.',
+        'Remove this import and import the charts again.',
       );
       return;
     }
@@ -844,11 +845,7 @@ class ChartImportController extends ChangeNotifier {
     _samples.clear();
   }
 
-  static String _words(Object e) => switch (e) {
-    BridgeError(message: '') => 'engine error: ${e.kind.name}',
-    BridgeError() => e.message,
-    _ => '$e',
-  };
+  static String _words(Object e) => errorText(e);
 
   bool _disposed = false;
 

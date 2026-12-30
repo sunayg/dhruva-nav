@@ -464,7 +464,7 @@ void main() {
         expect(find.byKey(const Key('cancelEditButton')), findsOneWidget);
         expect(find.textContaining('1 point'), findsOneWidget);
         // The chart does not follow the boat away while drawing.
-        expect(find.byTooltip('Following boat'), findsNothing);
+        expect(find.byTooltip('Centred on boat'), findsNothing);
       });
 
       testWidgets('Info is the tap\'s sheet without plugin buttons ($look)', (
@@ -548,7 +548,7 @@ void main() {
         await tester.pumpAndSettle();
         expect(menu, findsNothing);
         expect(marker, findsNothing);
-        expect(find.byTooltip('Following boat'), findsOneWidget);
+        expect(find.byTooltip('Centred on boat'), findsOneWidget);
       });
 
       testWidgets('an alarm closes it ($look)', (tester) async {
@@ -709,8 +709,8 @@ void main() {
         expect(menu, findsNothing);
         expect(
           size.width > 1000
-              ? find.text('Following boat')
-              : find.byTooltip('Following boat'),
+              ? find.text('Centred on boat')
+              : find.byTooltip('Centred on boat'),
           findsOneWidget,
         );
       });

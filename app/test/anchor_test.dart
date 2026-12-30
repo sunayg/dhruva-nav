@@ -601,6 +601,29 @@ void main() {
     expect(service.stops, 0, reason: 'still armed: keep the service');
   });
 
+  testWidgets('failed_disarm_with_no_words_says_the_watch_is_on', (
+    tester,
+  ) async {
+    await armed(tester);
+    api.emitAnchor(dragging);
+    await tester.pump(const Duration(milliseconds: 100));
+    api.failDisarm = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: '',
+    );
+    await tester.tap(find.byKey(const Key('stopAlarmButton')));
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'Could not turn the anchor watch off. It is still on. '
+        'Something went wrong. Try again.',
+      ),
+      findsWidgets,
+    );
+    expect(find.textContaining('engine error'), findsNothing);
+    expect(service.stops, 0, reason: 'still armed: keep the service');
+  });
+
   testWidgets('service_start_failure_is_shown', (tester) async {
     service.startError = 'Location permission refused';
     await armed(tester);
@@ -1199,6 +1222,23 @@ void main() {
       expect(find.textContaining('panicked'), findsNothing);
       expect(
         find.textContaining('Could not read the anchor watch'),
+        findsWidgets,
+      );
+    });
+
+    testWidgets('a_wordless_error_reading_the_watch_is_a_plain_sentence', (
+      tester,
+    ) async {
+      const silent = BridgeError(kind: BridgeErrorKind.store, message: '');
+      api.failRestoreError = silent;
+      api.failAnchorState = silent;
+      await pumpApp(tester);
+      expect(find.byKey(const Key('restoreErrorBanner')), findsOneWidget);
+      expect(find.textContaining('engine error'), findsNothing);
+      expect(
+        find.textContaining(
+          'Could not read the anchor watch. Something went wrong. Try again.',
+        ),
         findsWidgets,
       );
     });

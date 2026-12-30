@@ -14,8 +14,13 @@ import '../widgets/segments.dart';
 enum MenuPlace { charts, routes, tracks, marks, anchor, settings }
 
 /// A row the menu shows among its own places: one per panel a plugin
-/// offers. [id] keys the row (`menuExtra_<id>`).
-typedef MenuExtra = ({String id, String label, VoidCallback onTap});
+/// offers. [id] keys the row (`menuExtra_<id>`); [icon] is the plugin's.
+typedef MenuExtra = ({
+  String id,
+  String label,
+  IconData icon,
+  VoidCallback onTap,
+});
 
 class MainMenu extends StatelessWidget {
   const MainMenu({
@@ -118,7 +123,7 @@ class MainMenu extends StatelessWidget {
                 subtitle: anchorArmed ? 'Watch on' : null,
               ),
             for (final x in extras)
-              row(Key('menuExtra_${x.id}'), Icons.extension, x.label, x.onTap),
+              row(Key('menuExtra_${x.id}'), x.icon, x.label, x.onTap),
             place(MenuPlace.settings, Icons.settings, 'Settings'),
             SizedBox(height: sizes.gapSmall),
             MenuColours(mode: mode, onSetMode: onSetMode),

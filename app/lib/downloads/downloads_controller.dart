@@ -352,19 +352,13 @@ String sourceLine(SourceDto s) {
 }
 
 /// The source list as rows. A region with more than one form (KAP and
-/// MBTiles) is one row, in the first source that has it. [unavailable]
-/// are sources whose charts need a reader this Dhruva lacks.
-({List<ChartRegion> regions, List<SourceDto> unavailable}) regionsOf(
-  List<SourceDto> sources,
-) {
+/// MBTiles) is one row, in the first source that has it. A source whose
+/// charts need a reader this Dhruva lacks has no rows.
+List<ChartRegion> regionsOf(List<SourceDto> sources) {
   final order = <String>[];
   final byKey = <String, List<ChartForm>>{};
-  final unavailable = <SourceDto>[];
   for (final s in sources) {
-    if (s.needsReader) {
-      unavailable.add(s);
-      continue;
-    }
+    if (s.needsReader) continue;
     for (final p in s.packs) {
       final key = p.region != null
           ? '${s.publisher}|${p.region}'
@@ -390,7 +384,7 @@ String sourceLine(SourceDto s) {
       ChartRegion(key: key, title: forms.first.pack.name, forms: forms),
     );
   }
-  return (regions: regions, unavailable: unavailable);
+  return regions;
 }
 
 /// True when [p] is inside [box]. A box with west > east crosses 180°.

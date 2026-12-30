@@ -96,6 +96,8 @@ struct Spec {
     perms: &'static [Permission],
     hosts: Vec<&'static str>,
     storage_bytes: u64,
+    /// Top-level lines added to its kept `plugin.toml`.
+    extra: &'static str,
 }
 
 fn spec(id: &'static str) -> Spec {
@@ -104,6 +106,7 @@ fn spec(id: &'static str) -> Spec {
         perms: NET,
         hosts: vec![HOST],
         storage_bytes: 64 << 20,
+        extra: "",
     }
 }
 
@@ -134,8 +137,8 @@ fn manifest(s: &Spec) -> String {
     };
     let mut m = format!(
         "id = \"{}\"\nname = \"Net test\"\nversion = \"1.0.0\"\napi = \"0.2.0\"\nauthor = \"A\"\n\
-         licence = \"MIT\"\nsource = \"https://example.org/p\"\ndescription = \"A test.\"\n[permissions]\n",
-        s.id
+         licence = \"MIT\"\nsource = \"https://example.org/p\"\ndescription = \"A test.\"\n{}[permissions]\n",
+        s.id, s.extra
     );
     for p in s.perms {
         let n = match p {
@@ -396,6 +399,29 @@ fn a_listed_host_is_fetched() {
     assert_eq!(body, b"hello");
     assert_eq!(file_bytes, None);
     assert!(headers.iter().any(|(k, v)| k == "x-path" && v == "/x?y=1"));
+}
+
+/// The kept `plugin.toml` is read again for the list and for the hosts: a
+/// top-level key from a later Dhruva must not spoil either.
+#[test]
+fn an_installed_plugin_with_an_unknown_key_lists_starts_and_fetches() {
+    let s = ok_server();
+    let r = Rig::new(
+        &[Spec {
+            extra: "later = \"x\"\n",
+            ..spec(A)
+        }],
+        &s.cert_der,
+        true,
+    );
+    let h = r.up(&[A], &[]);
+    let list = r.engine.plugins();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "Net test");
+    assert!(matches!(
+        r.fetch(&h, A, &url(&s, "/x")),
+        Ok(Reply::Fetched { status: 200, .. })
+    ));
 }
 
 #[test]

@@ -21,7 +21,7 @@ import '../engine/ids.dart';
 import '../theme.dart';
 import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart'
-    show errorText, isDataFileError, notAvailable;
+    show failedText, isDataFileError, notAvailable;
 import '../widgets/dhruva_sheet.dart';
 import 'gpx_import_sheet.dart';
 
@@ -386,7 +386,7 @@ Future<void> importGpx(
       if (context.mounted) {
         // A too-big file says its name once, here.
         final what = e is GpxTooBig ? e.name : 'the file';
-        _say(context, 'Could not open $what: ${errorText(e)}');
+        _say(context, failedText('Could not open $what', e));
       }
       return;
     }
@@ -468,7 +468,7 @@ Future<void> exportGpx(
         context,
         isDataFileError(api, e)
             ? notAvailable
-            : 'Could not export: ${errorText(e)}',
+            : failedText('Could not export', e),
       );
     }
   } finally {

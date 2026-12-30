@@ -68,7 +68,7 @@ void main() {
       await pumpMenu(
         tester,
         showCharts: wide,
-        extras: [(id: 'a/b', label: 'Weather', onTap: () {})],
+        extras: [(id: 'a/b', label: 'Weather', icon: Icons.air, onTap: () {})],
       );
       final keys = [
         if (wide) 'menuPlace_charts',

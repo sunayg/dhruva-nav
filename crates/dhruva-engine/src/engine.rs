@@ -5743,7 +5743,7 @@ impl Engine {
     /// Clear the MOB: every mark is kept as a waypoint.
     ///
     /// Each mark is upserted as a waypoint in main (named
-    /// `MOB {n} {HH:MM}Z` from the UTC time of its press, symbol `mob`, the
+    /// `MOB {n} {HH:MM}` from the local time of its press, symbol `mob`, the
     /// mark's id as id, so a retry never duplicates), with `core` released;
     /// then the saved MOB is deleted from the safety file. A mark whose
     /// position is still pending is saved at its last known position, with
@@ -5753,9 +5753,13 @@ impl Engine {
     /// nothing. The MOB track keeps recording. A route suspended by the MOB
     /// is offered in the report and kept until `resume_suspended_route` or
     /// `discard_suspended_route`.
-    pub fn clear_mob(&self) -> Result<MobClearReport> {
+    ///
+    /// `utc_offset_min` is the device's offset from UTC (east positive),
+    /// used only for the saved marks' names (see [`mob_mark_name`]). No
+    /// value makes the clear fail.
+    pub fn clear_mob(&self, utc_offset_min: i32) -> Result<MobClearReport> {
         let mut saved = false;
-        let result = self.clear_mob_saving(&mut saved);
+        let result = self.clear_mob_saving(utc_offset_min, &mut saved);
         // The kept marks are new marks: the app asks for them again. Also
         // when the clear then failed, as they are saved all the same.
         if saved {
@@ -5766,7 +5770,7 @@ impl Engine {
     }
 
     /// [`Engine::clear_mob`]; sets `saved` once a mark is in main.
-    fn clear_mob_saving(&self, saved: &mut bool) -> Result<MobClearReport> {
+    fn clear_mob_saving(&self, utc_offset_min: i32, saved: &mut bool) -> Result<MobClearReport> {
         // The order (spec 4.2): copy the marks under `core`; save them in
         // main with `core` released (never wait for main under `core`);
         // then under `core` delete the MOB, unless it moved meanwhile.
@@ -5778,7 +5782,7 @@ impl Engine {
                 let now = (self.inner.clock)();
                 let mut core = lock_core(&self.inner.core);
                 core.rebase(now);
-                let Some(plan) = self.inner.plan_clear(&mut core, now)? else {
+                let Some(plan) = self.inner.plan_clear(&mut core, now, utc_offset_min)? else {
                     return Ok(MobClearReport::default());
                 };
                 drop(core);
@@ -8489,7 +8493,12 @@ impl Inner {
     /// the safety file first: the file is only removed once the safety file
     /// has that MOB, or a kill after a failed clear would bring back an
     /// older MOB (or none).
-    fn plan_clear(&self, core: &mut Core, now: DateTime<Utc>) -> Result<Option<ClearPlan>> {
+    fn plan_clear(
+        &self,
+        core: &mut Core,
+        now: DateTime<Utc>,
+        utc_offset_min: i32,
+    ) -> Result<Option<ClearPlan>> {
         let MobState::Active(active) = core.mob.state() else {
             return Ok(None);
         };
@@ -8517,7 +8526,7 @@ impl Inner {
             report.saved.push(m.id);
             waypoints.push(Waypoint {
                 id: m.id,
-                name: format!("MOB {} {}Z", m.number, m.pressed_at.format("%H:%M")),
+                name: mob_mark_name(m.number, m.pressed_at, utc_offset_min),
                 pos,
                 sym: Some("mob".into()),
                 note,
@@ -9268,6 +9277,21 @@ fn sidecar_lost(detail: String, now: DateTime<Utc>) -> MobRestore {
         copied: true,
         from_sidecar: false,
     }
+}
+
+/// The widest offset from UTC taken as real (the zones in use are -12 to +14
+/// hours).
+const MAX_UTC_OFFSET_MIN: u32 = 18 * 60;
+
+/// `MOB {n} {HH:MM}`: a saved mark's name, with the time of its press in the
+/// device's local time. An absurd offset gives UTC instead, marked `Z`.
+fn mob_mark_name(number: u32, pressed_at: DateTime<Utc>, utc_offset_min: i32) -> String {
+    let (at, zone) = if utc_offset_min.unsigned_abs() <= MAX_UTC_OFFSET_MIN {
+        (pressed_at + Duration::minutes(utc_offset_min.into()), "")
+    } else {
+        (pressed_at, "Z")
+    };
+    format!("MOB {number} {}{zone}", at.format("%H:%M"))
 }
 
 /// The name of the track a MOB press starts.

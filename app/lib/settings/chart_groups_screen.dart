@@ -49,7 +49,7 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
       autoOn = _api.autoChartGroupsOn();
       auto = autoOn ? _api.listAutoChartGroups() : const [];
     } catch (e) {
-      error = 'Could not read the chart groups: ${errorText(e)}';
+      error = failedText('Could not read the chart groups', e);
     }
     if (!mounted) return;
     setState(() {

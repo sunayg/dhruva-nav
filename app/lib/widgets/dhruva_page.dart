@@ -7,7 +7,9 @@ import '../layout/sidebar.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
 import 'clear_dialog.dart';
+import 'icon_title.dart';
 import 'simulator_banner.dart';
+import 'wrong_text.dart';
 
 /// A full screen other than the chart: the SIMULATOR banner on top while
 /// simulating, then a big Back button with the [title], then [child].
@@ -18,12 +20,16 @@ class DhruvaPage extends StatelessWidget {
     required this.title,
     required this.child,
     this.actions = const [],
+    this.icon,
   });
 
   final EngineApi api;
   final String title;
   final Widget child;
   final List<Widget> actions;
+
+  /// Decoration before the title, shown where the title has room for it.
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
@@ -62,10 +68,10 @@ class DhruvaPage extends StatelessWidget {
                 ),
                 SizedBox(width: sizes.pageHeaderPad),
                 Expanded(
-                  child: Text(
-                    title,
+                  child: IconTitle(
+                    icon: icon,
+                    title: title,
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: sizes.pageTitle(Theme.of(context).textTheme),
                   ),
                 ),
@@ -114,8 +120,9 @@ class DhruvaPage extends StatelessWidget {
                       ),
                       SizedBox(width: DhruvaSizes.of(context).pageHeaderPad),
                       Expanded(
-                        child: Text(
-                          title,
+                        child: IconTitle(
+                          icon: icon,
+                          title: title,
                           style: DhruvaSizes.of(context)
                               .pageTitle(Theme.of(context).textTheme),
                         ),
@@ -138,10 +145,28 @@ class DhruvaPage extends StatelessWidget {
 /// A failed engine call in words (a BridgeError's message, or anything
 /// else, e.g. a Rust panic).
 String errorText(Object e) => switch (e) {
-  BridgeError(message: '') => 'engine error: ${e.kind.name}',
+  BridgeError(message: '') => _noWords(e),
   BridgeError() => e.message,
   _ => '$e',
 };
+
+const _tryAgain = 'Try again.';
+
+/// An engine error with no words of its own: the kind is for the log only.
+String _noWords(BridgeError e) {
+  debugPrint('Engine error: ${e.kind.name}');
+  return somethingWentWrongText;
+}
+
+/// "[what]: why", or "[what]. Try again." when the engine gave no words.
+String failedText(String what, Object e) {
+  final why = errorText(e);
+  return why == somethingWentWrongText ? '$what. $_tryAgain' : '$what: $why';
+}
+
+/// A save that was refused, with [why] from [errorText] or a field's check.
+String notSavedText(String why) =>
+    why == somethingWentWrongText ? 'Not saved. $_tryAgain' : 'Not saved: $why';
 
 /// Said instead of the reason while the data file is down: the strip on top
 /// has said why.
