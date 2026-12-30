@@ -350,6 +350,14 @@ void main() {
           await tester.pumpAndSettle();
           for (final k in ['all', 'g1', 'g2']) {
             final row = find.byKey(Key('groupChoice_$k'));
+            // The sheet is low here: a later row may be a scroll away.
+            await tester.scrollUntilVisible(
+              row,
+              50,
+              scrollable: find
+                  .descendant(of: sheet, matching: find.byType(Scrollable))
+                  .first,
+            );
             expect(
               tester.getSize(row).height,
               greaterThanOrEqualTo(sizes.sheetRow),

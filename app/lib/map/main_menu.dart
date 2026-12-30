@@ -112,48 +112,71 @@ class MainMenu extends StatelessWidget {
         ),
     ];
 
-    Widget place(MenuPlace p, IconData icon, String label, {Widget? dot}) =>
-        ListTile(
-          key: Key('menuPlace_${p.name}'),
-          // Close-set, so a narrow sheet still has room for the word.
-          contentPadding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
-          horizontalTitleGap: sizes.gapSmall,
-          minLeadingWidth: 0,
-          leading: Icon(icon),
-          title: Text(label),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (dot != null) ...[dot, SizedBox(width: sizes.gapSmall)],
-              const Icon(Icons.chevron_right),
-            ],
-          ),
-          onTap: () => onPlace(p),
-        );
-
-    final places = <Widget>[
-      if (showCharts) place(MenuPlace.charts, Icons.map, 'Charts'),
-      place(MenuPlace.marks, Icons.place, 'Marks'),
-      place(MenuPlace.routes, Icons.route, 'Routes'),
-      place(
-        MenuPlace.tracks,
-        Icons.timeline,
-        'Tracks',
-        dot: recording ? _dot(const Key('tracksDot'), red, sizes) : null,
-      ),
-      place(MenuPlace.settings, Icons.settings, 'Settings'),
-      for (final x in extras)
-        ListTile(
-          key: Key('menuExtra_${x.id}'),
-          contentPadding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
-          horizontalTitleGap: sizes.gapSmall,
-          minLeadingWidth: 0,
-          leading: const Icon(Icons.extension),
-          title: Text(x.label),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: x.onTap,
-        ),
+    final shown = [
+      if (showCharts) (MenuPlace.charts, Icons.map, 'Charts'),
+      (MenuPlace.marks, Icons.place, 'Marks'),
+      (MenuPlace.routes, Icons.route, 'Routes'),
+      (MenuPlace.tracks, Icons.timeline, 'Tracks'),
+      (MenuPlace.settings, Icons.settings, 'Settings'),
     ];
+
+    /// The place rows in a menu [width] wide. Where a word would break, the
+    /// arrows go first, then the icons.
+    List<Widget> places(double width) {
+      final word = _longestWord(context, [
+        for (final (_, _, label) in shown) label,
+        for (final x in extras) x.label,
+      ]);
+      // A picture and the gap beside it.
+      final picture = sizes.icon + sizes.gapSmall;
+      final room = width - 2 * sizes.gapSmall;
+      final arrow = word <= room - 2 * picture;
+      final icon = arrow || word <= room - picture;
+
+      Widget row(
+        String key,
+        IconData leading,
+        String label,
+        VoidCallback onTap, {
+        Widget? dot,
+      }) => ListTile(
+        key: Key(key),
+        // Close-set, so a narrow sheet still has room for the word.
+        contentPadding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+        horizontalTitleGap: sizes.gapSmall,
+        minLeadingWidth: 0,
+        leading: icon ? Icon(leading) : null,
+        title: Text(label),
+        trailing: dot == null && !arrow
+            ? null
+            : Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (dot != null) ...[
+                    dot,
+                    if (arrow) SizedBox(width: sizes.gapSmall),
+                  ],
+                  if (arrow) const Icon(Icons.chevron_right),
+                ],
+              ),
+        onTap: onTap,
+      );
+
+      return [
+        for (final (p, leading, label) in shown)
+          row(
+            'menuPlace_${p.name}',
+            leading,
+            label,
+            () => onPlace(p),
+            dot: p == MenuPlace.tracks && recording
+                ? _dot(const Key('tracksDot'), red, sizes)
+                : null,
+          ),
+        for (final x in extras)
+          row('menuExtra_${x.id}', Icons.extension, x.label, x.onTap),
+      ];
+    }
 
     // On a short screen (a phone held sideways) the place rows come first:
     // the sheet scrolls, and they must be in view when it opens.
@@ -162,42 +185,65 @@ class MainMenu extends StatelessWidget {
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.all(sizes.gapSmall),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (short) ...places,
-            if (short) SizedBox(height: sizes.gapSmall),
-            _ActionButtons(actions),
-            if (noPosition && (onMarkHere != null || !recording))
-              Padding(
-                padding: EdgeInsets.only(top: sizes.gapSmall),
-                child: Text(
-                  onMarkHere == null
-                      ? 'Start track needs GPS.'
-                      : recording
-                      ? 'Mark here needs GPS.'
-                      : 'Mark here and Start track need GPS.',
-                  key: const Key('menuNeedsGps'),
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyMedium?.copyWith(color: grey),
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final rows = places(box.maxWidth);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (short) ...rows,
+                if (short) SizedBox(height: sizes.gapSmall),
+                _ActionButtons(actions),
+                if (noPosition && (onMarkHere != null || !recording))
+                  Padding(
+                    padding: EdgeInsets.only(top: sizes.gapSmall),
+                    child: Text(
+                      onMarkHere == null
+                          ? 'Start track needs GPS.'
+                          : recording
+                          ? 'Mark here needs GPS.'
+                          : 'Mark here and Start track need GPS.',
+                      key: const Key('menuNeedsGps'),
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(color: grey),
+                    ),
+                  ),
+                SizedBox(height: sizes.gapSmall * 2),
+                Segments<ColourModeDto>(
+                  value: mode,
+                  choices: const [
+                    (ColourModeDto.day, 'colourChoice_day', 'Day'),
+                    (ColourModeDto.dusk, 'colourChoice_dusk', 'Dusk'),
+                    (ColourModeDto.night, 'colourChoice_night', 'Night'),
+                  ],
+                  onChanged: onSetMode,
                 ),
-              ),
-            SizedBox(height: sizes.gapSmall * 2),
-            Segments<ColourModeDto>(
-              value: mode,
-              choices: const [
-                (ColourModeDto.day, 'colourChoice_day', 'Day'),
-                (ColourModeDto.dusk, 'colourChoice_dusk', 'Dusk'),
-                (ColourModeDto.night, 'colourChoice_night', 'Night'),
+                if (!short) ...[SizedBox(height: sizes.gapSmall), ...rows],
               ],
-              onChanged: onSetMode,
-            ),
-            if (!short) ...[SizedBox(height: sizes.gapSmall), ...places],
-          ],
+            );
+          },
         ),
       ),
     );
+  }
+
+  /// The width of the longest word in [labels], as a row shows them.
+  double _longestWord(BuildContext context, List<String> labels) {
+    final style =
+        ListTileTheme.of(context).titleTextStyle ??
+        Theme.of(context).textTheme.bodyLarge;
+    var width = 0.0;
+    for (final label in labels) {
+      final painter = TextPainter(
+        text: TextSpan(text: label, style: style),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      width = math.max(width, painter.minIntrinsicWidth);
+      painter.dispose();
+    }
+    return width;
   }
 
   Widget _dot(Key key, Color colour, DhruvaSizes sizes) => Container(
