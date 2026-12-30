@@ -169,3 +169,7 @@ included:
   and saved route names are new. Leave these alone.
 - Start the edits only after both PRs are in `main`, then check whether
   "In drafts" is still shown anywhere.
+
+"Improve routes, tracks and message bars" (dhruva-nav PR 325): the rename
+fields' button is "Save", not "OK", and chart messages say "Zoom" and "Switch
+on". PR 324 also changes route names and messages. Keep the text of both.
