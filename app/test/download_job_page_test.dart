@@ -38,6 +38,7 @@ DownloadJobDto job(
   DoneCountsDto? counts,
   NoRoomDto? noRoom,
   bool waitingForScan = false,
+  String? detail,
 }) => DownloadJobDto(
   id: id,
   sourceId: sourceId,
@@ -46,6 +47,7 @@ DownloadJobDto job(
   phase: phase,
   pauseWhy: why,
   failedWhy: failed,
+  failedDetail: detail,
   doneBytes: mb(done),
   totalBytes: mb(total),
   counts: counts,
@@ -483,6 +485,51 @@ void main() {
           expect(find.text('Discard the download?'), findsOneWidget);
         });
 
+        testWidgets('a_failed_job_has_its_reason_under_details_$where', (
+          tester,
+        ) async {
+          for (final unknown in [false, true]) {
+            final failed = job(
+              'x$unknown',
+              JobPhaseDto.failed,
+              sourceId: unknown ? 'gone' : 'osm-kap',
+              packId: unknown ? 'gone-kap' : 'baltic-kap',
+              done: 0,
+              failed: "Can't reach OpenSeaMap. Check the internet.",
+              detail: 'CONNECT proxy failed: 403',
+            );
+            api.jobs = [failed];
+            controller.dispose();
+            controller = DownloadsController(api: api, now: () => now);
+            await tester.pumpWidget(const SizedBox());
+            await pump(
+              tester,
+              mode: mode,
+              density: density,
+              linux: linux,
+              unknownPack: unknown,
+              job: unknown ? failed : null,
+            );
+            expect(find.byKey(const Key('failReason')), findsNothing);
+            await tester.tap(find.byKey(const Key('detailsButton')));
+            await settle(tester);
+            expect(find.text('Reason'), findsOneWidget);
+            expect(
+              tester.widget<Text>(find.byKey(const Key('failReason'))).data,
+              'CONNECT proxy failed: 403',
+            );
+            // A pack the list no longer has: only the reason is known.
+            expect(
+              find.byKey(const Key('licence')),
+              unknown ? findsNothing : findsOneWidget,
+            );
+            expectTapFloor(tester, density);
+            if (mode == ColourModeDto.night) {
+              expectNoWhite(tester, find.byType(DownloadScreen));
+            }
+          }
+        });
+
         testWidgets('again_over_the_other_form_asks_$where', (tester) async {
           // #99: the other form of the region is in its folder now.
           api.jobs = [
@@ -628,6 +675,8 @@ void main() {
           );
           expect(find.text('Old pack'), findsOneWidget);
           expect(line(tester), '342 of 815 MB · Paused');
+          // No reason to give, so nothing under Details.
+          expect(find.byKey(const Key('detailsButton')), findsNothing);
           expect(find.byKey(const Key('resumex')), findsOneWidget);
           await tester.tap(find.byKey(const Key('cancelx')));
           await settleDialog(tester);

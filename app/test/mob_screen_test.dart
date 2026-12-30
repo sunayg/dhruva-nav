@@ -591,12 +591,36 @@ void main() {
           await tester.tap(find.text('Clear'));
           await tester.pumpAndSettle();
           expect(screen, findsNothing);
-          expect(find.text('Resume route Harbour run?'), findsOneWidget);
+          expect(find.text('Resume Harbour run?'), findsOneWidget);
           expect(api.mobCalls, ['clearMob']);
+          // Resume is filled, Not now outlined, both as tall.
+          final yes = find.byKey(const Key('resumeRouteButton'));
+          final no = find.byKey(const Key('notNowButton'));
+          Color bg(Finder f) => tester
+              .widget<FilledButton>(f)
+              .style!
+              .backgroundColor!
+              .resolve({})!;
+          final theme = Theme.of(tester.element(yes));
+          final colors = theme.extension<DhruvaColors>()!;
+          expect(bg(yes), colors.alarmSilenceBackground);
+          expect(bg(no), colors.alarmBackground);
+          expect(bg(yes), isNot(bg(no)));
+          final side = tester
+              .widget<FilledButton>(no)
+              .style!
+              .side!
+              .resolve({})!;
+          expect(side.color, colors.alarmText);
+          expect(
+            tester.widget<FilledButton>(no).style!.foregroundColor!.resolve({}),
+            colors.alarmText,
+          );
+          expect(tester.getSize(yes).height, tester.getSize(no).height);
           await tester.tap(find.text('Resume'));
           await tester.pumpAndSettle();
           expect(api.mobCalls, ['clearMob', 'resumeSuspendedRoute']);
-          expect(find.textContaining('Resume route'), findsNothing);
+          expect(find.textContaining('Resume '), findsNothing);
         });
 
         testWidgets('clear_route_not_now_drops_it', (tester) async {
@@ -608,7 +632,7 @@ void main() {
           await tester.tap(find.text('Not now'));
           await tester.pumpAndSettle();
           expect(api.mobCalls, ['clearMob', 'discardSuspendedRoute']);
-          expect(find.textContaining('Resume route'), findsNothing);
+          expect(find.textContaining('Resume '), findsNothing);
         });
 
         testWidgets('clear_without_a_route_asks_nothing_more', (tester) async {
@@ -617,7 +641,7 @@ void main() {
           await holdClear(tester);
           await tester.tap(find.text('Clear'));
           await tester.pumpAndSettle();
-          expect(find.textContaining('Resume route'), findsNothing);
+          expect(find.textContaining('Resume '), findsNothing);
           expect(screen, findsNothing);
         });
 
@@ -1847,7 +1871,7 @@ void main() {
             await tester.pumpAndSettle();
             final panel = find.byKey(const Key('mobClearedPanel'));
             expect(panel, findsOneWidget);
-            expect(find.text('Resume route Harbour run?'), findsOneWidget);
+            expect(find.text('Resume Harbour run?'), findsOneWidget);
             final found = _coloursUnder(tester.element(panel));
             expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: '$found');

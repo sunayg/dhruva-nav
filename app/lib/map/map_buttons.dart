@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../layout/sidebar.dart';
 import '../mob/mob_button.dart';
 import '../theme.dart';
+import 'place_menu.dart';
 import 'group_button.dart';
 
 /// The MOB button first, the chart group button, then Menu and Centre over the chart: big
@@ -118,6 +119,13 @@ class MapButtons extends StatelessWidget {
           _build(context, buttons, box.maxHeight, box.maxWidth),
     );
   }
+
+  /// A press on Centre is not one outside the menu of a place: the chart
+  /// screen closes it, so following is not turned off by the press.
+  static Widget _asMenu(Key key, Widget button) =>
+      key == const Key('centreButton')
+      ? TapRegion(groupId: PlaceMenuPopup.group, child: button)
+      : button;
 
   /// The height and width of each thing in the columns, MOB first, at the
   /// sizes the buttons have when they wrap.
@@ -243,17 +251,20 @@ class MapButtons extends StatelessWidget {
               // screen.
               child: column(0, [
                 for (final (key, tip, icon, onTap) in buttons)
-                  IconButton(
-                    key: key,
-                    tooltip: tip,
-                    constraints: BoxConstraints.tightFor(
-                      width: sizes.fab,
-                      height: sizes.fab,
+                  _asMenu(
+                    key,
+                    IconButton(
+                      key: key,
+                      tooltip: tip,
+                      constraints: BoxConstraints.tightFor(
+                        width: sizes.fab,
+                        height: sizes.fab,
+                      ),
+                      padding: EdgeInsets.zero,
+                      iconSize: sizes.fabIcon,
+                      onPressed: onTap,
+                      icon: Icon(icon),
                     ),
-                    padding: EdgeInsets.zero,
-                    iconSize: sizes.fabIcon,
-                    onPressed: onTap,
-                    icon: Icon(icon),
                   ),
               ]),
             ),
@@ -261,17 +272,20 @@ class MapButtons extends StatelessWidget {
         : [
             groupFit,
             for (final (key, tip, icon, onTap) in buttons)
-              fit(
-                FloatingActionButton(
-                  key: key,
-                  heroTag: null,
-                  tooltip: tip,
-                  onPressed: onTap,
-                  // Off: faded, or it would look ready to press.
-                  foregroundColor: onTap == null
-                      ? theme.colorScheme.onSurface.withValues(alpha: 0.38)
-                      : null,
-                  child: Icon(icon),
+              _asMenu(
+                key,
+                fit(
+                  FloatingActionButton(
+                    key: key,
+                    heroTag: null,
+                    tooltip: tip,
+                    onPressed: onTap,
+                    // Off: faded, or it would look ready to press.
+                    foregroundColor: onTap == null
+                        ? theme.colorScheme.onSurface.withValues(alpha: 0.38)
+                        : null,
+                    child: Icon(icon),
+                  ),
                 ),
               ),
           ];

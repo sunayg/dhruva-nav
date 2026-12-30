@@ -55,6 +55,7 @@ class DhruvaApp extends StatefulWidget {
     this.initialSize = UiSize.auto,
     this.initialInstrumentsFolded = false,
     this.initialSidebarFolded = false,
+    this.initialHoldHintSeen = false,
     this.initialBearings = BearingMode.trueOnly,
     this.initialChartView,
     this.uiPrefsStore,
@@ -100,6 +101,9 @@ class DhruvaApp extends StatefulWidget {
 
   /// Whether the sidebar (wide windows) starts folded.
   final bool initialSidebarFolded;
+
+  /// "Hold for more" was said on this device before.
+  final bool initialHoldHintSeen;
   final BearingMode initialBearings;
 
   /// Where the chart was looking last time; the whole world when null.
@@ -264,6 +268,13 @@ class _DhruvaAppState extends State<DhruvaApp> {
       widget.uiPrefsStore?.saveInstrumentsFolded(folded),
       'Instrument fold',
     );
+  }
+
+  late var _holdHintSeen = widget.initialHoldHintSeen;
+
+  void _holdHintShown() {
+    _holdHintSeen = true;
+    _save(widget.uiPrefsStore?.saveHoldHintSeen(), 'Hold hint');
   }
 
   void _setSidebarFolded(bool folded) {
@@ -514,6 +525,8 @@ class _DhruvaAppState extends State<DhruvaApp> {
         onSetFolded: _setFolded,
         sidebarFoldedListenable: _sidebarFoldedNotifier,
         onSetSidebarFolded: _setSidebarFolded,
+        holdHintSeen: _holdHintSeen,
+        onHoldHintShown: _holdHintShown,
         mapController: widget.mapController,
         initialView: widget.initialChartView,
         onViewChanged: _setChartView,

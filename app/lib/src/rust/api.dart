@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `plugin_state_dto`, `quantity_dto`, `source_entries`, `sources_dto`, `start_field_tile`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -546,6 +546,17 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// `req`), or cancelled (`path` none). Opens the file, so it is async.
   Future<void> pluginFilePicked({required PlatformInt64 req, String? path});
 
+  /// Whether anything `plugin` draws touches the view, or it draws
+  /// nothing. `west` to `east` run eastwards and may pass 180. A quick
+  /// read, for every move of the chart.
+  bool pluginInView({
+    required String plugin,
+    required double west,
+    required double south,
+    required double east,
+    required double north,
+  });
+
   /// Check a package (the bytes of a `.dhruvaplugin` file) and describe
   /// it for the install screen. The bytes wait in a file under the data
   /// folder until `plugin_install`, or until the offer runs out (10
@@ -613,6 +624,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The buttons plugins have on a tapped place, in the order to show them.
   List<PlaceButtonDto> pluginPlaceButtons();
 
+  /// The places of plugin panels that can be dragged on the chart: those
+  /// of a layer that is drawn. Reads the plugin database.
+  Future<List<PluginPlaceDto>> pluginPlaces();
+
   /// A person pressed a button on the chart.
   Future<void> pluginPressChartButton({
     required String plugin,
@@ -626,6 +641,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required String command,
     required LatLonDto at,
     String? name,
+  });
+
+  /// A person pressed a panel button with the hint `saves` = `route`;
+  /// `label` is what the app showed on it. Refused as `plugin_ui` is.
+  Future<void> pluginPressSave({
+    required String plugin,
+    required String panel,
+    required String node,
+    required String label,
   });
 
   /// Delete a plugin, its settings, its files and its compiled code.
@@ -715,7 +739,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// The newest `max` points of the track being recorded, oldest first;
   /// empty when none records. Not sync: it reads the main file.
-  Future<List<LatLonDto>> recordingPath({required int max});
+  Future<List<TrackPointDto>> recordingPath({required int max});
+
+  /// A track records, but no fix it could record has come for 15 s, or
+  /// none at all.
+  bool recordingPaused();
 
   String? recordingTrack();
 
@@ -737,6 +765,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required String folder,
     required String name,
   });
+
+  /// Give a route a new name (trimmed; blank is refused). A followed
+  /// route keeps its place. Not sync: it writes to disk.
+  Future<void> renameRoute({required String id, required String name});
+
+  /// Give a track a new name (trimmed; blank is refused). Recording goes
+  /// on. Not sync: it writes to disk.
+  Future<void> renameTrack({required String id, required String name});
 
   /// PNG of one raster band for one tile, or null when it draws nothing
   /// there. Async, like `render_tile`. A band out of range is invalidInput.
@@ -797,11 +833,19 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   S52SettingsDto s52Settings();
 
+  /// The colour ids (indexes into [`Self::s52_colours`], in fours) of
+  /// water shallower than the safety depth.
+  Uint16List s52ShallowColours();
+
   /// Every S-52 symbol, indexed by id.
   List<S52SymbolDto> s52Symbols();
 
   /// Insert or update by id. A blank or duplicate name is InvalidInput.
   Future<void> saveChartGroup({required ChartGroupDto g});
+
+  /// Save the route of a `draftToSave` event. If it fails the draft waits
+  /// in `drafts()` for the person's approval.
+  Future<void> savePressedDraft({required String id});
 
   Future<void> saveRoute({required RouteDto r});
 
@@ -810,6 +854,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<void> saveS52Depths({required S52SettingsDto s});
 
   Future<void> saveWaypoint({required WaypointDto w});
+
+  /// At most 6 places for what the user typed, best first, from the list
+  /// built into the engine. No network. Words after a comma narrow by
+  /// what the place is in ("newport, wales").
+  Future<List<PlaceDto>> searchPlaces({required String query});
 
   /// `None` is all charts; an unknown id is InvalidInput.
   Future<void> setActiveChartGroup({String? id});
@@ -923,6 +972,14 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   void stopTrack();
 
+  /// A name for a new route, after the marks at its ends, else
+  /// `fallback`; with a number if it is taken. Not sync.
+  Future<String> suggestRouteName({
+    required LatLonDto from,
+    required LatLonDto to,
+    required String fallback,
+  });
+
   /// A one-off notice about the data file (a missing file was replaced).
   String? takeDataNotice();
 
@@ -969,6 +1026,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Take back the last move of a MOB mark. A mark first placed by hand
   /// goes back to pending.
   void undoMobMove({required String id});
+
+  /// Take back the last route `save_pressed_draft` saved. Refused
+  /// (`invalidInput`) if it is followed or was changed.
+  Future<void> undoSavedDraft({required String id});
 
   VariationDto variationAt({required double lat, required double lon});
 
@@ -1184,6 +1245,9 @@ enum BridgeErrorKind {
   /// A download cannot do this now (the pack is already in Downloads,
   /// or it is being moved into place); the message says why.
   busy,
+
+  /// A chart server was not reached; the message is the technical reason.
+  unreachable,
 }
 
 enum ButtonStyleDto { normal, primary, danger }
@@ -1536,6 +1600,12 @@ class ChartObjectDto {
   /// A danger or a rule about the place: told whatever the tap was for.
   final bool notice;
 
+  /// A wreck, rock or obstruction whose depth the chart does not give.
+  final bool depthUnknown;
+
+  /// How it sits to the water ("Covers and uncovers"), if the chart says.
+  final String? waterLevel;
+
   const ChartObjectDto({
     required this.classAcronym,
     required this.className,
@@ -1548,6 +1618,8 @@ class ChartObjectDto {
     this.lightLines = const [],
     this.soundingM,
     this.notice = false,
+    this.depthUnknown = false,
+    this.waterLevel,
   });
 
   @override
@@ -1562,7 +1634,9 @@ class ChartObjectDto {
       kind.hashCode ^
       lightLines.hashCode ^
       soundingM.hashCode ^
-      notice.hashCode;
+      notice.hashCode ^
+      depthUnknown.hashCode ^
+      waterLevel.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1579,7 +1653,9 @@ class ChartObjectDto {
           kind == other.kind &&
           lightLines == other.lightLines &&
           soundingM == other.soundingM &&
-          notice == other.notice;
+          notice == other.notice &&
+          depthUnknown == other.depthUnknown &&
+          waterLevel == other.waterLevel;
 }
 
 /// The kind of a chart error (the engine's `ChartProblem`).
@@ -1768,6 +1844,9 @@ class DownloadJobDto {
 
   /// Set when `phase` is Failed: why, in plain words.
   final String? failedWhy;
+
+  /// The technical reason of a failure, apart from `failed_why`.
+  final String? failedDetail;
   final BigInt doneBytes;
   final BigInt totalBytes;
 
@@ -1802,6 +1881,7 @@ class DownloadJobDto {
     required this.phase,
     this.pauseWhy,
     this.failedWhy,
+    this.failedDetail,
     required this.doneBytes,
     required this.totalBytes,
     this.counts,
@@ -1821,6 +1901,7 @@ class DownloadJobDto {
       phase.hashCode ^
       pauseWhy.hashCode ^
       failedWhy.hashCode ^
+      failedDetail.hashCode ^
       doneBytes.hashCode ^
       totalBytes.hashCode ^
       counts.hashCode ^
@@ -1842,6 +1923,7 @@ class DownloadJobDto {
           phase == other.phase &&
           pauseWhy == other.pauseWhy &&
           failedWhy == other.failedWhy &&
+          failedDetail == other.failedDetail &&
           doneBytes == other.doneBytes &&
           totalBytes == other.totalBytes &&
           counts == other.counts &&
@@ -3602,6 +3684,10 @@ class ObjectsAtDto {
   /// water.
   final int? main;
 
+  /// The tap was on something drawn, not only land, a depth or the
+  /// chart's own metadata.
+  final bool onObject;
+
   /// The depth at the point, metres; null when the chart does not say.
   /// `depth_max_m` alone is null when only the least depth is known.
   final double? depthMinM;
@@ -3612,6 +3698,7 @@ class ObjectsAtDto {
     required this.objects,
     this.areas = const [],
     this.main,
+    this.onObject = false,
     this.depthMinM,
     this.depthMaxM,
   });
@@ -3622,6 +3709,7 @@ class ObjectsAtDto {
       objects.hashCode ^
       areas.hashCode ^
       main.hashCode ^
+      onObject.hashCode ^
       depthMinM.hashCode ^
       depthMaxM.hashCode;
 
@@ -3634,6 +3722,7 @@ class ObjectsAtDto {
           objects == other.objects &&
           areas == other.areas &&
           main == other.main &&
+          onObject == other.onObject &&
           depthMinM == other.depthMinM &&
           depthMaxM == other.depthMaxM;
 }
@@ -3933,6 +4022,36 @@ class PlaceButtonDto {
           title == other.title;
 }
 
+/// A place found by "Search a place".
+class PlaceDto {
+  final String name;
+
+  /// "Rhode Island, United States" for a town, the country for a region,
+  /// "" for waters and countries.
+  final String within;
+
+  /// Its area; a town's is a point.
+  final PackBoxDto area;
+
+  const PlaceDto({
+    required this.name,
+    required this.within,
+    required this.area,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ within.hashCode ^ area.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PlaceDto &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          within == other.within &&
+          area == other.area;
+}
+
 class PluginEventDto {
   final PluginEventKind kind;
   final String? plugin;
@@ -4010,6 +4129,10 @@ enum PluginEventKind {
   /// `draft`: a plugin made it right after a person's press, so its sheet
   /// may open at once.
   draftFromPress,
+
+  /// `draft`: a route a person's press said yes to; call
+  /// `save_pressed_draft`. No `draftsChanged` comes with it.
+  draftToSave,
 
   /// `plugin`, `req`, `title`, `extensions`: show a file picker and
   /// answer with `plugin_file_picked`.
@@ -4443,6 +4566,44 @@ class PluginPermissionDto {
           granted == other.granted;
 }
 
+/// A place of a plugin's panel that can be dragged on the chart.
+class PluginPlaceDto {
+  final String plugin;
+  final String panel;
+  final String node;
+
+  /// The node's own label.
+  final String label;
+  final LatLonDto at;
+
+  const PluginPlaceDto({
+    required this.plugin,
+    required this.panel,
+    required this.node,
+    required this.label,
+    required this.at,
+  });
+
+  @override
+  int get hashCode =>
+      plugin.hashCode ^
+      panel.hashCode ^
+      node.hashCode ^
+      label.hashCode ^
+      at.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is PluginPlaceDto &&
+          runtimeType == other.runtimeType &&
+          plugin == other.plugin &&
+          panel == other.panel &&
+          node == other.node &&
+          label == other.label &&
+          at == other.at;
+}
+
 enum PluginStateDto {
   /// Switched off by the user (or the master switch).
   off,
@@ -4745,6 +4906,9 @@ class S52SettingsDto {
   /// Light descriptions. Optional in Dart (default off).
   final bool showLightDescriptions;
 
+  /// Depth numbers below the detail All. Optional in Dart (default off).
+  final bool showSoundings;
+
   const S52SettingsDto({
     required this.shallowM,
     required this.safetyM,
@@ -4753,6 +4917,7 @@ class S52SettingsDto {
     required this.text,
     this.showNames = false,
     this.showLightDescriptions = false,
+    this.showSoundings = false,
   });
 
   @override
@@ -4763,7 +4928,8 @@ class S52SettingsDto {
       category.hashCode ^
       text.hashCode ^
       showNames.hashCode ^
-      showLightDescriptions.hashCode;
+      showLightDescriptions.hashCode ^
+      showSoundings.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -4776,7 +4942,8 @@ class S52SettingsDto {
           category == other.category &&
           text == other.text &&
           showNames == other.showNames &&
-          showLightDescriptions == other.showLightDescriptions;
+          showLightDescriptions == other.showLightDescriptions &&
+          showSoundings == other.showSoundings;
 }
 
 /// One symbol of the S-52 atlas. Its sprite is the rect `x, y, w, h` (atlas
@@ -5348,16 +5515,20 @@ class TrackDto {
           points == other.points;
 }
 
+/// `#[frb]` here lets the fields carry `#[frb(default = ..)]`.
 class TrackPointDto {
   final LatLonDto pos;
 
   /// `None` for an imported point without a time.
   final PlatformInt64? timeMs;
 
-  const TrackPointDto({required this.pos, this.timeMs});
+  /// Points of one segment are joined; there is a gap between segments.
+  final int segment;
+
+  const TrackPointDto({required this.pos, this.timeMs, this.segment = 0});
 
   @override
-  int get hashCode => pos.hashCode ^ timeMs.hashCode;
+  int get hashCode => pos.hashCode ^ timeMs.hashCode ^ segment.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -5365,7 +5536,8 @@ class TrackPointDto {
       other is TrackPointDto &&
           runtimeType == other.runtimeType &&
           pos == other.pos &&
-          timeMs == other.timeMs;
+          timeMs == other.timeMs &&
+          segment == other.segment;
 }
 
 class TrackSummaryDto {

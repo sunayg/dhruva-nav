@@ -532,6 +532,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PlaceButtonDto> dco_decode_list_place_button_dto(dynamic raw);
 
   @protected
+  List<PlaceDto> dco_decode_list_place_dto(dynamic raw);
+
+  @protected
   List<PluginInfoDto> dco_decode_list_plugin_info_dto(dynamic raw);
 
   @protected
@@ -547,6 +550,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<PluginPermissionDto> dco_decode_list_plugin_permission_dto(dynamic raw);
 
   @protected
+  List<PluginPlaceDto> dco_decode_list_plugin_place_dto(dynamic raw);
+
+  @protected
   List<PointValueDto> dco_decode_list_point_value_dto(dynamic raw);
 
   @protected
@@ -557,6 +563,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Int64List dco_decode_list_prim_i_64_strict(dynamic raw);
+
+  @protected
+  Uint16List dco_decode_list_prim_u_16_strict(dynamic raw);
 
   @protected
   Uint32List dco_decode_list_prim_u_32_strict(dynamic raw);
@@ -860,6 +869,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlaceButtonDto dco_decode_place_button_dto(dynamic raw);
 
   @protected
+  PlaceDto dco_decode_place_dto(dynamic raw);
+
+  @protected
   PluginEventDto dco_decode_plugin_event_dto(dynamic raw);
 
   @protected
@@ -894,6 +906,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PluginPermissionDto dco_decode_plugin_permission_dto(dynamic raw);
+
+  @protected
+  PluginPlaceDto dco_decode_plugin_place_dto(dynamic raw);
 
   @protected
   PluginStateDto dco_decode_plugin_state_dto(dynamic raw);
@@ -1709,6 +1724,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<PlaceDto> sse_decode_list_place_dto(SseDeserializer deserializer);
+
+  @protected
   List<PluginInfoDto> sse_decode_list_plugin_info_dto(
     SseDeserializer deserializer,
   );
@@ -1734,6 +1752,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<PluginPlaceDto> sse_decode_list_plugin_place_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<PointValueDto> sse_decode_list_point_value_dto(
     SseDeserializer deserializer,
   );
@@ -1748,6 +1771,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   Int64List sse_decode_list_prim_i_64_strict(SseDeserializer deserializer);
+
+  @protected
+  Uint16List sse_decode_list_prim_u_16_strict(SseDeserializer deserializer);
 
   @protected
   Uint32List sse_decode_list_prim_u_32_strict(SseDeserializer deserializer);
@@ -2155,6 +2181,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlaceButtonDto sse_decode_place_button_dto(SseDeserializer deserializer);
 
   @protected
+  PlaceDto sse_decode_place_dto(SseDeserializer deserializer);
+
+  @protected
   PluginEventDto sse_decode_plugin_event_dto(SseDeserializer deserializer);
 
   @protected
@@ -2197,6 +2226,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PluginPermissionDto sse_decode_plugin_permission_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  PluginPlaceDto sse_decode_plugin_place_dto(SseDeserializer deserializer);
 
   @protected
   PluginStateDto sse_decode_plugin_state_dto(SseDeserializer deserializer);
@@ -3227,6 +3259,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_place_dto(List<PlaceDto> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_plugin_info_dto(
     List<PluginInfoDto> self,
     SseSerializer serializer,
@@ -3257,6 +3292,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_plugin_place_dto(
+    List<PluginPlaceDto> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_point_value_dto(
     List<PointValueDto> self,
     SseSerializer serializer,
@@ -3277,6 +3318,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_prim_i_64_strict(
     Int64List self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_prim_u_16_strict(
+    Uint16List self,
     SseSerializer serializer,
   );
 
@@ -3797,6 +3844,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_place_dto(PlaceDto self, SseSerializer serializer);
+
+  @protected
   void sse_encode_plugin_event_dto(
     PluginEventDto self,
     SseSerializer serializer,
@@ -3856,6 +3906,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_plugin_permission_dto(
     PluginPermissionDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_plugin_place_dto(
+    PluginPlaceDto self,
     SseSerializer serializer,
   );
 

@@ -145,6 +145,17 @@ class _DetailPageState extends State<DetailPage> {
               style: theme.textTheme.bodyLarge,
             ),
           },
+          // At All the numbers always show.
+          row(
+            'vectorDepthsSwitch',
+            'Depth numbers',
+            null,
+            category == DisplayCategoryDto.other ||
+                (saved?.showSoundings ?? false),
+            category == DisplayCategoryDto.other
+                ? null
+                : _store.setShowSoundings,
+          ),
           row(
             'vectorTextSwitch',
             'Text',

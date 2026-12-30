@@ -568,6 +568,26 @@ class VectorPainter extends CustomPainter {
     }
   }
 
+  /// The mask of the water whose colour id is in [shallow]: its opaque
+  /// areas in opaque red, every other opaque area in black, in the order
+  /// [paint] draws them, cut as they are there. No lines, symbols, text or
+  /// see-through fills.
+  void paintShallowMask(Canvas canvas, Set<int> shallow) {
+    Color? mask(_Tris op) => op.alpha < 255
+        ? null
+        : Color(shallow.contains(op.colour) ? 0xFFFF0000 : 0xFF000000);
+    final views = [
+      for (final t in tiles)
+        if (!t.tile.disposed) t,
+    ]..sort(_byTile);
+    for (final s in standIns) {
+      if (!s.view.tile.disposed) _standIn(canvas, null, s, null, mask: mask);
+    }
+    for (final v in views) {
+      _geometry(canvas, v.tile, _Xform(camera, v.z, v.x, v.y), mask: mask);
+    }
+  }
+
   /// The stand-ins' and the tiles' areas and lines; with [fills] only the
   /// filled areas (true) or only the rest (false).
   void _areasAndLines(
@@ -639,8 +659,9 @@ class VectorPainter extends CustomPainter {
     Canvas canvas,
     VectorTileImages? cache,
     VectorStandIn s,
-    bool? fills,
-  ) {
+    bool? fills, {
+    Color? Function(_Tris op)? mask,
+  }) {
     final tile = s.view.tile;
     if (tile._geom.isEmpty) return;
     final xf = _Xform(camera, s.view.z, s.view.x, s.view.y);
@@ -653,7 +674,7 @@ class VectorPainter extends CustomPainter {
         doAntiAlias: false,
       );
       canvas.transform(target.inv);
-      _geometry(canvas, tile, xf, fills: fills);
+      _geometry(canvas, tile, xf, fills: fills, mask: mask);
       canvas.restore();
       return;
     }
@@ -663,7 +684,7 @@ class VectorPainter extends CustomPainter {
     if (img != null) {
       _copy(canvas, img, xf, clip);
     } else {
-      _geometry(canvas, tile, xf, clip: clip, fills: fills);
+      _geometry(canvas, tile, xf, clip: clip, fills: fills, mask: mask);
     }
   }
 
@@ -740,13 +761,15 @@ class VectorPainter extends CustomPainter {
   }
 
   /// A tile's areas and lines, drawn live. An axis-aligned tile is cut to
-  /// [clip], by default its screen rect.
+  /// [clip], by default its screen rect. With [mask] only the areas it gives
+  /// a colour are drawn, in that colour.
   void _geometry(
     Canvas canvas,
     PreparedTile tile,
     _Xform xf, {
     Rect? clip,
     bool? fills,
+    Color? Function(_Tris op)? mask,
   }) {
     if (tile._geom.isEmpty) return;
     canvas.save();
@@ -778,13 +801,20 @@ class VectorPainter extends CustomPainter {
         // point symbol, also triangles, is not, and is never cut.
         if (fills != (op is _Tris && op.alpha <= kMaxAreaAlpha)) continue;
       }
+      if (mask != null && (op is _Stroke || op is _Symbols)) continue;
       switch (op) {
         case _Tris():
+          final masked = mask?.call(op);
+          if (mask != null && masked == null) continue;
           if (!open) openRun();
-          final c = style.colour(op.colour);
-          op.paint.color = c.withAlpha(
-            ((c.a * 255).round() * op.alpha + 127) ~/ 255,
-          );
+          if (masked != null) {
+            op.paint.color = masked;
+          } else {
+            final c = style.colour(op.colour);
+            op.paint.color = c.withAlpha(
+              ((c.a * 255).round() * op.alpha + 127) ~/ 255,
+            );
+          }
           canvas.drawVertices(op.vertices, BlendMode.srcOver, op.paint);
         case _Stroke():
           if (!open) openRun();

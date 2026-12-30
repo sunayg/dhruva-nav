@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later. Coastline: Natural Earth, public domain. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tap and hold on the chart</title>
+<meta name="claude:search" content="Clickable prototype of a marine chart app, for phone and laptop: a tap opens only things drawn on the chart, and press and hold or right click opens a small menu to add a mark, go there, start a route or see info. Sample data, not for navigation.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+body{--bg:#f4f4f0;--fg:#101010;--mute:#55564f;--ac:#0b3d91;--onac:#fff;--box:#e2e2dc;--line:#b9b9b0;--mob:#c62828;--onmob:#fff;--pb:#0b3d91;--pf:#fff;--out:#101010;--boat:#c00060;--shade:rgba(0,0,0,.35);--d0:#73b6ef;--d1:#98c5f2;--d2:#bad5e1;--d3:#d4eaee;--ld:#c9b97a;--dl:#525a5c;color-scheme:light}
+body.dusk{--bg:#1a2226;--fg:#e0c48a;--mute:#b39d70;--ac:#e0c48a;--onac:#1a2226;--box:#2a3439;--line:#55605f;--mob:#b71c1c;--onmob:#e0c48a;--pb:#e0c48a;--pf:#1a2226;--out:#e0c48a;--boat:#e07030;--shade:rgba(0,0,0,.5);--d0:#24506f;--d1:#1b3c55;--d2:#142a3b;--d3:#0c1a24;--ld:#4d4630;--dl:#8b979a;color-scheme:dark}
+body.night{--bg:#000;--fg:#c80000;--mute:#b00000;--ac:#c80000;--onac:#000;--box:#200000;--line:#5a0000;--mob:#b00000;--onmob:#000;--pb:#000;--pf:#e00000;--out:#b00000;--boat:#e00000;--shade:rgba(0,0,0,.6);--d0:#0c2238;--d1:#081828;--d2:#050e17;--d3:#000;--ld:#1f1c10;--dl:#4b5356;color-scheme:dark}
+body{--btn:48px;--big:56px;--fab:64px;--fs:16px;--sm:14px;--pad:16px;--num:44px;--lab:16px}
+body.compact{--btn:40px;--big:48px;--fab:40px;--fs:14px;--sm:13px;--pad:12px;--num:40px;--lab:14px}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:#3b4144;color:var(--fg);font:var(--fs)/1.35 Roboto,"Segoe UI",system-ui,sans-serif;display:flex;flex-direction:column;align-items:center}
+body.dusk{background:#0d1113}body.night{background:#000}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:start}
+:focus-visible{outline:3px solid var(--ac);outline-offset:-3px}
+svg.i{display:block;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;width:24px;height:24px;flex:none}
+#proto{width:100%;flex:none;display:flex;align-items:center;gap:10px;padding:0 6px 0 14px;min-height:48px;background:#20272a;color:#d9dedb;font-size:14px;line-height:1.25}
+#proto span{flex:1}#proto button{min-height:44px;padding:0 10px;font-weight:600;text-decoration:underline;text-underline-offset:3px}
+#steps{display:flex;flex:none;width:100%;background:#20272a;color:#d9dedb;padding:0 6px 6px;gap:5px}#steps button{flex:1;min-height:44px;padding:4px 2px;border-radius:8px;text-align:center;font-size:14px;font-weight:600;border:1px solid #56615f}#steps [aria-pressed=true]{background:#d9dedb;color:#20272a}
+.dusk #proto,.dusk #steps{background:#0d1113;color:#b39d70}.dusk #steps [aria-pressed=true]{background:#b39d70;color:#0d1113}
+.night #proto,.night #steps{background:#000;color:#b00000}.night #steps button{border-color:#400000}.night #steps [aria-pressed=true]{background:#400000;color:#e00000}
+#app{position:relative;width:100%;flex:1;min-height:0;background:var(--bg);display:flex;flex-direction:column;overflow:hidden}
+@media(min-width:701px){#app{flex:none;margin:auto;width:412px;height:min(860px,calc(100% - 110px));border-radius:20px}.compact #app{width:min(1160px,calc(100% - 32px));height:min(740px,calc(100% - 110px));border-radius:8px}.night #app{outline:1px solid #400000}}
+@media(min-width:900px){#steps{justify-content:center}#steps button{flex:0 1 180px}}
+#strip{display:none;flex:none;min-height:56px;padding:8px var(--pad);align-items:center;gap:10px;border-bottom:2px solid var(--out);font-weight:600}.compact #strip{min-height:44px}.strip #strip{display:flex}
+#rest{position:relative;flex:1;min-height:0;display:flex;flex-direction:column}
+#chart{position:relative;flex:1;min-height:0;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+#fabs{position:absolute;right:12px;bottom:14px;display:flex;flex-direction:column;align-items:flex-end;gap:12px}.compact #fabs{gap:8px}
+#fabs.low{display:grid;grid-template-columns:auto auto;direction:rtl;justify-items:center}
+.fab{width:var(--fab);height:var(--fab);border-radius:16px;background:var(--bg);border:2px solid var(--out);display:grid;place-items:center}.compact .fab{border-radius:8px}
+.mob{width:64px;height:64px;border-radius:50%;background:var(--mob);color:var(--onmob);display:grid;place-items:center;font-weight:800;font-size:15px;flex:none;border:3px solid color-mix(in srgb,var(--mob),var(--bg) 35%)}.compact .mob{width:48px;height:48px;font-size:13px}
+#rec{position:absolute;left:12px;top:12px;display:flex;align-items:center;gap:8px;min-height:var(--btn);padding:0 16px 0 14px;border-radius:28px;background:var(--bg);border:2px solid var(--out);font-weight:600}
+.dot{width:13px;height:13px;border-radius:50%;background:var(--mob);flex:none;display:inline-block}.night .dot{background:#e00000}
+.bar{flex:none;border-top:1px solid var(--line);padding:10px 12px;background:var(--bg)}
+.bar p{margin:0 4px 8px;display:flex;flex-wrap:wrap;gap:0 12px;align-items:baseline}.bar p b{font-size:20px;line-height:1.3}.bar .acts{flex-wrap:nowrap;margin:0}
+.nm{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#ins{flex:none;border-top:1px solid var(--line);background:var(--bg);display:flex;flex-direction:column}
+#rt{display:flex;align-items:center;gap:10px;padding:4px 12px 4px 0;border-bottom:1px solid var(--line)}
+#rt .go{flex:1;display:flex;align-items:center;gap:8px;min-height:56px;padding-inline-start:14px}#rt .go div{flex:1}#rt svg{color:var(--mute)}
+#num{display:grid;grid-template-columns:repeat(3,auto);justify-content:space-between;gap:4px 10px;padding:6px 18px 10px}
+#num small{display:block;font-size:var(--lab);font-weight:600;color:var(--fg);line-height:1.2}#num b{font-size:var(--num);line-height:1.05;font-variant-numeric:tabular-nums}#num i{font-size:15px;font-weight:600;font-style:normal}#num p{margin:2px 0 0;font-weight:600;font-size:14px;font-variant-numeric:tabular-nums;white-space:nowrap}
+@media(max-width:380px){#num{padding-inline:12px}#num i{font-size:13px}body{--num:40px}}
+#dim{position:absolute;inset:0;background:var(--shade)}
+#page{position:absolute;inset:0;background:var(--bg);display:flex;flex-direction:column}
+#page.sheet{top:auto;max-height:88%;border-radius:20px 20px 0 0;border-top:2px solid var(--out)}
+@media(min-width:900px){
+.compact #rest{display:grid;grid-template-columns:minmax(0,1fr) 312px;grid-template-rows:minmax(0,1fr) auto}
+.compact #page,.compact #page.sheet{position:relative;grid-column:2;grid-row:1;max-height:none;border-radius:0;border-top:0;border-inline-start:2px solid var(--out)}
+.compact #ins{grid-column:1/3;flex-direction:row;align-items:center;border-top:2px solid var(--out)}
+.compact #dim,.compact #fabs{display:none}
+.compact #rt{border:0;width:330px;flex:none;border-inline-end:1px solid var(--line)}.compact #num{flex:1;display:flex;justify-content:space-evenly}}
+.top{display:flex;gap:10px;padding:8px var(--pad);border-bottom:1px solid var(--line);flex:none}.top .b{flex:1;display:flex;gap:8px;align-items:center;justify-content:center;min-height:48px}
+header{display:flex;align-items:center;gap:4px;padding:6px 10px 6px 4px;flex:none;min-height:76px}.compact header{min-height:52px}header h1{font-size:22px;line-height:1.15;margin:0;flex:1}.compact header h1{font-size:18px}header .nb{margin-inline-start:12px}
+.ib{width:var(--btn);height:var(--btn);display:grid;place-items:center;flex:none;border-radius:50%}
+.body{overflow-y:auto;flex:1;padding:0 var(--pad) 20px;overscroll-behavior:contain}
+.row{display:flex;align-items:center;gap:12px;width:100%;min-height:56px;padding:7px 0;border-top:1px solid var(--line)}.compact .row{min-height:46px}
+.row.f{border-top:0}.row>div{flex:1}.row b,.t{font-weight:600}small,.cap{color:var(--mute);font-size:var(--sm);display:block}.cap{margin:6px 0}.row svg{color:var(--mute)}
+.it{border-top:1px solid var(--line);margin:0 -8px;padding:0 8px}.it.f{border-top:0}.it.open{background:var(--box);border-radius:10px;padding-bottom:10px}.it .row{border:0}.it .row b{font-size:calc(var(--fs) + 2px);font-weight:500;overflow-wrap:anywhere}
+.it .row small b{font-size:inherit;font-weight:700;color:var(--fg)}
+.legs{margin:0 0 10px;padding:0;list-style:none;font-variant-numeric:tabular-nums}.legs li{padding:3px 0}.legs .past{color:var(--mute)}.legs .now{font-weight:700}
+.b{min-height:var(--btn);padding:0 18px;border-radius:28px;border:2px solid var(--out);font-weight:600;text-align:center;white-space:nowrap}.compact .b{padding:0 14px}.b.main{background:var(--pb);color:var(--pf);border-color:var(--pb)}.night .b.main{border-color:var(--pf)}.b:disabled{opacity:1;background:var(--box);color:var(--mute);border-color:var(--line);cursor:default}
+.b svg{width:20px;height:20px;display:inline-block;vertical-align:-4px;margin-inline-end:6px}.b .dot{margin-inline-end:8px}
+.w{width:100%;margin:4px 0 12px;min-height:var(--big)}
+.acts{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0;align-items:center}.acts .grow{flex:1}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}.grid .b{min-height:var(--big);padding:0 6px}
+.seg{display:flex;border:2px solid var(--out);border-radius:12px;overflow:hidden;margin-bottom:10px}.seg button{flex:1;min-height:var(--btn);text-align:center;font-weight:600;border-inline-start:1px solid var(--line)}.seg button:first-child{border:0}.seg [aria-pressed=true]{background:var(--ac);color:var(--onac)}
+.pts{list-style:none;margin:0;padding:0}.pts li>button{display:flex;gap:10px;align-items:center;width:100%;min-height:46px;padding:4px 6px;border-radius:8px}.pts li>button div{flex:1}.pts .sel{background:var(--box)}.pts .sel b{font-weight:700}
+.n{width:30px;height:30px;border-radius:50%;border:3px solid var(--ac);display:grid;place-items:center;font-weight:800;font-size:14px;flex:none}.sel .n{background:var(--ac);color:var(--onac)}
+.pin{flex:none;padding:10px var(--pad) 12px;border-top:1px solid var(--line)}.pin .acts{margin:0}
+.sw{display:block;width:48px;height:28px;border-radius:14px;border:2px solid var(--out);flex:none;padding:3px}.sw::after{content:"";display:block;width:18px;height:18px;border-radius:50%;background:var(--mute)}[aria-checked=true] .sw{background:var(--ac)}[aria-checked=true] .sw::after{margin-inline-start:20px;background:var(--onac)}
+#dlg{position:absolute;inset:0;background:var(--shade);display:grid;place-items:center;padding:20px;z-index:5}#dlg>div{background:var(--bg);border:2px solid var(--out);border-radius:18px;padding:18px;width:100%;max-width:380px;max-height:100%;overflow:auto}#dlg h1{font-size:20px;line-height:1.25;margin:0 0 8px}#dlg p{margin:0 0 10px}#dlg .acts{justify-content:flex-end;margin:14px 0 0}
+#dlg>.mob{position:absolute;top:6px;right:10px}.strip #dlg{top:56px}.compact.strip #dlg{top:44px}.ask #fabs .mob,.ask .top .mob,.ask header .mob{visibility:hidden}
+@media(min-width:900px){.compact #dlg>.mob{top:8px;right:252px}}
+#menu{position:absolute;right:76px;background:var(--bg);border:2px solid var(--out);border-radius:12px;z-index:4;min-width:140px}#menu button{display:block;width:100%;min-height:var(--btn);padding:0 18px;font-weight:600}
+#toast{position:absolute;left:12px;bottom:14px;background:var(--bg);border:2px solid var(--out);border-radius:12px;padding:4px 6px 4px 14px;font-weight:600;z-index:6;display:flex;align-items:center;gap:8px;min-height:48px;max-width:calc(100% - 100px)}#toast button{min-height:44px;padding:0 10px;color:var(--ac);text-decoration:underline;text-underline-offset:3px}#page #toast{max-width:calc(100% - 24px)}
+#pop{position:absolute;z-index:4;background:var(--bg);border:2px solid var(--out);border-radius:10px;width:236px;padding:4px 0}#pop p{margin:0;padding:6px 14px 8px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+#pop button{display:flex;align-items:center;gap:12px;width:100%;min-height:var(--btn);padding:0 14px;font-weight:600}#pop button:hover,#pop button:focus-visible{background:var(--box)}#pop hr,.body hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+#pop svg,.act svg{width:22px;height:22px;color:var(--ac)}
+.act{display:flex;align-items:center;gap:12px;min-height:var(--big);padding:0 14px;border-radius:16px;border:2px solid var(--out);font-weight:600}
+#page.place{padding-bottom:4px}#page.place header{min-height:64px}#page.place .grid{margin:4px 0 10px}#page.place .body{padding-bottom:12px}#page.place header h1 small{font-weight:400;font-size:var(--fs);margin-top:3px}
+canvas{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="proto"><span id="hint"></span><button data-a="dlg:look">Colours, size</button></div>
+<div id="steps"></div>
+<div id="app">
+ <div id="strip" role="status"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><path d="M12 7v14M5 13c0 5 3 8 7 8s7-3 7-8"/></svg>Anchor watch on, 12 m of 40 m</div>
+ <div id="rest">
+  <div id="chart"><canvas id="cv" aria-label="Chart. Drag to move, pinch or scroll to zoom"></canvas>
+   <button id="rec" data-a="tracks" hidden><span class="dot"></span>Recording</button>
+   <div id="fabs"></div><div id="pop" hidden></div><div id="toast" role="status" hidden></div></div>
+  <div id="bar" class="bar" hidden></div>
+  <div id="ins"></div>
+  <div id="dim" data-a="close"></div>
+  <section id="page"></section>
+ </div>
+ <div id="dlg" role="dialog" aria-modal="true" hidden></div>
+</div>
+<script>{
+const NEAR=[[-74.6,40.2,-74.6,42.9,-70.809,42.9,-70.815,42.877,-70.815,42.87,-70.807,42.835,-70.811,42.826,-70.818,42.825,-70.865,42.826,-70.854,42.816,-70.822,42.804,-70.811,42.806,-70.811,42.804,-70.8,42.792,-70.804,42.781,-70.775,42.716,-70.782,42.71,-70.811,42.742,-70.825,42.75,-70.818,42.718,-70.8,42.701,-70.743,42.681,-70.764,42.674,-70.775,42.674,-70.757,42.657,-70.703,42.654,-70.699,42.641,-70.681,42.632,-70.678,42.641,-70.681,42.668,-70.671,42.678,-70.66,42.684,-70.631,42.695,-70.635,42.679,-70.631,42.673,-70.599,42.664,-70.599,42.657,-70.602,42.649,-70.599,42.641,-70.599,42.634,-70.613,42.634,-70.62,42.629,-70.624,42.62,-70.631,42.613,-70.642,42.607,-70.649,42.605,-70.667,42.607,-70.667,42.608,-70.671,42.612,-70.674,42.612,-70.685,42.607,-70.71,42.581,-70.811,42.563,-70.861,42.548,-70.879,42.538,-70.872,42.531,-70.887,42.521,-70.89,42.512,-70.89,42.502,-70.879,42.507,-70.865,42.519,-70.854,42.524,-70.851,42.514,-70.84,42.505,-70.84,42.499,-70.854,42.495,-70.861,42.492,-70.865,42.487,-70.887,42.473,-70.89,42.47,-70.901,42.468,-70.915,42.47,-70.923,42.465,-70.926,42.453,-70.919,42.443,-70.89,42.428,-70.915,42.423,-70.944,42.446,-70.962,42.438,-70.973,42.424,-70.973,42.416,-70.966,42.401,-70.962,42.379,-70.962,42.369,-70.951,42.36,-70.966,42.36,-70.984,42.377,-70.998,42.38,-71.009,42.377,-71.005,42.37,-70.998,42.364,-70.987,42.36,-71.005,42.357,-71.023,42.367,-71.038,42.372,-71.049,42.36,-71.027,42.353,-71.02,42.348,-71.016,42.338,-71.031,42.338,-71.041,42.332,-71.049,42.321,-71.038,42.308,-71.027,42.301,-71.016,42.299,-70.995,42.311,-70.998,42.284,-70.984,42.279,-70.962,42.281,-70.951,42.267,-70.955,42.262,-70.966,42.254,-70.966,42.249,-70.951,42.242,-70.948,42.247,-70.941,42.245,-70.908,42.257,-70.897,42.264,-70.887,42.25,-70.876,42.254,-70.869,42.266,-70.869,42.271,-70.879,42.277,-70.894,42.291,-70.897,42.306,-70.897,42.318,-70.854,42.284,-70.833,42.269,-70.782,42.259,-70.761,42.249,-70.743,42.235,-70.717,42.212,-70.714,42.205,-70.714,42.173,-70.71,42.173,-70.696,42.164,-70.678,42.144,-70.653,42.109,-70.631,42.092,-70.635,42.075,-70.627,42.06,-70.599,42.022,-70.591,42.021,-70.591,42.017,-70.606,42.004,-70.617,42.004,-70.627,42.006,-70.638,42.011,-70.617,42.017,-70.638,42.06,-70.649,42.065,-70.656,42.058,-70.667,42.011,-70.681,42.016,-70.692,42.014,-70.714,42.002,-70.656,41.957,-70.606,41.953,-70.566,41.955,-70.545,41.941,-70.53,41.906,-70.523,41.869,-70.53,41.842,-70.534,41.816,-70.505,41.789,-70.44,41.756,-70.401,41.746,-70.275,41.735,-70.289,41.732,-70.325,41.732,-70.339,41.725,-70.336,41.719,-70.314,41.715,-70.275,41.715,-70.242,41.724,-70.192,41.747,-70.102,41.766,-70.069,41.774,-70.023,41.791,-70.001,41.816,-70.005,41.847,-70.001,41.882,-70.023,41.908,-70.012,41.908,-69.986,41.914,-69.986,41.921,-70.005,41.923,-70.019,41.93,-70.03,41.938,-70.037,41.941,-70.051,41.935,-70.059,41.904,-70.069,41.892,-70.073,41.928,-70.073,41.948,-70.08,41.995,-70.084,42.012,-70.098,42.038,-70.138,42.058,-70.167,42.063,-70.188,42.05,-70.192,42.038,-70.17,42.038,-70.17,42.028,-70.188,42.017,-70.203,42.026,-70.224,42.051,-70.231,42.058,-70.246,42.061,-70.246,42.068,-70.235,42.077,-70.228,42.08,-70.217,42.085,-70.192,42.087,-70.145,42.082,-70.116,42.073,-70.08,42.058,-70.051,42.039,-70.015,41.999,-69.983,41.953,-69.943,41.857,-69.925,41.838,-69.929,41.835,-69.936,41.832,-69.94,41.832,-69.954,41.84,-69.965,41.844,-69.972,41.838,-69.976,41.81,-69.979,41.796,-69.958,41.808,-69.943,41.806,-69.932,41.793,-69.932,41.74,-69.94,41.675,-69.979,41.681,-70.138,41.661,-70.185,41.661,-70.217,41.648,-70.231,41.646,-70.239,41.643,-70.249,41.636,-70.264,41.616,-70.275,41.61,-70.26,41.646,-70.275,41.644,-70.303,41.634,-70.318,41.632,-70.354,41.636,-70.365,41.632,-70.383,41.622,-70.393,41.619,-70.404,41.637,-70.419,41.641,-70.429,41.632,-70.458,41.592,-70.48,41.573,-70.505,41.563,-70.534,41.56,-70.566,41.558,-70.595,41.553,-70.66,41.521,-70.685,41.531,-70.663,41.55,-70.653,41.578,-70.653,41.654,-70.66,41.685,-70.653,41.693,-70.631,41.712,-70.638,41.722,-70.627,41.729,-70.624,41.729,-70.631,41.74,-70.642,41.74,-70.649,41.734,-70.653,41.722,-70.66,41.722,-70.689,41.74,-70.71,41.747,-70.721,41.746,-70.725,41.713,-70.721,41.702,-70.714,41.688,-70.739,41.69,-70.75,41.68,-70.757,41.663,-70.775,41.646,-70.786,41.661,-70.797,41.659,-70.807,41.651,-70.807,41.646,-70.804,41.643,-70.84,41.629,-70.851,41.629,-70.843,41.604,-70.847,41.592,-70.858,41.592,-70.861,41.597,-70.869,41.616,-70.879,41.627,-70.905,41.641,-70.908,41.616,-70.923,41.599,-70.933,41.58,-70.926,41.551,-70.948,41.536,-70.959,41.531,-70.973,41.531,-70.973,41.534,-70.969,41.538,-71.016,41.513,-71.041,41.507,-71.07,41.518,-71.049,41.524,-71.045,41.536,-71.049,41.551,-71.063,41.565,-71.063,41.545,-71.074,41.54,-71.11,41.545,-71.103,41.528,-71.099,41.523,-71.121,41.513,-71.185,41.469,-71.2,41.492,-71.203,41.502,-71.196,41.514,-71.196,41.521,-71.207,41.558,-71.211,41.602,-71.211,41.626,-71.207,41.646,-71.189,41.685,-71.135,41.756,-71.11,41.796,-71.128,41.793,-71.171,41.734,-71.175,41.727,-71.185,41.722,-71.221,41.732,-71.229,41.725,-71.229,41.72,-71.239,41.707,-71.239,41.681,-71.247,41.68,-71.261,41.651,-71.286,41.659,-71.301,41.659,-71.308,41.671,-71.308,41.685,-71.293,41.72,-71.283,41.742,-71.283,41.749,-71.29,41.754,-71.301,41.756,-71.304,41.73,-71.308,41.722,-71.319,41.725,-71.337,41.734,-71.355,41.746,-71.365,41.759,-71.365,41.778,-71.369,41.793,-71.391,41.818,-71.394,41.806,-71.398,41.783,-71.391,41.742,-71.369,41.724,-71.365,41.712,-71.365,41.703,-71.38,41.683,-71.383,41.675,-71.398,41.69,-71.409,41.693,-71.419,41.695,-71.43,41.692,-71.441,41.685,-71.448,41.678,-71.423,41.668,-71.412,41.653,-71.409,41.632,-71.412,41.612,-71.423,41.594,-71.437,41.585,-71.445,41.575,-71.43,41.555,-71.423,41.54,-71.423,41.487,-71.427,41.469,-71.455,41.406,-71.47,41.391,-71.484,41.379,-71.488,41.371,-71.499,41.366,-71.509,41.367,-71.531,41.376,-71.556,41.374,-71.599,41.367,-71.754,41.332,-71.83,41.317,-71.873,41.303,-71.877,41.312,-71.855,41.322,-71.862,41.332,-71.884,41.345,-71.898,41.347,-71.963,41.345,-71.974,41.344,-72.035,41.318,-72.082,41.352,-72.096,41.345,-72.1,41.322,-72.111,41.312,-72.136,41.312,-72.168,41.322,-72.193,41.323,-72.201,41.298,-72.226,41.31,-72.287,41.283,-72.319,41.293,-72.327,41.298,-72.348,41.307,-72.352,41.315,-72.345,41.328,-72.345,41.339,-72.348,41.349,-72.359,41.357,-72.373,41.364,-72.391,41.366,-72.381,41.35,-72.363,41.337,-72.355,41.322,-72.366,41.298,-72.352,41.29,-72.37,41.276,-72.391,41.278,-72.435,41.29,-72.453,41.288,-72.474,41.281,-72.496,41.271,-72.507,41.256,-72.521,41.264,-72.521,41.269,-72.528,41.269,-72.539,41.264,-72.582,41.28,-72.604,41.285,-72.661,41.274,-72.672,41.268,-72.687,41.256,-72.701,41.256,-72.708,41.261,-72.726,41.269,-72.741,41.273,-72.791,41.268,-72.805,41.258,-72.813,41.259,-72.827,41.256,-72.841,41.259,-72.856,41.246,-72.892,41.246,-72.895,41.256,-72.895,41.266,-72.903,41.278,-72.906,41.3,-72.91,41.305,-72.921,41.298,-72.931,41.285,-72.967,41.256,-72.993,41.229,-73.003,41.222,-73.014,41.207,-73.039,41.205,-73.054,41.212,-73.065,41.205,-73.086,41.197,-73.093,41.192,-73.108,41.175,-73.111,41.161,-73.108,41.149,-73.133,41.148,-73.165,41.165,-73.169,41.17,-73.183,41.175,-73.183,41.161,-73.209,41.156,-73.219,41.166,-73.227,41.163,-73.223,41.149,-73.227,41.143,-73.245,41.128,-73.27,41.117,-73.277,41.129,-73.288,41.134,-73.295,41.122,-73.302,41.117,-73.331,41.114,-73.349,41.107,-73.363,41.106,-73.371,41.102,-73.381,41.101,-73.425,41.077,-73.439,41.074,-73.475,41.055,-73.486,41.053,-73.504,41.043,-73.522,41.021,-73.536,41.031,-73.547,41.03,-73.565,41.019,-73.59,41.014,-73.597,41.023,-73.605,41.023,-73.612,41.011,-73.633,41.008,-73.651,40.996,-73.648,40.992,-73.677,40.955,-73.698,40.955,-73.713,40.954,-73.763,40.91,-73.777,40.895,-73.785,40.876,-73.788,40.873,-73.813,40.871,-73.817,40.862,-73.821,40.839,-73.806,40.827,-73.799,40.813,-73.831,40.81,-73.867,40.812,-73.893,40.803,-73.929,40.805,-73.932,40.819,-73.932,40.825,-73.925,40.835,-73.914,40.857,-73.911,40.869,-73.914,40.881,-73.921,40.886,-73.9,40.93,-73.889,40.972,-73.875,41.013,-73.871,41.033,-73.871,41.116,-73.875,41.153,-73.885,41.188,-73.896,41.204,-73.907,41.214,-73.939,41.236,-73.957,41.258,-73.954,41.274,-73.947,41.291,-73.947,41.312,-73.975,41.293,-73.983,41.285,-73.986,41.269,-73.979,41.252,-73.972,41.219,-73.965,41.205,-73.954,41.19,-73.932,41.178,-73.918,41.163,-73.918,41.146,-73.921,41.102,-73.907,41.016,-73.907,40.972,-73.918,40.932,-73.954,40.859,-73.993,40.798,-74.008,40.781,-74.015,40.766,-74.019,40.751,-74.029,40.727,-74.033,40.714,-74.047,40.7,-74.073,40.687,-74.091,40.67,-74.098,40.655,-74.13,40.645,-74.141,40.646,-74.137,40.658,-74.105,40.705,-74.112,40.717,-74.127,40.704,-74.141,40.677,-74.152,40.665,-74.163,40.663,-74.181,40.653,-74.191,40.65,-74.209,40.634,-74.22,40.572,-74.235,40.567,-74.249,40.564,-74.26,40.552,-74.26,40.537,-74.263,40.513,-74.271,40.504,-74.281,40.498,-74.256,40.461,-74.22,40.452,-74.199,40.44,-74.145,40.447,-74.119,40.445,-74.033,40.422,-73.993,40.403,-73.99,40.408,-73.997,40.422,-73.997,40.44,-74.019,40.481,-73.99,40.469,-73.979,40.449,-73.975,40.428,-73.972,40.395,-73.972,40.327,-73.979,40.28,-74.001,40.2],[-71.92,41.065,-71.931,41.079,-71.902,41.085,-71.877,41.075,-71.859,41.072,-71.866,41.062,-71.884,41.045,-71.931,41.038,-72.01,41.008,-72.089,40.984,-72.316,40.896,-72.373,40.876,-72.406,40.862,-72.46,40.852,-72.449,40.868,-72.449,40.879,-72.46,40.886,-72.485,40.888,-72.496,40.884,-72.499,40.876,-72.499,40.866,-72.492,40.856,-72.492,40.847,-72.503,40.839,-72.543,40.82,-72.604,40.802,-72.723,40.771,-72.733,40.77,-72.737,40.775,-72.733,40.778,-72.726,40.778,-72.679,40.792,-72.651,40.798,-72.679,40.802,-72.701,40.8,-72.726,40.808,-72.766,40.783,-72.802,40.783,-72.827,40.79,-72.813,40.781,-72.82,40.768,-72.852,40.749,-72.877,40.746,-72.888,40.766,-72.91,40.758,-72.928,40.756,-72.946,40.743,-73.011,40.749,-73.021,40.748,-73.032,40.731,-73.054,40.729,-73.101,40.721,-73.115,40.727,-73.129,40.731,-73.14,40.726,-73.144,40.716,-73.144,40.705,-73.158,40.7,-73.18,40.705,-73.212,40.705,-73.234,40.714,-73.248,40.707,-73.273,40.687,-73.317,40.683,-73.371,40.663,-73.504,40.645,-73.561,40.638,-73.626,40.614,-73.651,40.601,-73.666,40.604,-73.655,40.609,-73.655,40.618,-73.669,40.626,-73.695,40.621,-73.713,40.611,-73.709,40.596,-73.576,40.594,-73.583,40.584,-73.709,40.582,-73.752,40.586,-73.767,40.589,-73.813,40.584,-73.896,40.555,-73.939,40.542,-73.939,40.555,-73.849,40.58,-73.788,40.601,-73.77,40.619,-73.77,40.623,-73.781,40.629,-73.817,40.646,-73.831,40.648,-73.878,40.636,-73.882,40.631,-73.893,40.624,-73.893,40.614,-73.882,40.601,-73.878,40.582,-73.893,40.577,-73.896,40.584,-73.925,40.584,-73.932,40.577,-73.99,40.569,-74.004,40.57,-74.011,40.579,-74.001,40.584,-73.997,40.589,-74.004,40.597,-74.029,40.606,-74.04,40.619,-74.037,40.64,-74.022,40.65,-74.011,40.665,-74.015,40.678,-74.001,40.69,-73.997,40.695,-73.99,40.7,-73.968,40.709,-73.961,40.724,-73.957,40.743,-73.929,40.773,-73.907,40.788,-73.885,40.78,-73.871,40.783,-73.86,40.776,-73.824,40.797,-73.777,40.792,-73.756,40.771,-73.749,40.792,-73.763,40.81,-73.756,40.832,-73.741,40.834,-73.731,40.824,-73.723,40.812,-73.716,40.805,-73.702,40.81,-73.698,40.822,-73.702,40.834,-73.734,40.844,-73.731,40.854,-73.72,40.866,-73.705,40.868,-73.673,40.857,-73.666,40.839,-73.655,40.824,-73.648,40.83,-73.655,40.868,-73.633,40.9,-73.565,40.915,-73.522,40.918,-73.511,40.905,-73.515,40.9,-73.529,40.891,-73.54,40.895,-73.551,40.891,-73.536,40.879,-73.511,40.878,-73.511,40.886,-73.507,40.893,-73.493,40.893,-73.493,40.881,-73.479,40.878,-73.471,40.883,-73.475,40.891,-73.468,40.893,-73.468,40.901,-73.486,40.918,-73.493,40.927,-73.486,40.945,-73.461,40.937,-73.432,40.933,-73.443,40.915,-73.421,40.9,-73.407,40.905,-73.389,40.906,-73.371,40.9,-73.36,40.9,-73.356,40.915,-73.36,40.925,-73.399,40.925,-73.41,40.94,-73.403,40.954,-73.396,40.954,-73.381,40.947,-73.374,40.937,-73.353,40.932,-73.327,40.93,-73.295,40.925,-73.263,40.913,-73.234,40.908,-73.223,40.908,-73.18,40.92,-73.158,40.93,-73.147,40.945,-73.155,40.962,-73.137,40.969,-73.115,40.974,-73.101,40.969,-73.104,40.949,-73.09,40.949,-73.083,40.952,-73.079,40.959,-73.086,40.969,-73.075,40.972,-73.05,40.964,-73.011,40.967,-72.899,40.964,-72.831,40.969,-72.78,40.965,-72.697,40.981,-72.629,40.984,-72.607,40.991,-72.543,41.025,-72.471,41.057,-72.453,41.075,-72.445,41.085,-72.413,41.09,-72.384,41.109,-72.359,41.131,-72.345,41.141,-72.291,41.161,-72.276,41.163,-72.262,41.161,-72.247,41.156,-72.24,41.146,-72.247,41.136,-72.276,41.117,-72.291,41.114,-72.305,41.133,-72.345,41.114,-72.413,41.065,-72.417,41.055,-72.399,41.052,-72.391,41.046,-72.384,41.045,-72.391,41.031,-72.413,41.035,-72.431,41.03,-72.438,41.026,-72.438,41.016,-72.435,41.006,-72.435,40.992,-72.438,40.984,-72.445,40.991,-72.456,41.004,-72.467,41.004,-72.474,40.991,-72.499,40.989,-72.51,40.986,-72.521,40.986,-72.535,40.976,-72.543,40.967,-72.543,40.957,-72.579,40.933,-72.615,40.928,-72.625,40.908,-72.615,40.91,-72.593,40.906,-72.586,40.9,-72.564,40.913,-72.543,40.91,-72.525,40.903,-72.503,40.898,-72.481,40.898,-72.456,40.91,-72.449,40.92,-72.442,40.943,-72.431,40.947,-72.409,40.95,-72.366,40.994,-72.341,40.999,-72.327,40.999,-72.319,41.006,-72.334,41.031,-72.323,41.036,-72.305,41.036,-72.298,41.006,-72.269,41.003,-72.262,41.016,-72.247,41.018,-72.24,41.038,-72.233,41.045,-72.215,41.04,-72.186,41.009,-72.179,41.046,-72.168,41.057,-72.154,41.055,-72.121,41.018,-72.118,41.008,-72.111,41.001,-72.089,41.004,-72.049,41.018,-72.013,41.041,-71.992,41.05,-71.977,41.043,-71.959,41.046,-71.959,41.07,-71.945,41.074,-71.934,41.065,-71.92,41.058,-71.92,41.065],[-70.577,41.428,-70.563,41.418,-70.548,41.415,-70.516,41.413,-70.509,41.362,-70.527,41.359,-70.667,41.357,-70.696,41.352,-70.725,41.342,-70.746,41.33,-70.775,41.305,-70.786,41.305,-70.804,41.313,-70.815,41.32,-70.833,41.34,-70.847,41.347,-70.847,41.354,-70.782,41.354,-70.753,41.372,-70.714,41.42,-70.703,41.428,-70.689,41.433,-70.66,41.457,-70.606,41.474,-70.591,41.472,-70.602,41.448,-70.588,41.453,-70.581,41.465,-70.57,41.474,-70.555,41.469,-70.545,41.453,-70.545,41.445,-70.555,41.437,-70.577,41.428],[-71.315,41.58,-71.329,41.575,-71.337,41.582,-71.337,41.592,-71.329,41.61,-71.337,41.626,-71.358,41.631,-71.358,41.643,-71.355,41.659,-71.344,41.671,-71.337,41.658,-71.319,41.632,-71.304,41.626,-71.304,41.604,-71.315,41.58],[-71.56,41.202,-71.567,41.193,-71.56,41.183,-71.553,41.177,-71.545,41.163,-71.549,41.153,-71.599,41.146,-71.614,41.155,-71.614,41.168,-71.607,41.18,-71.596,41.188,-71.592,41.197,-71.581,41.204,-71.581,41.215,-71.578,41.225,-71.574,41.229,-71.567,41.225,-71.553,41.215,-71.56,41.202],[-71.999,41.252,-72.024,41.254,-72.039,41.249,-72.035,41.261,-72.021,41.276,-72.01,41.276,-72.003,41.268,-71.995,41.283,-71.952,41.286,-71.941,41.293,-71.92,41.291,-71.927,41.281,-71.945,41.276,-71.97,41.274,-71.988,41.259,-71.999,41.252],[-70.501,41.394,-70.487,41.403,-70.469,41.42,-70.455,41.43,-70.447,41.413,-70.444,41.383,-70.447,41.367,-70.455,41.359,-70.465,41.361,-70.48,41.369,-70.494,41.383,-70.501,41.394],[-72.132,41.121,-72.111,41.107,-72.093,41.102,-72.078,41.101,-72.078,41.095,-72.085,41.092,-72.085,41.084,-72.082,41.075,-72.085,41.068,-72.1,41.055,-72.1,41.067,-72.103,41.082,-72.107,41.09,-72.121,41.094,-72.136,41.092,-72.143,41.097,-72.129,41.109,-72.132,41.121],[-70.829,41.261,-70.822,41.261,-70.815,41.263,-70.811,41.259,-70.8,41.258,-70.8,41.247,-70.811,41.247,-70.822,41.251,-70.833,41.256,-70.829,41.261],[-70.872,41.438,-70.858,41.448,-70.858,41.443,-70.847,41.435,-70.854,41.43,-70.876,41.423,-70.908,41.423,-70.93,41.418,-70.937,41.411,-70.948,41.415,-70.941,41.421,-70.926,41.428,-70.912,41.43,-70.897,41.437,-70.872,41.438],[-70.725,41.511,-70.71,41.519,-70.696,41.518,-70.678,41.511,-70.699,41.502,-70.717,41.492,-70.757,41.475,-70.757,41.469,-70.768,41.46,-70.789,41.448,-70.833,41.443,-70.84,41.45,-70.829,41.457,-70.815,41.455,-70.782,41.479,-70.725,41.511],[-71.358,41.558,-71.358,41.536,-71.365,41.496,-71.376,41.477,-71.383,41.469,-71.398,41.462,-71.401,41.469,-71.394,41.491,-71.398,41.502,-71.391,41.506,-71.391,41.509,-71.383,41.518,-71.394,41.526,-71.394,41.543,-71.376,41.578,-71.369,41.577,-71.362,41.572,-71.358,41.567,-71.358,41.558],[-71.286,41.582,-71.279,41.594,-71.275,41.621,-71.268,41.632,-71.257,41.641,-71.232,41.653,-71.221,41.661,-71.221,41.641,-71.232,41.605,-71.232,41.531,-71.239,41.509,-71.239,41.501,-71.232,41.489,-71.265,41.496,-71.286,41.482,-71.304,41.467,-71.322,41.469,-71.337,41.459,-71.347,41.455,-71.355,41.459,-71.358,41.472,-71.351,41.477,-71.319,41.489,-71.308,41.496,-71.322,41.509,-71.326,41.519,-71.322,41.531,-71.311,41.541,-71.308,41.546,-71.308,41.568,-71.304,41.572,-71.29,41.578,-71.286,41.582]];
+const $=i=>document.getElementById(i),B=document.body,K=1.335,C=Math.cos(41.46*Math.PI/180);
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+const ic=d=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const I={mark:ic('<path d="M12 21s-7-6.500-7-11a7 7 0 0 1 14 0c0 4.500-7 11-7 11z"/><circle cx="12" cy="10" r="2.500"/>'),goto:ic('<path d="M12 3 5 20l7-4 7 4z"/>'),route:ic('<circle cx="6" cy="18" r="2.500"/><circle cx="18" cy="6" r="2.500"/><path d="M8 16 16 8"/>'),info:ic('<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.500h.01"/>'),plug:ic('<path d="M4 9h11a3 3 0 1 0-3-3M4 14h14a3 3 0 1 1-3 3"/>'),go:ic('<path d="m9 5 7 7-7 7"/>'),back:ic('<path d="M20 12H4m7-7-7 7 7 7"/>'),dots:ic('<path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="4"/>'),undo:ic('<path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"/>'),plus:ic('<path d="M12 5v14M5 12h14"/>'),layers:ic('<path d="M12 4 3 9l9 5 9-5zM4 14l8 5 8-5"/>'),menu:ic('<path d="M4 7h16M4 12h16M4 17h16"/>'),aim:ic('<circle cx="12" cy="12" r="6"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/>')};
+const P={mode:'day',compact:innerWidth>=900,strip:false,step:'new'};
+const wide=()=>P.compact&&innerWidth>=900;
+let S,cam={x:-71.365,y:41.455,z:3200},toastT=0;
+// ---------- sample data
+const BOAT={x:-71.3688,y:41.468,sog:5.2,cog:188};
+const EVE=[[-71.365,41.487],[-71.372,41.448],[-71.402,41.436],[-71.415,41.472],[-71.411,41.510]];
+const APP=[[-71.374,41.456],[-71.332,41.425],[-71.292,41.398]];
+const TRAIL=[[-71.3505,41.516],[-71.3525,41.507],[-71.358,41.499],[-71.362,41.490],[-71.3655,41.481],[-71.3672,41.474],[BOAT.x,BOAT.y]];
+const BUOYS=[[-71.392,41.462,'r','R 12'],[-71.352,41.415,'g','G 1'],[-71.361,41.5,'g','G 7'],[-71.43,41.40,'r','R 2'],[-71.31,41.44,'r','R 4'],[-71.38,41.425,'g','G 3'],[-71.30,41.39,'g','G 5']];
+const TOWNS=[[-71.313,41.492,'Newport'],[-71.374,41.51,'Jamestown'],[-71.45,41.45,'Narragansett']];
+const today='2026-12-30';
+const MARKS=[{id:'m1',name:'Mark 1',x:-71.352,y:41.452},{id:'m2',name:'Mark 2',x:-71.405,y:41.478}];
+function start(step){P.step=step;clearTimeout(toastT);
+ S={nav:[],edit:null,show:null,open:null,follow:null,rec:false,trail:[],dlg:null,menu:null,toast:null,spot:null,pop:null,told:false,marks:MARKS.map(m=>({...m})),
+  routes:[{id:'r1',name:'Evening sail round Beavertail',pts:EVE.map(p=>[...p])}],tracks:[{id:'t0',name:'Track 2026-12-27',nm:2.23,time:'59 min'}]};
+ fit([[-71.40,41.435],[-71.335,41.492]]);
+ if(wide())S.nav=['menu']}
+const HINT={new:()=>P.compact?'Click open water, then a buoy. Then right click.':'Tap open water, then a buoy. Then press and hold.',old:()=>P.compact?'Click open water. Then hold the button down.':'Tap open water. Then press and hold.'};
+const STEPS=[['new','New'],['old','Today']];
+// ---------- sums
+const nm=(a,b)=>Math.hypot((b[0]-a[0])*C,b[1]-a[1])*60,brg=(a,b)=>(Math.atan2((b[0]-a[0])*C,b[1]-a[1])*180/Math.PI+360)%360;
+const d3=v=>String(Math.round(v)%360).padStart(3,'0'),ds=v=>v<10?v.toFixed(2):v.toFixed(1),len=p=>p.reduce((s,q,i)=>i?s+nm(p[i-1],q):0,0);
+const plural=(n,w)=>n+' '+w+(n===1?'':'s'),route=id=>S.routes.find(r=>r.id===id),me=()=>[BOAT.x,BOAT.y];
+const sum=p=>p.length<2?plural(p.length,'point'):`${ds(len(p))} nm · ${plural(p.length,'point')}`;
+const dm=(v,w,p)=>{const a=Math.abs(v),d=Math.floor(a);return String(d).padStart(w,'0')+'°'+((a-d)*60).toFixed(2).padStart(5,'0')+'′ '+(v<0?p[1]:p[0])},posT=(x,y)=>dm(y,2,'NS')+'  '+dm(x,3,'EW'),fromBoat=(x,y)=>`${ds(nm(me(),[x,y]))} nm, ${d3(brg(me(),[x,y]))}°T from the boat`;
+const leg=(p,i)=>`${d3(brg(p[i-1],p[i]))}°T · ${ds(nm(p[i-1],p[i]))} nm`;
+// ---------- drawing
+const css=v=>getComputedStyle(B).getPropertyValue(v).trim();
+let W=400,H=500;
+const X=x=>(x-cam.x)*cam.z+W/2,Y=y=>(cam.y-y)*cam.z*K+H/2,back=(x,y)=>[cam.x+(x-W/2)/cam.z,cam.y-(y-H/2)/cam.z/K];
+let fitTo=null;
+function fit(p){fitTo=p}
+function doFit(){const p=fitTo;if(!p||W<50||H<50)return;fitTo=null;const xs=p.map(q=>q[0]),ys=p.map(q=>q[1]),a=Math.min(...xs),b=Math.max(...xs),c=Math.min(...ys),d=Math.max(...ys),R=wide()?50:100;
+ cam.z=Math.min((W-R-50)/Math.max(b-a,.001),(H-110)/Math.max((d-c)*K,.001),4200);cam.x=(a+b)/2+(R-50)/2/cam.z;cam.y=(c+d)/2+8/cam.z/K}
+function redraw(){const el=$('cv'),r=el.getBoundingClientRect(),D=devicePixelRatio||1;W=r.width;H=r.height;if(W<2||H<2)return;doFit();
+ if(el.width!==Math.round(W*D)||el.height!==Math.round(H*D)){el.width=Math.round(W*D);el.height=Math.round(H*D)}
+ const g=el.getContext('2d'),z=cam.z;g.setTransform(D,0,0,D,0,0);g.lineJoin='round';g.lineCap='butt';g.fillStyle=css('--d3');g.fillRect(0,0,W,H);
+ const sh=new Path2D;for(const q of NEAR){for(let i=0;i<q.length;i+=2)i?sh.lineTo(X(q[i]),Y(q[i+1])):sh.moveTo(X(q[0]),Y(q[1]));sh.closePath()}
+ for(const[v,c,ln]of[[4.5,'--d2',0],[2.2,'--d1',3],[1,'--d0',0]]){const w=2*v*z/900;if(ln){g.strokeStyle=css('--dl');g.lineWidth=w+ln;g.stroke(sh)}g.strokeStyle=css(c);g.lineWidth=w;g.stroke(sh)}
+ g.fillStyle=css('--ld');g.fill(sh);g.strokeStyle=css('--dl');g.lineWidth=1.5;g.stroke(sh);
+ const lab=(t,x,y)=>{g.font='600 13px Roboto,system-ui,sans-serif';g.textAlign='center';g.lineWidth=3;g.strokeStyle=css('--bg');g.strokeText(t,x,y);g.fillStyle=css('--fg');g.fillText(t,x,y)};
+ for(const t of TOWNS)lab(t[2],X(t[0]),Y(t[1]));
+ for(const b of BUOYS){const x=X(b[0]),y=Y(b[1]);g.fillStyle=P.mode==='night'?(b[2]==='r'?'#a00000':'#1f6b2a'):b[2]==='r'?'#d03030':'#1f9a3a';g.strokeStyle=css('--dl');g.lineWidth=1.5;g.beginPath();if(b[2]==='r'){g.moveTo(x,y-8);g.lineTo(x+7,y+6);g.lineTo(x-7,y+6)}else g.rect(x-6,y-7,12,13);g.closePath();g.fill();g.stroke()}
+ const line=(p,w,c,dash,edge)=>{if(p.length<2)return;g.beginPath();p.forEach((q,i)=>i?g.lineTo(X(q[0]),Y(q[1])):g.moveTo(X(q[0]),Y(q[1])));g.setLineDash(dash||[]);if(edge){g.strokeStyle=css('--bg');g.lineWidth=w+4;g.stroke()}g.strokeStyle=c;g.lineWidth=w;g.stroke();g.setLineDash([])};
+ const dots=(p,hi)=>p.forEach((q,i)=>{const x=X(q[0]),y=Y(q[1]),on=i===hi,R=on?21:15;g.beginPath();g.arc(x,y,R,0,7);g.fillStyle=css(on?'--ac':'--bg');g.fill();g.strokeStyle=css('--ac');g.lineWidth=3;g.stroke();g.font='800 15px Roboto,system-ui,sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillStyle=css(on?'--onac':'--fg');g.fillText(i+1,x,y+1);g.textBaseline='alphabetic'});
+ for(const m of S.marks){const x=X(m.x),y=Y(m.y);g.beginPath();g.moveTo(x,y);g.bezierCurveTo(x-14,y-14,x-11,y-28,x,y-28);g.bezierCurveTo(x+11,y-28,x+14,y-14,x,y);g.fillStyle=css('--ac');g.fill();g.strokeStyle=css('--bg');g.lineWidth=2;g.stroke();g.beginPath();g.arc(x,y-18,3.500,0,7);g.fillStyle=css('--onac');g.fill();lab(m.name,x,y+16)}
+ if(S.spot){const x=X(S.spot.x),y=Y(S.spot.y)-(S.spot.mark?14:0);for(const[c,w]of[[css('--bg'),7],[css('--fg'),3]]){g.beginPath();g.arc(x,y,20,0,7);g.strokeStyle=c;g.lineWidth=w;g.stroke();if(!S.spot.thing){g.beginPath();g.arc(x,y,w===7?5:3,0,7);g.fillStyle=c;g.fill()}}}
+ if(S.rec)line(S.trail,5,css('--boat'),[3,5]);
+ const f=S.follow&&route(S.follow.id);
+ if(S.show&&!S.edit&&(!f||f.id!==S.show)){const p=route(S.show).pts;line(p,5,css('--ac'),[14,8],1);dots(p,-1)}
+ if(f&&!(S.edit&&S.edit.id===f.id)){line(f.pts,8,css('--ac'),null,1);dots(f.pts,S.follow.next)}
+ if(S.edit){line(S.edit.pts,5,css('--ac'),[14,8],1);dots(S.edit.pts,S.edit.sel)}
+ g.save();g.translate(X(BOAT.x),Y(BOAT.y));g.rotate(BOAT.cog*Math.PI/180);g.fillStyle=css('--boat');g.strokeStyle=css(P.mode==='night'?'--bg':'--fg');g.lineWidth=2;g.beginPath();g.moveTo(0,-21);g.lineTo(13,19);g.lineTo(0,11);g.lineTo(-13,19);g.closePath();g.fill();g.stroke();g.restore()}
+// ---------- pieces
+const top_=()=>S.nav[S.nav.length-1];
+const row=(a,t,s,c='',lead='')=>`<button class="row ${c}" data-a="${a}">${lead}<div><b>${t}</b>${s?`<small>${s}</small>`:''}</div>${I.go}</button>`;
+const btn=(a,t,c='',d)=>`<button class="b ${c}" data-a="${a}" ${d?'disabled':''}>${t}</button>`;
+const seg=(a,l,v)=>`<div class="seg">${l.map((t,i)=>`<button data-a="${a}:${i}" aria-pressed="${v===i}">${t}</button>`).join('')}</div>`;
+const MOB='<button class="mob" data-a="mob" aria-label="Man overboard">MOB</button>';
+const head=(t,o='')=>`<header>${S.nav.length>1||!wide()&&top_()!=='menu'?`<button class="ib" data-a="back" aria-label="Back">${I.back}</button>`:''}<h1 class="${top_()==='menu'?'nb':''}">${t}</h1>${o}${wide()?'':MOB}</header>`;
+const dots=(id)=>`<button class="ib" data-a="menu:${id}" aria-label="More">${I.dots}</button>`;
+const PLUG=[['Route here','routeplug']];
+const LAND=()=>S.spot.land?'Land':'Depth 12 to 20 m';
+const acts=[['addmark','Add mark','mark'],['goto','Go to','goto'],['newhere','New route','route'],['info','Info','info']];
+const PG={
+place:()=>`<header><h1 class="nb"><span>${LAND()}</span><small>${fromBoat(S.spot.x,S.spot.y)}</small></h1><button class="ib" data-a="closespot" aria-label="Close">${ic('<path d="M6 6l12 12M18 6 6 18"/>')}</button>${wide()?'':MOB}</header><div class="body"><div class="grid">${acts.map(a=>`<button class="act" data-a="${a[0]}">${I[a[2]]}${a[1]}</button>`).join('')}</div>${PLUG.map((p,i)=>`<button class="row ${i?'':'f'}" data-a="stubp"><div><b>${p[0]}</b></div>${I.go}</button>`).join('')}</div>`,
+thing:()=>{const t=S.spot,m=t.mark&&S.marks.find(m=>m.id===t.mark);
+ const h=`<header><h1 class="nb">${esc(t.thing||LAND())}</h1><button class="ib" data-a="closespot" aria-label="Close">${ic('<path d="M6 6l12 12M18 6 6 18"/>')}</button>${wide()?'':MOB}</header>`;
+ if(m)return h+`<div class="body"><p class="t" style="margin:0 0 10px">${fromBoat(m.x,m.y)}</p><button class="row f" data-a="gomark"><div><b>Go to</b></div></button><button class="row" data-a="stub"><div><b>Rename</b></div></button><button class="row" data-a="delmark"><div><b>Delete</b></div></button></div>`;
+ const old=P.step==='old';
+ return h+`<div class="body"><p class="t" style="margin:0">${posT(t.x,t.y)}</p><p style="margin:2px 0 10px">${fromBoat(t.x,t.y)}</p>${old?PLUG.map(p=>`<button class="b main w" data-a="stubp">${p[0]}</button>`).join(''):''}${t.thing?`<div class="row f"><div><b>${t.red?'Red cone':'Green can'}</b><small>${t.red?'Keep to starboard when returning':'Keep to port when returning'}</small></div></div><div class="row"><div><b>Light</b><small>${t.red?'Flashing red, 4 s':'Flashing green, 4 s'}</small></div></div>`:''}<div class="row ${t.thing?'':'f'}"><div><b>Wind</b><small>12 kn from 225°T, 14:00</small></div></div><div class="row"><div><b>Chart</b><small>Sample chart, 1:40 000</small></div></div></div>`},
+menu:()=>head('Menu')+`<div class="body"><div class="grid">${btn('stub','Mark here')}${btn('rec',S.rec?'<span class="dot"></span>Stop track':'Start track')}${btn('new','New route')}${wide()?btn('stub','Drop anchor','',1):''}</div>${seg('mode',['Day','Dusk','Night'],['day','dusk','night'].indexOf(P.mode))}${row('stub','Marks','','f')}${row('go:routes','Routes')}${row('go:tracks','Tracks')}${row('stub','Settings')}</div>`,
+routes:()=>{const a=S.follow&&S.follow.id,l=[...S.routes].sort((x,y)=>(y.id===a)-(x.id===a));
+ return head('Routes')+`<div class="body">${btn('new',I.plus+'New route','main w')}${l.length?'':'<p class="t">No routes yet</p>'}${l.map((r,i)=>{const on=r.id===a,op=S.open===r.id,n=on?S.follow.next:-1;
+ return`<div class="it ${op?'open':''} ${i?'':'f'}"><button class="row" data-a="open:${r.id}" aria-expanded="${op}"><div><b>${esc(r.name)}</b><small>${on?'<b>Following</b> · ':''}${sum(r.pts)}</small></div></button>${op?`<ol class="legs">${r.pts.length<2?'<li>No legs</li>':r.pts.slice(1).map((q,k)=>`<li class="${on?k+1<n?'past':k+1===Math.max(n,1)?'now':'':''}">To ${k+2}: ${leg(r.pts,k+1)}</li>`).join('')}</ol><div class="acts">${on?btn('ask:stop','Stop')+btn('skip','Skip','',n>=r.pts.length-1):btn('follow:'+r.id,'Follow','main')+(wide()?'':btn('show:'+r.id,'Show'))}${btn('edit:'+r.id,'Edit')}${dots(r.id)}</div>`:''}</div>`}).join('')}</div>`},
+tracks:()=>head('Tracks')+`<div class="body">${S.rec?btn('rec','<span class="dot"></span>Stop track','w'):btn('rec','Start track','main w')}${S.tracks.map((t,i)=>`<div class="it ${i?'':'f'}"><div class="row"><div><b>${t.name}</b><small>${t.live?'<b>Recording</b> · ':''}${ds(t.nm)} nm${t.time?' · '+t.time:''}</small></div></div></div>`).join('')}<p class="cap">Opening a track stays as it is today.</p></div>`,
+edit:()=>{const e=S.edit,p=e.pts;return head(esc(e.name)).replace(/<button class="ib"[^]*?<\/button>/,'').replace('class=""','class="nb"')+`<div class="body" id="eb"><p style="margin:0 0 8px" class="t">${p.length?sum(p):'Tap the chart to add points'}</p><ol class="pts">${p.map((q,i)=>`<li><button data-a="sel:${i}" class="${e.sel===i?'sel':''}" aria-pressed="${e.sel===i}"><span class="n">${i+1}</span><div><b class="t">Point ${i+1}</b>${i?`<small>${leg(p,i)}</small>`:''}</div></button>${e.sel===i?`<div class="acts" style="margin:4px 0 8px 46px">${btn('del','Delete')}</div>`:''}</li>`).join('')}</ol>${p.length&&e.sel==null?'<p class="cap">Drag a point to move it. Tap it to delete.</p>':''}</div><div class="pin"><div class="acts">${btn('cancel','Cancel')}${btn('undo','Undo','',!e.hist.length)}${btn('done','Done','main grow',!p.length)}</div></div>`}};
+function bar(){const e=S.edit;
+ if(e){if(e.sel!=null)return`<p><b>Point ${e.sel+1} of ${e.pts.length}</b><span>Drag it to move</span></p><div class="acts">${btn('desel','Close')}<span class="grow"></span>${btn('del','Delete')}</div>`;
+  const n=e.pts.length;return`<p>${n?`<b>${n>1?ds(len(e.pts))+' nm':'1 point'}</b>${n>1?`<span>${plural(n,'point')}</span>`:''}${n>1?`<span>Last leg ${leg(e.pts,n-1)}</span>`:'<span>Drag to move, tap to delete</span>'}`:'<b>Tap the chart to add points</b>'}</p><div class="acts">${btn('cancel','Cancel')}${btn('undo',I.undo+'Undo','',!e.hist.length)}${btn('done','Done','main grow',!n)}</div>`}
+ const r=S.show&&route(S.show);return r?`<p style="display:block"><b class="nm">${esc(r.name)}</b><span>${sum(r.pts)}</span></p><div class="acts">${btn('hide','Close')}${btn('follow:'+r.id,'Follow','main grow')}</div>`:''}
+function ins(){const c=(l,v,u='')=>`<div><small>${l}</small><b>${v}</b>${u?`<i> ${u}</i>`:''}</div>`,pos='<div><small>POS</small><p>41°28.08′ N</p><p>071°22.13′ W</p></div>';
+ const f=S.follow&&route(S.follow.id);let o='',n=c('SOG',BOAT.sog.toFixed(1),'kn')+c('COG °T',d3(BOAT.cog));
+ if(f){const t=f.pts[S.follow.next],b=me(),a=S.follow.next?f.pts[S.follow.next-1]:b,th=(brg(a,b)-brg(a,t))*Math.PI/180,x=nm(a,b)*Math.sin(th);
+  o=`<div id="rt"><button class="go" data-a="now" aria-label="Following ${esc(f.name)}. Open"><div><b class="t nm">${esc(f.name)}</b><small>To point ${S.follow.next+1} of ${f.pts.length}</small></div>${I.go}</button>${btn('ask:stop','Stop')}</div>`;
+  n+=c('DTW',ds(nm(b,t)),'nm')+c('BTW °T',d3(brg(b,t)))+c('XTE',ds(Math.abs(x)),x>=0?'nm R':'nm L')}
+ return o+`<div id="num">${n}${pos}</div>`}
+// ---------- dialogs
+const dl=(t,b,a)=>`<div><h1>${t}</h1>${b}<div class="acts">${a}</div></div>`,keep=btn('nodlg','Keep');
+const DG={look:()=>dl('Try it in',seg('mode',['Day','Dusk','Night'],['day','dusk','night'].indexOf(P.mode))+'<p class="cap">Size</p>'+seg('size',['Comfortable','Compact'],+P.compact)+`<button class="row" role="switch" aria-checked="${P.strip}" data-a="stripsw"><div><b>Anchor watch</b><small>The safety strip stays on top</small></div><span class="sw"></span></button>`,btn('nodlg','Done','main')),
+ stop:()=>dl('Stop following?',`<p>${esc(route(S.follow.id).name)} stays in your routes.</p>`,keep+btn('stop','Stop','main')),
+ discard:()=>dl(S.edit.id?'Discard your changes?':'Discard this route?',`<p>${S.edit.id?'The route goes back to how it was.':'The points you drew will be lost.'}</p>`,keep+btn('discard','Discard','main')),
+ del:id=>dl('Delete this route?',`<p>${S.follow&&S.follow.id===id?'Following stops too. ':''}${esc(route(id).name)} can’t be brought back.</p>`,keep+btn('delroute:'+id,'Delete','main'))};
+// ---------- render
+let key='',count=0;
+function all(){B.className=[P.mode==='day'?'':P.mode,P.compact?'compact':'',P.strip?'strip':'',S.dlg?'ask':''].join(' ').trim();const h=HINT[P.step];$('hint').textContent=typeof h==='function'?h():h;
+ $('steps').innerHTML=STEPS.map(s=>`<button data-a="step:${s[0]}" aria-pressed="${s[0]===P.step}">${s[1]}</button>`).join('');
+ if(wide()&&!S.nav.length)S.nav=['menu'];
+ const c=S.edit?(wide()?'edit':null):top_(),pg=$('page'),ob=pg.querySelector('.body'),st=ob?ob.scrollTop:0,ae=document.activeElement,fa=ae&&ae.dataset&&ae.dataset.a;
+ $('chart').append($('toast'));
+ pg.hidden=!c;$('dim').hidden=c!=='menu'||wide();pg.className=c==='menu'||c==='thing'?'sheet':c==='place'?'sheet place':'';
+ pg.innerHTML=c?(wide()?`<div class="top">${MOB}<button class="b" data-a="centre">${I.aim}Centre on boat</button></div>`:'')+PG[c]():'';
+ const b=pg.querySelector('.body');if(b&&c===key)b.scrollTop=st;if(c==='edit'&&S.edit.pts.length>count&&b)b.scrollTop=1e6;count=S.edit?S.edit.pts.length:0;key=c;
+ const bh=wide()?'':bar();$('bar').hidden=!bh;$('bar').innerHTML=bh;$('ins').innerHTML=ins();$('rec').hidden=!S.rec;
+ $('fabs').hidden=!wide()&&(c==='place'||c==='thing');$('fabs').innerHTML=MOB+(S.edit?'':`<button class="fab" data-a="stub" aria-label="Charts">${I.layers}</button><button class="fab" data-a="go:menu" aria-label="Menu">${I.menu}</button><button class="fab" data-a="centre" aria-label="Centre on boat">${I.aim}</button>`);
+ if(S.menu){const m=document.createElement('div');m.id='menu';m.innerHTML=`<button data-a="export">Export</button><button data-a="dlg:del:${S.menu}">Delete</button>`;const e=pg.querySelector(`[data-a="menu:${S.menu}"]`);if(e){const r=e.getBoundingClientRect(),q=pg.getBoundingClientRect();pg.append(m);m.style.right=Math.max(8,q.right-r.right)+'px';m.style.top=Math.min(r.bottom-q.top+4,q.height-m.offsetHeight-8)+'px'}}
+{const o=$('pop');o.hidden=!S.pop;if(S.pop){o.innerHTML=`<p><b>${LAND()}</b><br><small>${fromBoat(S.spot.x,S.spot.y)}</small></p>`+acts.map(a=>`<button data-a="${a[0]}">${I[a[2]]}${a[1]}</button>`).join('')+'<hr>'+PLUG.map(p=>`<button data-a="stubp">${p[0]}</button>`).join('');const q=$('chart');o.style.left=Math.max(4,Math.min(S.pop[0]+2,q.clientWidth-o.offsetWidth-6))+'px';o.style.top=Math.max(4,Math.min(S.pop[1]+2,q.clientHeight-o.offsetHeight-6))+'px'}}
+ const d=$('dlg');d.hidden=!S.dlg;d.innerHTML='';if(S.dlg){const[n,...r]=S.dlg.split(':');d.innerHTML=MOB+DG[n](...r)}
+ const t=$('toast');t.hidden=!S.toast;t.innerHTML=S.toast?`<span>${esc(S.toast[0])}</span>${S.toast[1]?`<button data-a="${S.toast[1]}">${S.toast[2]}</button>`:''}`:'';if(c&&!wide())pg.append(t);
+ low();if(fa){const e=document.querySelector(`#app [data-a="${fa}"]`);if(e)e.focus({preventScroll:true})}
+ redraw()}
+function low(){$('fabs').className=!S.edit&&$('chart').clientHeight<(P.compact?230:330)?'low':''}
+function toast(t,a,l){S.toast=[t,a,l];clearTimeout(toastT);toastT=setTimeout(()=>{S.toast=null;$('toast').hidden=true},a?8000:2800)}
+function record(){S.rec=true;S.trail=P.step==='track'&&S.tracks.length===1?TRAIL.map(p=>[...p]):[me()];S.tracks.unshift({id:'t1',name:'Track '+today,nm:len(S.trail),live:1})}
+const snap=()=>S.edit.hist.push(S.edit.pts.map(p=>[...p]));
+const leave=()=>{S.menu=null};
+function skipTo(n){S.follow.next=n}
+const leaveSpot=()=>{S.spot=null;S.pop=null;S.nav=S.nav.filter(n=>n!=='place'&&n!=='thing')};
+const sp=()=>S.spot&&[S.spot.x,S.spot.y];let markN=2,last=null;
+function dropMark(x,y){last='k'+Date.now();S.marks.push({id:last,name:'Mark '+(++markN),x,y});toast('Mark '+markN+' dropped','unmark','Undo')}
+function goTo(p,name){const id='g'+Date.now();S.routes.unshift({id,name:'Go to '+name,pts:[p]});S.follow={id,next:0};if(!wide())S.nav=[];fit([p,me()])}
+function thing(t){leaveSpot();S.spot=t;S.nav=wide()?['menu','thing']:['thing']}
+const landAt=(x,y)=>{const g=$('cv').getContext('2d'),D=devicePixelRatio||1,q=g.getImageData(Math.round(X(x)*D),Math.round(Y(y)*D),1,1).data,h=css('--ld');return '#'+[...q].slice(0,3).map(v=>v.toString(16).padStart(2,'0')).join('')===h.toLowerCase()};
+const near=(x,y)=>{let b=null,m=24;for(const k of S.marks){const d=Math.hypot(X(k.x)-x,Y(k.y)-14-y);if(d<m){m=d;b={x:k.x,y:k.y,thing:k.name,mark:k.id}}}for(const k of BUOYS){const d=Math.hypot(X(k[0])-x,Y(k[1])-y);if(d<m){m=d;b={x:k[0],y:k[1],thing:'Buoy '+k[3],red:k[2]==='r'}}}return b};
+function tapAt(px,py){if(S.pop){leaveSpot();return all()}const t=near(px,py),[x,y]=back(px,py);
+ if(t)thing(t);else if(P.step==='old')thing({x,y,land:landAt(x,y)});
+ else{const had=S.spot;leaveSpot();if(!had&&!S.told){S.told=true;toast(P.compact?'Right click for more':'Hold for more')}}
+ all();show()}
+function holdAt(px,py,mouse){const t=near(px,py),[x,y]=back(px,py);
+ if(P.step==='old'){if(t&&t.mark)return;if(!mouse){dropMark(x,y);all()}return}
+ try{navigator.vibrate&&navigator.vibrate(20)}catch{}
+ leaveSpot();S.toast=null;S.spot={x,y,land:landAt(x,y)};if(t){thing(t)}else if(wide())S.pop=[px,py];else S.nav=['place'];all();show()}
+// Keep the place in view above the sheet
+function show(){if(wide()||!S.spot)return;const p=$('page'),c=$('chart').getBoundingClientRect(),top=p.getBoundingClientRect().top-c.top,up=Y(S.spot.y)+34-top;if(up>0){cam.y-=up/cam.z/K;redraw()}}
+const ACT={closespot:()=>leaveSpot(),stubp:()=>{leaveSpot();toast('The plugin opens here, as today')},
+ addmark:()=>{const p=sp();leaveSpot();dropMark(...p)},unmark:()=>{S.marks=S.marks.filter(m=>m.id!==last);markN--;S.toast=null},
+ goto:()=>{const p=sp();leaveSpot();goTo(p,'chart point')},gomark:()=>{const p=sp(),n=S.spot.thing;leaveSpot();goTo(p,n)},
+ delmark:()=>{const id=S.spot.mark;leaveSpot();S.marks=S.marks.filter(m=>m.id!==id);toast('Mark deleted')},
+ newhere:()=>{const p=sp();leaveSpot();S.nav=wide()?['menu']:[];S.show=null;S.edit={id:null,name:'New route',pts:[p],sel:null,hist:[[]]}},
+ info:()=>{const t=S.spot;thing(t)},step:v=>start(v),stub:()=>toast('This stays as it is today'),mob:()=>toast('The real app raises the alarm here'),
+ go:v=>{leave();leaveSpot();if(v==='menu')S.nav=['menu'];else S.nav=wide()?['menu',v]:[...S.nav.filter(x=>x!==v),v];if(v==='routes'){S.open=S.follow?S.follow.id:null}},
+ tracks:()=>S.nav=wide()?['menu','tracks']:['tracks'],
+ now:()=>{leave();S.nav=wide()?['menu','routes']:['routes'];S.open=S.follow.id;S.show=null},
+ back:()=>{leave();S.spot=null;S.nav.pop();if(wide())S.show=null},close:()=>{S.nav=[]},
+ open:id=>{leave();S.open=S.open===id?null:id;if(wide()){S.show=S.open;if(S.open)fit(route(id).pts)}},
+ menu:id=>S.menu=S.menu===id?null:id,export:()=>{leave();toast('This stays as it is today')},
+ show:id=>{leave();S.show=id;S.nav=[];fit(route(id).pts)},hide:()=>S.show=null,
+ follow:id=>{S.follow={id,next:id==='r1'?1:0};S.show=null;if(route(id).pts.length<=S.follow.next)S.follow.next=0;if(!wide())S.nav=[];fit([...route(id).pts,me()])},
+ skip:()=>{S.follow.next++;toast('Now to point '+(S.follow.next+1),'unskip','Undo')},unskip:()=>{if(S.follow&&S.follow.next)S.follow.next--;S.toast=null},
+ ask:v=>S.dlg=v,stop:()=>{S.follow=null;S.dlg=null;toast('Stopped following')},
+ new:()=>{leave();S.nav=wide()?['menu']:[];S.show=null;S.edit={id:null,name:'New route',pts:[],sel:null,hist:[]}},
+ edit:id=>{leave();S.nav=wide()?['menu']:[];S.show=null;const r=route(id);S.edit={id,name:r.name,pts:r.pts.map(p=>[...p]),sel:null,hist:[]};fit(r.pts)},
+ sel:i=>S.edit.sel=S.edit.sel===+i?null:+i,desel:()=>S.edit.sel=null,del:()=>{snap();S.edit.pts.splice(S.edit.sel,1);S.edit.sel=null},
+ undo:()=>{S.edit.pts=S.edit.hist.pop();S.edit.sel=null},
+ cancel:()=>{if(S.edit.hist.length)S.dlg='discard';else S.edit=null},discard:()=>{S.edit=null;S.dlg=null},
+ done:()=>{const e=S.edit;let id=e.id;if(id){route(id).pts=e.pts;if(S.follow&&S.follow.id===id)S.follow.next=Math.min(S.follow.next,e.pts.length-1)}else{id='n'+Date.now();const n=S.routes.filter(r=>r.name.startsWith('Route '+today)).length;S.routes.unshift({id,name:'Route '+today+(n?` (${n+1})`:''),pts:e.pts})}
+  S.edit=null;if(!(S.follow&&S.follow.id===id))S.show=id;S.open=id;if(wide())S.nav=['menu','routes'];toast('Route saved');fit(route(id).pts)},
+ delroute:id=>{S.routes=S.routes.filter(r=>r.id!==id);if(S.follow&&S.follow.id===id)S.follow=null;if(S.show===id)S.show=null;S.open=null;S.dlg=null;toast('Route deleted')},
+ rec:()=>{if(S.rec){S.rec=false;const t=S.tracks.find(t=>t.live);t.live=0;t.time='24 min';toast('Track saved')}else{S.tracks=S.tracks.filter(t=>t.id!=='t1');record();if(!wide()&&top_()==='menu')S.nav=[];toast('Recording started')}},
+ centre:()=>{cam.x=BOAT.x;cam.y=BOAT.y},dlg:(...v)=>{leave();S.dlg=v.join(':')},nodlg:()=>S.dlg=null,
+ mode:v=>P.mode=['day','dusk','night'][v],size:v=>{P.compact=!!+v},stripsw:()=>P.strip=!P.strip};
+document.addEventListener('click',e=>{const el=e.target.closest('[data-a]');if(!el){if(S.menu){S.menu=null;all()}return}if(el.disabled)return;const[a,...v]=el.dataset.a.split(':');ACT[a](...v);all()});
+document.addEventListener('keydown',e=>{if(e.key!=='Escape')return;if(S.spot){leaveSpot();return all()}if(S.dlg)S.dlg=null;else if(S.edit){if(S.edit.sel!=null)S.edit.sel=null;else ACT.cancel()}else if(S.nav.length>(wide()?1:0))ACT.back();else S.show=null;all()});
+// ---------- the chart: drag, pinch, tap, move a point
+{const el=$('cv'),pt=new Map();let ht=0,held=false,pinch=0,from=null,moved=false,grab=null;
+ const zoom=(f,x,y)=>{const[a,b]=back(x,y);cam.z=Math.min(12000,Math.max(700,cam.z*f));cam.x=a-(x-W/2)/cam.z;cam.y=b+(y-H/2)/cam.z/K};
+ const cl=()=>{cam.x=Math.max(-71.9,Math.min(-70.9,cam.x));cam.y=Math.max(41.1,Math.min(41.9,cam.y));redraw()};
+ const hit=(x,y)=>{if(!S.edit)return null;let b=null,m=26;S.edit.pts.forEach((q,i)=>{const d=Math.hypot(X(q[0])-x,Y(q[1])-y);if(d<m){m=d;b=i}});return b};
+ el.oncontextmenu=e=>{e.preventDefault();if(e.pointerType==='touch'||S.edit)return;if(P.step==='new')holdAt(e.offsetX,e.offsetY,true)};
+ el.onpointerdown=e=>{if(e.button)return;held=false;clearTimeout(ht);if(!S.edit&&!pt.size&&(e.pointerType!=='mouse'||!P.compact||P.step==='old')){const[x,y]=[e.offsetX,e.offsetY];ht=setTimeout(()=>{if(!moved&&pt.size===1){held=true;holdAt(x,y,false)}},500)}try{el.setPointerCapture(e.pointerId)}catch{}pt.set(e.pointerId,[e.offsetX,e.offsetY]);pinch=0;if(pt.size===1){from=[e.offsetX,e.offsetY];moved=false;grab=hit(e.offsetX,e.offsetY)}else{moved=true;clearTimeout(ht);grab=null}};
+ el.onpointermove=e=>{const o=pt.get(e.pointerId);if(!o)return;const n=[e.offsetX,e.offsetY];if(held)return;
+  if(pt.size===1){if(!moved){if(Math.hypot(n[0]-from[0],n[1]-from[1])<8)return;moved=true;clearTimeout(ht);if(S.pop)leaveSpot(),all();if(grab!=null)snap()}
+   if(grab!=null){const q=S.edit.pts[grab],[a,b]=back(X(q[0])+n[0]-o[0],Y(q[1])+n[1]-o[1]);S.edit.pts[grab]=[a,b]}else{cam.x-=(n[0]-o[0])/cam.z;cam.y+=(n[1]-o[1])/cam.z/K}}
+  pt.set(e.pointerId,n);if(pt.size===2){const[a,b]=[...pt.values()],d=Math.hypot(a[0]-b[0],a[1]-b[1]);if(pinch)zoom(d/pinch,(a[0]+b[0])/2,(a[1]+b[1])/2);pinch=d}cl()};
+ const up=e=>{if(!pt.delete(e.pointerId))return;pinch=0;clearTimeout(ht);if(pt.size)return;const E=S.edit;if(e.type==='pointerup'&&!E&&!moved&&!held){tapAt(e.offsetX,e.offsetY);return}
+  if(e.type==='pointerup'&&E){if(moved){if(grab!=null)all()}else if(grab!=null){E.sel=E.sel===grab?null:grab;all()}else if(E.sel!=null){E.sel=null;all()}else{snap();E.pts.push(back(e.offsetX,e.offsetY));all()}}grab=null};
+ el.onpointerup=el.onpointercancel=up;
+ el.onwheel=e=>{e.preventDefault();if(S.pop){leaveSpot();all()}zoom(Math.exp(-e.deltaY*.0015),e.offsetX,e.offsetY);cl()}}
+const ro=new ResizeObserver(()=>{if(S){low();redraw()}});ro.observe($('chart'));
+let was=wide();addEventListener('resize',()=>{if(wide()!==was){was=wide();all()}});
+start('new');all();
+}</script>
+</body></html>

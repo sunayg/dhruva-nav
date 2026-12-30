@@ -15,6 +15,7 @@ use dhruva_download::sources::{Format, Pack, Source, SourceList};
 use dhruva_engine::downloads::PackUpdate;
 use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::import_job::{self, JobEnd};
+use dhruva_engine::places::{self, Place};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartCard, ChartHere, ChartHereState, ChartObject,
     ChartProblem, Cm93AreaInfo, DataStoreCause, DataStoreError, DoneCounts, DownloadJob, Engine,
@@ -82,6 +83,8 @@ pub enum BridgeErrorKind {
     /// A download cannot do this now (the pack is already in Downloads,
     /// or it is being moved into place); the message says why.
     Busy,
+    /// A chart server was not reached; the message is the technical reason.
+    Unreachable,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +118,7 @@ impl From<EngineError> for BridgeError {
             EngineError::ImportBusy => BridgeErrorKind::ImportBusy,
             EngineError::NoInternet => BridgeErrorKind::NoInternet,
             EngineError::NoAnswer => BridgeErrorKind::NoAnswer,
+            EngineError::Unreachable(_) => BridgeErrorKind::Unreachable,
             EngineError::Server(_) => BridgeErrorKind::ServerError,
             EngineError::NoRoom { .. } => BridgeErrorKind::NoRoom,
             EngineError::BadArchive(_) => BridgeErrorKind::BadArchive,
@@ -581,6 +585,9 @@ pub struct S52SettingsDto {
     /// Light descriptions. Optional in Dart (default off).
     #[frb(default = false)]
     pub show_light_descriptions: bool,
+    /// Depth numbers below the detail All. Optional in Dart (default off).
+    #[frb(default = false)]
+    pub show_soundings: bool,
 }
 
 impl From<S52Settings> for S52SettingsDto {
@@ -593,6 +600,7 @@ impl From<S52Settings> for S52SettingsDto {
             text: s.text,
             show_names: s.show_names,
             show_light_descriptions: s.show_light_descriptions,
+            show_soundings: s.show_soundings,
         }
     }
 }
@@ -607,6 +615,7 @@ impl From<S52SettingsDto> for S52Settings {
             text: s.text,
             show_names: s.show_names,
             show_light_descriptions: s.show_light_descriptions,
+            show_soundings: s.show_soundings,
         }
     }
 }
@@ -686,6 +695,11 @@ pub struct ChartObjectDto {
     /// A danger or a rule about the place: told whatever the tap was for.
     #[frb(default = false)]
     pub notice: bool,
+    /// A wreck, rock or obstruction whose depth the chart does not give.
+    #[frb(default = false)]
+    pub depth_unknown: bool,
+    /// How it sits to the water ("Covers and uncovers"), if the chart says.
+    pub water_level: Option<String>,
 }
 
 impl From<ChartObject> for ChartObjectDto {
@@ -707,6 +721,8 @@ impl From<ChartObject> for ChartObjectDto {
             light_lines: o.light_lines,
             sounding_m: o.sounding_m,
             notice: o.notice,
+            depth_unknown: o.depth_unknown,
+            water_level: o.water_level,
         }
     }
 }
@@ -782,6 +798,10 @@ pub struct ObjectsAtDto {
     /// The index in `objects` of the one the tap was for; null in open
     /// water.
     pub main: Option<u32>,
+    /// The tap was on something drawn, not only land, a depth or the
+    /// chart's own metadata.
+    #[frb(default = false)]
+    pub on_object: bool,
     /// The depth at the point, metres; null when the chart does not say.
     /// `depth_max_m` alone is null when only the least depth is known.
     pub depth_min_m: Option<f64>,
@@ -795,6 +815,7 @@ impl From<ObjectsAt> for ObjectsAtDto {
             objects: o.objects.into_iter().map(Into::into).collect(),
             areas: o.areas.into_iter().map(Into::into).collect(),
             main: o.main.and_then(|i| u32::try_from(i).ok()),
+            on_object: o.on_object,
             depth_min_m: o.depth.map(|d| d.min_m),
             depth_max_m: o.depth.and_then(|d| d.max_m),
         }
@@ -995,11 +1016,16 @@ impl From<RouteSummary> for RouteSummaryDto {
     }
 }
 
+/// `#[frb]` here lets the fields carry `#[frb(default = ..)]`.
+#[frb]
 #[derive(Debug, Clone)]
 pub struct TrackPointDto {
     pub pos: LatLonDto,
     /// `None` for an imported point without a time.
     pub time_ms: Option<i64>,
+    /// Points of one segment are joined; there is a gap between segments.
+    #[frb(default = 0)]
+    pub segment: u32,
 }
 
 impl From<TrackPoint> for TrackPointDto {
@@ -1007,6 +1033,7 @@ impl From<TrackPoint> for TrackPointDto {
         TrackPointDto {
             pos: p.pos.into(),
             time_ms: p.time.map(|t| t.timestamp_millis()),
+            segment: p.segment,
         }
     }
 }
@@ -2193,6 +2220,32 @@ pub struct PackBoxDto {
     pub north_deg: f64,
 }
 
+/// A place found by "Search a place".
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaceDto {
+    pub name: String,
+    /// "Rhode Island, United States" for a town, the country for a region,
+    /// "" for waters and countries.
+    pub within: String,
+    /// Its area; a town's is a point.
+    pub area: PackBoxDto,
+}
+
+impl From<Place> for PlaceDto {
+    fn from(p: Place) -> Self {
+        PlaceDto {
+            name: p.name,
+            within: p.within,
+            area: PackBoxDto {
+                west_deg: p.west_deg,
+                south_deg: p.south_deg,
+                east_deg: p.east_deg,
+                north_deg: p.north_deg,
+            },
+        }
+    }
+}
+
 /// One downloadable pack of a source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PackDto {
@@ -2383,6 +2436,8 @@ pub struct DownloadJobDto {
     pub pause_why: Option<PauseWhyDto>,
     /// Set when `phase` is Failed: why, in plain words.
     pub failed_why: Option<String>,
+    /// The technical reason of a failure, apart from `failed_why`.
+    pub failed_detail: Option<String>,
     pub done_bytes: u64,
     pub total_bytes: u64,
     /// What the pack added; set when `phase` is Done in this run.
@@ -2458,6 +2513,7 @@ impl From<DownloadJob> for DownloadJobDto {
             phase,
             pause_why,
             failed_why,
+            failed_detail: j.failed_detail,
             done_bytes: j.done_bytes,
             total_bytes: j.total_bytes,
             counts: j.counts.map(Into::into),
@@ -2520,6 +2576,9 @@ impl From<PackUpdate> for PackUpdateDto {
         }
     }
 }
+
+/// Places "Search a place" shows at most.
+const MAX_PLACES: usize = 6;
 
 // The engine.
 
@@ -2776,6 +2835,13 @@ impl DhruvaEngine {
             .into_iter()
             .flatten()
             .collect()
+    }
+
+    /// The colour ids (indexes into [`Self::s52_colours`], in fours) of
+    /// water shallower than the safety depth.
+    #[frb(sync)]
+    pub fn s52_shallow_colours(&self) -> Vec<u16> {
+        dhruva_s52::Library::builtin().shallow_colour_ids()
     }
 
     /// The S-52 symbol atlas of `mode`, as PNG bytes.
@@ -3386,6 +3452,25 @@ impl DhruvaEngine {
         Ok(self.engine.delete_route(parse_id(&id)?)?)
     }
 
+    /// Give a route a new name (trimmed; blank is refused). A followed
+    /// route keeps its place. Not sync: it writes to disk.
+    pub fn rename_route(&self, id: String, name: String) -> Result<(), BridgeError> {
+        Ok(self.engine.rename_route(parse_id(&id)?, &name)?)
+    }
+
+    /// A name for a new route, after the marks at its ends, else
+    /// `fallback`; with a number if it is taken. Not sync.
+    pub fn suggest_route_name(
+        &self,
+        from: LatLonDto,
+        to: LatLonDto,
+        fallback: String,
+    ) -> Result<String, BridgeError> {
+        Ok(self
+            .engine
+            .suggest_route_name(from.into(), to.into(), &fallback)?)
+    }
+
     pub fn activate_route(&self, id: String) -> Result<(), BridgeError> {
         Ok(self.engine.activate_route(parse_id(&id)?)?)
     }
@@ -3540,6 +3625,16 @@ impl DhruvaEngine {
     /// built-in one. No network.
     pub fn chart_sources(&self) -> Vec<SourceDto> {
         sources_dto(self.engine.chart_sources())
+    }
+
+    /// At most 6 places for what the user typed, best first, from the list
+    /// built into the engine. No network. Words after a comma narrow by
+    /// what the place is in ("newport, wales").
+    pub fn search_places(&self, query: String) -> Vec<PlaceDto> {
+        places::search(&query, MAX_PLACES)
+            .into_iter()
+            .map(Into::into)
+            .collect()
     }
 
     /// Fetch the newest source list ("Refresh list"). `true` when it was
@@ -3829,13 +3924,26 @@ impl DhruvaEngine {
 
     /// The newest `max` points of the track being recorded, oldest first;
     /// empty when none records. Not sync: it reads the main file.
-    pub fn recording_path(&self, max: u32) -> Result<Vec<LatLonDto>, BridgeError> {
+    pub fn recording_path(&self, max: u32) -> Result<Vec<TrackPointDto>, BridgeError> {
         Ok(self
             .engine
             .recording_path(max as usize)?
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    /// A track records, but no fix it could record has come for 15 s, or
+    /// none at all.
+    #[frb(sync)]
+    pub fn recording_paused(&self) -> bool {
+        self.engine.recording_paused()
+    }
+
+    /// Give a track a new name (trimmed; blank is refused). Recording goes
+    /// on. Not sync: it writes to disk.
+    pub fn rename_track(&self, id: String, name: String) -> Result<(), BridgeError> {
+        Ok(self.engine.rename_track(parse_id(&id)?, &name)?)
     }
 
     pub fn get_track(&self, id: String) -> Result<TrackDto, BridgeError> {
@@ -5457,6 +5565,17 @@ pub struct PanelPickDto {
     pub row: String,
 }
 
+/// A place of a plugin's panel that can be dragged on the chart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginPlaceDto {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    /// The node's own label.
+    pub label: String,
+    pub at: LatLonDto,
+}
+
 /// A plugin's shown data ends before the chart time, or starts after it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldGapDto {
@@ -5517,6 +5636,9 @@ pub enum PluginEventKind {
     /// `draft`: a plugin made it right after a person's press, so its sheet
     /// may open at once.
     DraftFromPress,
+    /// `draft`: a route a person's press said yes to; call
+    /// `save_pressed_draft`. No `draftsChanged` comes with it.
+    DraftToSave,
     /// `plugin`, `req`, `title`, `extensions`: show a file picker and
     /// answer with `plugin_file_picked`.
     PickFile,
@@ -5648,6 +5770,10 @@ impl From<dhruva_engine::plugins::PluginEvent> for PluginEventDto {
             E::DraftsChanged => d.kind = PluginEventKind::DraftsChanged,
             E::DraftFromPress { draft } => {
                 d.kind = PluginEventKind::DraftFromPress;
+                d.draft = Some(draft.to_string());
+            }
+            E::DraftToSave { draft } => {
+                d.kind = PluginEventKind::DraftToSave;
                 d.draft = Some(draft.to_string());
             }
             E::ChartButtonsChanged => d.kind = PluginEventKind::ChartButtonsChanged,
@@ -6166,6 +6292,20 @@ impl DhruvaEngine {
         Ok(self.engine.plugin_ui(&id, &panel, &node, action)?)
     }
 
+    /// A person pressed a panel button with the hint `saves` = `route`;
+    /// `label` is what the app showed on it. Refused as `plugin_ui` is.
+    pub fn plugin_press_save(
+        &self,
+        plugin: String,
+        panel: String,
+        node: String,
+        label: String,
+    ) -> Result<(), BridgeError> {
+        Ok(self
+            .engine
+            .plugin_press_save(&plugin, &panel, &node, &label)?)
+    }
+
     /// Every plugin layer, for the rows under Layers. Reads the plugin
     /// database, so it is async.
     pub fn plugin_layers(&self) -> Result<Vec<PluginLayerInfoDto>, BridgeError> {
@@ -6471,6 +6611,25 @@ impl DhruvaEngine {
             })
     }
 
+    /// The places of plugin panels that can be dragged on the chart: those
+    /// of a layer that is drawn. Reads the plugin database.
+    pub fn plugin_places(&self) -> Vec<PluginPlaceDto> {
+        self.engine
+            .plugin_places()
+            .into_iter()
+            .map(|p| PluginPlaceDto {
+                plugin: p.plugin,
+                panel: p.panel,
+                node: p.node,
+                label: p.label,
+                at: LatLonDto {
+                    lat: p.at.lat,
+                    lon: p.at.lon,
+                },
+            })
+            .collect()
+    }
+
     /// The value of the first of `field_ids` that has data, at the boat or
     /// else at mid-chart, at the chart time. For the cells of `plugin`.
     pub fn field_here(
@@ -6552,6 +6711,22 @@ impl DhruvaEngine {
             .collect()
     }
 
+    /// Whether anything `plugin` draws touches the view, or it draws
+    /// nothing. `west` to `east` run eastwards and may pass 180. A quick
+    /// read, for every move of the chart.
+    #[frb(sync)]
+    pub fn plugin_in_view(
+        &self,
+        plugin: String,
+        west: f64,
+        south: f64,
+        east: f64,
+        north: f64,
+    ) -> bool {
+        self.engine
+            .plugin_in_view(&plugin, west, south, east, north)
+    }
+
     /// The drafts waiting for a yes, newest first, without their points
     /// (`point_count` says how many). A quick read, so it stays sync.
     #[frb(sync)]
@@ -6578,6 +6753,18 @@ impl DhruvaEngine {
     pub fn approve_draft(&self, id: String, hash: Vec<u8>) -> Result<(), BridgeError> {
         let hash = hash_of_draft(hash)?;
         Ok(self.engine.approve_draft(parse_id(&id)?, hash)?)
+    }
+
+    /// Save the route of a `draftToSave` event. If it fails the draft waits
+    /// in `drafts()` for the person's approval.
+    pub fn save_pressed_draft(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.save_pressed_draft(parse_id(&id)?)?)
+    }
+
+    /// Take back the last route `save_pressed_draft` saved. Refused
+    /// (`invalidInput`) if it is followed or was changed.
+    pub fn undo_saved_draft(&self, id: String) -> Result<(), BridgeError> {
+        Ok(self.engine.undo_saved_draft(parse_id(&id)?)?)
     }
 
     #[frb(sync)]
@@ -7296,6 +7483,7 @@ mod tests {
         }
         call!("overlay_packs_on", e.overlay_packs_on());
         call!("s52_colours", e.s52_colours(ColourModeDto::Day));
+        call!("s52_shallow_colours", e.s52_shallow_colours());
         call!("s52_atlas", e.s52_atlas(ColourModeDto::Day));
         call!("s52_symbols", e.s52_symbols());
         call!("s52_settings", e.s52_settings());
@@ -7553,6 +7741,7 @@ mod tests {
                 text: false,
                 show_names: true,
                 show_light_descriptions: false,
+                show_soundings: true,
             };
             assert_eq!(S52Settings::from(S52SettingsDto::from(s.clone())), s);
             let s = S52Settings {
@@ -8177,6 +8366,9 @@ mod tests {
             .plugin
             .unwrap();
         assert_eq!(p.kind, PluginEventKind::DraftFromPress);
+        assert_eq!(p.draft, Some(id.to_string()));
+        let p = ev(PluginEvent::DraftToSave { draft: id }).plugin.unwrap();
+        assert_eq!(p.kind, PluginEventKind::DraftToSave);
         assert_eq!(p.draft, Some(id.to_string()));
         let p = ev(PluginEvent::PickFile {
             plugin: "a.b".into(),
@@ -8868,6 +9060,7 @@ mod tests {
             pack_id: "baltic-kap".into(),
             name: "OpenSeaMap Baltic".into(),
             phase,
+            failed_detail: None,
             done_bytes: 10,
             total_bytes: 100,
             counts: None,
@@ -8901,6 +9094,11 @@ mod tests {
         assert_eq!(j.phase, JobPhaseDto::Failed);
         assert_eq!(j.pause_why, None);
         assert_eq!(j.failed_why.as_deref(), Some("Download damaged: a.kap"));
+        assert_eq!(j.failed_detail, None);
+        let mut why = job(JobPhase::Failed("Download damaged. Try again.".into()));
+        why.failed_detail = Some("a.kap: bad CRC".into());
+        let why = DownloadJobDto::from(why);
+        assert_eq!(why.failed_detail.as_deref(), Some("a.kap: bad CRC"));
 
         assert_eq!(j.counts, None);
         assert_eq!(j.no_room, None);
@@ -9038,6 +9236,19 @@ mod tests {
     }
 
     #[test]
+    fn search_places_gives_at_most_six_with_their_areas() {
+        let (e, dir) = open_test_engine();
+        let found = e.search_places("Mumbai".into());
+        assert_eq!(found[0].name, "Mumbai");
+        assert_eq!(found[0].within, "Maharashtra, India");
+        assert_eq!(found[0].area.west_deg, found[0].area.east_deg);
+        assert_eq!(e.search_places("san".into()).len(), 6);
+        assert!(e.search_places("".into()).is_empty());
+        drop(e);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn error_kinds_map() {
         let b = BridgeError::from;
         let e = b(EngineError::NoInternet);
@@ -9046,6 +9257,9 @@ mod tests {
         let e = b(EngineError::NoAnswer);
         assert_eq!(e.kind, BridgeErrorKind::NoAnswer);
         assert_eq!(e.message, "The server stopped responding. Try again.");
+        let e = b(EngineError::Unreachable("CONNECT proxy failed".into()));
+        assert_eq!(e.kind, BridgeErrorKind::Unreachable);
+        assert_eq!(e.message, "CONNECT proxy failed");
         let e = b(EngineError::Server(
             "Server not reachable: example.org".into(),
         ));

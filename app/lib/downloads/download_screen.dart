@@ -138,7 +138,9 @@ class _DownloadScreenState extends State<DownloadScreen> {
   bool _metered = false;
   bool _starting = false;
   bool _details = false;
-  String? _error;
+
+  /// Why the last Download could not start.
+  Object? _error;
   String? _actionError;
   StreamSubscription<bool>? _netSub;
   StreamSubscription<EngineEventDto>? _events;
@@ -314,6 +316,28 @@ class _DownloadScreenState extends State<DownloadScreen> {
     }
   }
 
+  /// Who the chosen format comes from, short.
+  String get _who => shortPublisher(_forms[_form].source.publisher);
+
+  /// The technical reason behind what the page says went wrong, where the
+  /// page does not say it as it is.
+  String? get _reason {
+    final job = _active;
+    if (job != null) {
+      final detail = job.failedDetail;
+      return job.phase == JobPhaseDto.failed && detail != job.failedWhy
+          ? detail
+          : null;
+    }
+    if (!_offers) return null;
+    final check = _checks[_form];
+    // No internet says it all.
+    final e = _error ?? ((check?.offline ?? false) ? null : check?.error);
+    if (e == null) return null;
+    final raw = errorText(e);
+    return raw == serverErrorText(e, _who) ? null : raw;
+  }
+
   /// Run [call] after this page's earlier server calls have ended.
   Future<T> _serial<T>(Future<T> Function() call) async {
     final before = _netTail;
@@ -404,7 +428,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         setState(() => _awaiting = id);
       }
     } on BridgeError catch (e) {
-      if (mounted) setState(() => _error = errorText(e));
+      if (mounted) setState(() => _error = e);
     } finally {
       if (mounted) setState(() => _starting = false);
     }
@@ -585,7 +609,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
                       child: Text(_actionError!),
                     ),
                   ),
-                if (region != null) ..._detailsSection(context),
+                ..._detailsSection(context),
               ],
             ),
           ),
@@ -740,7 +764,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
       else if (check?.error != null)
         Notice(
           key: const Key('checkError'),
-          child: Text(errorText(check!.error!)),
+          child: Text(serverErrorText(check!.error!, _who)),
         ),
       if (noRoom)
         Notice(
@@ -766,7 +790,10 @@ class _DownloadScreenState extends State<DownloadScreen> {
           ),
         ),
       if (_error != null)
-        Notice(key: const Key('startError'), child: Text(_error!)),
+        Notice(
+          key: const Key('startError'),
+          child: Text(serverErrorText(_error!, _who)),
+        ),
       if (dto != null)
         Text(
           'Size checked with the server just now.',
@@ -1018,20 +1045,14 @@ class _DownloadScreenState extends State<DownloadScreen> {
     return (body, buttons);
   }
 
-  /// The format, edition, licence and folder, behind "Details".
+  /// Behind "Details": why something failed, then what is known of the
+  /// pack. Nothing when neither is there.
   List<Widget> _detailsSection(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
-    final small = theme.textTheme.bodyMedium;
-    final chosen = _forms[_form];
-    final installed = _installed;
-    final offering = _offers;
-    final edition = installed?.edition ?? chosen.pack.edition;
-    final dto = _checks[_form]?.dto;
-    final folder = installed != null
-        ? installed.folder.split(RegExp(r'[/\\]')).last
-        : dto?.destName;
-    final kind = chosen.pack.kind;
+    final reason = _reason;
+    final listed = widget.region != null;
+    if (!listed && reason == null) return const [];
     final pad = EdgeInsets.symmetric(horizontal: sizes.pagePad);
     return [
       InkWell(
@@ -1052,54 +1073,80 @@ class _DownloadScreenState extends State<DownloadScreen> {
       ),
       if (_details)
         for (final w in <Widget>[
-          if (offering && _forms.length > 1) ...[
-            Text('Format', style: small),
-            Segments<int>(
-              value: _form,
-              onChanged: (i) {
-                setState(() => _form = i);
-                _checkIfOffered();
-              },
-              choices: [
-                for (var i = 0; i < _forms.length; i++)
-                  (i, 'form$i', _forms[i].label),
-              ],
-            ),
-            if (_forms.any((f) => f.source.format == SourceFormatDto.kap) &&
-                _forms.any((f) => f.source.format == SourceFormatDto.mbtiles))
-              Text(
-                'KAP is the smaller download. MBTiles is one big file.',
-                style: small,
+          if (reason != null)
+            // Long, so under its label, where it wraps.
+            Padding(
+              padding: EdgeInsets.symmetric(vertical: sizes.rowPadV),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Reason', style: theme.textTheme.bodyLarge),
+                  Text(
+                    reason,
+                    key: const Key('failReason'),
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                ],
               ),
-          ] else
-            KvRow('Format', chosen.label, valueKey: const Key('format')),
-          if (offering && chosen.unpacks)
-            Text('It is unpacked after the download.', style: small),
-          if (kind != null) KvRow('Kind', kind),
-          if (edition != null)
-            KvRow(
-              'Edition',
-              formatEdition(edition),
-              valueKey: const Key('edition'),
             ),
-          KvRow(
-            'Licence',
-            chosen.source.licence,
-            valueKey: const Key('licence'),
-          ),
-          if (folder != null)
-            KvRow(
-              'Saved to',
-              'Charts / $folder',
-              valueKey: const Key('savedTo'),
-            ),
-          Text(
-            uninstallDownloadsLine,
-            key: const Key('uninstallLine'),
-            style: small,
-          ),
+          if (listed) ..._packRows(context),
         ])
           Padding(padding: pad, child: w),
+    ];
+  }
+
+  /// The format, edition, licence and folder.
+  List<Widget> _packRows(BuildContext context) {
+    final theme = Theme.of(context);
+    final small = theme.textTheme.bodyMedium;
+    final chosen = _forms[_form];
+    final installed = _installed;
+    final offering = _offers;
+    final edition = installed?.edition ?? chosen.pack.edition;
+    final dto = _checks[_form]?.dto;
+    final folder = installed != null
+        ? installed.folder.split(RegExp(r'[/\\]')).last
+        : dto?.destName;
+    final kind = chosen.pack.kind;
+    return [
+      if (offering && _forms.length > 1) ...[
+        Text('Format', style: small),
+        Segments<int>(
+          value: _form,
+          onChanged: (i) {
+            setState(() => _form = i);
+            _checkIfOffered();
+          },
+          choices: [
+            for (var i = 0; i < _forms.length; i++)
+              (i, 'form$i', _forms[i].label),
+          ],
+        ),
+        if (_forms.any((f) => f.source.format == SourceFormatDto.kap) &&
+            _forms.any((f) => f.source.format == SourceFormatDto.mbtiles))
+          Text(
+            'KAP is the smaller download. MBTiles is one big file.',
+            style: small,
+          ),
+      ] else
+        KvRow('Format', chosen.label, valueKey: const Key('format')),
+      if (offering && chosen.unpacks)
+        Text('It is unpacked after the download.', style: small),
+      if (kind != null) KvRow('Kind', kind),
+      if (edition != null)
+        KvRow(
+          'Edition',
+          formatEdition(edition),
+          valueKey: const Key('edition'),
+        ),
+      KvRow('Licence', chosen.source.licence, valueKey: const Key('licence')),
+      if (folder != null)
+        KvRow('Saved to', 'Charts / $folder', valueKey: const Key('savedTo')),
+      Text(
+        uninstallDownloadsLine,
+        key: const Key('uninstallLine'),
+        style: small,
+      ),
     ];
   }
 }

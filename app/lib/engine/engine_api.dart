@@ -85,6 +85,11 @@ abstract class EngineApi {
   /// built-in one. No network.
   Future<List<SourceDto>> chartSources();
 
+  /// At most 6 places for what the user typed ("Search a place"), best
+  /// first, from the list built into Dhruva. No network. Words after a
+  /// comma narrow by what the place is in ("newport, wales").
+  Future<List<PlaceDto>> searchPlaces(String query);
+
   /// Fetch the newest source list. True when it was newer and is now
   /// used; a broken list is badFile and the old list stays.
   Future<bool> refreshChartSources();
@@ -188,6 +193,9 @@ abstract class EngineApi {
 
   /// The colour table of [mode], 4 bytes (R, G, B, A) per colour id.
   Uint8List s52Colours(ColourModeDto mode);
+
+  /// The colour ids of water shallower than the safety depth.
+  List<int> s52ShallowColours();
 
   /// The symbol atlas of [mode], as PNG bytes.
   Uint8List s52Atlas(ColourModeDto mode);
@@ -427,6 +435,18 @@ abstract class EngineApi {
   /// One page of route summaries (no points) and the number of routes.
   Future<RouteListDto> listRoutesPage(int offset, int limit);
   Future<void> deleteRoute(String id);
+
+  /// Give a route a new name (trimmed; blank is refused). A followed route
+  /// keeps its place.
+  Future<void> renameRoute(String id, String name);
+
+  /// A name for a new route, after the marks at its ends, else [fallback];
+  /// with a number if it is taken.
+  Future<String> suggestRouteName(
+    LatLonDto from,
+    LatLonDto to,
+    String fallback,
+  );
   Future<void> activateRoute(String id);
   void deactivateRoute();
   FollowStatusDto? followStatus();
@@ -481,9 +501,16 @@ abstract class EngineApi {
   void stopTrack();
   String? recordingTrack();
 
+  /// A track records, but no fix it could record has come for 15 s, or none
+  /// at all.
+  bool recordingPaused();
+
+  /// Give a track a new name (trimmed; blank is refused). Recording goes on.
+  Future<void> renameTrack(String id, String name);
+
   /// The newest [max] points of the track being recorded, oldest first;
   /// empty when none records.
-  Future<List<LatLonDto>> recordingPath(int max);
+  Future<List<TrackPointDto>> recordingPath(int max);
   // These three are async: a track can have millions of points, and a
   // sync call would freeze the UI isolate (and the MOB hold with it).
   Future<TrackDto> getTrack(String id);
@@ -619,6 +646,15 @@ abstract class EngineApi {
 
   /// A person acted in a panel widget.
   Future<void> pluginUi(String id, String panel, String node, UiActionDto a);
+
+  /// A person pressed a panel button that says it saves a route (hint
+  /// `saves`), showing [label]. The engine decides whether it counts.
+  Future<void> pluginPressSave(
+    String id,
+    String panel,
+    String node,
+    String label,
+  );
   Future<List<PluginLayerInfoDto>> pluginLayers();
 
   /// One tile of a plugin layer as a draw list whose colour ids index
@@ -740,6 +776,10 @@ abstract class EngineApi {
     double radiusPx,
   );
 
+  /// The places of plugin panels that can be dragged on the chart (hint
+  /// `chart`): not greyed out, of a running plugin, with their layer drawn.
+  Future<List<PluginPlaceDto>> pluginPlaces();
+
   /// The value of the first of [fieldIds] with data at [boat], else at
   /// [mid], at the chart time.
   Future<FieldHereDto?> fieldHere(
@@ -756,6 +796,16 @@ abstract class EngineApi {
   /// The boxes of the fields a plugin has on the chart.
   List<GeoBoxDto> shownAreas(String plugin);
 
+  /// Whether anything [plugin] draws on the chart touches the view, or it
+  /// draws nothing. [west] to [east] run eastwards and may pass 180.
+  bool pluginInView(
+    String plugin,
+    double west,
+    double south,
+    double east,
+    double north,
+  );
+
   /// The plugins whose shown fields have no data at [timeMs] for a place.
   List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs);
 
@@ -769,6 +819,12 @@ abstract class EngineApi {
 
   /// Apply a draft; [hash] is the [DraftDto.hash] the person saw.
   Future<void> approveDraft(String id, Uint8List hash);
+
+  /// Save the route of a draftToSave event.
+  Future<void> savePressedDraft(String id);
+
+  /// Take back the last route [savePressedDraft] saved.
+  Future<void> undoSavedDraft(String id);
   void dismissDraft(String id);
 
   /// The person picked a file for a plugin that asked ([req] of the
@@ -923,6 +979,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<List<SourceDto>> chartSources() => _engine.chartSources();
   @override
+  Future<List<PlaceDto>> searchPlaces(String query) =>
+      _engine.searchPlaces(query: query);
+  @override
   Future<bool> refreshChartSources() => _engine.refreshChartSources();
   @override
   Future<PackCheckDto> checkPack(String sourceId, String packId) =>
@@ -1068,6 +1127,9 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   Uint8List s52Colours(ColourModeDto mode) => _engine.s52Colours(mode: mode);
+
+  @override
+  List<int> s52ShallowColours() => _engine.s52ShallowColours();
   @override
   Uint8List s52Atlas(ColourModeDto mode) => _engine.s52Atlas(mode: mode);
   @override
@@ -1299,6 +1361,15 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> deleteRoute(String id) => _engine.deleteRoute(id: id);
   @override
+  Future<void> renameRoute(String id, String name) =>
+      _engine.renameRoute(id: id, name: name);
+  @override
+  Future<String> suggestRouteName(
+    LatLonDto from,
+    LatLonDto to,
+    String fallback,
+  ) => _engine.suggestRouteName(from: from, to: to, fallback: fallback);
+  @override
   Future<void> activateRoute(String id) => _engine.activateRoute(id: id);
   @override
   void deactivateRoute() => _engine.deactivateRoute();
@@ -1351,7 +1422,12 @@ class BridgeEngineApi extends EngineApi {
   @override
   String? recordingTrack() => _engine.recordingTrack();
   @override
-  Future<List<LatLonDto>> recordingPath(int max) =>
+  bool recordingPaused() => _engine.recordingPaused();
+  @override
+  Future<void> renameTrack(String id, String name) =>
+      _engine.renameTrack(id: id, name: name);
+  @override
+  Future<List<TrackPointDto>> recordingPath(int max) =>
       _engine.recordingPath(max: max);
   @override
   Future<TrackDto> getTrack(String id) => _engine.getTrack(id: id);
@@ -1493,6 +1569,19 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> pluginUi(String id, String panel, String node, UiActionDto a) =>
       _engine.pluginUi(id: id, panel: panel, node: node, action: a);
+
+  @override
+  Future<void> pluginPressSave(
+    String id,
+    String panel,
+    String node,
+    String label,
+  ) => _engine.pluginPressSave(
+    plugin: id,
+    panel: panel,
+    node: node,
+    label: label,
+  );
   @override
   List<PluginPanelInfoDto> pluginPanels() => _engine.pluginPanels();
 
@@ -1643,6 +1732,9 @@ class BridgeEngineApi extends EngineApi {
   ) => _engine.pluginPickAt(at: at, zoom: zoom, radiusPx: radiusPx);
 
   @override
+  Future<List<PluginPlaceDto>> pluginPlaces() => _engine.pluginPlaces();
+
+  @override
   Future<FieldHereDto?> fieldHere(
     String plugin,
     List<String> fieldIds,
@@ -1665,6 +1757,21 @@ class BridgeEngineApi extends EngineApi {
   @override
   List<GeoBoxDto> shownAreas(String plugin) =>
       _engine.shownAreas(plugin: plugin);
+
+  @override
+  bool pluginInView(
+    String plugin,
+    double west,
+    double south,
+    double east,
+    double north,
+  ) => _engine.pluginInView(
+    plugin: plugin,
+    west: west,
+    south: south,
+    east: east,
+    north: north,
+  );
   @override
   List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs) =>
       _engine.fieldGaps(lat: lat, lon: lon, timeMs: timeMs);
@@ -1676,6 +1783,12 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<void> approveDraft(String id, Uint8List hash) =>
       _engine.approveDraft(id: id, hash: hash);
+
+  @override
+  Future<void> savePressedDraft(String id) => _engine.savePressedDraft(id: id);
+
+  @override
+  Future<void> undoSavedDraft(String id) => _engine.undoSavedDraft(id: id);
   @override
   void dismissDraft(String id) => _engine.dismissDraft(id: id);
   @override

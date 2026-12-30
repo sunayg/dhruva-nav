@@ -29,6 +29,20 @@ void main() {
     expect(byPackage['DejaVu Sans'], isNotEmpty);
   });
 
+  test('the licences page credits GeoNames for the place names', () async {
+    registerLicences();
+    final entry = await LicenseRegistry.licenses.firstWhere(
+      (e) => e.packages.contains('GeoNames'),
+    );
+    expect(
+      entry.paragraphs.map((p) => p.text).join(' '),
+      'Place names from GeoNames (https://www.geonames.org/), licensed under '
+      'Creative Commons Attribution 4.0 '
+      '(https://creativecommons.org/licenses/by/4.0/). '
+      'Dhruva uses a selection of them.',
+    );
+  });
+
   test('parseRustLicences splits crates and keeps the text', () {
     const sep =
         '================================================================================';

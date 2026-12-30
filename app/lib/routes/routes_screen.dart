@@ -17,7 +17,7 @@ import 'follow_line.dart';
 import 'leg_text.dart';
 
 /// Saved routes as quiet rows: name, length and points; a row opens to its
-/// legs and buttons (Follow, Edit; Export and Delete under ⋯). The route
+/// legs and buttons (Follow, Edit; Rename, Export and Delete under ⋯). The route
 /// being followed sits first, says "Following", is open when the page opens,
 /// and has Stop and Skip in place of Follow.
 class RoutesScreen extends StatefulWidget {
@@ -38,7 +38,11 @@ class RoutesScreen extends StatefulWidget {
     this.onShow,
     this.initialOpenId,
     this.onSkip,
+    this.onRenamed,
   });
+
+  /// A route has a new name: what the chart shows of it takes it.
+  final void Function(String id, String name)? onRenamed;
 
   /// Skip the followed route's next point, [from] (the one shown).
   final void Function(String id, int from)? onSkip;
@@ -231,10 +235,10 @@ class _RoutesScreenState extends State<RoutesScreen> {
     }
     // Night has no dimmer red that still reads: there the weight alone says it.
     final grey = Theme.of(context).extension<DhruvaColors>()?.stale;
-    // The leg being sailed ends at the next point; to the first point, the
-    // first leg stands for it.
+    // The leg being sailed ends at the next point. On the way to the first
+    // point the boat is on no leg: none is bold, none grey.
     final next = following ? _next : null;
-    final now = next == null ? null : (next < 1 ? 1 : next) - 1;
+    final now = next == null ? null : next - 1;
     final done = next == null ? 0 : next - 1;
     return ValueListenableBuilder<BearingMode>(
       valueListenable: widget.bearings ?? _trueOnly,
@@ -447,6 +451,43 @@ class _RoutesScreenState extends State<RoutesScreen> {
     );
   }
 
+  /// The rows are changed where they are: a reload would go back to the
+  /// first page.
+  Future<void> _rename(RouteSummaryDto r) async {
+    final name = (await askText(
+      context,
+      title: 'Rename route',
+      initial: r.name,
+    ))?.trim();
+    if (name == null || name.isEmpty || name == r.name || !mounted) return;
+    try {
+      await widget.api.renameRoute(r.id, name);
+    } on BridgeError catch (e) {
+      if (mounted) setState(() => _error = actionErrorText(widget.api, e));
+      return;
+    }
+    // Also when the page has gone meanwhile: the chart is still there.
+    widget.onRenamed?.call(r.id, name);
+    if (!mounted) return;
+    RouteSummaryDto renamed(RouteSummaryDto s) => s.id != r.id
+        ? s
+        : RouteSummaryDto(
+            id: s.id,
+            name: name,
+            lengthNm: s.lengthNm,
+            points: s.points,
+          );
+    setState(() {
+      _error = null;
+      _routes = [for (final s in _routes) renamed(s)];
+      if (_pinned case final s?) _pinned = renamed(s);
+      if (_first case final s?) _first = renamed(s);
+      if (_openRoute case final o? when o.id == r.id) {
+        _openRoute = RouteDto(id: o.id, name: name, points: o.points);
+      }
+    });
+  }
+
   Future<void> _delete(RouteSummaryDto r) async {
     final active = r.id == _activeId;
     final ok = await confirmDelete(
@@ -556,6 +597,11 @@ class _RoutesScreenState extends State<RoutesScreen> {
               ),
             ],
             more: [
+              QuietAction(
+                key: Key('rename_${r.id}'),
+                label: 'Rename',
+                onPressed: () => _rename(r),
+              ),
               QuietAction(
                 key: Key('export_${r.id}'),
                 label: 'Export',
