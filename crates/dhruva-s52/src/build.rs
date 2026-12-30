@@ -90,7 +90,7 @@ use crate::hpgl::HpglDrawing;
 use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::labels::{Placer, Rect};
 use crate::tessellate::{self, P, Square};
-use crate::thin::{symbol_size, thin};
+use crate::thin::{is_lighthouse_part, is_major_light, symbol_size, thin};
 use crate::{
     CellContext, Library, Lookup, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray,
     portray_lookup, scamin_exempt, select_lookup,
@@ -792,6 +792,15 @@ const DANGER_CLASSES: [&str; 3] = ["OBSTRN", "UWTROC", "WRECKS"];
 /// chart. Round a symbol it is the symbol's own box.
 const CLEAR_LINE_MM: f64 = 1.5;
 
+/// The position of a point feature, to compare: S-57 and CM93 put a light
+/// on the same point as its tower.
+fn place(f: &Feature) -> Option<(u64, u64)> {
+    match f.geometry {
+        Geometry::Point(p) => Some((p.lat.to_bits(), p.lon.to_bits())),
+        _ => None,
+    }
+}
+
 struct Builder<'a> {
     /// The [`DrawItem::Clear`] items, which end the list.
     clears: Vec<DrawItem>,
@@ -816,6 +825,8 @@ struct Builder<'a> {
     /// For each shared edge of the cell being built (its VE id), the
     /// highest display priority at which a drawn feature strokes it.
     edge_top: HashMap<u32, u8>,
+    /// Positions of the major lights of the cell being built.
+    major_lights: HashSet<(u64, u64)>,
 }
 
 /// The classes `cm93.cpp` 2300-2316 marks as aids to navigation besides
@@ -893,6 +904,7 @@ pub fn build_draw_list_ranked(
         source: CellSource::S57,
         lc_reach: lc_reach_mm(lib) * units_per_mm,
         edge_top: HashMap::new(),
+        major_lights: HashSet::new(),
     };
     // One entry per raster ring: its chart's scale and rank, and the ring.
     let raster: Vec<(u32, u32, Vec<P>)> = req
@@ -1094,11 +1106,19 @@ impl Builder<'_> {
             .max(BUFFER);
         let wide = self.fr.bounds(reach);
         let cell_key = (section as u64) << 32;
+        self.major_lights = cell
+            .features_in(&wide)
+            .filter(|f| is_major_light(f))
+            .filter_map(place)
+            .collect();
         let drawn: Vec<(&Feature, Shown)> = cell
             .features_in(&wide)
             .filter_map(|f| {
                 let shown = shown(f, self.lib, self.s, &ctx, self.scale)?;
-                Some((f, thin(shown, f, self.source, self.s, self.scale)?))
+                Some((
+                    f,
+                    thin(shown, f, self.source, self.s, self.scale, self.major(f))?,
+                ))
             })
             .collect();
         // Shared edges (OpenCPN `s57chart::SetLinePriorities`,
@@ -1409,6 +1429,7 @@ impl Builder<'_> {
                     if !self.text_shown(aton(f, self.source)) {
                         continue;
                     }
+                    let before = self.labels.len();
                     self.text(
                         a,
                         text,
@@ -1423,6 +1444,13 @@ impl Builder<'_> {
                         owner,
                         covered,
                     );
+                    // The text of a major light is never dropped for the marks
+                    // and depths round it.
+                    if f.class == "LIGHTS" && self.major(f) {
+                        for l in &mut self.labels[before..] {
+                            l.force = true;
+                        }
+                    }
                 }
                 Instruction::Arc {
                     radius_mm,
@@ -1439,8 +1467,17 @@ impl Builder<'_> {
                         // (CM93 has none), so they stay small on the ground.
                         let shrink = self.source == CellSource::Cm93 && f.scamin.is_none();
                         self.arc(
-                            c, radius_mm, from_deg, to_deg, colour, width, leg_mm, priority,
-                            section, shrink,
+                            c,
+                            radius_mm,
+                            from_deg,
+                            to_deg,
+                            colour,
+                            width,
+                            leg_mm,
+                            priority,
+                            section,
+                            shrink,
+                            self.major(f),
                         );
                     }
                 }
@@ -1450,7 +1487,7 @@ impl Builder<'_> {
             && let Some(a) = anchor
         {
             let largest_mm = self.largest_symbol_mm(&group);
-            let size = symbol_size(&f.class, largest_mm, has_depth, self.scale);
+            let size = symbol_size(&f.class, largest_mm, has_depth, self.major(f), self.scale);
             self.symbol_label(a, &group, size, group_priority, section, owner, covered);
         }
         if by_quapos {
@@ -1646,6 +1683,11 @@ impl Builder<'_> {
         }
         let l = self.fr.local(w);
         !covered.iter().any(|c| tessellate::inside(c, l))
+    }
+
+    /// Whether `f` is a major light, or the tower one stands on.
+    fn major(&self, f: &Feature) -> bool {
+        is_lighthouse_part(&f.class) && place(f).is_some_and(|p| self.major_lights.contains(&p))
     }
 
     /// The longest side, in millimetres at full size, of the largest symbol
@@ -2264,6 +2306,7 @@ impl Builder<'_> {
         priority: u8,
         section: usize,
         shrink: bool,
+        keep_width: bool,
     ) {
         let Some((start, sweep)) = sector(from_deg, to_deg) else {
             log::debug!("light sector {from_deg}..{to_deg} not drawn");
@@ -2278,7 +2321,9 @@ impl Builder<'_> {
                 let x = x as f32;
                 radius_mm *= x;
                 leg_mm *= x;
-                width_px *= x;
+                if !keep_width {
+                    width_px *= x;
+                }
                 // The width in pixels against the radius in pixels.
                 let radius_px = f64::from(radius_mm) * self.fr.px_per_mm;
                 width_px = width_px.min((radius_px / 10.0) as f32);
@@ -2670,6 +2715,7 @@ mod tests {
             source: CellSource::S57,
             lc_reach: 0.0,
             edge_top: HashMap::new(),
+            major_lights: HashSet::new(),
         };
         b.sections.push(Section::default());
         b

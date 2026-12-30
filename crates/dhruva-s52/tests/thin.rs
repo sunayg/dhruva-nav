@@ -386,9 +386,9 @@ fn symbol_ids(list: &DrawList) -> Vec<u16> {
 }
 
 #[test]
-fn a_sectored_light_is_a_flare_above_160000() {
+fn a_minor_sectored_light_is_a_flare_above_160000() {
     let attrs: &[(&str, &str)] = &[
-        ("VALNMR", "15"),
+        ("VALNMR", "9"),
         ("COLOUR", "1"),
         ("LITCHR", "2"),
         ("SECTR1", "30"),
@@ -595,4 +595,105 @@ fn a_tap_gives_the_same_hits_whatever_the_symbol_size() {
     let (small, full) = (hits(150_000.0), hits(170_000.0));
     assert!(!small.is_empty());
     assert_eq!(small, full);
+}
+
+/// A light of `range` nm with a sector, on a tower that is not said to be
+/// conspicuous, with a row of buoys where its text goes.
+fn lighthouse(source: CellSource, range: &str, s: &S52Settings, scale: f64) -> DrawList {
+    let (t, ppm) = view(scale);
+    let mut features = vec![
+        backdrop(t),
+        feature("TOWERS", Point, &[("CATTOW", "1")], t),
+        feature(
+            "LIGHTS",
+            Point,
+            &[
+                ("VALNMR", range),
+                ("COLOUR", "1"),
+                ("LITCHR", "2"),
+                ("SIGPER", "10"),
+                ("SECTR1", "30"),
+                ("SECTR2", "120"),
+            ],
+            t,
+        ),
+    ];
+    for i in 0..40 {
+        let mut b = feature("BOYLAT", Point, BUOY.2, t);
+        let p = at_units(t, 2100.0 + 30.0 * f64::from(i), 2048.0);
+        b.geometry = Geometry::Point(p);
+        b.bounds = bounds_of(&[p]);
+        features.push(b);
+    }
+    let c = cell(source, t, features);
+    let req = VectorRequest {
+        tile: t,
+        settings: s.clone(),
+        px_per_mm: ppm,
+        clip_out: Vec::new(),
+    };
+    build_draw_list(&[&c], &req, lib())
+}
+
+fn with_light_text(category: DisplayCategory) -> S52Settings {
+    S52Settings {
+        category,
+        text: true,
+        show_light_descriptions: true,
+        ..standard()
+    }
+}
+
+fn light_texts(list: &DrawList) -> usize {
+    list.items
+        .iter()
+        .filter(|i| matches!(i, DrawItem::Text { text, .. } if text.starts_with("Fl")))
+        .count()
+}
+
+#[test]
+fn a_major_light_keeps_its_tower_and_sectors_at_every_scale() {
+    let s = standard();
+    let tower = {
+        let one = list_of(
+            CellSource::Cm93,
+            "TOWERS",
+            Point,
+            &[("CATTOW", "1")],
+            &s,
+            50_000.0,
+        );
+        symbol_ids(&one)[0]
+    };
+    for scale in [100_000.0, 161_000.0, 651_000.0, 3_000_000.0] {
+        let major = lighthouse(CellSource::Cm93, "10", &s, scale);
+        assert!(symbol_ids(&major).contains(&tower), "no tower, 1:{scale}");
+        assert!(lines(&major) > 0, "no sectors, 1:{scale}");
+    }
+    // Under 10 nm, or a range that is not known: as before.
+    for range in ["9.9", "", "x"] {
+        let minor = lighthouse(CellSource::Cm93, range, &s, 300_000.0);
+        assert!(!symbol_ids(&minor).contains(&tower), "tower, {range:?}");
+        assert_eq!(lines(&minor), 0, "sectors, {range:?}");
+    }
+}
+
+#[test]
+fn a_major_lights_text_is_not_dropped_for_the_marks_round_it() {
+    let s = with_light_text(DisplayCategory::Other);
+    for scale in [50_000.0, 300_000.0] {
+        let major = lighthouse(CellSource::Cm93, "23", &s, scale);
+        assert_eq!(light_texts(&major), 1, "1:{scale}");
+        let minor = lighthouse(CellSource::Cm93, "5", &s, scale);
+        assert_eq!(light_texts(&minor), 0, "1:{scale}");
+    }
+    // Light descriptions switched off stay off.
+    let off = S52Settings {
+        show_light_descriptions: false,
+        ..s
+    };
+    assert_eq!(
+        light_texts(&lighthouse(CellSource::Cm93, "23", &off, 50_000.0)),
+        0
+    );
 }

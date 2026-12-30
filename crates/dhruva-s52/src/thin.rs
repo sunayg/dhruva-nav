@@ -31,6 +31,20 @@ fn is_danger(class: &str) -> bool {
     matches!(class, "WRECKS" | "OBSTRN" | "UWTROC")
 }
 
+/// Whether `f` is a light known to reach 10 nm or more.
+pub fn is_major_light(f: &Feature) -> bool {
+    f.class == "LIGHTS" && number(f, "VALNMR").is_some_and(|r| r >= MAJOR_LIGHT_NM)
+}
+
+/// Whether an object of this class, at the place of a major light, is the
+/// light itself or the structure it stands on.
+pub(crate) fn is_lighthouse_part(class: &str) -> bool {
+    matches!(
+        class,
+        "LIGHTS" | "TOWERS" | "LNDMRK" | "BUISGL" | "SILTNK" | "MORFAC" | "PILPNT"
+    )
+}
+
 /// The scale denominator above which `f` is not drawn; `None` is always
 /// drawn.
 pub(crate) fn show_from(f: &Feature) -> Option<f64> {
@@ -75,8 +89,14 @@ pub(crate) fn show_from(f: &Feature) -> Option<f64> {
 /// symbols in the middle of areas. A wreck, rock or obstruction keeps its
 /// symbol, and so does an area that is always shown (a traffic lane is
 /// drawn by its centre arrow alone), but not a built-up area.
-fn thin_instructions(f: &Feature, scale: f64, instructions: &mut Vec<(Instruction, u8)>) {
+fn thin_instructions(
+    f: &Feature,
+    scale: f64,
+    major: bool,
+    instructions: &mut Vec<(Instruction, u8)>,
+) {
     if scale > MID
+        && !major
         && instructions
             .iter()
             .any(|(i, _)| matches!(i, Instruction::Arc { .. }))
@@ -106,6 +126,7 @@ const SMALL_SYMBOLS_ABOVE: f64 = MID;
 const DANGER_SIZE: f32 = 0.5;
 const TOPMARK_SIZE: f32 = 0.8;
 const OTHER_SIZE: f32 = 0.65;
+const LIGHTHOUSE_TOWER_SIZE: f32 = 0.8;
 /// A symbol is not drawn under this many millimetres on its longest side
 /// unless it is already smaller at full size.
 const MIN_SYMBOL_MM: f64 = 3.0;
@@ -113,12 +134,20 @@ const MIN_SYMBOL_MM: f64 = 3.0;
 /// The size factor (0 excluded, at most 1) of the symbols of one feature of
 /// `class` whose largest symbol is `largest_mm` on its longest side at full
 /// size, at view scale `scale`. Depth figures keep their full size.
-pub(crate) fn symbol_size(class: &str, largest_mm: f64, has_depth: bool, scale: f64) -> f32 {
+pub(crate) fn symbol_size(
+    class: &str,
+    largest_mm: f64,
+    has_depth: bool,
+    major: bool,
+    scale: f64,
+) -> f32 {
     let small = scale > SMALL_SYMBOLS_ABOVE;
     if !small || has_depth || !(largest_mm > 0.0 && largest_mm.is_finite()) {
         return 1.0;
     }
     let want = match class {
+        "LIGHTS" if major => 1.0,
+        _ if major => LIGHTHOUSE_TOWER_SIZE,
         "WRECKS" | "OBSTRN" | "UWTROC" => DANGER_SIZE,
         "TOPMAR" | "DAYMAR" => TOPMARK_SIZE,
         _ => OTHER_SIZE,
@@ -136,6 +165,7 @@ pub(crate) fn thin<'l>(
     source: CellSource,
     s: &S52Settings,
     scale: f64,
+    major: bool,
 ) -> Option<Shown<'l>> {
     if source != CellSource::Cm93 || s.category == DisplayCategory::Other {
         return Some(shown);
@@ -147,10 +177,10 @@ pub(crate) fn thin<'l>(
     else {
         return Some(shown);
     };
-    if show_from(f).is_some_and(|limit| scale > limit) {
+    if !major && show_from(f).is_some_and(|limit| scale > limit) {
         return None;
     }
-    thin_instructions(f, scale, &mut instructions);
+    thin_instructions(f, scale, major, &mut instructions);
     (!instructions.is_empty()).then_some(Shown::Drawn {
         lookup,
         instructions,
@@ -283,10 +313,10 @@ mod tests {
     fn a_built_up_area_loses_its_name_and_symbol_above_80000() {
         let f = feature("BUAARE", Prim::Area, &[]);
         let mut v = vec![symbol("BUAARE02"), text()];
-        thin_instructions(&f, NEAR * 1.01, &mut v);
+        thin_instructions(&f, NEAR * 1.01, false, &mut v);
         assert!(v.is_empty(), "{}", v.len());
         let mut v = vec![symbol("BUAARE02"), text()];
-        thin_instructions(&f, NEAR * 0.99, &mut v);
+        thin_instructions(&f, NEAR * 0.99, false, &mut v);
         assert_eq!(v.len(), 2);
     }
 
@@ -295,7 +325,7 @@ mod tests {
         for class in ["WRECKS", "OBSTRN", "UWTROC"] {
             let f = feature(class, Prim::Area, &[]);
             let mut v = vec![symbol("ISODGR01")];
-            thin_instructions(&f, 5_000_000.0, &mut v);
+            thin_instructions(&f, 5_000_000.0, false, &mut v);
             assert_eq!(v.len(), 1, "{class}");
         }
     }
@@ -305,12 +335,12 @@ mod tests {
         for class in ["TSSLPT", "ISTZNE", "PRCARE", "DWRTPT"] {
             let f = feature(class, Prim::Area, &[]);
             let mut v = vec![symbol("TSSLPT51")];
-            thin_instructions(&f, 5_000_000.0, &mut v);
+            thin_instructions(&f, 5_000_000.0, false, &mut v);
             assert_eq!(v.len(), 1, "{class}");
         }
         let f = feature("RESARE", Prim::Area, &[]);
         let mut v = vec![symbol("RESARE51")];
-        thin_instructions(&f, NEAR * 1.01, &mut v);
+        thin_instructions(&f, NEAR * 1.01, false, &mut v);
         assert!(v.is_empty());
     }
 
@@ -318,7 +348,7 @@ mod tests {
     fn a_point_keeps_its_symbol() {
         let f = feature("BOYLAT", Prim::Point, &[]);
         let mut v = vec![symbol("BOYLAT14")];
-        thin_instructions(&f, 5_000_000.0, &mut v);
+        thin_instructions(&f, 5_000_000.0, false, &mut v);
         assert_eq!(v.len(), 1);
     }
 
@@ -326,7 +356,7 @@ mod tests {
     fn symbols_are_full_size_up_to_160000() {
         for scale in [1.0, 20_000.0, 160_000.0] {
             for class in ["BOYLAT", "WRECKS", "TOPMAR", "LIGHTS"] {
-                assert_eq!(symbol_size(class, 8.0, false, scale), 1.0, "{class}");
+                assert_eq!(symbol_size(class, 8.0, false, false, scale), 1.0, "{class}");
             }
         }
     }
@@ -345,7 +375,11 @@ mod tests {
             ("LNDMRK", 0.65),
         ] {
             for scale in [just_over, 400_000.0, 5_000_000.0] {
-                assert_eq!(symbol_size(class, 10.0, false, scale), want, "{class}");
+                assert_eq!(
+                    symbol_size(class, 10.0, false, false, scale),
+                    want,
+                    "{class}"
+                );
             }
         }
     }
@@ -354,28 +388,32 @@ mod tests {
     fn a_symbol_is_never_drawn_under_3_mm() {
         let scale = 400_000.0;
         // 5 mm at 0.5 would be 2.5 mm: the floor lifts it to 3 / 5.
-        let got = symbol_size("WRECKS", 5.0, false, scale);
+        let got = symbol_size("WRECKS", 5.0, false, false, scale);
         assert!((got - 0.6).abs() < 1e-6, "{got}");
-        let got = symbol_size("BOYLAT", 4.0, false, scale);
+        let got = symbol_size("BOYLAT", 4.0, false, false, scale);
         assert!((got - 0.75).abs() < 1e-6, "{got}");
         // 6 mm at 0.5 is exactly 3 mm.
-        assert_eq!(symbol_size("WRECKS", 6.0, false, scale), 0.5);
+        assert_eq!(symbol_size("WRECKS", 6.0, false, false, scale), 0.5);
         // Already under 3 mm: full size, never bigger.
-        assert_eq!(symbol_size("WRECKS", 3.0, false, scale), 1.0);
-        assert_eq!(symbol_size("BOYLAT", 2.0, false, scale), 1.0);
+        assert_eq!(symbol_size("WRECKS", 3.0, false, false, scale), 1.0);
+        assert_eq!(symbol_size("BOYLAT", 2.0, false, false, scale), 1.0);
         for mm in [3.0, 3.1, 4.0, 7.0, 20.0, 100.0] {
-            let k = f64::from(symbol_size("WRECKS", mm, false, scale));
+            let k = f64::from(symbol_size("WRECKS", mm, false, false, scale));
             assert!(k * mm >= 3.0 - 1e-6 && k <= 1.0, "{mm}: {k}");
         }
     }
 
     #[test]
     fn depth_figures_and_bad_sizes_stay_full_size() {
-        assert_eq!(symbol_size("WRECKS", 10.0, true, 400_000.0), 1.0);
-        assert_eq!(symbol_size("BOYLAT", 10.0, true, 400_000.0), 1.0);
+        assert_eq!(symbol_size("WRECKS", 10.0, true, false, 400_000.0), 1.0);
+        assert_eq!(symbol_size("BOYLAT", 10.0, true, false, 400_000.0), 1.0);
         for mm in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(symbol_size("BOYLAT", mm, false, 400_000.0), 1.0, "{mm}");
+            assert_eq!(
+                symbol_size("BOYLAT", mm, false, false, 400_000.0),
+                1.0,
+                "{mm}"
+            );
         }
-        assert_eq!(symbol_size("BOYLAT", 10.0, false, f64::NAN), 1.0);
+        assert_eq!(symbol_size("BOYLAT", 10.0, false, false, f64::NAN), 1.0);
     }
 }
