@@ -36,6 +36,50 @@ String placeTitle(ObjectsAtDto found, LatLonDto at) {
   return title ?? placePositionText(at);
 }
 
+/// What a boat must not miss at a place, shown in the menu itself so that
+/// someone who goes there without reading Info still sees it: the chart's own
+/// warning, and the hazards there but for an object the title names.
+class PlaceCautions extends StatelessWidget {
+  const PlaceCautions({super.key, required this.found});
+
+  final ObjectsAtDto found;
+
+  static String? _alsoHere(ObjectsAtDto found) => alsoHereText(
+    found.objects,
+    found.onObject ? mainObjectOf(found.objects, found.main) : null,
+  );
+
+  static bool any(ObjectsAtDto found) =>
+      found.cell?.warning != null || _alsoHere(found) != null;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (found.cell?.warning case final warning?)
+          Text(
+            warning,
+            key: const Key('placeWarning'),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: theme.colorScheme.error,
+            ),
+          ),
+        if (_alsoHere(found) case final notices?)
+          Text(
+            notices,
+            key: const Key('placeAlsoHere'),
+            // Info has the rest.
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleMedium,
+          ),
+      ],
+    );
+  }
+}
+
 /// The alarms up at one moment: a menu closes when one starts, not while one
 /// that was up already goes on.
 typedef PlaceAlarms = ({
@@ -221,6 +265,7 @@ class PlaceMenuPopup extends StatelessWidget {
     required this.title,
     required this.away,
     required this.onOutside,
+    this.cautions,
     this.children = const [],
     this.keepClear,
     this.above = false,
@@ -234,6 +279,9 @@ class PlaceMenuPopup extends StatelessWidget {
 
   /// How far and which way from the boat.
   final Widget away;
+
+  /// Under [away]: what to watch out for there.
+  final Widget? cautions;
   final List<Widget> children;
 
   /// A press anywhere else.
@@ -283,6 +331,7 @@ class PlaceMenuPopup extends StatelessWidget {
                     children: [
                       Text(title, style: theme.textTheme.titleMedium),
                       away,
+                      ?cautions,
                     ],
                   ),
                 ),

@@ -26,7 +26,10 @@ nobody asked for.
 
 ## The menu
 Title: the object's name, else the depth, else the position. Under it: how
-far and which way from the boat, or "Distance needs GPS".
+far and which way from the boat, or "Distance needs GPS". Then, if there is
+any, the chart's own warning (cancelled, out of date) and "Also here: ..."
+(wreck, rock, obstruction, restricted or caution area), so that nobody has to
+open Info to see them.
 
 1. Add mark: saves the mark, with today's "Mark 4 dropped" and Undo.
 2. Go to: as Go to on a mark.

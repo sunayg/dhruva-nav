@@ -3000,6 +3000,8 @@ class _ChartScreenState extends State<ChartScreen> {
               spacing: DhruvaSizes.of(sheet).gap,
               children: [
                 _placeAway(menu),
+                if (PlaceCautions.any(menu.found))
+                  PlaceCautions(found: menu.found),
                 PlaceActionGrid(actions: _placeActions(menu)),
                 PlaceActionRows(actions: _placePluginActions(menu)),
               ],
@@ -3122,6 +3124,9 @@ class _ChartScreenState extends State<ChartScreen> {
           anchor: _map.camera.latLngToScreenOffset(menu.spot.at),
           title: menu.title,
           away: _placeAway(menu),
+          cautions: PlaceCautions.any(menu.found)
+              ? PlaceCautions(found: menu.found)
+              : null,
           keepClear: _mapButtonsArea(context, box),
           // A plugin's short sheet lies under the place.
           above: _short != null,

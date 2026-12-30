@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_objects_sheet.dart';
+import 'package:dhruva/mob/mob_scope.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:flutter/foundation.dart';
@@ -815,6 +816,192 @@ void main() {
           expect(white, isEmpty);
         });
       }
+    }
+  });
+
+  group('the menu warns', () {
+    const oldCell = CellSummaryDto(
+      name: 'US5NY1BE',
+      edition: 3,
+      update: 2,
+      issueDate: '20260101',
+      warning: 'This chart is cancelled.',
+    );
+    const wreck = ChartObjectDto(
+      classAcronym: 'WRECKS',
+      className: 'Wreck',
+      prim: 'point',
+      attributes: [],
+      notice: true,
+      soundingM: 3,
+    );
+    const area = ChartObjectDto(
+      classAcronym: 'RESARE',
+      className: 'Restricted area',
+      prim: 'area',
+      attributes: [],
+      notice: true,
+    );
+    final warning = find.byKey(const Key('placeWarning'));
+    final alsoHere = find.byKey(const Key('placeAlsoHere'));
+
+    Future<void> open(
+      WidgetTester tester,
+      ObjectsAtDto found, {
+      required bool sheetLook,
+      UiSize uiSize = UiSize.comfortable,
+    }) async {
+      api.objectsAtResult = found;
+      await start(tester, size: const Size(412, 860), uiSize: uiSize);
+      final at = middle(tester) + const Offset(-40, -100);
+      if (sheetLook) {
+        await holdAt(tester, at, PointerDeviceKind.touch);
+      } else {
+        await rightClick(tester, at);
+      }
+      expect(menu, findsOneWidget);
+    }
+
+    /// Below the distance, above the actions.
+    void between(WidgetTester tester, Finder line) {
+      expect(find.descendant(of: menu, matching: line), findsOneWidget);
+      expect(
+        tester.getRect(line).top,
+        greaterThanOrEqualTo(
+          tester.getRect(find.byKey(const Key('markAway'))).bottom,
+        ),
+      );
+      expect(
+        tester.getRect(line).bottom,
+        lessThanOrEqualTo(
+          tester.getRect(find.byKey(const Key('placeAddMark'))).top,
+        ),
+      );
+    }
+
+    for (final sheetLook in [false, true]) {
+      for (final uiSize in [UiSize.comfortable, UiSize.compact]) {
+        final look = '${sheetLook ? 'sheet' : 'pointer'}, ${uiSize.name}';
+
+        testWidgets('of the chart itself ($look)', (tester) async {
+          await open(
+            tester,
+            const ObjectsAtDto(cell: oldCell, objects: []),
+            sheetLook: sheetLook,
+            uiSize: uiSize,
+          );
+          between(tester, warning);
+          final text = tester.widget<Text>(warning);
+          expect(text.data, 'This chart is cancelled.');
+          expect(
+            text.style?.color,
+            Theme.of(tester.element(warning)).colorScheme.error,
+          );
+          expect(alsoHere, findsNothing);
+        });
+
+        testWidgets('of what else is here ($look)', (tester) async {
+          await open(
+            tester,
+            const ObjectsAtDto(cell: _cell, objects: [wreck, area]),
+            sheetLook: sheetLook,
+            uiSize: uiSize,
+          );
+          between(tester, alsoHere);
+          final text = tester.widget<Text>(alsoHere);
+          expect(text.data, 'Also here: Wreck, 3 m; Restricted area');
+          expect(text.maxLines, 3);
+          expect(text.overflow, TextOverflow.ellipsis);
+          expect(warning, findsNothing);
+        });
+
+        testWidgets('of nothing where there is nothing ($look)', (
+          tester,
+        ) async {
+          await open(tester, _water, sheetLook: sheetLook, uiSize: uiSize);
+          expect(warning, findsNothing);
+          expect(alsoHere, findsNothing);
+        });
+      }
+
+      final look = sheetLook ? 'sheet' : 'pointer';
+
+      testWidgets('not of the object in the title ($look)', (tester) async {
+        await open(
+          tester,
+          const ObjectsAtDto(
+            cell: oldCell,
+            objects: [wreck, area],
+            main: 0,
+            onObject: true,
+          ),
+          sheetLook: sheetLook,
+        );
+        between(tester, warning);
+        expect(
+          tester.widget<Text>(alsoHere).data,
+          'Also here: Restricted area',
+        );
+      });
+
+      testWidgets('of a main object the title does not name ($look)', (
+        tester,
+      ) async {
+        await open(
+          tester,
+          const ObjectsAtDto(
+            cell: _cell,
+            objects: [area],
+            main: 0,
+            depthMinM: 5,
+          ),
+          sheetLook: sheetLook,
+        );
+        expect(
+          tester.widget<Text>(alsoHere).data,
+          'Also here: Restricted area',
+        );
+      });
+
+      testWidgets('and man overboard still works, small phone, large text '
+          '($look)', (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        api.objectsAtResult = const ObjectsAtDto(
+          cell: oldCell,
+          objects: [wreck, area],
+        );
+        final restore = ignoreInstrumentOverflow();
+        await start(tester, size: const Size(360, 640));
+        final at = middle(tester) + const Offset(-40, -60);
+        if (sheetLook) {
+          await holdAt(tester, at, PointerDeviceKind.touch);
+        } else {
+          await rightClick(tester, at);
+        }
+        expect(warning, findsOneWidget);
+        expect(alsoHere, findsOneWidget);
+        // The menu itself fits.
+        expect(tester.takeException(), isNull);
+        final mob = sheetLook
+            ? find.byType(MobHeaderButton)
+            : find.byKey(const Key('mobButton'));
+        // The full MOB screen that follows overflows at this size with text
+        // at 200 %, menu or not: that one is let pass too.
+        final report = FlutterError.onError!;
+        FlutterError.onError = (d) {
+          if (!d.toString().contains('mob_screen.dart')) report(d);
+        };
+        final g = await tester.startGesture(tester.getCenter(mob));
+        await tester.pump(const Duration(milliseconds: 1200));
+        await g.up();
+        await tester.pumpAndSettle();
+        FlutterError.onError = report;
+        restore();
+        expect(api.mobCalls, contains('markMob'));
+        expect(menu, findsNothing);
+        expect(tester.takeException(), isNull);
+      });
     }
   });
 
