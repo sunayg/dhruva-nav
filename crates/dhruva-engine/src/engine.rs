@@ -335,6 +335,14 @@ const KEY_FOLDER_NAMES: &str = "chart_folder_names";
 const KEY_FOLDER_ORDER: &str = "chart_folder_order";
 /// S-52 display settings, as JSON.
 const KEY_S52: &str = "s52";
+/// Set in a data file that replaced one whose chart depths are gone. Read
+/// only while `KEY_S52` is absent, so saving the depths makes it moot.
+const KEY_S52_LOST: &str = "s52_lost";
+/// `s52_restore_error` while the data file can't be used.
+const S52_UNAVAILABLE: &str =
+    "the saved chart depths could not be read: the data file can't be used";
+/// `s52_restore_error` for a file marked with `KEY_S52_LOST`.
+const S52_REPLACED: &str = "the saved chart depths are lost: a new data file was started";
 /// OpenCPN's chart zoom modifier range.
 const DETAIL_RANGE: std::ops::RangeInclusive<i8> = -5..=5;
 const KEY_RECORDING: &str = "recording_track";
@@ -860,8 +868,9 @@ struct Charts {
     first_scan_done: bool,
     /// The S-52 display settings, as last saved.
     s52: S52Settings,
-    /// Why the stored S-52 settings could not be restored on open.
-    /// Cleared by `set_s52_settings`.
+    /// Why the S-52 settings in use may not be the saved ones: unreadable,
+    /// the data file can't be used, or it was replaced. Cleared by a save
+    /// that confirms the depths, or when the file opens and has them.
     s52_restore_error: Option<String>,
     /// Encoded draw lists of vector tiles; an empty list means "no ENC in
     /// this tile". Bounded by bytes (`DRAW_LIST_CACHE_BYTES`).
@@ -2707,7 +2716,8 @@ impl Engine {
     /// `-wal` and `-shm` are kept as `.bad-<UTC time>`; a new one is made
     /// and paired with the safety file. Sends `DataStore(None)` and
     /// `DataChanged`. Waits for the track writer to let go of the old file
-    /// first.
+    /// first. The chart depths were in the old file: the new one is marked,
+    /// so `s52_restore_error` stays set until they are saved.
     pub fn start_new_data_file(&self) -> Result<()> {
         let inner = &self.inner;
         let slot = lock_data(&inner.data);
@@ -2783,6 +2793,7 @@ impl Engine {
                 eprintln!("dhruva: the new data file could not be paired (the next open will): {e}")
             }
         }
+        mark_s52_lost(&store);
         inner.set_slot(slot, DataSlot::Open(store));
         // The reason main was down is gone: the chart scan's note about it
         // goes, and a followed route is looked for in the new file (it is
@@ -3350,10 +3361,12 @@ impl Engine {
             .collect()
     }
 
-    /// Set when the S-52 settings saved before the last shutdown could not
-    /// be read on open: the defaults are used and the saved value is kept
-    /// until the user saves new settings, which clears this. Show it to
-    /// the user: their safety depth may be shallower than they set.
+    /// Set when the saved S-52 settings could not be had, and the defaults
+    /// are used: the stored value is unreadable (it is kept until the user
+    /// saves new settings), the data file can't be used (cleared if it
+    /// opens later and has them), or a new data file replaced it (kept
+    /// across restarts until the depths are saved). Show it to the user:
+    /// their safety depth may be shallower than they set.
     pub fn s52_restore_error(&self) -> Option<String> {
         lock(&self.inner.charts).s52_restore_error.clone()
     }
@@ -3365,8 +3378,9 @@ impl Engine {
     /// Save new S-52 display settings. The contour depths must be in order
     /// and within 0 to 1000 m (`S52Settings::validate`: deeper than any
     /// contour a chart has; NaN and infinities fail), else `InvalidInput`
-    /// and nothing changes. Cached vector tiles are dropped and
-    /// `ChartsChanged` sent.
+    /// and nothing changes. While the data file can't be used nothing
+    /// changes either (`DataUnavailable`). Cached vector tiles are dropped
+    /// and `ChartsChanged` sent.
     ///
     /// After a failed restore ([`Engine::s52_restore_error`]), a save that
     /// leaves the depths as they are (a category or text change sends the
@@ -3382,13 +3396,16 @@ impl Engine {
         s.validate().map_err(EngineError::InvalidInput)?;
         let json = serde_json::to_string(&s).map_err(|e| EngineError::Store(e.to_string()))?;
         let mut data = lock_data(&self.inner.data);
+        // Also for a save that writes nothing: no setting changes while the
+        // file is down.
+        let store = data.store()?;
         let confirmed = {
             let c = lock(&self.inner.charts);
             let depths = |x: &S52Settings| (x.shallow_m, x.safety_m, x.deep_m);
             c.s52_restore_error.is_none() || depths_confirmed || depths(&s) != depths(&c.s52)
         };
         if confirmed {
-            data.store()?.set_setting(KEY_S52, &json)?;
+            store.set_setting(KEY_S52, &json)?;
         }
         {
             let mut c = lock(&self.inner.charts);
@@ -6085,7 +6102,11 @@ fn data_open_loop(
                 }
                 MainOpen::Down(err) => {
                     let retry = !err.can_start_new;
-                    inner.set_slot(lock_data(&inner.data), DataSlot::Unavailable(err));
+                    let data = lock_data(&inner.data);
+                    // Set before the app hears of the failure. If the file
+                    // opens later, `install_main` replaces it.
+                    lock(&inner.charts).s52_restore_error = Some(S52_UNAVAILABLE.to_string());
+                    inner.set_slot(data, DataSlot::Unavailable(err));
                     if !retry {
                         // Main is damaged, so the split will never run. A
                         // safety file that is still new may have lost what
@@ -6359,7 +6380,12 @@ fn read_main_settings(store: &Store) -> MainSettings {
                 S52Settings::default()
             }
         },
-        None => S52Settings::default(),
+        None => {
+            if get(KEY_S52_LOST).is_some() {
+                s52_restore_error = Some(S52_REPLACED.to_string());
+            }
+            S52Settings::default()
+        }
     };
     let variation_source = match get(KEY_VARIATION) {
         Some(json) => serde_json::from_str::<VariationSource>(&json)
@@ -6384,6 +6410,15 @@ fn read_main_settings(store: &Store) -> MainSettings {
         s52,
         s52_restore_error,
         variation_source,
+    }
+}
+
+/// Mark a new data file that replaced one holding the chart depths, so the
+/// app is told after a restart too. A failure is only logged: the warning
+/// of this run does not depend on it.
+fn mark_s52_lost(store: &Store) {
+    if let Err(e) = store.set_setting(KEY_S52_LOST, "true") {
+        eprintln!("dhruva: could not record the loss of the chart depths: {e}");
     }
 }
 
@@ -6507,7 +6542,14 @@ impl Inner {
     /// had gone. `first` is the first try (the scan then starts from
     /// `first_try_done`); a later one rescans, with the settings main holds.
     fn install_main(self: &Arc<Inner>, store: Store, notice: bool, first: bool) {
-        let settings = read_main_settings(&store);
+        if notice {
+            mark_s52_lost(&store);
+        }
+        let mut settings = read_main_settings(&store);
+        // Even if the mark could not be written.
+        if notice && settings.s52_restore_error.is_none() {
+            settings.s52_restore_error = Some(S52_REPLACED.to_string());
+        }
         let library_out = remember_library(
             &store,
             &self.library_dirs(),
