@@ -11,6 +11,7 @@ import 'package:dhruva/downloads/pack_credit.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/app_text.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -84,7 +85,7 @@ void main() {
           chart('/c/No credit/x.kap'),
         ],
       );
-      expect(c.at(view), '$osm · NOAA · Not for primary navigation');
+      expect(c.at(view), '$osm · NOAA');
     });
 
     test('nothing without a pack chart in view', () {
@@ -124,8 +125,8 @@ void main() {
         const LatLng(-10, -170),
       );
       final away = LatLngBounds(const LatLng(-20, 0), const LatLng(-10, 10));
-      expect(c.at(west), 'Fiji credit · Not for primary navigation');
-      expect(c.at(east), 'Fiji credit · Not for primary navigation');
+      expect(c.at(west), 'Fiji credit');
+      expect(c.at(east), 'Fiji credit');
       expect(c.at(away), isNull);
     });
   });
@@ -190,7 +191,7 @@ void main() {
           // never one frame under a button.
           var framesWithLine = 0;
           void check() {
-            final line = find.text('$osm · Not for primary navigation');
+            final line = find.text(osm);
             if (line.evaluate().isEmpty) return;
             framesWithLine++;
             final text = tester.getRect(line);
@@ -320,55 +321,44 @@ void main() {
           final chip = find.byKey(
             const Key('chartButton_org.example.harbours_b'),
           );
-          final info = find.byKey(const Key('creditInfo'));
           final line = find.byKey(const Key('creditLine'));
           final bottom = tester.getRect(find.byType(FlutterMap)).bottom;
-          final close = DhruvaSizes.of(tester.element(info)).gapSmall;
+          final sizes = DhruvaSizes.of(tester.element(chip));
           expect(
             bottom - tester.getRect(chip).bottom,
-            lessThanOrEqualTo(close),
+            lessThanOrEqualTo(sizes.gapSmall),
           );
           // The right-hand column too, its own margin above the bar; MOB is
           // its usual size and clear of everything.
-          final sizes = DhruvaSizes.of(tester.element(info));
           final centre = tester.getRect(find.byKey(const Key('centreButton')));
           expect(bottom - centre.bottom, lessThanOrEqualTo(sizes.mapButtonGap));
           final mob = tester.getRect(find.byKey(const Key('mobButton')));
           expect(mob.size, Size.square(sizes.mobButton));
-          for (final other in [chip, info]) {
-            expect(mob.overlaps(tester.getRect(other)), isFalse);
-          }
-
-          void clear() {
-            final button = tester.getRect(chip);
-            expect(button.overlaps(tester.getRect(info)), isFalse);
-            if (line.evaluate().isNotEmpty) {
-              expect(button.overlaps(tester.getRect(line)), isFalse);
-            }
-          }
-
+          expect(mob.overlaps(tester.getRect(chip)), isFalse);
+          // The credit, then nothing of it: the chart's buttons never move.
           expect(line, findsOneWidget);
-          clear();
           final button = tester.getRect(chip);
-          final mark = tester.getRect(info);
-          if (wash) {
-            final scale = tester.getRect(find.byKey(const Key('fieldScale')));
-            expect(mark.top, lessThan(scale.bottom));
-            expect(mark.bottom, greaterThan(scale.top));
-            expect(mark.overlaps(scale), isFalse);
-          }
-          // The credit fades and comes back: nothing under it moves.
+          expect(button.overlaps(tester.getRect(line)), isFalse);
           await tester.pump(FadingCredit.shownFor);
           await tester.pump(const Duration(milliseconds: 400));
           expect(line, findsNothing);
+          expect(find.byKey(const Key('creditInfo')), findsNothing);
           expect(tester.getRect(chip), button);
-          expect(tester.getRect(info), mark);
-          await tester.tap(info);
-          await tester.pump(const Duration(milliseconds: 400));
-          expect(line, findsOneWidget);
-          expect(tester.getRect(chip), button);
-          expect(tester.getRect(info), mark);
-          clear();
+          // Still to be found, in the Layers sheet.
+          await tester.tap(find.byKey(const Key('groupButton')));
+          await tester.pumpAndSettle();
+          await tester.scrollUntilVisible(
+            find.text(notForNavigation),
+            200,
+            scrollable: find
+                .descendant(
+                  of: find.byKey(const Key('groupSheet')),
+                  matching: find.byType(Scrollable),
+                )
+                .first,
+          );
+          expect(find.text(osm), findsOneWidget);
+          expect(find.text(osmLicenceNote), findsOneWidget);
           await tester.pumpWidget(const SizedBox.shrink());
         });
       }
@@ -387,18 +377,13 @@ void main() {
           final map = await pumpApp(tester, mode: mode, ui: ui);
           final line = find.byKey(const Key('creditLine'));
           expect(line, findsOneWidget);
-          expect(
-            find.text('$osm · Not for primary navigation'),
-            findsOneWidget,
-          );
+          expect(find.text(osm), findsOneWidget);
           // Bottom-left and small.
           final at = tester.getBottomLeft(line);
           final screen = tester.getSize(find.byType(FlutterMap));
           expect(at.dx, lessThan(screen.width / 4));
           expect(at.dy, greaterThan(screen.height * 3 / 4));
-          final style = tester
-              .widget<Text>(find.text('$osm · Not for primary navigation'))
-              .style;
+          final style = tester.widget<Text>(find.text(osm)).style;
           final body = Theme.of(tester.element(line)).textTheme.bodyMedium!;
           expect(style!.fontSize!, lessThan(body.fontSize!));
           if (mode == ColourModeDto.night) {
@@ -476,7 +461,7 @@ void main() {
   // The credit on a phone: shown at first and when it changes, gone after
   // 5 s or on the first pan, and an (i) brings it back.
   group('FadingCredit', () {
-    const credit = '$osm · Not for primary navigation';
+    const credit = osm;
     for (final linux in [false, true]) {
       for (final density in densities) {
         final where = '${density.name}_${linux ? 'linux' : 'default'}';
@@ -513,8 +498,8 @@ void main() {
           await tester.pump(const Duration(seconds: 1));
           await tester.pump(const Duration(seconds: 1));
           expect(find.byKey(const Key('creditLine')), findsNothing);
-          // The (i) stays.
-          expect(find.byKey(const Key('creditInfo')), findsOneWidget);
+          // Nothing of it stays on the chart.
+          expect(find.byType(IconButton), findsNothing);
         });
 
         testWidgets('credit_fades_on_pan_$where', (tester) async {
@@ -525,23 +510,7 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(seconds: 1));
           expect(find.byKey(const Key('creditLine')), findsNothing);
-          expect(find.byKey(const Key('creditInfo')), findsOneWidget);
-        });
-
-        testWidgets('info_brings_credit_back_$where', (tester) async {
-          final text = ValueNotifier<String?>(credit);
-          await pumpFading(tester, text);
-          await tester.pump(const Duration(seconds: 6));
-          await tester.pump(const Duration(seconds: 1));
-          expect(find.byKey(const Key('creditLine')), findsNothing);
-          await tester.tap(find.byKey(const Key('creditInfo')));
-          await tester.pump();
-          await tester.pump(const Duration(seconds: 1));
-          expect(find.byKey(const Key('creditLine')), findsOneWidget);
-          // And it fades again after 5 s.
-          await tester.pump(const Duration(seconds: 5));
-          await tester.pump(const Duration(seconds: 1));
-          expect(find.byKey(const Key('creditLine')), findsNothing);
+          expect(find.byType(IconButton), findsNothing);
         });
 
         testWidgets('credit_shows_again_when_text_changes_$where', (
@@ -552,36 +521,20 @@ void main() {
           await tester.pump(const Duration(seconds: 6));
           await tester.pump(const Duration(seconds: 1));
           expect(find.byKey(const Key('creditLine')), findsNothing);
-          text.value = 'NOAA · Not for primary navigation';
+          text.value = 'NOAA';
           await tester.pump();
           await tester.pump(const Duration(seconds: 1));
-          expect(
-            find.text('NOAA · Not for primary navigation'),
-            findsOneWidget,
-          );
-          // No credit in view: nothing, not even the (i).
+          expect(find.text('NOAA'), findsOneWidget);
+          // No credit in view: nothing.
           text.value = null;
           await tester.pump(const Duration(seconds: 1));
           expect(find.byKey(const Key('creditLine')), findsNothing);
-          expect(find.byKey(const Key('creditInfo')), findsNothing);
-        });
-
-        testWidgets('info_button_is_tap_sized_$where', (tester) async {
-          final text = ValueNotifier<String?>(credit);
-          await pumpFading(tester, text);
-          final size = tester.getSize(find.byKey(const Key('creditInfo')));
-          final floor = DhruvaSizes.of(
-            tester.element(find.byKey(const Key('creditInfo'))),
-          ).tapFloor;
-          expect(size.width, greaterThanOrEqualTo(floor));
-          expect(size.height, greaterThanOrEqualTo(floor));
         });
 
         testWidgets('night_credit_has_no_white_$where', (tester) async {
           final text = ValueNotifier<String?>(credit);
           await pumpFading(tester, text, mode: ColourModeDto.night);
           expectNoWhite(tester, find.byKey(const Key('creditLine')));
-          expectNoWhite(tester, find.byKey(const Key('creditInfo')));
         });
       }
     }
@@ -610,7 +563,7 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(seconds: 1));
         expect(find.byKey(const Key('creditLine')), findsNothing);
-        expect(find.byKey(const Key('creditInfo')), findsOneWidget);
+        expect(find.byKey(const Key('creditInfo')), findsNothing);
       });
 
       testWidgets('following_the_boat_does_not_fade_the_credit_$where', (
@@ -646,7 +599,7 @@ void main() {
     }
   }
 
-  // On a phone the (i) sits at the bottom left and never reaches the MOB
+  // On a phone the credit sits at the bottom left and never reaches the MOB
   // button, the map buttons or a safety strip beside the chart.
   for (final (w, h) in [(360.0, 640.0), (640.0, 360.0)]) {
     for (final linux in [false, true]) {
@@ -654,7 +607,7 @@ void main() {
         final where =
             '${w.toInt()}x${h.toInt()}_${ui.name}_'
             '${linux ? 'linux' : 'default'}';
-        testWidgets('info_button_is_tap_sized_and_clear_of_mob_and_strips_'
+        testWidgets('credit_clear_of_mob_and_strips_'
             '$where', (tester) async {
           linuxIf(linux);
           api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
@@ -677,12 +630,7 @@ void main() {
           for (var i = 0; i < 3; i++) {
             await tester.pump(const Duration(milliseconds: 100));
           }
-          final info = find.byKey(const Key('creditInfo'));
-          expect(info, findsOneWidget);
-          final r = tester.getRect(info);
-          final floor = DhruvaSizes.of(tester.element(info)).tapFloor;
-          expect(r.width, greaterThanOrEqualTo(floor));
-          expect(r.height, greaterThanOrEqualTo(floor));
+          final r = tester.getRect(find.byKey(const Key('creditLine')));
           expect((Offset.zero & Size(w, h)).contains(r.topLeft), isTrue);
           expect(
             (Offset.zero & Size(w, h)).contains(
@@ -705,11 +653,10 @@ void main() {
               reason: '$k ${tester.getRect(b)} covers $r',
             );
           }
-          // The credit, once it fades, leaves the (i) where it was.
+          // And then it is gone.
           await tester.pump(const Duration(seconds: 6));
           await tester.pump(const Duration(seconds: 1));
           expect(find.byKey(const Key('creditLine')), findsNothing);
-          expect(tester.getRect(info), r);
         });
       }
     }
@@ -730,7 +677,7 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byKey(const Key('creditLine')), findsOneWidget);
-    expect(find.byKey(const Key('creditInfo')), findsOneWidget);
+    expect(find.byKey(const Key('creditInfo')), findsNothing);
     await tester.pump(const Duration(seconds: 6));
     await tester.pump(const Duration(seconds: 1));
     expect(find.byKey(const Key('creditLine')), findsNothing);

@@ -87,7 +87,12 @@ class _AboutPageState extends State<AboutPage> {
               key: const Key('aboutCredits'),
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final c in snap.data ?? const <String>[])
+                for (final c in [
+                  ...?snap.data,
+                  if (snap.data?.any((c) => c.contains('OpenStreetMap')) ??
+                      false)
+                    osmLicenceNote,
+                ])
                   Padding(
                     padding: EdgeInsets.only(bottom: sizes.gap),
                     child: Text(c, style: theme.textTheme.bodyLarge),

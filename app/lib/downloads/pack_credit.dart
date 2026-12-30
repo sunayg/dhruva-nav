@@ -13,8 +13,10 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
-import '../widgets/app_text.dart';
 import '../theme.dart';
+
+/// Where the OpenStreetMap data's licence can be read.
+const osmLicenceNote = 'Map licences: openstreetmap.org/copyright';
 
 /// The credit About shows when no installed pack has one.
 const defaultMapCredit = '© OpenStreetMap contributors, © OpenSeaMap';
@@ -64,7 +66,7 @@ class PackCredits {
   }
 
   /// The credits of the packs with a chart in [view], once each and joined
-  /// with " · ", then "Not for primary navigation"; null when none.
+  /// with " · "; null when none.
   String? at(LatLngBounds view) {
     final credits = <String>[];
     for (final p in _packs) {
@@ -72,7 +74,7 @@ class PackCredits {
       if (p.boxes.any((b) => _overlaps(b, view))) credits.add(p.credit);
     }
     if (credits.isEmpty) return null;
-    return [...credits, notForNavigation].join(' · ');
+    return credits.join(' · ');
   }
 
   /// A chart box (west > east crosses 180) against a view. flutter_map
@@ -112,14 +114,12 @@ class CreditLine extends StatelessWidget {
           borderRadius: BorderRadius.circular(sizes.shortPad),
         ),
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: sizes.gapSmall,
-            vertical: sizes.shortGap,
-          ),
+          padding: EdgeInsets.symmetric(horizontal: sizes.shortPad),
           child: Text(
             text,
             style: theme.textTheme.labelSmall?.copyWith(
               color: theme.colorScheme.onSurface,
+              fontSize: sizes.creditText,
             ),
           ),
         ),
@@ -128,21 +128,13 @@ class CreditLine extends StatelessWidget {
   }
 }
 
-/// The credit on a phone, or beside a folded sidebar: shown at first and
-/// whenever [text] changes, gone after 5 s or at the first [mapMoved] (a
-/// pan or zoom by the user). The (i) stays in the corner and shows it again.
-/// Nothing at all while [text] is null.
+/// The credit on a phone, or beside a folded sidebar: shown when [text]
+/// first appears or changes, gone after 5 s or at the first [mapMoved] (a
+/// pan or zoom by the user). It then takes no room on the chart; the
+/// credits stay in the Layers sheet and in About. Nothing while [text] is
+/// null.
 class FadingCredit extends StatefulWidget {
-  const FadingCredit({
-    super.key,
-    required this.text,
-    required this.mapMoved,
-    this.beside,
-  });
-
-  /// Something whose row the (i) shares; the line then shows over that row,
-  /// so nothing under it moves as the line comes and goes.
-  final Widget? beside;
+  const FadingCredit({super.key, required this.text, required this.mapMoved});
 
   final String? text;
   final Stream<void> mapMoved;
@@ -199,51 +191,17 @@ class _FadingCreditState extends State<FadingCredit> {
   @override
   Widget build(BuildContext context) {
     final text = widget.text;
-    final beside = widget.beside;
-    if (text == null) return beside ?? const SizedBox.shrink();
-    final sizes = DhruvaSizes.of(context);
-    final info = IconButton(
-      key: const Key('creditInfo'),
-      onPressed: () => setState(_show),
-      constraints: BoxConstraints.tightFor(
-        width: sizes.tapFloor,
-        height: sizes.tapFloor,
-      ),
-      padding: EdgeInsets.zero,
-      color: Theme.of(context).colorScheme.onSurface,
-      icon: const Icon(Icons.info_outline),
-    );
-    final line = AnimatedSwitcher(
+    if (text == null) return const SizedBox.shrink();
+    return AnimatedSwitcher(
       duration: const Duration(milliseconds: 300),
       child: _shown
-          ? CreditLine(text: text)
+          ? Padding(
+              padding: EdgeInsets.only(
+                bottom: DhruvaSizes.of(context).gapSmall,
+              ),
+              child: CreditLine(text: text),
+            )
           : const SizedBox.shrink(key: Key('creditHidden')),
-    );
-    if (beside == null) {
-      return Row(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          info,
-          Flexible(child: line),
-        ],
-      );
-    }
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        line,
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Flexible(child: beside),
-            SizedBox(width: sizes.gapSmall),
-            info,
-          ],
-        ),
-      ],
     );
   }
 }

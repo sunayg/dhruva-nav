@@ -65,6 +65,7 @@ import '../plugins/plugin_layer.dart';
 import '../mob/mob_button.dart';
 import '../mob/mob_text.dart' show mobPositionText;
 import '../mob/mob_watch.dart';
+import '../widgets/app_text.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/data_store_strip.dart';
 import '../widgets/dhruva_page.dart';
@@ -1518,20 +1519,20 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
-  /// Keeps the credit's state as it moves between its two places.
+  /// Keeps the credit's state as the controls under it come and go.
   final _creditKey = GlobalKey();
 
-  Widget _creditMark({Widget? beside}) => ValueListenableBuilder<String?>(
+  Widget _creditMark() => ValueListenableBuilder<String?>(
     key: _creditKey,
     valueListenable: _credit,
     builder: (context, text, _) =>
-        FadingCredit(text: text, mapMoved: _userMoved.stream, beside: beside),
+        FadingCredit(text: text, mapMoved: _userMoved.stream),
   );
 
-  /// Bottom left of the chart: the colour scale, with the [credit]'s (i) in
-  /// its row, and the plugins' buttons. A chart too low for them has only
-  /// the buttons that have to be seen (a warning, or one for a place its
-  /// plugin shows nothing of). With no scale the (i) sits above the buttons.
+  /// Bottom left of the chart: the [credit] while it shows, the colour scale
+  /// and the plugins' buttons. A chart too low for them has only the buttons
+  /// that have to be seen (a warning, or one for a place its plugin shows
+  /// nothing of).
   Widget _chartControls(double width, double height, {required bool credit}) {
     final sizes = DhruvaSizes.of(context);
     final low = height < sizes.chartButtonsFloor;
@@ -1571,7 +1572,7 @@ class _ChartScreenState extends State<ChartScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (scale == null) alone,
+            alone,
             // More of them than the chart is high scroll; the chart still
             // drags between them.
             Flexible(
@@ -1583,7 +1584,7 @@ class _ChartScreenState extends State<ChartScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (scale != null) ...[
-                      credit ? _creditMark(beside: scale) : scale,
+                      scale,
                       SizedBox(height: sizes.gapSmall),
                     ],
                     _withBearings(
@@ -4407,7 +4408,10 @@ class _ChartScreenState extends State<ChartScreen> {
                 onFolded: (f) =>
                     (widget.onSetSidebarFolded ??
                     (v) => _ownSidebarFolded.value = v)(f),
-                credit: _credit.value,
+                credit: switch (_credit.value) {
+                  final text? => '$text · $notForNavigation',
+                  null => null,
+                },
               ),
             ),
           ],

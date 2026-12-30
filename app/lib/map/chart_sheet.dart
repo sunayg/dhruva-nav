@@ -13,6 +13,8 @@ import '../plugins/time_bar.dart';
 import '../theme.dart';
 import '../tides/tide_prefs.dart';
 import '../tides/tides_layer_switch.dart';
+import '../downloads/pack_credit.dart';
+import '../widgets/app_text.dart';
 import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_sheet.dart';
 import 'group_button.dart';
@@ -131,6 +133,10 @@ class _ChartsPanelState extends State<ChartsPanel> {
   List<ChartGroupDto> _auto = const [];
   List<ChartHereDto> _here = const [];
 
+  /// The installed packs' credits. The chart only shows them for a moment,
+  /// so they are kept here to be found.
+  List<String> _credits = const [];
+
   /// The plugin layers (rows under Layers) and the names of their plugins.
   List<PluginLayerInfoDto> _pluginLayers = const [];
   Map<String, String> _pluginNames = const {};
@@ -151,6 +157,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
     widget.camera.addListener(_cameraMoved);
     _read();
     unawaited(_loadPlugins());
+    unawaited(_loadCredits());
     _sub = widget.api.events().listen((e) {
       if (e.kind == EngineEventKind.chartsChanged && mounted) {
         setState(_read);
@@ -194,6 +201,15 @@ class _ChartsPanelState extends State<ChartsPanel> {
   }
 
   /// Both lists as the engine has them now, for the chart's view now.
+  Future<void> _loadCredits() async {
+    try {
+      final list = PackCredits.listOf(await widget.api.installedPacks());
+      if (mounted) setState(() => _credits = list);
+    } on BridgeError catch (e) {
+      debugPrint('Could not read the chart credits: $e');
+    }
+  }
+
   void _read() {
     final api = widget.api;
     try {
@@ -612,6 +628,26 @@ class _ChartsPanelState extends State<ChartsPanel> {
     final here = folders.entries.toList();
     if (open != null) rows.addAll(_folderRows(open));
     final order = [for (final e in here) e.key];
+    final credits = <Widget>[
+      if (_credits.isNotEmpty) ...[
+        heading('Chart credits'),
+        for (final line in [
+          ..._credits,
+          if (_credits.any((c) => c.contains('OpenStreetMap'))) osmLicenceNote,
+          notForNavigation,
+        ])
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              sizes.gap,
+              sizes.gapSmall,
+              sizes.gap,
+              0,
+            ),
+            child: Text(line, style: theme.textTheme.bodySmall),
+          ),
+        SizedBox(height: sizes.gap),
+      ],
+    ];
     return SafeArea(
       child: ListTileTheme(
         data: ListTileThemeData(minTileHeight: sizes.sheetRow),
@@ -638,6 +674,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
                 itemBuilder: (context, i) =>
                     _folderRow(here[i].key, here[i].value, i, here.length > 1),
               ),
+            SliverList.list(children: credits),
           ],
         ),
       ),
