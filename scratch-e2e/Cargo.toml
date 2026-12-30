@@ -1,0 +1,14 @@
+[package]
+name = "e2e"
+version = "0.0.0"
+edition = "2024"
+[workspace]
+[dependencies]
+routing-plugin = { git = "https://github.com/sunayg/dhruva-routing", branch = "claude/project-thread-o92ypj" }
+dhruva-plugin-sdk = { git = "https://github.com/sunayg/dhruva-nav", rev = "7a61108d856698bd9457d69f3890c3971fc97d84" }
+dhruva-engine = { git = "https://github.com/sunayg/dhruva-nav", branch = "claude/project-thread-o92ypj" }
+dhruva-plugin-protocol = { git = "https://github.com/sunayg/dhruva-nav", branch = "claude/project-thread-o92ypj" }
+dhruva-charts = { git = "https://github.com/sunayg/dhruva-nav", branch = "claude/project-thread-o92ypj" }
+dhruva-core = { git = "https://github.com/sunayg/dhruva-nav", branch = "claude/project-thread-o92ypj" }
+dhruva-cm93 = { git = "https://github.com/sunayg/dhruva-nav", branch = "claude/project-thread-o92ypj" }
+tempfile = "3"
