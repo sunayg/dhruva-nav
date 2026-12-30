@@ -147,10 +147,15 @@ class _ChartsPanelState extends State<ChartsPanel> {
   /// so they are kept here to be found.
   List<String> _credits = const [];
 
-  /// The plugin layers (rows under Layers) and the names of their plugins.
+  /// The plugin layers of the plugins that are on (rows under "More" in
+  /// Layers), the plugins stopped by a fault, and the plugins' names.
   List<PluginLayerInfoDto> _pluginLayers = const [];
+  Set<String> _stopped = const {};
   Map<String, String> _pluginNames = const {};
   int _pluginGen = 0;
+
+  /// The layer rows under "More" show.
+  bool _moreOpen = false;
 
   /// The plugins with something on the chart, each with its one switch:
   /// id, name and whether it is on.
@@ -265,7 +270,15 @@ class _ChartsPanelState extends State<ChartsPanel> {
         for (final b in buttons) b.plugin,
       };
       setState(() {
-        _pluginLayers = layers;
+        _pluginLayers = [
+          for (final l in layers)
+            if (widget.api.pluginShown(l.plugin)) l,
+        ];
+        // Said at the plugin's own switch, so it is seen with "More" closed.
+        _stopped = {
+          for (final l in layers)
+            if (l.stopped) l.plugin,
+        };
         _pluginNames = {for (final i in infos) i.id: i.name};
         _switches = [
           for (final i in infos)
@@ -739,14 +752,24 @@ class _ChartsPanelState extends State<ChartsPanel> {
             child: PluginSwitchRow(
               key: Key('pluginShownRow_$id'),
               switchKey: Key('pluginShown_$id'),
-              title: name,
+              title: _stopped.contains(id) ? '$name (stopped)' : name,
               value: on,
               onChanged: (on) => _setPluginShown(id, on),
             ),
           ),
         );
       }
-      for (final l in _pluginLayers) {
+      if (_pluginLayers.isNotEmpty) {
+        rows.add(
+          (_) => ListTile(
+            key: const Key('pluginLayersMore'),
+            title: const Text('More'),
+            trailing: Icon(_moreOpen ? Icons.expand_less : Icons.expand_more),
+            onTap: () => setState(() => _moreOpen = !_moreOpen),
+          ),
+        );
+      }
+      for (final l in _moreOpen ? _pluginLayers : <PluginLayerInfoDto>[]) {
         rows.add(
           (_) => _PluginLayerRow(
             key: Key('pluginLayerRow_${l.plugin}_${l.layer}'),
@@ -794,7 +817,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
   }
 }
 
-/// A row under Layers for a plugin layer: a switch with the layer's name
+/// A row under "More" in Layers for a plugin layer: a switch with the layer's name
 /// ("(stopped)" when the plugin was stopped by a fault), and, when it is on,
 /// an opacity slider from 10% to 100%. Letting go of the slider saves it.
 class _PluginLayerRow extends StatefulWidget {
