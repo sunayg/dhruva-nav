@@ -52,7 +52,7 @@ void main() {
 
   test('one row per region, KAP first', () {
     final r = regionsOf(fixtureSources());
-    expect(r.regions.map((e) => e.title), [
+    expect(r.map((e) => e.title), [
       'Baltic',
       'North Sea',
       'Europa1',
@@ -60,9 +60,8 @@ void main() {
       'Fiji',
       'California',
     ]);
-    expect(r.unavailable.single.id, 'open-waters');
-    expect(r.regions.first.forms.map((f) => f.label), ['KAP', 'MBTiles']);
-    expect(r.regions.first.bytes, mb(815));
+    expect(r.first.forms.map((f) => f.label), ['KAP', 'MBTiles']);
+    expect(r.first.bytes, mb(815));
   });
 
   test('the area is in square degrees, across 180 too', () {
@@ -178,7 +177,7 @@ void main() {
   });
 
   test('a job finds its region, or none', () {
-    final all = regionsOf(fixtureSources()).regions;
+    final all = regionsOf(fixtureSources());
     DownloadJobDto job(String packId) => DownloadJobDto(
       id: 'a',
       sourceId: 'osm-mbtiles',
