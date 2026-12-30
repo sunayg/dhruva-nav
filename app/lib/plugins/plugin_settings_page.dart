@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
+import 'plugin_icon.dart';
 import 'plugin_widgets.dart';
 import 'schema_form.dart';
 
@@ -128,6 +129,7 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
     return DhruvaPage(
       api: _api,
       title: p?.name ?? 'Plugin',
+      icon: p == null ? null : pluginIcon(p.icon),
       child: SingleChildScrollView(
         padding: EdgeInsets.all(sizes.pagePad),
         child: Column(

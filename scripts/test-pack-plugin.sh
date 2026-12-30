@@ -68,6 +68,8 @@ hosts = [
   # later = 2
   \"b.example.org\",
 ]"
+packs "an icon name" "$base
+icon = \"wind\""
 packs "keys inside tables are not top-level keys" "$base
 [permissions]
 position = \"x\""

@@ -98,7 +98,8 @@ A track records where the boat went.
   in the length, and stays a gap in an exported GPX file. Tracks recorded
   by an earlier version keep their straight lines.
 - **Menu → Stop track** ends it.
-- A MOB press starts a track if none is recording.
+- A MOB press starts a track if none is recording. Clearing the MOB stops and
+  saves that track.
 
 **Menu → Tracks** lists the tracks. For each: **Show on chart** (or
 **Hide on chart**), **Export**, and under ⋯ **Rename** and **Delete**.

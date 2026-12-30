@@ -26,8 +26,9 @@ as it stands, or the user's answers below.
    Once clients connect to the Boat GPS engine, a client's press goes to that engine; the
    mark uses the client's own fix if it is fresh, and the boat's fix if not.
 3. **Bearings show True by default.** Magnetic and Both are settings.
-4. **If no track is recording, MOB starts one**, named "MOB 2026-12-21 14:03Z". It is an
-   ordinary track afterwards.
+4. **If no track is recording, MOB starts one**, named "MOB 2026-12-21 14:03Z". Clear
+   stops and saves it (#336); a track the person was recording or started goes on. It is
+   an ordinary track afterwards.
 
 ---
 
