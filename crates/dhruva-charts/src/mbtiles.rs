@@ -193,6 +193,56 @@ impl MbTilesChart {
         })
     }
 
+    /// How much of `tile` level `l` can draw, looking only at which tiles
+    /// are there: `None` nothing, else whether it covers all of it.
+    fn presence(&self, tile: TileId, l: u8) -> Result<Option<bool>, ChartError> {
+        let (x0, y0, k) = if l <= tile.z {
+            let d = tile.z - l;
+            (i64::from(tile.x >> d), i64::from(tile.y >> d), 1)
+        } else {
+            let d = l - tile.z;
+            (i64::from(tile.x) << d, i64::from(tile.y) << d, 1i64 << d)
+        };
+        let n = 1i64 << l;
+        let db = DBS.get(self.id, || connect(&self.path))?;
+        let db = lock(&db);
+        let mut st = db
+            .prepare_cached(
+                "SELECT count(*) FROM tiles WHERE zoom_level = ?1 AND tile_column >= ?2 \
+                 AND tile_column <= ?3 AND tile_row >= ?4 AND tile_row <= ?5 \
+                 AND tile_data IS NOT NULL",
+            )
+            .map_err(sql_err)?;
+        let found: i64 = st
+            .query_row(
+                rusqlite::params![l, x0, x0 + k - 1, n - y0 - k, n - 1 - y0],
+                |r| r.get(0),
+            )
+            .map_err(sql_err)?;
+        Ok((found > 0).then_some(found >= k * k))
+    }
+
+    /// The coarsest level that would draw into `tile`, choosing as
+    /// `render_into` does: the nearest level with a tile there and, if that
+    /// covers only part of it, the coarser one drawn under it.
+    fn coarsest_used(&self, tile: TileId) -> Result<Option<u8>, ChartError> {
+        let levels = self.candidate_levels(tile.z);
+        for (i, &l) in levels.iter().enumerate() {
+            let Some(complete) = self.presence(tile, l)? else {
+                continue;
+            };
+            if !complete {
+                for &u in levels[i + 1..].iter().filter(|&&u| u < l) {
+                    if self.presence(tile, u)?.is_some() {
+                        return Ok(Some(u));
+                    }
+                }
+            }
+            return Ok(Some(l));
+        }
+        Ok(None)
+    }
+
     /// Raw image bytes of the XYZ tile `(z, x, y)`, if the pack has it.
     fn tile_blob(&self, z: u8, x: u32, y: u32) -> Result<Option<Vec<u8>>, ChartError> {
         let row = (1u64 << z) - 1 - u64::from(y);
@@ -510,6 +560,24 @@ impl ChartSource for MbTilesChart {
 
     fn is_overlay_pack(&self) -> bool {
         self.overlay
+    }
+
+    /// A level finer than the tile is not rough, whatever its scale: the
+    /// pack's own scale stands for it, as when there is nothing here or the
+    /// database cannot be read.
+    fn scale_at(&self, tile: TileId) -> u32 {
+        let n = 1u64 << tile.z.min(MAX_RENDER_ZOOM);
+        if tile.z > MAX_RENDER_ZOOM
+            || u64::from(tile.x) >= n
+            || u64::from(tile.y) >= n
+            || !self.info.bounds.intersects(&tile_bounds(tile))
+        {
+            return self.info.scale;
+        }
+        match self.coarsest_used(tile) {
+            Ok(Some(l)) if l < tile.z => Z0_SCALE >> l,
+            _ => self.info.scale,
+        }
     }
 
     fn coarsest_scale(&self) -> u32 {

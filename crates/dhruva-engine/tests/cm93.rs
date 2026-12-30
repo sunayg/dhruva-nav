@@ -831,6 +831,57 @@ fn a_rough_kap_stays_over_a_coarser_cm93_cell() {
     assert!(all_kap(&e, tile_at(buoy_at(home_index()), 18)));
 }
 
+/// A pack with one z8 tile round the CM93 buoy and one z16 tile at
+/// `harbour`.
+fn add_patchy_pack(f: &Fx, harbour: LatLon) {
+    let db = rusqlite::Connection::open(f.charts.join("patchy.mbtiles")).unwrap();
+    db.execute_batch(
+        "CREATE TABLE metadata (name TEXT, value TEXT);
+         CREATE TABLE tiles (zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB);",
+    )
+    .unwrap();
+    let at = buoy_at(home_index());
+    let bounds = format!(
+        "{},{},{},{}",
+        at.lon - KAP_HALF_DEG,
+        at.lat - KAP_HALF_DEG,
+        at.lon + KAP_HALF_DEG,
+        at.lat + KAP_HALF_DEG
+    );
+    db.execute("INSERT INTO metadata VALUES ('bounds', ?1)", [bounds])
+        .unwrap();
+    let img = image::RgbaImage::from_pixel(256, 256, image::Rgba(KAP_BLUE));
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for (z, x, y) in [tile_at(buoy_at(home_index()), 8), tile_at(harbour, 16)] {
+        db.execute(
+            "INSERT INTO tiles VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![z, x, (1u32 << z) - 1 - y, png.get_ref()],
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn a_pack_magnified_far_leaves_a_finer_cm93_cell_on_top() {
+    let buoy = buoy_at(home_index());
+    let elsewhere = LatLon {
+        lat: buoy.lat,
+        lon: buoy.lon + 0.05,
+    };
+    let f = home_fixture(false);
+    add_patchy_pack(&f, elsewhere);
+    let e = open(&f);
+    // Only the z8 tile here, enlarged far: CM93 is finer.
+    assert!(cm93_shows_at(&e, 15));
+    assert!(cm93_shows_at(&e, 16));
+    // The pack's own z16 tile still covers CM93.
+    let f = home_fixture(false);
+    add_patchy_pack(&f, buoy);
+    let e = open(&f);
+    assert!(!cm93_shows_at(&e, 16));
+}
+
 /// Whether the ENC test cell is the chart asked at its buoy at tile zoom
 /// `z`.
 fn enc_asked_at(e: &Engine, z: u8) -> bool {

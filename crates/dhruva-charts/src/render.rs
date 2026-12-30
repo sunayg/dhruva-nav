@@ -62,6 +62,25 @@ fn is_vector(c: &Arc<dyn ChartSource>) -> bool {
     c.as_vector().is_some() || c.as_cm93().is_some()
 }
 
+/// The scale `chart` is ranked by in `tile`. A base-layer tile pack says
+/// what it draws there; it is asked only when `beside` says another chart is
+/// in the tile, as otherwise its rank changes nothing.
+fn drawn_scale(chart: &Arc<dyn ChartSource>, tile: TileId, beside: bool) -> u32 {
+    if beside && is_pack(chart) && !chart.is_overlay_pack() {
+        chart.scale_at(tile)
+    } else {
+        chart.info().scale
+    }
+}
+
+/// Whether there is more than one chart in `charts`, base maps aside.
+fn has_neighbours<'a>(charts: impl Iterator<Item = &'a Arc<dyn ChartSource>>) -> bool {
+    charts
+        .filter(|c| c.info().kind != ChartKind::Basemap)
+        .nth(1)
+        .is_some()
+}
+
 fn check_tile(tile: TileId) -> Result<(), ChartError> {
     if tile.z > MAX_ZOOM
         || u64::from(tile.x) >= 1u64 << tile.z
@@ -224,12 +243,16 @@ impl TileRenderer {
                 if is_pack(c) {
                     // A pack's bounds say little of where it has tiles, so
                     // it never cuts an ENC (ruling R22); it cuts CM93 only.
-                    return has_cm93.then(|| RasterClip {
-                        scale: PACK_OVER_CM93_RANK,
-                        chart_scale: c.info().scale,
-                        rough: too_rough(c.info().scale, tile.z),
-                        rank: self.quilt.rank_of(&c.info().path),
-                        rings: c.coverage(),
+                    return has_cm93.then(|| {
+                        // A CM93 set is beside it.
+                        let scale = drawn_scale(c, tile, true);
+                        RasterClip {
+                            scale: PACK_OVER_CM93_RANK,
+                            chart_scale: scale,
+                            rough: too_rough(scale, tile.z),
+                            rank: self.quilt.rank_of(&c.info().path),
+                            rings: c.coverage(),
+                        }
                     });
                 }
                 (c.info().scale < coarsest).then(|| RasterClip {
@@ -279,11 +302,17 @@ impl TileRenderer {
         let encs: Vec<&Arc<dyn ChartSource>> =
             charts.iter().filter(|c| c.as_vector().is_some()).collect();
         // The tiers of `draw_key` across all folders; inside a tier the
-        // quilt's order (folder, then the rest of the key) is kept. Overlay
-        // packs are not in this quilt.
+        // folder, then the rest of the key, as `Quilt::select`, but with a
+        // pack ranked by what it draws here. Overlay packs are not in this
+        // quilt.
         let mut raster: Vec<&Arc<dyn ChartSource>> =
             charts.iter().filter(|c| !is_vector(c)).collect();
-        raster.sort_by_cached_key(|c| draw_key(c.info(), false, tile.z).0);
+        let beside = has_neighbours(charts.iter());
+        raster.sort_by_cached_key(|c| {
+            let i = c.info();
+            let key = draw_key(i, drawn_scale(c, tile, beside), false, tile.z);
+            (key.0, std::cmp::Reverse(self.quilt.rank_of(&i.path)), key)
+        });
         self.draw_charts(tile, mode, &mut canvas, &raster, &encs, &mut all_ok);
         let png = Arc::new(encode_png(&canvas)?);
         if all_ok {
@@ -414,12 +443,14 @@ impl TileRenderer {
             .collect();
         // The order of `Quilt::select`, over both quilts' charts: overlay
         // packs draw over every other chart of their rank.
+        // Vector charts of the tile count too: any chart beside a pack.
+        let beside = has_neighbours(selected.iter().chain(overlay.iter()));
         raster.sort_by_cached_key(|c| {
             let i = c.info();
             (
                 i.kind != ChartKind::Basemap,
                 std::cmp::Reverse(self.quilt.rank_of(&i.path)),
-                draw_key(i, c.is_overlay_pack(), tile.z),
+                draw_key(i, drawn_scale(c, tile, beside), c.is_overlay_pack(), tile.z),
             )
         });
         let any_chart = raster.iter().any(|c| c.info().kind != ChartKind::Basemap);

@@ -101,6 +101,8 @@ the order the files were found in.
   list: CM93 and picture packs. It is compared with what is really there: with
   a CM93 cell's own level, not with CM93 as a whole. Where CM93 has only a
   coarser cell, the KAP stays on top.
+- A picture pack is judged by what it draws in the tile: where it has no
+  fine pictures and enlarges coarse ones, the coarse level's scale counts.
 - It holds for KAPs, ENCs and picture packs. Overlay packs always stay on top.
   A pack still never cuts an ENC: a pack's outline says little of where it has
   tiles. So a too rough ENC still lies over a finer pack.

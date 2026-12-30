@@ -107,8 +107,12 @@ pub fn too_rough(scale: u32, z: u8) -> bool {
 /// - then coarse under fine (a CM93 set counts as the coarsest);
 /// - then the larger area under the smaller;
 /// - then by path.
+///
+/// `scale` is the chart's own, or for a tile pack what it draws in the tile
+/// ([`ChartSource::scale_at`]).
 pub(crate) fn draw_key(
     info: &ChartInfo,
+    scale: u32,
     overlay: bool,
     z: u8,
 ) -> (u8, Reverse<u32>, Reverse<u64>, PathBuf) {
@@ -116,13 +120,13 @@ pub(crate) fn draw_key(
         _ if overlay => 4,
         ChartKind::Basemap => 0,
         ChartKind::Cm93 => 1,
-        _ if too_rough(info.scale, z) => 1,
+        _ if too_rough(scale, z) => 1,
         ChartKind::MbTiles => 2,
         ChartKind::Bsb | ChartKind::Enc => 3,
     };
     (
         tier,
-        Reverse(info.scale),
+        Reverse(scale),
         Reverse(area_m2(&info.bounds)),
         info.path.clone(),
     )
@@ -417,7 +421,7 @@ impl Quilt {
             (
                 i.kind != ChartKind::Basemap,
                 Reverse(self.rank_of(&i.path)),
-                draw_key(i, c.is_overlay_pack(), z),
+                draw_key(i, i.scale, c.is_overlay_pack(), z),
             )
         });
         out
@@ -444,14 +448,18 @@ mod tests {
             scale,
         };
         // Zoom 16: the overlay and the KAP below are far too rough.
-        let overlay = draw_key(&info(ChartKind::MbTiles, 1_000_000), true, 16);
+        let overlay = draw_key(&info(ChartKind::MbTiles, 1_000_000), 1_000_000, true, 16);
         for under in [
             info(ChartKind::Cm93, u32::MAX - 1),
             info(ChartKind::MbTiles, 1_000),
             info(ChartKind::Enc, 1_000),
             info(ChartKind::Bsb, 1_000_000),
         ] {
-            assert!(draw_key(&under, false, 16) < overlay, "{:?}", under.kind);
+            assert!(
+                draw_key(&under, under.scale, false, 16) < overlay,
+                "{:?}",
+                under.kind
+            );
         }
     }
 
