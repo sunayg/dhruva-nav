@@ -626,9 +626,14 @@ pub fn scan_folder_skipping(
                 complete = false;
                 continue;
             };
-            let Ok(md) = std::fs::symlink_metadata(e.path()) else {
-                complete = false;
-                continue;
+            let md = match std::fs::symlink_metadata(e.path()) {
+                Ok(md) => md,
+                // Removed since it was listed: it holds nothing.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => {
+                    complete = false;
+                    continue;
+                }
             };
             if md.is_dir() {
                 entries += 1;
@@ -1460,6 +1465,35 @@ mod tests {
         assert_eq!(thin(&v, 1000).len(), 100);
         assert_eq!(thin(&v, 1), vec![0]);
         assert!(thin(&v, 0).is_empty());
+    }
+
+    #[test]
+    fn a_file_removed_while_the_folder_is_scanned_is_not_a_failed_scan() {
+        // A plugin writes and removes its files while the scan walks them:
+        // an incomplete scan counts as over quota and stops it.
+        let d = tempfile::tempdir().unwrap();
+        for i in 0..2000 {
+            std::fs::write(d.path().join(format!("f{i}")), b"").unwrap();
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let churn = {
+            let (stop, dir) = (stop.clone(), d.path().to_path_buf());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    for i in 0..2000 {
+                        let p = dir.join(format!("f{i}"));
+                        std::fs::remove_file(&p).unwrap();
+                        std::fs::write(&p, b"").unwrap();
+                    }
+                }
+            })
+        };
+        let failed = (0..200)
+            .filter(|_| !scan_folder(d.path(), 100_000, 4).complete)
+            .count();
+        stop.store(true, Ordering::Relaxed);
+        churn.join().unwrap();
+        assert_eq!(failed, 0, "of 200 scans");
     }
 
     #[test]
