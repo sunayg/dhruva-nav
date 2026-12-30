@@ -4833,12 +4833,25 @@ class _ChartScreenState extends State<ChartScreen> {
                                       onTapMark: _openMobMark,
                                     ),
                                   ),
-                                  if (widget.watch.config case final cfg?)
-                                    ...anchorLayers(
-                                      context,
-                                      cfg,
-                                      alarm: widget.watch.state.isAlarm,
-                                    ),
+                                  // Redrawn by the watch: with no GPS there
+                                  // is no fix to redraw it (#312).
+                                  ListenableBuilder(
+                                    listenable: widget.watch,
+                                    builder: (context, _) {
+                                      final cfg = widget.watch.config;
+                                      if (cfg == null) {
+                                        return const SizedBox.shrink();
+                                      }
+                                      return Stack(
+                                        fit: StackFit.expand,
+                                        children: anchorLayers(
+                                          context,
+                                          cfg,
+                                          alarm: widget.watch.state.isAlarm,
+                                        ),
+                                      );
+                                    },
+                                  ),
                                   ValueListenableBuilder<double?>(
                                     valueListenable: _anchorPreview,
                                     builder: (context, radius, _) {
