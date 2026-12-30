@@ -25,6 +25,7 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'fakes/test_view.dart';
 import 'strips_small_window_test.dart' show loadRoboto;
+import 'helpers/menu_pages.dart';
 
 const _chip = Key('recordingChip');
 const _line = Key('liveTrack');
@@ -331,19 +332,6 @@ void main() {
     await settle(tester);
   }
 
-  Future<void> fromMenu(WidgetTester tester, String key) async {
-    final menu = find.byKey(const Key('menuButton'));
-    if (menu.evaluate().isNotEmpty) {
-      await tester.tap(menu);
-      await tester.pumpAndSettle();
-    }
-    final item = find.byKey(Key(key));
-    await tester.ensureVisible(item);
-    await tester.pumpAndSettle();
-    await tester.tap(item);
-    await tester.pumpAndSettle();
-  }
-
   List<double> drawn(WidgetTester tester) => [
     for (final p
         in tester
@@ -368,7 +356,7 @@ void main() {
     expect(find.byKey(_line), findsNothing);
     api.emitFix(_fix(0)); // Start track needs a position
     await settle(tester);
-    await fromMenu(tester, 'menuTrack');
+    await toggleTrackFromMenu(tester);
     expect(find.byKey(_chip), findsOneWidget);
     expect(
       find.descendant(of: find.byKey(_chip), matching: find.text('Recording')),
@@ -378,12 +366,12 @@ void main() {
     api.emitFix(_fix(30));
     await settle(tester);
     expect(drawn(tester), [_at(0).lat, _at(30).lat]);
-    await fromMenu(tester, 'menuTrack');
+    await toggleTrackFromMenu(tester);
     expect(find.byKey(_chip), findsNothing);
     expect(find.byKey(_line), findsNothing);
 
     // Started again: a new line, nothing of the old one.
-    await fromMenu(tester, 'menuTrack');
+    await toggleTrackFromMenu(tester);
     api.emitFix(_fix(100));
     api.emitFix(_fix(130));
     await settle(tester);
@@ -393,7 +381,7 @@ void main() {
   testWidgets('a failed start shows nothing', (tester) async {
     api.failStart = true;
     await pumpApp(tester);
-    await fromMenu(tester, 'menuTrack');
+    await toggleTrackFromMenu(tester);
     expect(find.byKey(_chip), findsNothing);
     expect(find.byKey(_line), findsNothing);
   });
@@ -792,7 +780,7 @@ void main() {
   testWidgets('stays while a route is drawn', (tester) async {
     recordingAlready();
     await pumpApp(tester);
-    await fromMenu(tester, 'menuNewRoute');
+    await newRouteFromMenu(tester);
     expect(find.byKey(const Key('cancelEditButton')), findsOneWidget);
     expect(find.byKey(_chip), findsOneWidget);
     expect(find.byKey(_line), findsOneWidget);

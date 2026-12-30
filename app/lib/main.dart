@@ -20,7 +20,7 @@ import 'gpx/gpx_actions.dart';
 import 'settings/chart_import_controller.dart';
 import 'settings/chart_import_platform.dart';
 import 'settings/chart_view.dart';
-import 'settings/colour_mode_store.dart';
+import 'settings/colours.dart';
 import 'settings/library_dirs_watcher.dart';
 import 'settings/ui_prefs.dart';
 import 'src/rust/frb_generated.dart';
@@ -90,8 +90,7 @@ ExternalLibrary? _nativeLibrary() {
 typedef _Started = ({
   EngineApi api,
   DeviceGps gps,
-  ColourModeDto mode,
-  ColourModeStore modeStore,
+  ColoursStore colours,
   ({
     UiSize size,
     bool instrumentsFolded,
@@ -163,8 +162,7 @@ Future<_Started> _openEngine() async {
   final gps = DeviceGps(api);
   unawaited(gps.start());
   // Read before the first frame, so a launch at night never flashes Day.
-  final modeFile = File('$dataDir/colour_mode');
-  final mode = await FileColourModeStore.load(modeFile) ?? ColourModeDto.day;
+  final colours = await FileColoursStore.load(Directory(dataDir));
   final tidePrefs = TidePrefsController(
     initial: await FileTidePrefsStore.load(Directory(dataDir)),
     store: FileTidePrefsStore(Directory(dataDir)),
@@ -205,8 +203,7 @@ Future<_Started> _openEngine() async {
   return (
     api: api,
     gps: gps,
-    mode: mode,
-    modeStore: FileColourModeStore(modeFile),
+    colours: colours,
     ui: ui,
     uiStore: FileUiPrefsStore(Directory(dataDir)),
     tidePrefs: tidePrefs,
@@ -255,8 +252,7 @@ class _BootAppState extends State<BootApp> {
           api: started.api,
           gpsOff: started.gps.off,
           deviceGps: started.gps,
-          initialMode: started.mode,
-          modeStore: started.modeStore,
+          colours: started.colours,
           initialSize: started.ui.size,
           initialInstrumentsFolded: started.ui.instrumentsFolded,
           initialSidebarFolded: started.ui.sidebarFolded,

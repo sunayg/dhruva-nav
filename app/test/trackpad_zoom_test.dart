@@ -21,6 +21,7 @@ import 'package:dhruva_fakes/fake_network_state.dart';
 
 import 'fakes/download_fixtures.dart';
 import 'fakes/test_view.dart';
+import 'helpers/menu_pages.dart';
 
 void main() {
   late FakeEngineApi api;
@@ -173,10 +174,7 @@ void main() {
 
   testWidgets('slide_over_a_route_point_zooms_and_leaves_it', (tester) async {
     await pumpApp(tester);
-    await tester.tap(find.byKey(const Key('menuButton')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('New route'));
-    await tester.pumpAndSettle();
+    await newRouteFromMenu(tester);
     await tester.tapAt(middle(tester));
     await tester.pump(const Duration(seconds: 1));
     final point = find.byKey(const Key('editPoint0'));

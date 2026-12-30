@@ -390,22 +390,23 @@ void main() {
   testWidgets('sidebar_menu_shows_a_cue_when_it_scrolls', (tester) async {
     await pump(
       tester,
-      size: const Size(1280, 800),
+      size: const Size(1280, 600),
       ui: UiSize.comfortable,
       linux: false,
     );
-    final settings = find.byKey(const Key('menuPlace_settings'));
-    expect(settings.hitTestable(), findsNothing);
+    // The colours are the last thing in the menu.
+    final last = find.byKey(const Key('colourChoice_night'));
+    expect(last.hitTestable(), findsNothing);
     final cue = find.descendant(
       of: _sidebar,
       matching: find.byKey(const Key('moreBelowCue')),
     );
     expect(cue, findsOneWidget);
-    for (var i = 0; i < 4 && settings.hitTestable().evaluate().isEmpty; i++) {
+    for (var i = 0; i < 4 && last.hitTestable().evaluate().isEmpty; i++) {
       await tester.tap(cue);
       await settleSome(tester);
     }
-    expect(settings.hitTestable(), findsOneWidget);
+    expect(last.hitTestable(), findsOneWidget);
   });
 
   test('openPlace_is_exported', () {

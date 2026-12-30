@@ -172,6 +172,7 @@ use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
 use crate::chart_problem::{CM93_SKIPPED, OPEN_FAILED, VECTOR_FAILED};
+use crate::colours::{self, ColoursAsk, ColoursNow, Sight};
 use crate::data_slot::{
     Aux, DataSlot, DataStoreCause, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE,
     open_main,
@@ -5136,6 +5137,23 @@ impl Engine {
         // Read under the lock, so it is never behind `clock_seen`.
         let now = (self.inner.clock)();
         core.position_is_old(now)
+    }
+
+    /// Which colours to show now (see `colours.rs`). Keeps no state.
+    pub fn colours(&self, ask: &ColoursAsk) -> ColoursNow {
+        let (sight, now) = {
+            let mut core = lock_core(&self.inner.core);
+            // Read under the lock, so it is never behind `clock_seen`.
+            let now = (self.inner.clock)();
+            let old = core.position_is_old(now);
+            let sight = Sight {
+                last_fix: core.last_fix.clone(),
+                old,
+                device: core.last_device_fix.clone(),
+            };
+            (sight, now)
+        };
+        colours::decide(ask, &sight, now)
     }
 
     /// The smoothed speed and course shown with the last displayed fix.

@@ -16,6 +16,7 @@ import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:material_ui/material_ui.dart';
 
 import '../plugin_ui_support.dart';
+import '../helpers/menu_pages.dart';
 
 const _panel = 'main';
 const _wide = Size(1400, 800);
@@ -291,7 +292,7 @@ void main() {
   testWidgets('refused while a route is edited', (tester) async {
     await pumpChart(tester, _wide);
     await tapInMenu(tester, _row);
-    await tapInMenu(tester, const Key('menuNewRoute'));
+    await newRouteFromMenu(tester);
     expect(find.byKey(const Key('doneButton')), findsOneWidget);
     await tester.tap(find.byKey(_pick));
     await tester.pumpAndSettle();
@@ -317,7 +318,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(_bar), findsOneWidget);
     expect(find.byKey(const Key('areaCorner0')), findsNothing);
-    await tapInMenu(tester, const Key('menuNewRoute'));
+    await newRouteFromMenu(tester);
     expect(find.byKey(const Key('doneButton')), findsNothing);
   });
 

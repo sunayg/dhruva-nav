@@ -18,6 +18,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'fakes/test_view.dart';
+import 'helpers/menu_pages.dart';
 
 void main() {
   late FakeEngineApi api;
@@ -68,13 +69,7 @@ void main() {
               ),
             );
             await tester.pump(const Duration(milliseconds: 100));
-            await tester.tap(find.byKey(const Key('menuButton')));
-            await tester.pumpAndSettle();
-            final item = find.byKey(const Key('menuNewRoute'));
-            await tester.ensureVisible(item);
-            await tester.pumpAndSettle();
-            await tester.tap(item);
-            await tester.pumpAndSettle();
+            await newRouteFromMenu(tester);
           }
 
           /// MOB: one, whole, full size, on the chart; Cancel and Done on

@@ -26,10 +26,10 @@ String stampText(DateTime local) {
       '${two(local.hour)}:${two(local.minute)}';
 }
 
-/// The name of a "Mark here" mark.
+/// The name of a mark dropped on the boat.
 String markHereName(DateTime local) => 'Mark ${stampText(local)}';
 
-/// Why "Mark here" is off, or null when it can drop a mark. [gpsOff] is why
+/// Why a mark cannot go where the boat is, or null when it can. [gpsOff] is why
 /// the device GPS is off (non-null while that strip shows). While
 /// [simulating], fixes come from the simulator and are used exactly like a
 /// device fix, so a device GPS that is off does not block them. [old] is the

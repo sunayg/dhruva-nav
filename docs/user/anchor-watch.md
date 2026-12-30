@@ -23,7 +23,8 @@ the boat drags.
 > The anchor watch runs only on an always-on device with a fixed GPS on
 > the boat, not on a phone's or tablet's own GPS.
 
-and there is no **Drop anchor** and no Boat GPS switch. Later,
+and there is no **Drop anchor** and no Boat GPS switch. The menu has no
+**Anchor** row there. Later,
 phones, tablets and the watch will connect to the boat's device and get
 its alarms there ("connected to the boat's watch"). That is not built
 yet.
@@ -56,7 +57,8 @@ alarm sounds after 30 seconds.
 
 ## Dropping anchor
 
-1. Open **Menu → Anchor**.
+1. Open **Menu → Anchor**. The row is there on Linux only, and says
+   `Watch on` while the watch is on.
 2. Set the **Radius** with the slider: 10 to 300 m, 40 m to start with.
    Allow for your scope and swinging room. While you set it, a dashed
    circle of that radius shows round the boat on the chart, where the chart

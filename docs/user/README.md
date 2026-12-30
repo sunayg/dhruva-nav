@@ -24,14 +24,16 @@ This short guide covers Dhruva 0.1 on Linux and Android.
 - [Following a route](following.md)
 - [Tides and currents](tides.md)
 - [Weather](weather.md) (an optional plugin)
-- [Sizes and Day, Dusk, Night](display.md)
+- [Sizes and colours (Auto, Day, Dusk, Night)](display.md)
 
 ## Words used here
 
 - **Chart screen**: the main screen. The chart fills it; the buttons sit
   on the right and the instrument numbers along the bottom.
-- **Menu**: the Menu button on the chart. It opens Marks, Routes,
-  New route, Tracks, Start track, Anchor and Settings.
+- **Menu**: the Menu button on the chart (on a wide window, the sidebar).
+  It has Routes, Tracks, Marks, Anchor (Linux only), plugin pages and
+  Settings, and the colour choice at the bottom.
+- **Hold**: press and hold with a finger or pen. With a mouse, right click.
 - **Strip**: a coloured band across the top of the chart (or down its
   left side on a short, wide screen) that tells you something about
   safety. Safety strips never fold away or hide.
