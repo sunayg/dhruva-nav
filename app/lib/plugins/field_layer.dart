@@ -65,7 +65,7 @@ Future<FieldTileDto?> _askTile(
 }
 
 /// The palette id of the marks' outline.
-const _outlineColour = 17;
+const fieldOutlineColour = 17;
 
 /// The sizes of barbs and arrows in the theme.
 FieldMarkSizesDto fieldMarkSizes(DhruvaSizes s) => FieldMarkSizesDto(
@@ -237,7 +237,7 @@ class FieldLayer extends StatelessWidget {
         final glyphs = api.fieldGlyphs(m, scale, logicalPxPerMm());
         return (glyphs.png, glyphs.symbols);
       },
-      textOutline: _outlineColour,
+      textOutline: fieldOutlineColour,
       inFlight: 2,
       keepStale: true,
     );
@@ -251,6 +251,9 @@ class FieldLayer extends StatelessWidget {
 /// (or cannot be decoded) drops the old image there, and is asked again
 /// only after [VectorChartLayerState.retryAfter]. A new colour mode drops
 /// every image at once: no Day shading is ever drawn in Night.
+///
+/// Where [DangerMarks] says so, the shading is cut out over dangers and
+/// marks, and is fainter over shallow water ([shallowWashKeep]).
 class FieldPngLayer extends StatefulWidget {
   const FieldPngLayer({
     super.key,
@@ -521,10 +524,23 @@ class FieldPngLayerState extends State<FieldPngLayer> {
   }
 }
 
+/// The part of its opacity the wash keeps over water shallower than the
+/// safety depth, so shallow blue still reads as shallow.
+const shallowWashKeep = 0.5;
+
+/// Turns the shallow water mask (red shallow, black or nothing elsewhere)
+/// into the opacity to take out of the wash.
+const _shallowFade = ColorFilter.matrix([
+  0, 0, 0, 0, 0, //
+  0, 0, 0, 0, 0, //
+  0, 0, 0, 0, 0, //
+  1 - shallowWashKeep, 0, 0, 0, 0, //
+]);
+
 class _PngPainter extends CustomPainter {
   _PngPainter(this.camera, this.tiles, this.clear) : super(repaint: clear);
 
-  /// Where nothing may be tinted.
+  /// Where nothing may be tinted, and where the tint is fainter.
   final DangerMarks? clear;
 
   final MapCamera camera;
@@ -538,8 +554,10 @@ class _PngPainter extends CustomPainter {
     final th = camera.rotationRad;
     // The patches are cut out of the tiles alone, not out of the chart
     // under them.
-    final marks = tiles.isEmpty || (clear?.isEmpty ?? true) ? null : clear;
-    if (marks != null) canvas.saveLayer(null, Paint());
+    final marks = tiles.isEmpty ? null : clear;
+    final cut = marks != null && !marks.isEmpty;
+    final shallow = marks != null && marks.hasShallow;
+    if (cut || shallow) canvas.saveLayer(null, Paint());
     for (final ((z, x, y), image) in tiles) {
       final f = camera.getZoomScale(camera.zoom, z.toDouble());
       canvas.save();
@@ -555,9 +573,18 @@ class _PngPainter extends CustomPainter {
       );
       canvas.restore();
     }
-    if (marks == null) return;
-    marks.cutOut(canvas, camera);
-    canvas.restore();
+    if (shallow) {
+      canvas.saveLayer(
+        null,
+        Paint()
+          ..blendMode = BlendMode.dstOut
+          ..colorFilter = _shallowFade,
+      );
+      marks.paintShallow(canvas, camera);
+      canvas.restore();
+    }
+    if (cut) marks.cutOut(canvas, camera);
+    if (cut || shallow) canvas.restore();
   }
 
   // A new frame whenever the widget rebuilt: the tiles list is new.

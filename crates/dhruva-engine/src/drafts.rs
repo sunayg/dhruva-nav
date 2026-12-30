@@ -7,6 +7,12 @@
 //! person taps Approve. Then the engine makes the same call a tap would
 //! (`save_route`, `save_waypoint`, `save_track`).
 //!
+//! One exception: a route the plugin proposes while it hears of a press on
+//! its own button that says it saves (`Engine::plugin_press_save`, which
+//! the engine checks) is marked `pressed`. The person has said yes with that
+//! press, so the app saves it at once (`Engine::save_pressed_draft`) and
+//! offers Undo (`Engine::undo_saved_draft`). Only routes, one per press.
+//!
 //! - A draft never changes once made. It carries a hash of what the app shows
 //!   (the data, the engine's summary, the note and the source name); approve
 //!   with another hash is refused, and the hash is checked again first.
@@ -269,7 +275,7 @@ pub fn summarise(data: &DraftData) -> String {
         DraftData::NewTrack(t) => format!(
             "New track \"{}\", {:.1} nm",
             summary_name(&t.name),
-            path_nm(t.points.iter().map(|p| p.pos))
+            crate::store::track_length_nm(&t.points)
         ),
     }
 }
@@ -553,6 +559,8 @@ struct Item {
     draft: Draft,
     /// [`estimated_bytes`] of the draft, made once.
     bytes: usize,
+    /// The person's press said yes to saving it (a route only).
+    pressed: bool,
 }
 
 #[derive(Default)]
@@ -568,9 +576,18 @@ pub(crate) struct Taken {
     pub draft: Draft,
 }
 
+/// The last route saved by a press, for Undo. In memory only.
+struct Saved {
+    draft: Uuid,
+    source: DraftSource,
+    /// As the data file gave it back.
+    route: Route,
+}
+
 pub struct Drafts {
     clock: Clock,
     m: Mutex<Inner>,
+    saved: Mutex<Option<Saved>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -582,6 +599,7 @@ impl Drafts {
         Drafts {
             clock,
             m: Mutex::new(Inner::default()),
+            saved: Mutex::new(None),
         }
     }
 
@@ -629,8 +647,17 @@ impl Drafts {
             seq,
             draft: draft.clone(),
             bytes,
+            pressed: false,
         });
         Ok(draft)
+    }
+
+    /// A person's press said yes to saving this draft.
+    pub(crate) fn mark_pressed(&self, id: Uuid) {
+        let mut g = lock(&self.m);
+        if let Some(i) = g.items.iter_mut().find(|i| i.draft.id == id) {
+            i.pressed = true;
+        }
     }
 
     /// Whether `source` may queue one more (a cheap look before the proposal
@@ -695,15 +722,27 @@ impl Drafts {
         if d.hash != hash || d.compute_hash() != hash {
             return Err(EngineError::InvalidInput("draft changed".into()));
         }
-        let item = g.items.remove(at);
-        Ok(Taken {
-            seq: item.seq,
-            bytes: item.bytes,
-            draft: item.draft,
-        })
+        Ok(g.items.remove(at).into())
     }
 
-    /// The save failed: the draft goes back where it was.
+    /// Take out a draft a press said yes to. Any other stays where it is.
+    pub(crate) fn take_pressed(&self, id: Uuid) -> Result<Taken> {
+        let mut g = lock(&self.m);
+        let at = g
+            .items
+            .iter()
+            .position(|i| i.draft.id == id)
+            .ok_or(EngineError::NotFound)?;
+        if !g.items[at].pressed {
+            return Err(EngineError::InvalidInput(
+                "this draft waits for your approval".into(),
+            ));
+        }
+        Ok(g.items.remove(at).into())
+    }
+
+    /// The save failed: the draft goes back where it was, to wait like any
+    /// other.
     pub(crate) fn restore(&self, t: Taken) {
         let mut g = lock(&self.m);
         let at = g.items.partition_point(|i| i.seq < t.seq);
@@ -713,6 +752,7 @@ impl Drafts {
                 seq: t.seq,
                 draft: t.draft,
                 bytes: t.bytes,
+                pressed: false,
             },
         );
     }
@@ -729,6 +769,16 @@ impl Drafts {
         let before = g.items.len();
         g.items.retain(|i| i.draft.source.plugin() != Some(plugin));
         before - g.items.len()
+    }
+}
+
+impl From<Item> for Taken {
+    fn from(i: Item) -> Self {
+        Taken {
+            seq: i.seq,
+            bytes: i.bytes,
+            draft: i.draft,
+        }
     }
 }
 
@@ -762,8 +812,63 @@ impl Engine {
     /// that made it is told (if it is running).
     pub fn approve_draft(&self, id: Uuid, hash: [u8; 32]) -> Result<()> {
         self.settle_expired_drafts();
-        let queue = self.drafts_queue();
-        let taken = queue.take(id, hash)?;
+        let taken = self.drafts_queue().take(id, hash)?;
+        self.apply_taken(taken)
+    }
+
+    /// Save a route a person's press said yes to (`PluginEvent::
+    /// DraftToSave`), as approving it would. `InvalidInput` for a draft no
+    /// press marked. If saving fails the error is returned and the draft
+    /// waits for Approve like any other.
+    pub fn save_pressed_draft(&self, id: Uuid) -> Result<()> {
+        self.settle_expired_drafts();
+        let taken = self.drafts_queue().take_pressed(id)?;
+        let source = taken.draft.source.clone();
+        let DraftData::NewRoute(route) = taken.draft.data.clone() else {
+            // Only routes are marked.
+            self.drafts_queue().restore(taken);
+            return Err(EngineError::InvalidInput("this is not a route".into()));
+        };
+        if let Err(e) = self.apply_taken(taken) {
+            self.emit_engine(EngineEvent::Plugins(PluginEvent::DraftsChanged));
+            return Err(e);
+        }
+        // Undo compares with the file, so it keeps what the file holds.
+        let route = self.get_route(route.id).unwrap_or(route);
+        *lock(&self.drafts_queue().saved) = Some(Saved {
+            draft: id,
+            source,
+            route,
+        });
+        Ok(())
+    }
+
+    /// Take back the last route saved by [`Engine::save_pressed_draft`], if
+    /// it is as it was saved and is not being followed (also not held by man
+    /// overboard to be resumed). The plugin is told the draft was not
+    /// approved, so it may offer to save it again. `NotFound` for any other
+    /// draft, and the second time.
+    pub fn undo_saved_draft(&self, id: Uuid) -> Result<()> {
+        let saved = {
+            let mut g = lock(&self.drafts_queue().saved);
+            if g.as_ref().is_none_or(|s| s.draft != id) {
+                return Err(EngineError::NotFound);
+            }
+            g.take().ok_or(EngineError::NotFound)?
+        };
+        if let Err(e) = self.delete_route_as_saved(&saved.route) {
+            // Still there: it may be undone later, unless a newer one is.
+            lock(&self.drafts_queue().saved).get_or_insert(saved);
+            return Err(e);
+        }
+        if let (Some(plugin), Some(m)) = (saved.source.plugin(), self.plugin_manager()) {
+            m.draft_result(plugin, id.to_string(), false);
+        }
+        self.emit_engine(EngineEvent::DataChanged);
+        Ok(())
+    }
+
+    fn apply_taken(&self, taken: Taken) -> Result<()> {
         let applied = check(&taken.draft.data)
             .map_err(EngineError::InvalidInput)
             .and_then(|()| self.apply_draft_data(&taken.draft.data));
@@ -774,7 +879,7 @@ impl Engine {
                 Ok(())
             }
             Err(e) => {
-                queue.restore(taken);
+                self.drafts_queue().restore(taken);
                 Err(e)
             }
         }

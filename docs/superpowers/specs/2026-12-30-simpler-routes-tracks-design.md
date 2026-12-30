@@ -19,6 +19,10 @@ The blind review of the core app (2026-12-29) found:
 Not goals: new screens, route alarms (#57), renaming routes, changes to how
 a point is reached.
 
+Renaming, track gaps and bolding only the leg being sailed came later:
+see `../plans/2026-12-30-route-track-names-gaps-and-messages.md`, which
+wins where the two differ.
+
 ## What changes
 
 ### Drawing

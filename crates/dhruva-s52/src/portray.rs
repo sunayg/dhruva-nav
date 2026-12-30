@@ -175,7 +175,8 @@ pub fn select_lookup<'l>(f: &Feature, lib: &'l Library) -> Option<&'l Lookup> {
 /// What to draw for a feature, each with its display priority (0..=9).
 /// Nothing for a feature with no lookup or whose category is above
 /// `s.category`, unless a conditional procedure moves it to the base
-/// category (an isolated danger, the safety contour); no text when
+/// category (an isolated danger, the safety contour) or it is a sounding
+/// and `s.show_soundings`; no text when
 /// `!s.text`. Instructions that cannot be parsed become `SY(QUESMRK1)`.
 pub fn portray(
     f: &Feature,
@@ -224,7 +225,9 @@ pub fn portray_lookup(
     s: &S52Settings,
     ctx: &CellContext,
 ) -> Vec<(Instruction, u8)> {
-    if l.category > s.category && !promoted(f, l, s, ctx) {
+    // The depth numbers switch shows soundings, and only them, below All.
+    let asked = s.show_soundings && f.class == "SOUNDG";
+    if l.category > s.category && !asked && !promoted(f, l, s, ctx) {
         return Vec::new();
     }
     let mut out = Vec::new();

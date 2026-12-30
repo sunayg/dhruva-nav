@@ -450,6 +450,7 @@ void main() {
         WidgetTester tester, {
         BearingMode bearings = BearingMode.trueOnly,
         Offset by = const Offset(100, -100),
+        VoidCallback? beforeHover,
       }) async {
         if (linux) {
           debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -464,6 +465,7 @@ void main() {
         );
         await tester.pump(const Duration(milliseconds: 100));
         expect(find.byKey(const Key('pointerReadout')), findsNothing);
+        beforeHover?.call();
         final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
         await mouse.addPointer(location: Offset.zero);
         addTearDown(mouse.removePointer);
@@ -480,15 +482,27 @@ void main() {
 
       testWidgets('pointer_readout_true_$where', (tester) async {
         final t = await hover(tester);
-        expect(t, matches(r'^\d+\.\d+ nm · 0\d\d°T · Var 1°12′ W$'));
-        expect(t, isNot(contains('°M')));
+        expect(t, matches(r'^From boat \d+\.\d+ nm · 0\d\d°T$'));
         expect(api.rangeBearingCalls, isNotEmpty);
+      });
+
+      testWidgets('pointer_readout_true_asks_no_variation_$where', (
+        tester,
+      ) async {
+        var asked = 0;
+        api.magVarAt = (lat, lon) {
+          asked++;
+          return -1.2;
+        };
+        var before = 0;
+        await hover(tester, beforeHover: () => before = asked);
+        expect(asked, before);
       });
 
       testWidgets('pointer_readout_magnetic_$where', (tester) async {
         api.magVar = 5;
         final t = await hover(tester, bearings: BearingMode.magnetic);
-        expect(t, contains('°M'));
+        expect(t, matches(r'^From boat \d+\.\d+ nm · \d{3}°M · Var 5°00′ E$'));
         expect(t, isNot(contains('°T')));
         final call = api.magneticBearingCalls.last;
         // From the boat, not the pointer.
@@ -510,6 +524,7 @@ void main() {
           bearings: BearingMode.both,
           by: const Offset(-100, -100),
         );
+        expect(t, startsWith('From boat '));
         expect(t, contains('Var 20°00′ W'));
         expect(t, isNot(contains('Var 10°00′ E')));
         // And the magnetic bearing agrees with that Var.

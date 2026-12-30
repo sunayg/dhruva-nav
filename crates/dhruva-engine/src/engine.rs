@@ -195,7 +195,10 @@ use crate::safety_store::{
     META_LOST, SAFETY_FILE, SafetyOpenError, SafetySlot, SafetyStore,
 };
 use crate::store::Store;
-use crate::tapped::{is_notice, kind, light_lines, main_and_depth, metres, same_place};
+use crate::tapped::{
+    at_lighthouse, depth_unknown, is_notice, kind, light_lines, main_and_depth, metres, on_object,
+    same_place, water_level,
+};
 use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
 use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
 use dhruva_s57::Geometry;
@@ -245,6 +248,8 @@ pub struct ChartObject {
     /// The lights at a point object's place, each as on a paper chart
     /// (`Fl R 4s 4M`); empty when unlit.
     pub light_lines: Vec<String>,
+    /// A light known to reach 10 nm or more stands at its place.
+    pub lighthouse: bool,
     /// The depth range of a depth or dredged area (DRVAL1, DRVAL2), metres.
     pub depth_min_m: Option<f64>,
     pub depth_max_m: Option<f64>,
@@ -255,6 +260,12 @@ pub struct ChartObject {
     /// caution or restricted area): told even when the tap was for
     /// something else.
     pub notice: bool,
+    /// A wreck, rock or obstruction under or at the water whose depth the
+    /// chart does not give.
+    pub depth_unknown: bool,
+    /// How a wreck, rock or obstruction sits to the water (WATLEV), in
+    /// words; `None` when the chart does not say or it adds nothing.
+    pub water_level: Option<String>,
 }
 
 /// The depth at a tapped point, metres. `max_m` equals `min_m` for one
@@ -315,6 +326,9 @@ pub struct ObjectsAt {
     /// The index in `objects` of the one the tap was for; `None` in open
     /// water, where the depth says it.
     pub main: Option<usize>,
+    /// The tap was on something drawn (a buoy, a light, a wreck, a bridge or
+    /// another point object): `main` is what it was for, not a stand-in.
+    pub on_object: bool,
     /// The depth at the point; `None` when the chart does not say.
     pub depth: Option<DepthRange>,
 }
@@ -618,6 +632,10 @@ pub struct OpenHooks {
     /// folders, before it touches them.
     #[doc(hidden)]
     pub before_download_discard: Option<InstallPause>,
+    /// How long a job's commit waits for an open chart import to end, in
+    /// place of the ten minutes.
+    #[doc(hidden)]
+    pub download_import_wait: Option<std::time::Duration>,
 }
 
 impl std::fmt::Debug for OpenHooks {
@@ -679,6 +697,9 @@ struct Core {
     fix_meter: FixIntervalMeter,
     /// When `last_fix` was received (the engine's clock).
     last_fix_at: Option<DateTime<Utc>>,
+    /// When a fix that a track could record last came (the engine's clock),
+    /// whether or not one was recording: see [`Engine::recording_paused`].
+    last_recordable_at: Option<DateTime<Utc>>,
     /// `PositionOld` went out for this loss.
     position_old_sent: bool,
     /// The latest fix from a device (not the simulator) and when it was
@@ -774,6 +795,7 @@ impl Core {
                 *received_at -= step;
             }
             self.last_fix_at = self.last_fix_at.map(|t| t - step);
+            self.last_recordable_at = self.last_recordable_at.map(|t| t - step);
             self.mob_next_save_retry = self.mob_next_save_retry.map(|t| t - step);
             self.follow_next_retry = self.follow_next_retry.map(|t| t - step);
         }
@@ -2353,7 +2375,11 @@ fn cell_warning(issues: &[UpdateIssue]) -> Option<&'static str> {
 
 /// Feature `f` as listed to a person. `depth_m`: a sounding's depth;
 /// `folder`: the cell's folder, where TXTDSC/NTXTDS files are.
-fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> ChartObject {
+pub(crate) fn chart_object(
+    f: &Feature,
+    depth_m: Option<f64>,
+    folder: Option<&Path>,
+) -> ChartObject {
     let mut attrs: BTreeMap<&str, String> = f
         .attrs
         .iter()
@@ -2385,12 +2411,15 @@ fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> Cha
         area: None,
         kind: kind(f, object_class_name(&f.class).unwrap_or(&f.class)),
         light_lines: Vec::new(),
+        lighthouse: false,
         depth_min_m: metres(f, "DRVAL1"),
         depth_max_m: metres(f, "DRVAL2"),
         sounding_m: depth_m
             .filter(|d| d.is_finite())
             .or_else(|| metres(f, "VALSOU")),
         notice: is_notice(&f.class),
+        depth_unknown: depth_unknown(f),
+        water_level: water_level(f),
     }
 }
 
@@ -2675,6 +2704,7 @@ impl Engine {
                 gps_sent: None,
                 fix_meter: FixIntervalMeter::new(),
                 last_fix_at: None,
+                last_recordable_at: None,
                 position_old_sent: false,
                 last_device_fix: None,
                 clock_seen: opened_at,
@@ -3431,6 +3461,7 @@ impl Engine {
             objects: Vec::new(),
             areas: Vec::new(),
             main: None,
+            on_object: false,
             depth: None,
         };
         if !(at.lat.is_finite() && at.lon.is_finite() && zoom.is_finite()) {
@@ -3497,6 +3528,7 @@ impl Engine {
                             && let Some(c) = cells.get(p.cell)
                         {
                             o.light_lines = light_lines(f, c.1.features_in(&same_place(at)));
+                            o.lighthouse = at_lighthouse(f, c.1.features_in(&same_place(at)));
                         }
                         if let Some(a) = f.area
                             && let Some(ca) = cell.cell.areas.get(usize::from(a))
@@ -3519,6 +3551,7 @@ impl Engine {
                     let (main, depth) = main_and_depth(&objects);
                     ObjectsAt {
                         cell: Some(cell_summary(&cell.meta)),
+                        on_object: on_object(&objects),
                         objects,
                         areas,
                         main,
@@ -5035,6 +5068,7 @@ impl Engine {
         {
             core.last_fix = None;
             core.last_fix_at = None;
+            core.last_recordable_at = None;
             core.position_old_sent = false;
             // So the screen reads `last_fix` again and drops the boat.
             self.inner.emit(EngineEvent::PositionOld);
@@ -5332,6 +5366,25 @@ impl Engine {
         Ok(())
     }
 
+    /// Give a route a new name, trimmed; a blank one is refused. A followed
+    /// or MOB-suspended copy takes the name and keeps its points and its
+    /// place. `data` is never held with `core`.
+    pub fn rename_route(&self, id: Uuid, name: &str) -> Result<()> {
+        let name = new_name(name)?;
+        lock_data(&self.inner.data)
+            .store()?
+            .rename_route(id, name)?;
+        rename_route_copies(&self.inner, id, name);
+        Ok(())
+    }
+
+    /// A name for a new route from `from` to `to`: after the marks within
+    /// 0.25 nm of its ends, else `fallback`, with a number if it is taken.
+    /// Reads on the second connection.
+    pub fn suggest_route_name(&self, from: LatLon, to: LatLon, fallback: &str) -> Result<String> {
+        self.inner.aux.get()?.suggest_route_name(from, to, fallback)
+    }
+
     /// Reads on the second connection: `core` is not held.
     pub fn get_route(&self, id: Uuid) -> Result<Route> {
         self.inner.aux.get()?.get_route(id)
@@ -5364,6 +5417,42 @@ impl Engine {
         // gone already, so a failure here is only logged.
         if let Err(e) = self.stop_following_route(id) {
             eprintln!("dhruva: could not stop following the deleted route: {e}");
+        }
+        Ok(())
+    }
+
+    /// Delete the route only if the data file holds it exactly as `saved`
+    /// and it is neither followed nor suspended by the MOB. Unlike
+    /// [`Engine::delete_route`] this never stops following.
+    pub(crate) fn delete_route_as_saved(&self, saved: &Route) -> Result<()> {
+        let in_use = || {
+            let core = lock_core(&self.inner.core);
+            [&core.follower, &core.suspended]
+                .into_iter()
+                .flatten()
+                .any(|f| f.route_id() == saved.id)
+        };
+        let followed = || EngineError::InvalidInput("This route is being followed.".into());
+        if in_use() {
+            return Err(followed());
+        }
+        {
+            // `data` is held across the look and the delete, so no save
+            // comes between them, and let go before `core` is taken.
+            let mut data = lock_data(&self.inner.data);
+            let store = data.store()?;
+            match store.get_route(saved.id) {
+                Ok(now) if now == *saved => store.delete_route(saved.id)?,
+                Ok(_) | Err(EngineError::NotFound) => {
+                    return Err(EngineError::InvalidInput("This route was changed.".into()));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        // Following began while the file was busy: the route goes back.
+        if in_use() {
+            self.save_route(saved)?;
+            return Err(followed());
         }
         Ok(())
     }
@@ -5983,12 +6072,34 @@ impl Engine {
     /// empty when none records. Reads on the second connection: `core` is
     /// not held. Points queued before the call are written first (for up to
     /// a second).
-    pub fn recording_path(&self, max: usize) -> Result<Vec<LatLon>> {
+    pub fn recording_path(&self, max: usize) -> Result<Vec<TrackPoint>> {
         let Some(id) = self.recording_track() else {
             return Ok(Vec::new());
         };
         self.inner.tracks.flush(TRACK_READ_WAIT);
         self.inner.aux.get()?.newest_track_points(id, max)
+    }
+
+    /// A track records, but no fix it could record has come for
+    /// [`POSITION_OLD_AFTER`], or none at all: no GPS, or too poor a GPS.
+    pub fn recording_paused(&self) -> bool {
+        let mut core = lock_core(&self.inner.core);
+        // Read under the lock, so it is never behind `clock_seen`.
+        let now = (self.inner.clock)();
+        core.rebase(now);
+        core.recording.is_some()
+            && core
+                .last_recordable_at
+                .is_none_or(|t| now - t >= POSITION_OLD_AFTER)
+    }
+
+    /// Give a track a new name, trimmed; a blank one is refused. Recording
+    /// goes on. Points and tracks still queued are written first (for up to
+    /// a second), so a track that has only just started is found.
+    pub fn rename_track(&self, id: Uuid, name: &str) -> Result<()> {
+        let name = new_name(name)?;
+        self.inner.tracks.flush(TRACK_READ_WAIT);
+        self.inner.aux.get()?.rename_track(id, name)
     }
 
     /// Reads on the second connection: `core` is not held. Points queued
@@ -8158,7 +8269,7 @@ impl Inner {
                     self.send_mob(core, now, false);
                 }
                 if usable {
-                    record_track_point(core, &self.tracks, &fix);
+                    record_track_point(core, &self.tracks, &fix, now);
                 }
             }
         }
@@ -8183,7 +8294,7 @@ impl Inner {
         }
         self.follow_fix(core, &fix, shown.sog_kn, var, now);
         save_follow(core, now);
-        record_track_point(core, &self.tracks, &fix);
+        record_track_point(core, &self.tracks, &fix, now);
     }
 
     /// Give `fix` to the route follower, if any, and send what it says.
@@ -8844,7 +8955,7 @@ fn restore_follow(safety: &mut SafetyStore, mob_active: bool) -> Result<FollowRe
                 }
             }
             Some(f) => {
-                out.note = Some(format!("Following {} (restored)", f.route_name()));
+                out.note = Some(restored_note(f.route_name()));
                 out.last = serde_json::to_string(&f.saved()).ok();
                 out.follower = Some(f);
             }
@@ -8880,6 +8991,55 @@ fn refresh_suspended_route(inner: &Inner, r: &Route) {
     // The MOB view names the suspended route.
     let now = (inner.clock)();
     inner.send_mob(&mut core, now, false);
+}
+
+/// The followed and the suspended copy of route `id` take its new name, in
+/// memory, in the safety file and where plugins and the MOB view read it.
+/// Their points and progress are not touched. Under `core`; a failed write
+/// is retried by the tick.
+fn rename_route_copies(inner: &Inner, id: Uuid, name: &str) {
+    let mut core = lock_core(&inner.core);
+    let now = (inner.clock)();
+    let mut note_changed = false;
+    if let Some(f) = core.follower.as_mut().filter(|f| f.route_id() == id) {
+        let old = f.route_name().to_string();
+        f.rename(name);
+        let info = active_info(f.route());
+        if core.follow_note.as_deref() == Some(restored_note(&old).as_str()) {
+            core.follow_note = Some(restored_note(name));
+            note_changed = true;
+        }
+        core.follow_touched = true;
+        save_follow(&mut core, now);
+        inner.nav_pub.set_active(Some(info));
+    }
+    if let Some(f) = core.suspended.as_mut().filter(|f| f.route_id() == id) {
+        f.rename(name);
+        let info = active_info(f.route());
+        core.follow_touched = true;
+        reconcile_follow(&mut core, now);
+        inner.nav_pub.set_suspended(Some(info));
+        // The MOB view names the suspended route.
+        inner.send_mob(&mut core, now, false);
+    }
+    drop(core);
+    if note_changed {
+        // The app reads the note again on this event.
+        inner.emit(EngineEvent::DataChanged);
+    }
+}
+
+/// The note on a followed route that came back after a restart.
+fn restored_note(name: &str) -> String {
+    format!("Following {name} (restored)")
+}
+
+/// A new name from the person: trimmed, and not blank.
+fn new_name(name: &str) -> Result<&str> {
+    match name.trim() {
+        "" => Err(EngineError::InvalidInput("Enter a name".into())),
+        name => Ok(name),
+    }
 }
 
 /// After main is open: the route a MOB suspended takes the points main has
@@ -9096,8 +9256,10 @@ fn track_gone(core: &mut Core, q: &TrackQueue) {
 
 /// Queue a point for the recording track. Called with `core` held: it only
 /// takes the queue's lock, never the file. A point the full queue refuses is
-/// dropped (the queue counts and logs it).
-fn record_track_point(core: &mut Core, q: &TrackQueue, fix: &PositionFix) {
+/// dropped (the queue counts and logs it). Called for every fix that can be
+/// recorded, so `now` is noted also when no track records.
+fn record_track_point(core: &mut Core, q: &TrackQueue, fix: &PositionFix, now: DateTime<Utc>) {
+    core.last_recordable_at = Some(now);
     track_gone(core, q);
     let Some(rec) = core.recording.as_mut() else {
         return;

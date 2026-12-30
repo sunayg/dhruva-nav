@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use common::FakeClock;
 use dhruva_core::{LatLon as CoreLatLon, distance_nm};
+use dhruva_engine::model::Route;
 use dhruva_engine::plugins::{PluginCode, PluginEvent, PluginHooks, PluginState, PluginTime};
 use dhruva_engine::{
     Draft, DraftData, DraftSource, Engine, EngineError, EngineEvent, HostKind, InstallSource,
@@ -67,7 +68,11 @@ fn offers() -> Offers {
             id: "ring".into(),
             name: "Ring".into(),
         }],
-        panels: vec![],
+        panels: vec![PanelInfo {
+            id: "trip".into(),
+            title: "Trip".into(),
+            menu: true,
+        }],
         commands: vec![
             CommandInfo {
                 name: "here".into(),
@@ -743,7 +748,7 @@ fn the_longest_proposal_there_can_be_fits_the_budget_alone() {
     // as much text as one request can carry. The estimate must put it under
     // the budget, or a legal proposal could never be queued.
     use dhruva_engine::drafts::{MAX_BYTES_PER_SOURCE, estimated_bytes};
-    use dhruva_engine::model::{Route, Waypoint};
+    use dhruva_engine::model::Waypoint;
     let points = (0..dhruva_engine::drafts::MAX_POINTS)
         .map(|i| Waypoint {
             id: Uuid::new_v4(),
@@ -1526,4 +1531,504 @@ fn a_draft_from_an_event_or_a_plain_job_does_not() {
     assert!(job.is_some(), "the job did not run");
     r.made(&h, A, route("Job", 3), None);
     assert!(!events(&rx).iter().any(from_press));
+}
+
+// ------------------------------------------- a route saved by one press
+
+/// A button with the label `label`, with the hint `saves` = `route` if
+/// `hinted`.
+fn button(label: &str, hinted: bool) -> UiNode {
+    let b = UiNode::new(
+        "save",
+        UiKind::Button {
+            label: label.into(),
+            style: ButtonStyle::Primary,
+        },
+        vec![],
+    );
+    if hinted {
+        b.with_hint("saves", "route")
+    } else {
+        b
+    }
+}
+
+/// Put `node` in the plugin's panel.
+fn show(r: &Rig, h: &FakeHost, node: UiNode) {
+    let tree = UiNode::new("root", UiKind::Column, vec![node]);
+    let done = r.ask(
+        h,
+        A,
+        Request::SetPanel {
+            panel: "trip".into(),
+            tree,
+        },
+    );
+    assert_eq!(done, Ok(Reply::Done));
+}
+
+fn ui_call(h: &FakeHost) -> CallId {
+    let Some(ToHost::Call { id, .. }) = h.wait_for(WAIT, |m| {
+        matches!(
+            m,
+            ToHost::Call {
+                call: Call::Ui { .. },
+                ..
+            }
+        )
+    }) else {
+        panic!("no ui call")
+    };
+    id
+}
+
+/// A press on the button, as the app sends it when it showed `label` on a
+/// button that says it saves.
+fn save_press(r: &Rig, h: &FakeHost, label: &str) -> CallId {
+    r.engine
+        .plugin_press_save(A, "trip", "save", label)
+        .unwrap();
+    ui_call(h)
+}
+
+fn saving(node: UiNode) -> (Rig, FakeHost) {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    show(&r, &h, node);
+    (r, h)
+}
+
+/// What the app is told of drafts since the last look.
+fn told(rx: &std::sync::mpsc::Receiver<EngineEvent>) -> Vec<PluginEvent> {
+    events(rx)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                PluginEvent::DraftsChanged
+                    | PluginEvent::DraftFromPress { .. }
+                    | PluginEvent::DraftToSave { .. }
+            )
+        })
+        .collect()
+}
+
+/// An ordinary waiting draft: listed, not saved, not to be saved without
+/// its sheet.
+fn assert_waits(r: &Rig, d: &Draft) {
+    assert!(matches!(
+        r.engine.save_pressed_draft(d.id),
+        Err(EngineError::InvalidInput(_))
+    ));
+    assert!(r.engine.draft(d.id).is_some(), "the draft stays");
+    assert!(r.engine.list_routes().unwrap().is_empty());
+}
+
+/// Press "Save as route", propose in that call, and save it.
+fn saved_by_press(r: &Rig, h: &FakeHost) -> Draft {
+    let ui = save_press(r, h, "Save as route");
+    let d = r.made(h, A, route("Passage", 3), None);
+    finish(h, ui);
+    r.engine.save_pressed_draft(d.id).unwrap();
+    assert_eq!(r.next_result(h), (d.id.to_string(), true));
+    d
+}
+
+fn route_of(d: &Draft) -> Route {
+    let DraftData::NewRoute(route) = d.data.clone() else {
+        panic!("a route")
+    };
+    route
+}
+
+#[test]
+fn a_save_press_saves_the_route_and_undo_takes_it_away() {
+    let (r, h) = saving(button("Save as route", true));
+    let rx = r.engine.subscribe();
+    let ui = save_press(&r, &h, "Save as route");
+    let d = r.made(&h, A, route("Passage", 3), None);
+    finish(&h, ui);
+    // Only the one event: the drafts strip does not flash.
+    assert_eq!(told(&rx), [PluginEvent::DraftToSave { draft: d.id }]);
+    assert!(r.engine.list_routes().unwrap().is_empty());
+
+    r.engine.save_pressed_draft(d.id).unwrap();
+    let id = route_of(&d).id;
+    assert_eq!(r.engine.get_route(id).unwrap(), route_of(&d));
+    assert!(r.engine.drafts().is_empty());
+    assert_eq!(r.next_result(&h), (d.id.to_string(), true));
+    // It cannot be saved twice.
+    assert!(matches!(
+        r.engine.save_pressed_draft(d.id),
+        Err(EngineError::NotFound)
+    ));
+
+    let _ = rx.try_iter().count();
+    r.engine.undo_saved_draft(d.id).unwrap();
+    assert!(r.engine.list_routes().unwrap().is_empty());
+    assert!(rx.try_iter().any(|e| matches!(e, EngineEvent::DataChanged)));
+    assert_eq!(r.next_result(&h), (d.id.to_string(), false));
+    assert!(matches!(
+        r.engine.undo_saved_draft(d.id),
+        Err(EngineError::NotFound)
+    ));
+}
+
+#[test]
+fn the_label_save_alone_counts() {
+    let (r, h) = saving(button("Save", true));
+    let rx = r.engine.subscribe();
+    let ui = save_press(&r, &h, "Save");
+    let d = r.made(&h, A, route("Passage", 3), None);
+    finish(&h, ui);
+    assert_eq!(told(&rx), [PluginEvent::DraftToSave { draft: d.id }]);
+}
+
+#[test]
+fn a_route_with_named_points_is_saved_too() {
+    let (r, h) = saving(button("Save as route", true));
+    let ui = save_press(&r, &h, "Save as route");
+    let d = r.made(&h, A, trip(), Some("note"));
+    finish(&h, ui);
+    r.engine.save_pressed_draft(d.id).unwrap();
+    // As read back: names, notes and times kept, and undo still takes it.
+    r.engine.undo_saved_draft(d.id).unwrap();
+    assert!(r.engine.list_routes().unwrap().is_empty());
+}
+
+/// Press as `press` does, propose a route, and expect an ordinary draft.
+fn ordinary(r: &Rig, h: &FakeHost, rx: &std::sync::mpsc::Receiver<EngineEvent>, ui: CallId) {
+    let _ = told(rx);
+    let d = r.made(h, A, route("Passage", 3), None);
+    finish(h, ui);
+    assert_eq!(
+        told(rx),
+        [
+            PluginEvent::DraftsChanged,
+            PluginEvent::DraftFromPress { draft: d.id }
+        ]
+    );
+    assert_waits(r, &d);
+}
+
+#[test]
+fn the_hint_on_a_label_that_does_not_say_save_is_not_honoured() {
+    for label in [
+        "Delete",
+        "Saved routes",
+        "Saver",
+        "save as route",
+        "Do not Save",
+        "Save\u{a0}as route",
+    ] {
+        let (r, h) = saving(button(label, true));
+        let rx = r.engine.subscribe();
+        let ui = save_press(&r, &h, label);
+        ordinary(&r, &h, &rx, ui);
+    }
+}
+
+#[test]
+fn a_plain_press_on_a_hinted_button_saves_nothing() {
+    let (r, h) = saving(button("Save as route", true));
+    let rx = r.engine.subscribe();
+    r.engine
+        .plugin_ui(A, "trip", "save", UiAction::Press)
+        .unwrap();
+    let ui = ui_call(&h);
+    ordinary(&r, &h, &rx, ui);
+}
+
+#[test]
+fn a_label_that_changed_under_the_finger_saves_nothing() {
+    let (r, h) = saving(button("Save as route", true));
+    let rx = r.engine.subscribe();
+    // The person was shown "Show route".
+    let ui = save_press(&r, &h, "Show route");
+    ordinary(&r, &h, &rx, ui);
+}
+
+#[test]
+fn a_hint_added_after_an_ordinary_press_saves_nothing() {
+    let (r, h) = saving(button("Save as route", false));
+    let rx = r.engine.subscribe();
+    let ui = save_press(&r, &h, "Save as route");
+    show(&r, &h, button("Save as route", true));
+    ordinary(&r, &h, &rx, ui);
+}
+
+#[test]
+fn a_hint_on_something_else_than_a_button_saves_nothing() {
+    let file = UiNode::new(
+        "save",
+        UiKind::File {
+            label: "Save as route".into(),
+            name: None,
+        },
+        vec![],
+    )
+    .with_hint("saves", "route");
+    let (r, h) = saving(file);
+    let rx = r.engine.subscribe();
+    let ui = save_press(&r, &h, "Save as route");
+    ordinary(&r, &h, &rx, ui);
+}
+
+#[test]
+fn a_save_press_never_saves_marks_or_tracks() {
+    for data in [marks(&["a"]), track("t", 3)] {
+        let (r, h) = saving(button("Save as route", true));
+        let rx = r.engine.subscribe();
+        let ui = save_press(&r, &h, "Save as route");
+        let d = r.made(&h, A, data, None);
+        assert_eq!(
+            told(&rx),
+            [
+                PluginEvent::DraftsChanged,
+                PluginEvent::DraftFromPress { draft: d.id }
+            ]
+        );
+        assert!(matches!(
+            r.engine.save_pressed_draft(d.id),
+            Err(EngineError::InvalidInput(_))
+        ));
+        // The press is still there for the route.
+        let d = r.made(&h, A, route("Passage", 3), None);
+        finish(&h, ui);
+        assert_eq!(told(&rx), [PluginEvent::DraftToSave { draft: d.id }]);
+    }
+}
+
+#[test]
+fn one_press_saves_one_route() {
+    let (r, h) = saving(button("Save as route", true));
+    let rx = r.engine.subscribe();
+    let ui = save_press(&r, &h, "Save as route");
+    let first = r.made(&h, A, route("One", 3), None);
+    assert_eq!(told(&rx), [PluginEvent::DraftToSave { draft: first.id }]);
+    ordinary(&r, &h, &rx, ui);
+}
+
+#[test]
+fn a_proposal_outside_the_pressed_call_saves_nothing() {
+    let (r, h) = saving(button("Save as route", true));
+    let rx = r.engine.subscribe();
+    let none = |d: &Draft| {
+        assert!(
+            !told(&rx)
+                .iter()
+                .any(|e| matches!(e, PluginEvent::DraftToSave { .. }))
+        );
+        assert_waits(&r, d);
+    };
+
+    // After `on-ui` returned.
+    let ui = save_press(&r, &h, "Save as route");
+    finish(&h, ui);
+    let d = r.made(&h, A, route("Late", 3), None);
+    none(&d);
+
+    // From an event.
+    r.engine.dismiss_draft(d.id).unwrap();
+    let Some(ToHost::Call { id, .. }) = h.wait_for(WAIT, is_result) else {
+        panic!("no draft result")
+    };
+    let d = r.made(&h, A, route("Event", 3), None);
+    finish(&h, id);
+    none(&d);
+    r.engine.dismiss_draft(d.id).unwrap();
+    let _ = r.next_result(&h);
+
+    // From a job the save press started.
+    let ui = save_press(&r, &h, "Save as route");
+    let started = r.ask(
+        &h,
+        A,
+        Request::StartJob {
+            name: "compute".into(),
+            args: vec![],
+        },
+    );
+    let Ok(Reply::JobStarted { job }) = started else {
+        panic!("{started:?}")
+    };
+    finish(&h, ui);
+    assert!(
+        h.wait_for(WAIT, |m| matches!(
+            m,
+            ToHost::Call {
+                call: Call::Job { .. },
+                ..
+            }
+        ))
+        .is_some()
+    );
+    let d = r.made(&h, A, route("Job", 3), None);
+    none(&d);
+
+    // From a save press the job takes with `jobs.wait`.
+    r.engine
+        .plugin_press_save(A, "trip", "save", "Save as route")
+        .unwrap();
+    let got = r.ask(&h, A, Request::NextPress { job });
+    assert!(matches!(got, Ok(Reply::Press(Some(_)))), "{got:?}");
+    let d = r.made(&h, A, route("Waited", 3), None);
+    none(&d);
+}
+
+#[test]
+fn an_ordinary_draft_cannot_be_saved_without_its_sheet() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let h = r.up(&[A]);
+    let d = r.made(&h, A, route("Idle", 3), None);
+    assert_waits(&r, &d);
+    assert!(matches!(
+        r.engine.save_pressed_draft(Uuid::new_v4()),
+        Err(EngineError::NotFound)
+    ));
+}
+
+#[test]
+fn a_greyed_save_button_does_nothing() {
+    let (r, h) = saving(button("Save as route", true).with_off("wait"));
+    r.engine
+        .plugin_press_save(A, "trip", "save", "Save as route")
+        .unwrap();
+    r.engine.plugins_barrier();
+    assert_eq!(
+        h.count(|m| matches!(
+            m,
+            ToHost::Call {
+                call: Call::Ui { .. },
+                ..
+            }
+        )),
+        0
+    );
+}
+
+#[test]
+fn a_save_press_is_checked_like_any_press() {
+    let (r, _h) = saving(button("Save as route", true));
+    assert!(matches!(
+        r.engine.plugin_press_save(A, "trip", "no", "Save"),
+        Err(EngineError::NotFound)
+    ));
+    assert!(matches!(
+        r.engine.plugin_press_save(B, "trip", "save", "Save"),
+        Err(EngineError::NotFound)
+    ));
+}
+
+#[test]
+fn undo_is_refused_while_the_route_is_followed() {
+    let (r, h) = saving(button("Save as route", true));
+    let d = saved_by_press(&r, &h);
+    let id = route_of(&d).id;
+    r.engine.activate_route(id).unwrap();
+    let Err(EngineError::InvalidInput(why)) = r.engine.undo_saved_draft(d.id) else {
+        panic!("undone while followed")
+    };
+    assert_eq!(why, "This route is being followed.");
+    assert_eq!(r.engine.active_route_id(), Some(id));
+    assert!(r.engine.get_route(id).is_ok());
+    // Once it is not, Undo works.
+    r.engine.deactivate_route();
+    r.engine.undo_saved_draft(d.id).unwrap();
+    assert!(r.engine.list_routes().unwrap().is_empty());
+}
+
+#[test]
+fn undo_is_refused_while_man_overboard_holds_the_route() {
+    let (r, h) = saving(button("Save as route", true));
+    let d = saved_by_press(&r, &h);
+    let id = route_of(&d).id;
+    r.engine.activate_route(id).unwrap();
+    r.engine.push_fix(common::fix_at(
+        CoreLatLon {
+            lat: 50.0,
+            lon: -1.0,
+        },
+        &r.clock,
+    ));
+    r.engine.mark_mob();
+    assert_eq!(r.engine.active_route_id(), None, "suspended");
+    let Err(EngineError::InvalidInput(why)) = r.engine.undo_saved_draft(d.id) else {
+        panic!("undone while suspended")
+    };
+    assert_eq!(why, "This route is being followed.");
+    assert!(r.engine.get_route(id).is_ok());
+}
+
+#[test]
+fn undo_is_refused_after_the_route_changed() {
+    let (r, h) = saving(button("Save as route", true));
+    let d = saved_by_press(&r, &h);
+    let mut changed = route_of(&d);
+    changed.name = "Mine now".into();
+    r.engine.save_route(&changed).unwrap();
+    let Err(EngineError::InvalidInput(why)) = r.engine.undo_saved_draft(d.id) else {
+        panic!("undone after a change")
+    };
+    assert_eq!(why, "This route was changed.");
+    assert_eq!(r.engine.get_route(changed.id).unwrap().name, "Mine now");
+}
+
+#[test]
+fn only_the_last_route_saved_by_a_press_can_be_undone() {
+    let (r, h) = saving(button("Save as route", true));
+    let first = saved_by_press(&r, &h);
+    let second = saved_by_press(&r, &h);
+    assert!(matches!(
+        r.engine.undo_saved_draft(first.id),
+        Err(EngineError::NotFound)
+    ));
+    r.engine.undo_saved_draft(second.id).unwrap();
+    assert_eq!(r.engine.list_routes().unwrap().len(), 1);
+}
+
+#[test]
+fn undo_works_after_the_plugin_is_gone() {
+    let (r, h) = saving(button("Save as route", true));
+    let d = saved_by_press(&r, &h);
+    r.engine.plugin_set_on(A, false).unwrap();
+    r.engine.undo_saved_draft(d.id).unwrap();
+    assert!(r.engine.list_routes().unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_save_leaves_an_ordinary_waiting_draft() {
+    let r = Rig::new(vec![plug(A, PROPOSE)]);
+    let Rig { dir, engine, .. } = r;
+    drop(engine);
+    let main = dir.path().join("data").join("dhruva.sqlite");
+    for ext in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", main.display()));
+    }
+    std::fs::write(&main, vec![0x5a_u8; 20_000]).unwrap();
+    let r = Rig::open_in(dir);
+    assert!(r.engine.data_store_error().is_some());
+    let h = r.up(&[A]);
+    show(&r, &h, button("Save as route", true));
+    let rx = r.engine.subscribe();
+    let ui = save_press(&r, &h, "Save as route");
+    let answer = r.propose(&h, A, route("Passage", 3), None);
+    let Ok(Reply::Proposed { draft }) = answer else {
+        panic!("{answer:?}")
+    };
+    let id: Uuid = draft.parse().unwrap();
+    finish(&h, ui);
+    let _ = told(&rx);
+    assert!(matches!(
+        r.engine.save_pressed_draft(id),
+        Err(EngineError::DataUnavailable(_))
+    ));
+    assert_eq!(told(&rx), [PluginEvent::DraftsChanged]);
+    assert!(r.engine.draft(id).is_some(), "it waits in the strip");
+    // No longer one to save without its sheet.
+    assert!(matches!(
+        r.engine.save_pressed_draft(id),
+        Err(EngineError::InvalidInput(_))
+    ));
+    assert_eq!(r.results(&h), 0);
 }

@@ -263,7 +263,7 @@ class _WhileStillState extends State<_WhileStill> {
   Widget build(BuildContext context) => widget.child;
 }
 
-/// Ask for a text, pre-filled with [initial]. Null if cancelled.
+/// Ask for a new name, pre-filled with [initial]. Null if cancelled.
 Future<String?> askText(
   BuildContext context, {
   required String title,
@@ -319,7 +319,7 @@ class _AskTextDialogState extends State<_AskTextDialog> {
           minimumSize: DhruvaSizes.of(context).dialogButton,
         ),
         onPressed: () => Navigator.of(context).pop(_controller.text),
-        child: const Text('OK'),
+        child: const Text('Save'),
       ),
     ],
   );

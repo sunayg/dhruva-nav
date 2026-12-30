@@ -776,6 +776,53 @@ fn isolated_danger_is_never_dropped() {
     assert!(ids.contains(&symbol_id("ISODGR01")), "{ids:?}");
 }
 
+/// The depth numbers switch: soundings below the detail All, and nothing
+/// else of that category.
+#[test]
+fn depth_numbers_can_be_drawn_at_every_detail() {
+    let at = ll(40.07, -73.95);
+    let t = tile_at(at, 16);
+    let count = |category, show_soundings, scamin: Option<u32>| {
+        let mut soundg = feature("SOUNDG", Geometry::Soundings(vec![(at, 4.2)]), &[]);
+        soundg.scamin = scamin;
+        // A seabed point is in the Other category too.
+        let seabed = feature(
+            "SBDARE",
+            Geometry::Point(ll(40.0705, -73.95)),
+            &[("NATSUR", "4")],
+        );
+        let cell = hand_cell(10_000, square(at, 0.05), vec![soundg, seabed]);
+        let settings = S52Settings {
+            category,
+            show_soundings,
+            ..S52Settings::default()
+        };
+        let list = build_draw_list(
+            &[&cell],
+            &VectorRequest {
+                settings,
+                ..request(t)
+            },
+            lib(),
+        );
+        let ids: Vec<u16> = symbols(&list).iter().map(|s| s.0).collect();
+        let soundings = [symbol_id("SOUNDG14"), symbol_id("SOUNDG52")];
+        let drawn = ids.iter().filter(|i| soundings.contains(i)).count();
+        if category != DisplayCategory::Other {
+            assert_eq!(ids.len(), drawn, "only depth numbers: {ids:?}");
+        }
+        drawn
+    };
+    for category in [DisplayCategory::Base, DisplayCategory::Standard] {
+        assert_eq!(count(category, false, None), 0, "{category:?}");
+        assert_eq!(count(category, true, None), 2, "{category:?}");
+        // SCAMIN still thins them.
+        assert_eq!(count(category, true, Some(1_000)), 0, "{category:?}");
+    }
+    assert_eq!(count(DisplayCategory::Other, false, None), 2);
+    assert_eq!(count(DisplayCategory::Other, true, None), 2);
+}
+
 #[test]
 fn scamin_hides_feature_when_zoomed_out() {
     // The writer's buoy has SCAMIN 22 000.
@@ -1713,6 +1760,11 @@ fn cache_key_changes_with_settings_density_and_generation() {
     assert_ne!(base, names_key);
     assert_ne!(base, lights_key);
     assert_ne!(names_key, lights_key);
+    let soundings = S52Settings {
+        show_soundings: true,
+        ..s.clone()
+    };
+    assert_ne!(base, CacheKey::new(t, &soundings, LOGICAL_PX_PER_MM, 1));
     assert_ne!(base, CacheKey::new(t, &s, 1.0, 1));
     assert_ne!(base, CacheKey::new(t, &s, LOGICAL_PX_PER_MM, 2));
 }
@@ -4270,12 +4322,13 @@ fn cm93_light_arc_shrinks_s57_does_not() {
     let r57 = s17;
     assert!(r57 > 100.0, "no arc: {r57}");
     // Zoom 10: the arc is kilometres of ground. The S-57 arc keeps its
-    // size; a CM93 light shows a plain flare above 1:160 000 (see
-    // `thin.rs`), so its rings are checked at zoom 12 (about 1:110 000).
+    // size, the CM93 one is halved. Both keep their line width: the light
+    // reaches 10 nm or more (issue 309).
     let (s10, _) = arc(10, false, None);
     assert!((s10 - r57).abs() < 1.0, "S-57 radius {s10}, want {r57}");
-    let (c10, _) = arc(10, true, None);
-    assert_eq!(c10, 0.0, "CM93 rings at 1:440 000");
+    let (c10, w_c10) = arc(10, true, None);
+    assert!((c10 - r57 * 0.5).abs() < 1.0, "CM93 radius {c10}");
+    assert_eq!(w_c10, w_s17, "a major light's ring got thinner");
     let (s12, w_s12) = arc(12, false, None);
     let (c12, w_c12) = arc(12, true, None);
     let scale12 = view_scale(tile_at(ll(40.07, -73.95), 12), LOGICAL_PX_PER_MM);
@@ -4284,7 +4337,7 @@ fn cm93_light_arc_shrinks_s57_does_not() {
     assert!((s12 - r57).abs() < 1.0, "S-57 radius {s12}, want {r57}");
     assert!((c12 - r57 * x).abs() < 1.0, "CM93 radius {c12}, x {x}");
     assert!(x < 0.9, "the zoom does not test the shrink: x {x}");
-    assert!(w_c12 <= w_s12 && w_c12 <= (c12 / 16.0 / 10.0) as f32 + 0.01);
+    assert!(w_c12 == w_s12 && w_c12 <= (c12 / 16.0 / 5.0) as f32 + 0.01);
     // Zoom 17: under a kilometre of ground; x is 1.
     let (c17, w_c17) = arc(17, true, None);
     assert!((c17 - s17).abs() < 0.01, "CM93 radius {c17}, S-57 {s17}");
@@ -4733,16 +4786,93 @@ fn dangers_say_what_a_tint_leaves_clear() {
         assert!(covered(&l, id, at), "{id} at {at:?}");
     }
 
-    // A buoy and a coastline are no dangers.
+    // A landmark, a coastline and a depth area are neither dangers nor
+    // aids to navigation.
     let l = list(vec![
-        feature("BOYCAR", Geometry::Point(c), &[("CATCAM", "1")]),
+        feature("LNDMRK", Geometry::Point(c), &[("CATLMK", "17")]),
         feature("COALNE", Geometry::Line(vec![line.clone()]), &[]),
+        feature(
+            "DEPARE",
+            Geometry::Area(vec![square(c, 0.001)]),
+            &[("DRVAL1", "5"), ("DRVAL2", "10")],
+        ),
     ]);
+    assert!(!symbols(&l).is_empty());
     assert!(clears(&l).is_empty());
 
     // The list round trips.
     let l = list(vec![feature("OBSTRN", Geometry::Line(vec![line]), &[])]);
     assert_eq!(DrawList::decode(&l.encode()).unwrap(), l);
+}
+
+#[test]
+fn aids_to_navigation_say_what_a_tint_leaves_clear() {
+    let c = ll(40.05, -73.95);
+    // Close in: topmarks are left out when zoomed out.
+    let t = tile_at(c, 16);
+    let cover = square(c, 0.05);
+    let list = |source: CellSource, features: Vec<Feature>| {
+        let mut cell = hand_cell(20_000, cover.clone(), features);
+        cell.cell.source = source;
+        let r = VectorRequest {
+            settings: S52Settings {
+                show_names: true,
+                show_light_descriptions: true,
+                ..other()
+            },
+            ..request(t)
+        };
+        build_draw_list(&[&cell], &r, lib())
+    };
+
+    // Marks: a disc on each symbol, none for the name.
+    for (class, attrs) in [
+        ("BOYCAR", &[("CATCAM", "1"), ("OBJNAM", "Nine")][..]),
+        ("BCNLAT", &[("CATLAM", "1"), ("COLOUR", "3")][..]),
+        ("DAYMAR", &[("TOPSHP", "1")][..]),
+    ] {
+        let l = list(
+            CellSource::S57,
+            vec![feature(class, Geometry::Point(c), attrs)],
+        );
+        let marks = symbols(&l);
+        assert!(!marks.is_empty(), "{class}");
+        assert_eq!(clears(&l).len(), marks.len(), "{class}");
+        for (id, at) in marks {
+            assert!(covered(&l, id, at), "{class}: {id} at {at:?}");
+        }
+    }
+
+    // A topmark: whatever it draws (the simplified point style draws no
+    // topmark by itself) has its disc.
+    let l = list(
+        CellSource::S57,
+        vec![feature("TOPMAR", Geometry::Point(c), &[("TOPSHP", "1")])],
+    );
+    assert_eq!(clears(&l).len(), symbols(&l).len());
+
+    // A sector light: a band no wider than each of its lines.
+    let light = feature(
+        "LIGHTS",
+        Geometry::Point(c),
+        &[("SECTR1", "0"), ("SECTR2", "90"), ("COLOUR", "3")],
+    );
+    let l = list(CellSource::S57, vec![light]);
+    let lines = all_lines(&l);
+    assert!(lines.iter().any(|(_, p)| p.len() > 2), "no arc: {lines:?}");
+    assert!(lines.iter().any(|(_, p)| p.len() == 2), "no leg: {lines:?}");
+    let want: Vec<(f32, Vec<[f32; 2]>)> = lines
+        .iter()
+        .map(|(w, p)| (w / 2.0 + 0.5, p.clone()))
+        .collect();
+    let bands: Vec<_> = clears(&l).into_iter().filter(|c| c.1.len() > 1).collect();
+    assert_eq!(bands, want);
+
+    // CM93's own aids, in a CM93 cell only.
+    let tower = || vec![feature("TOWERS", Geometry::Point(c), &[])];
+    let l = list(CellSource::Cm93, tower());
+    assert_eq!(clears(&l).len(), symbols(&l).len());
+    assert!(clears(&list(CellSource::S57, tower())).is_empty());
 }
 
 /// A danger drawn smaller when zoomed out keeps a hole that covers it and

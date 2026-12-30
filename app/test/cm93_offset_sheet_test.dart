@@ -484,6 +484,7 @@ void main() {
           api.objectsAtResult = const ObjectsAtDto(
             cell: cell,
             objects: [wreck],
+            onObject: true,
             areas: [_area],
           );
           tester.view.physicalSize = view;
@@ -577,6 +578,7 @@ void main() {
           api.objectsAtResult = const ObjectsAtDto(
             cell: cell,
             objects: [wreck],
+            onObject: true,
             areas: [_area],
           );
           tester.view.physicalSize = view;

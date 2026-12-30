@@ -66,7 +66,13 @@ const ALREADY_LISTED: &str = "This pack is already in Downloads.";
 /// Cancel or pause after the move into the Charts folder began.
 const INSTALLING: &str = "Already installing";
 /// The end of a job whose step panicked.
-const INTERNAL_ERROR: &str = "Internal error";
+const INTERNAL_ERROR: &str = "Something went wrong. Try again.";
+// The short texts of a failed job; the technical reason goes beside them.
+const NOT_SAVED: &str = "Could not save the download. Try again.";
+const DAMAGED: &str = "Download damaged. Try again.";
+const NOT_UNPACKED: &str = "Could not unpack the charts. Try again.";
+const REFUSED: &str = "This download can't be used. Try again later.";
+const NOT_MOVED: &str = "Could not save the charts. Try again.";
 /// A cancelled job whose old edition could not be put back: the job and
 /// the old edition at `.replaced-<id>` are kept.
 const CANCEL_KEPT_OLD: &str = "Cancelled, but the old charts could not be put back: \
@@ -176,6 +182,8 @@ pub struct DownloadJob {
     /// The pack's title or name, e.g. "Baltic".
     pub name: String,
     pub phase: JobPhase,
+    /// The technical reason of a failed job; `phase` holds the short text.
+    pub failed_detail: Option<String>,
     pub done_bytes: u64,
     pub total_bytes: u64,
     /// What the pack added, once it is `Done` in this run. `None` before,
@@ -249,7 +257,7 @@ pub struct PackUpdate {
     /// The server's file size (0 when `error` is set).
     pub length: u64,
     /// Why this pack could not be checked: "Not listed" when the source
-    /// list no longer has it, else the server or network error.
+    /// list no longer has it, else what a failed download would say.
     pub error: Option<String>,
 }
 
@@ -260,6 +268,10 @@ struct JobFile {
     #[serde(flatten)]
     record: JobRecord,
     phase: JobPhase,
+    /// The technical reason of `JobPhase::Failed` (older records lack it).
+    /// Set and cleared only by `set_phase`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed_detail: Option<String>,
     dest_name: String,
     created_ms: i64,
     /// The next run starts with a new size check (the file changed).
@@ -281,6 +293,13 @@ struct JobFile {
 }
 
 impl JobFile {
+    /// The one way to change the phase: a failure's reason comes with
+    /// `Failed` and goes with any other phase.
+    fn set_phase(&mut self, phase: JobPhase, detail: Option<String>) {
+        self.failed_detail = detail.filter(|_| matches!(phase, JobPhase::Failed(_)));
+        self.phase = phase;
+    }
+
     /// May download on a metered network: a first download the user
     /// agreed to. An update never is.
     fn metered_ok(&self) -> bool {
@@ -359,6 +378,7 @@ impl Job {
                 pack_id: f.record.pack_id.clone(),
                 name: f.pack.shown_name().to_string(),
                 phase: f.phase.clone(),
+                failed_detail: f.failed_detail.clone(),
                 done_bytes: f.record.done_bytes,
                 total_bytes: f.record.length,
                 counts: self.counts.clone(),
@@ -381,6 +401,7 @@ impl Job {
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
                 phase: self.phase.clone(),
+                failed_detail: None,
                 done_bytes: 0,
                 total_bytes: 0,
                 counts: None,
@@ -480,6 +501,8 @@ pub(crate) struct Downloads {
     later: Mutex<Vec<Vec<PathBuf>>>,
     /// Test hook: `OpenHooks::before_download_discard`.
     before_discard: Option<InstallPause>,
+    /// `IMPORT_WAIT`; a test hook shortens it.
+    import_wait: Duration,
     /// A network call a person started (size check, Download, Refresh
     /// list, Check for updates) is running. One at a time: they run on
     /// the app's shared worker threads, which also draw the chart.
@@ -532,6 +555,7 @@ impl Downloads {
             metered: AtomicBool::new(false),
             later: Mutex::new(later),
             before_discard: hooks.before_download_discard.clone(),
+            import_wait: hooks.download_import_wait.unwrap_or(IMPORT_WAIT),
             discards: Mutex::new(Vec::new()),
             net_busy: AtomicBool::new(false),
         }
@@ -661,13 +685,26 @@ impl Downloads {
     /// saved under the lock: once a job has ended, a cancel may delete its
     /// folder at once, and no late write must land in it.
     fn set_phase(&self, inner: &Inner, id: &str, phase: JobPhase) {
-        self.set_phase_if(inner, id, phase, false);
+        self.set_phase_if(inner, id, phase, None, false);
+    }
+
+    /// `set_phase` to `Failed` with the short text and the technical one.
+    fn set_failed(&self, inner: &Inner, id: &str, why: &str, detail: String) {
+        let phase = JobPhase::Failed(why.into());
+        self.set_phase_if(inner, id, phase, Some(detail), false);
     }
 
     /// `set_phase`; with `unless_stopped`, nothing changes and the answer
     /// is false when the user asked the job to pause or be cancelled (the
     /// ask wins over how the step ended, a lost connection for example).
-    fn set_phase_if(&self, inner: &Inner, id: &str, phase: JobPhase, unless_stopped: bool) -> bool {
+    fn set_phase_if(
+        &self,
+        inner: &Inner,
+        id: &str,
+        phase: JobPhase,
+        detail: Option<String>,
+        unless_stopped: bool,
+    ) -> bool {
         let mut st = lock(&self.state);
         let Some(j) = st.job(id) else { return true };
         if unless_stopped && j.stop_for.is_some() {
@@ -687,7 +724,7 @@ impl Downloads {
         // A job asked to cancel that ends failed here is kept, not dropped.
         j.kept_after_cancel =
             matches!(phase, JobPhase::Failed(_)) && j.stop_for == Some(StopFor::Cancel);
-        f.phase = phase;
+        f.set_phase(phase, detail);
         let _ = save(&j.dir, f);
         // The worker is done with a job that ended: from now on a cancel
         // or resume acts on it at once.
@@ -736,11 +773,7 @@ impl KeepNetError<'_> {
         if self.net.is_none()
             && let Some(n) = e.get_ref().and_then(|i| i.downcast_ref::<NetError>())
         {
-            self.net = Some(match n {
-                NetError::NoInternet => EngineError::NoInternet,
-                NetError::NoAnswer => EngineError::NoAnswer,
-                other => EngineError::Server(other.to_string()),
-            });
+            self.net = Some(engine_error(n));
         }
         e
     }
@@ -759,10 +792,45 @@ impl Seek for KeepNetError<'_> {
 }
 
 fn net_error(e: NetError) -> EngineError {
+    engine_error(&e)
+}
+
+fn engine_error(e: &NetError) -> EngineError {
     match e {
         NetError::NoInternet => EngineError::NoInternet,
         NetError::NoAnswer => EngineError::NoAnswer,
+        NetError::Unreachable(_) | NetError::Secure(_) => EngineError::Unreachable(e.to_string()),
+        // Only an answer we cannot use gets here: a request makes no file.
+        NetError::Io(io) => EngineError::Server(io.to_string()),
         other => EngineError::Server(other.to_string()),
+    }
+}
+
+/// The short name of a source's publisher, cut as the app's `sourceLine`
+/// does it: "NOAA Office of Coast Survey" is "NOAA".
+fn short_publisher(publisher: &str) -> &str {
+    let first = publisher.split(' ').next().unwrap_or(publisher);
+    if first == first.to_uppercase() {
+        first
+    } else {
+        publisher
+    }
+}
+
+/// What a person can do about an error from a chart server or from the
+/// checks on a download; the error's own text is the technical reason.
+fn short_text(e: &EngineError, publisher: &str) -> String {
+    let who = short_publisher(publisher);
+    match e {
+        EngineError::Unreachable(_) => {
+            format!("Can't reach {who}. Check the internet and try again.")
+        }
+        EngineError::Server(_) => format!("{who} answered with an error. Try again later."),
+        EngineError::BadArchive(_) => REFUSED.into(),
+        // The free space could not be read.
+        EngineError::Import(_) => NOT_MOVED.into(),
+        // No internet and no answer say it well themselves.
+        other => other.to_string(),
     }
 }
 
@@ -922,7 +990,7 @@ fn recover(lib: &Path, keep: &mut Vec<PathBuf>, later: &mut Vec<Vec<PathBuf>>) -
         let _ = fs::remove_file(dir.join(JOB_TMP));
         let file = file.map(|mut f| {
             match recover_commit(lib, id, &dir, &f, keep, later) {
-                Some(phase) => f.phase = phase,
+                Some(phase) => f.set_phase(phase, None),
                 // A failure stays a failure. Anything else waits for the
                 // user's tap. A job stopped in its commit before anything
                 // moved goes back to paused too: its archive is whole.
@@ -934,7 +1002,7 @@ fn recover(lib: &Path, keep: &mut Vec<PathBuf>, later: &mut Vec<Vec<PathBuf>>) -
                         | JobPhase::Paused(PauseWhy::NoRoom)
                         | JobPhase::Paused(PauseWhy::Metered)
                 ) => {}
-                None => f.phase = JobPhase::Paused(PauseWhy::Restarted),
+                None => f.set_phase(JobPhase::Paused(PauseWhy::Restarted), None),
             }
             // Consent to mobile data ends when a job stops.
             f.allow_metered = false;
@@ -1396,6 +1464,7 @@ impl Engine {
                 update_of: update.then(|| check.dest_name.clone()),
             },
             phase: held_or_queued(hold),
+            failed_detail: None,
             dest_name: check.dest_name,
             created_ms: import::now_ms(),
             needs_check: false,
@@ -1505,7 +1574,7 @@ impl Engine {
             let Some(f) = j.file.as_mut() else {
                 return Err(EngineError::InvalidInput("this download cannot run".into()));
             };
-            f.phase = JobPhase::Paused(why);
+            f.set_phase(JobPhase::Paused(why), None);
             f.allow_metered = false;
             let _ = save(&j.dir, f);
             st.queue.retain(|q| q != job_id);
@@ -1582,7 +1651,7 @@ impl Engine {
             f.allow_metered = metered;
             f.no_room = None;
             f.replace_ok |= replace;
-            f.phase = JobPhase::Queued;
+            f.set_phase(JobPhase::Queued, None);
             j.kept_after_cancel = false;
             let _ = save(&j.dir, f);
             st.queue.push_back(job_id.to_string());
@@ -1633,6 +1702,7 @@ impl Engine {
         self.discard_folders(&gone);
         let mut view = gone.view();
         view.phase = JobPhase::Failed(CANCELLED.into());
+        view.failed_detail = None;
         view.kept_after_cancel = false;
         self.inner.emit(EngineEvent::Download(view));
         Ok(())
@@ -1735,7 +1805,7 @@ impl Engine {
                 length: 0,
                 error: Some(why),
             };
-            let Ok((_, pack)) = self.find_pack(&p.source_id, &p.pack_id) else {
+            let Ok((src, pack)) = self.find_pack(&p.source_id, &p.pack_id) else {
                 out.push(failed(p, NOT_LISTED.into()));
                 continue;
             };
@@ -1754,7 +1824,7 @@ impl Engine {
                         error: None,
                     });
                 }
-                Err(e) => out.push(failed(p, e.to_string())),
+                Err(e) => out.push(failed(p, short_text(&e, &src.publisher))),
             }
         }
         Ok(out)
@@ -1861,13 +1931,18 @@ fn worker(d: Arc<Downloads>, weak: Weak<Inner>) {
         };
         let Some(inner) = weak.upgrade() else { return };
         let ran = catch_unwind(AssertUnwindSafe(|| run_job(&d, &inner, &id)));
-        if ran.is_err() {
+        if let Err(panic) = ran {
             // A bug must not stop the queue: the job fails, the next runs.
             let staging = lock(&d.state).job(&id).map(|j| j.staging());
             if let Some(p) = staging {
                 remove_dir(&p);
             }
-            d.set_phase(&inner, &id, JobPhase::Failed(INTERNAL_ERROR.into()));
+            let detail = panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a download step panicked".into());
+            d.set_failed(&inner, &id, INTERNAL_ERROR, detail);
         }
         drop(inner);
         let mut st = lock(&d.state);
@@ -1986,6 +2061,7 @@ fn stopped(d: &Downloads, inner: &Inner, id: &str, run: &Run) {
             if let Some(g) = gone {
                 let mut view = g.view();
                 view.phase = JobPhase::Failed(CANCELLED.into());
+                view.failed_detail = None;
                 view.kept_after_cancel = false;
                 inner.emit(EngineEvent::Download(view));
             }
@@ -1999,20 +2075,43 @@ fn stopped(d: &Downloads, inner: &Inner, id: &str, run: &Run) {
 
 /// End the job with this phase, unless the user asked it to pause or be
 /// cancelled meanwhile: then that happens instead.
-fn end(d: &Downloads, inner: &Inner, id: &str, phase: JobPhase) -> std::result::Result<(), Stop> {
-    if d.set_phase_if(inner, id, phase, true) {
+fn end(
+    d: &Downloads,
+    inner: &Inner,
+    id: &str,
+    phase: JobPhase,
+    detail: Option<String>,
+) -> std::result::Result<(), Stop> {
+    if d.set_phase_if(inner, id, phase, detail, true) {
         Err(Stop::Ended)
     } else {
         Err(Stop::Stopped)
     }
 }
 
-fn fail(d: &Downloads, inner: &Inner, id: &str, why: String) -> std::result::Result<(), Stop> {
-    end(d, inner, id, JobPhase::Failed(why))
+fn fail(
+    d: &Downloads,
+    inner: &Inner,
+    id: &str,
+    why: &str,
+    detail: String,
+) -> std::result::Result<(), Stop> {
+    end(d, inner, id, JobPhase::Failed(why.into()), Some(detail))
+}
+
+/// `fail` for an error from a server or a check: see `short_text`.
+fn fail_with(
+    d: &Downloads,
+    inner: &Inner,
+    id: &str,
+    e: &EngineError,
+    publisher: &str,
+) -> std::result::Result<(), Stop> {
+    fail(d, inner, id, &short_text(e, publisher), e.to_string())
 }
 
 fn pause(d: &Downloads, inner: &Inner, id: &str, why: PauseWhy) -> std::result::Result<(), Stop> {
-    end(d, inner, id, JobPhase::Paused(why))
+    end(d, inner, id, JobPhase::Paused(why), None)
 }
 
 /// Pause for room, saving how much the job needs and the free space now,
@@ -2068,11 +2167,11 @@ fn step_download(
             Ok(r) => r,
             Err(EngineError::NoInternet) => return pause(d, inner, id, PauseWhy::NoInternet),
             Err(EngineError::NoAnswer) => return pause(d, inner, id, PauseWhy::NoAnswer),
-            Err(e) => return fail(d, inner, id, e.to_string()),
+            Err(e) => return fail_with(d, inner, id, &e, &f.source.publisher),
         };
         let free = match d.free_bytes(&run.lib) {
-            Ok(f) => f,
-            Err(e) => return fail(d, inner, id, e.to_string()),
+            Ok(n) => n,
+            Err(e) => return fail_with(d, inner, id, &e, &f.source.publisher),
         };
         record.length = remote.length;
         record.etag = remote.etag;
@@ -2136,8 +2235,8 @@ fn step_download(
             pause(d, inner, id, PauseWhy::Changed)
         }
         Err(NetError::Io(e)) if is_full(&e) => pause_no_room(d, inner, id, &run.lib),
-        Err(NetError::Io(e)) => fail(d, inner, id, format!("Could not save the download: {e}")),
-        Err(e) => fail(d, inner, id, e.to_string()),
+        Err(NetError::Io(e)) => fail(d, inner, id, NOT_SAVED, e.to_string()),
+        Err(e) => fail_with(d, inner, id, &engine_error(&e), &run.file.source.publisher),
     }
 }
 
@@ -2164,13 +2263,13 @@ fn step_unpack(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
             Err(ArchiveError::Stopped) => Err(Stop::Stopped),
             Err(e) => {
                 drop_archive(d, id, run);
-                fail(d, inner, id, damaged_text(&e))
+                fail(d, inner, id, DAMAGED, damaged_text(&e))
             }
         };
     }
     remove_dir(&run.staging);
     if let Err(e) = fs::create_dir(&run.staging) {
-        return fail(d, inner, id, format!("Could not unpack: {e}"));
+        return fail(d, inner, id, NOT_UNPACKED, e.to_string());
     }
     // From the state: a new size check may have changed them.
     let (length, kept) = lock(&d.state)
@@ -2185,7 +2284,7 @@ fn step_unpack(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
         Ok(free) => free.saturating_sub(margin_bytes(kept)),
         Err(e) => {
             remove_dir(&run.staging);
-            return fail(d, inner, id, e.to_string());
+            return fail_with(d, inner, id, &e, &f.source.publisher);
         }
     };
     let res = File::open(&part)
@@ -2223,14 +2322,14 @@ fn step_unpack(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
                 ArchiveError::NoRoom { .. } => pause_no_room(d, inner, id, &run.lib),
                 ArchiveError::Io(e) if is_full(&e) => pause_no_room(d, inner, id, &run.lib),
                 // The archive may be fine: keep it for a retry.
-                ArchiveError::Io(e) => fail(d, inner, id, format!("Could not unpack: {e}")),
+                ArchiveError::Io(e) => fail(d, inner, id, NOT_UNPACKED, e.to_string()),
                 e @ (ArchiveError::Damaged(_) | ArchiveError::Truncated) => {
                     drop_archive(d, id, run);
-                    fail(d, inner, id, damaged_text(&e))
+                    fail(d, inner, id, DAMAGED, damaged_text(&e))
                 }
                 e => {
                     drop_archive(d, id, run);
-                    fail(d, inner, id, format!("Bad archive: {e}"))
+                    fail(d, inner, id, REFUSED, format!("Bad archive: {e}"))
                 }
             }
         }
@@ -2264,14 +2363,19 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     };
     let single = (f.source.archive == ArchiveKind::None)
         .then(|| (run.dir.join(PART_FILE), run.staging.join(single_name(&f))));
-    let fail_here = |why: String| {
+    let fail_here = |detail: String| {
         remove_dir(&run.staging);
-        fail(d, inner, id, why)
+        fail(d, inner, id, NOT_MOVED, detail)
+    };
+    // What is wrong, in plain words: there is no other reason to show.
+    let fail_saying = |why: String| {
+        remove_dir(&run.staging);
+        end(d, inner, id, JobPhase::Failed(why), None)
     };
     if single.is_some() {
         remove_dir(&run.staging);
         if let Err(e) = fs::create_dir(&run.staging) {
-            return fail_here(format!("Could not move the charts into place: {e}"));
+            return fail_here(e.to_string());
         }
     }
     let rec = Record {
@@ -2292,7 +2396,7 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     if let Err(e) =
         import::write_record(&run.staging, &rec).and_then(|_| import::sync_tree(&run.staging))
     {
-        return fail_here(format!("Could not move the charts into place: {e}"));
+        return fail_here(e.to_string());
     }
     // The first scan does not hold `rescan`; a commit must not race it.
     inner.wait_first_scan();
@@ -2351,13 +2455,11 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
         match res {
             Commit::Done(swapped) => break swapped,
             Commit::Crashed => return Err(Stop::Ended),
-            Commit::Foreign => return fail_here(foreign_text(&f.dest_name)),
-            Commit::Error(e) => {
-                return fail_here(format!("Could not move the charts into place: {e}"));
-            }
+            Commit::Foreign => return fail_saying(foreign_text(&f.dest_name)),
+            Commit::Error(e) => return fail_here(e.to_string()),
             Commit::ImportOpen => {
-                if started.elapsed() >= IMPORT_WAIT {
-                    return fail_here("A chart import is running".into());
+                if started.elapsed() >= d.import_wait {
+                    return fail_saying("A chart import is running".into());
                 }
                 let st = lock(&d.state);
                 let st =
@@ -2389,7 +2491,7 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
         if let Some(j) = st.job(id) {
             j.installing = false;
             if let Some(f) = j.file.as_mut() {
-                f.phase = JobPhase::Done;
+                f.set_phase(JobPhase::Done, None);
             }
             let (skipped, bytes) = j.unpacked.unwrap_or_default();
             j.counts = Some(DoneCounts {

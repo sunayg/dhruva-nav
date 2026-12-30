@@ -336,6 +336,16 @@ fn pick_sounding_reports_depth() {
         },
         ..request(at, 17.0)
     };
+    // With depth numbers on, a tap finds them below All too.
+    let numbers = PickRequest {
+        settings: S52Settings {
+            show_soundings: true,
+            ..S52Settings::default()
+        },
+        ..request(at, 17.0)
+    };
+    let found = pick(&cells, &numbers, lib());
+    assert!(classes(&cells, &found).contains(&"SOUNDG".to_string()));
     let p = pick(&cells, &req, lib());
     let sounding = p
         .iter()

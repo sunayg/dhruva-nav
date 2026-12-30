@@ -1,0 +1,261 @@
+# Seas, straits, gulfs, bays, channels and lakes that sailors search for.
+# Rough boxes in degrees, made by hand for Dhruva; good enough to pick chart
+# packs, not for navigation. Not from any other data set.
+# west > east: the box crosses 180 degrees. lake=1: towns near its shore count
+# as coastal.
+# name,other names (;),west,south,east,north,lake
+Solent,The Solent,-1.60,50.65,-1.00,50.90,0
+English Channel,The Channel;La Manche;Manche,-6.0,48.4,1.6,51.1,0
+Strait of Dover,Dover Strait;Pas de Calais,1.0,50.7,2.0,51.3,0
+North Sea,Nordsee,-4.0,51.0,9.0,61.0,0
+Irish Sea,,-6.6,51.9,-2.8,54.9,0
+Celtic Sea,,-11.0,48.0,-4.0,52.0,0
+Bristol Channel,,-5.5,50.9,-2.7,51.8,0
+St George's Channel,Saint George's Channel,-7.0,51.6,-4.5,53.0,0
+Thames Estuary,,0.4,51.3,1.6,51.9,0
+The Wash,,0.0,52.75,0.6,53.1,0
+Firth of Clyde,Clyde,-5.7,55.1,-4.6,56.1,0
+Firth of Forth,Forth,-3.7,55.9,-2.4,56.3,0
+Moray Firth,,-4.3,57.4,-2.0,58.5,0
+The Minch,Minch,-6.6,57.4,-5.0,58.6,0
+Hebrides,Inner Hebrides;Outer Hebrides;Western Isles,-7.8,55.5,-5.6,58.6,0
+Orkney,Orkney Islands,-3.5,58.7,-2.3,59.4,0
+Shetland,Shetland Islands,-2.2,59.8,-0.7,60.9,0
+Isles of Scilly,Scilly,-6.5,49.8,-6.2,50.0,0
+Channel Islands,,-2.8,49.1,-1.9,49.8,0
+Isle of Wight,,-1.60,50.57,-1.05,50.78,0
+Bay of Biscay,Biscay;Golfe de Gascogne,-10.0,43.3,-1.0,48.5,0
+Baltic Sea,Baltic;Ostsee,9.5,53.8,30.3,65.9,0
+Kattegat,,10.2,56.0,12.9,57.8,0
+Skagerrak,,7.0,57.1,11.4,59.1,0
+Oresund,The Sound;Øresund,12.4,55.3,13.1,56.2,0
+Kiel Bay,Kieler Bucht,9.8,54.3,11.2,54.9,0
+German Bight,Deutsche Bucht,6.5,53.4,9.0,55.1,0
+Frisian Islands,Wadden Sea;Waddenzee;Wattenmeer,4.7,52.9,8.9,55.1,0
+IJsselmeer,Ijsselmeer,5.0,52.5,5.9,53.1,1
+Gulf of Finland,,22.5,59.0,30.3,60.8,0
+Gulf of Bothnia,,17.0,60.0,25.5,65.9,0
+Gulf of Riga,,21.7,57.0,24.6,58.7,0
+Archipelago Sea,,20.5,59.7,23.0,60.8,0
+Aland Islands,Åland;Aland,19.2,59.7,21.2,60.6,0
+Norwegian Sea,,-10.0,61.0,15.0,72.0,0
+Barents Sea,,16.0,67.0,60.0,80.0,0
+White Sea,,32.0,63.7,44.0,68.5,0
+Lofoten,,12.0,67.4,15.3,68.6,0
+Svalbard,Spitsbergen,10.0,76.3,34.0,80.9,0
+Mediterranean Sea,Mediterranean;Med,-5.6,30.2,36.3,45.8,0
+Strait of Gibraltar,Gibraltar Strait,-6.1,35.7,-5.2,36.2,0
+Alboran Sea,,-5.6,35.0,-1.5,36.9,0
+Balearic Islands,Balearics;Baleares,1.1,38.6,4.4,40.1,0
+Balearic Sea,,0.0,38.6,5.0,42.0,0
+Gulf of Lion,Golfe du Lion,3.0,42.0,6.3,43.6,0
+Ligurian Sea,,7.3,42.9,10.4,44.5,0
+Cote d'Azur,French Riviera;Côte d'Azur,5.9,42.9,7.6,43.9,0
+Tyrrhenian Sea,,9.0,37.9,16.3,43.0,0
+Bay of Naples,Gulf of Naples,13.85,40.5,14.5,40.9,0
+Strait of Bonifacio,,8.8,41.1,9.6,41.5,0
+Strait of Messina,,15.4,37.9,15.8,38.35,0
+Aeolian Islands,Lipari Islands,14.2,38.3,15.3,38.9,0
+Adriatic Sea,Adriatic,12.2,39.7,20.0,45.8,0
+Venetian Lagoon,Venice Lagoon,12.1,45.15,12.65,45.6,0
+Dalmatia,Dalmatian Coast,14.6,42.3,18.6,44.4,0
+Kvarner Gulf,Kvarner,13.9,44.4,15.1,45.4,0
+Bay of Kotor,Boka Kotorska,18.4,42.35,18.85,42.55,0
+Ionian Sea,,15.0,36.0,22.3,40.5,0
+Ionian Islands,,19.3,37.6,21.1,39.9,0
+Gulf of Corinth,,21.7,37.9,23.1,38.5,0
+Saronic Gulf,,23.0,37.2,24.1,38.1,0
+Aegean Sea,Aegean,22.5,35.2,28.3,41.0,0
+Cyclades,Kyklades,24.2,36.2,26.2,38.0,0
+Dodecanese,,26.2,35.3,28.4,37.5,0
+Sporades,,23.3,38.7,24.8,39.5,0
+Crete,Kriti,23.4,34.8,26.4,35.8,0
+Sea of Marmara,Marmara,26.9,40.2,30.0,41.1,0
+Bosphorus,Bosporus;Istanbul Strait,28.9,41.0,29.2,41.3,0
+Dardanelles,,26.1,39.9,26.9,40.5,0
+Gulf of Gokova,Gökova,27.3,36.8,28.4,37.1,0
+Turquoise Coast,Lycian Coast,28.0,35.9,30.8,37.0,0
+Levantine Sea,Levant,26.0,30.8,36.3,36.9,0
+Black Sea,,27.4,40.9,41.8,46.7,0
+Sea of Azov,,34.8,45.2,39.3,47.3,0
+Caspian Sea,,46.6,36.5,54.8,47.2,1
+Red Sea,,32.3,12.5,43.5,30.0,0
+Gulf of Suez,,32.2,27.7,34.3,30.0,0
+Gulf of Aqaba,,34.3,27.9,35.0,29.6,0
+Suez Canal,,32.2,29.9,32.7,31.3,0
+Gulf of Aden,,43.2,10.4,51.4,15.0,0
+Arabian Sea,,51.0,5.0,77.5,25.5,0
+Gulf of Oman,,56.3,22.4,61.7,26.0,0
+Strait of Hormuz,,55.5,25.5,57.0,27.2,0
+Persian Gulf,Arabian Gulf;The Gulf,47.7,23.9,56.5,30.5,0
+Gulf of Kutch,Gulf of Kachchh,69.0,22.3,70.6,23.1,0
+Gulf of Khambhat,Gulf of Cambay,71.7,20.8,72.9,22.4,0
+Lakshadweep Sea,Laccadive Sea,71.0,5.0,77.5,14.0,0
+Palk Strait,,79.0,9.0,80.3,10.5,0
+Gulf of Mannar,,77.8,8.0,80.0,9.4,0
+Bay of Bengal,,79.8,6.0,94.5,22.8,0
+Andaman Sea,,92.5,5.5,98.9,17.0,0
+Andaman Islands,Andaman and Nicobar Islands,92.1,6.7,94.0,13.8,0
+Maldives Atolls,Maldive Islands,72.6,-0.8,73.8,7.2,0
+Indian Ocean,,20.0,-60.0,120.0,25.0,0
+Mozambique Channel,,34.5,-26.0,45.0,-11.0,0
+Gulf of Guinea,,-7.6,-1.0,9.9,6.5,0
+Strait of Malacca,Malacca Strait,95.2,1.0,103.8,6.0,0
+Singapore Strait,,103.5,1.05,104.5,1.45,0
+Gulf of Thailand,,99.1,6.2,105.0,13.6,0
+Phang Nga Bay,,98.3,7.7,98.9,8.5,0
+South China Sea,,99.0,-3.5,121.5,25.0,0
+Gulf of Tonkin,,105.6,17.0,110.2,21.9,0
+Java Sea,,105.8,-8.0,117.0,-2.5,0
+Sulu Sea,,117.0,5.3,123.5,12.0,0
+Celebes Sea,,117.2,0.5,125.6,7.5,0
+Banda Sea,,120.0,-8.8,132.9,-2.6,0
+Flores Sea,,117.0,-8.8,122.5,-5.5,0
+Philippine Sea,,121.0,0.0,146.0,35.0,0
+Taiwan Strait,Formosa Strait,117.0,22.5,121.5,26.0,0
+East China Sea,,118.0,24.0,131.0,33.5,0
+Yellow Sea,,117.5,31.7,127.0,41.0,0
+Sea of Japan,East Sea,127.5,34.5,142.3,51.8,0
+Seto Inland Sea,Inland Sea;Setouchi,130.8,33.1,135.5,34.9,0
+Tokyo Bay,,139.55,34.9,140.2,35.75,0
+Sea of Okhotsk,,135.0,43.5,164.0,62.5,0
+Bering Sea,,162.0,51.5,-157.0,66.0,0
+Aleutian Islands,Aleutians,172.0,51.0,-163.0,55.0,0
+Gulf of Alaska,,-157.0,52.0,-130.0,61.2,0
+Prince William Sound,,-149.0,59.7,-145.4,61.3,0
+Inside Passage,,-137.0,47.5,-122.2,59.6,0
+Hecate Strait,,-132.5,52.0,-129.5,54.6,0
+Haida Gwaii,Queen Charlotte Islands,-133.3,51.8,-130.9,54.3,0
+Strait of Georgia,Georgia Strait,-125.5,48.7,-122.7,50.2,0
+Strait of Juan de Fuca,Juan de Fuca,-124.9,48.0,-122.6,48.7,0
+Salish Sea,,-125.5,47.0,-122.1,50.2,0
+San Juan Islands,,-123.25,48.4,-122.7,48.8,0
+Puget Sound,,-123.2,47.0,-122.1,48.3,0
+San Francisco Bay,Bay Area,-122.6,37.4,-121.8,38.2,0
+Monterey Bay,,-122.1,36.55,-121.75,37.0,0
+Channel Islands,Santa Barbara Channel;Channel Islands of California,-120.6,32.7,-118.2,34.5,0
+Gulf of California,Sea of Cortez;Sea of Cortés;Mar de Cortés,-115.0,22.8,-105.5,31.9,0
+Hawaiian Islands,Hawaii,-160.6,18.8,-154.7,22.4,0
+Gulf of Mexico,,-98.0,18.0,-80.5,30.6,0
+Florida Keys,Keys,-82.3,24.4,-80.2,25.4,0
+Straits of Florida,Florida Straits,-83.0,22.9,-79.3,27.2,0
+Biscayne Bay,,-80.4,25.2,-80.1,25.95,0
+Tampa Bay,,-82.85,27.45,-82.35,28.05,0
+Intracoastal Waterway,ICW,-82.0,25.0,-75.8,37.0,0
+Pamlico Sound,,-76.8,34.9,-75.4,35.9,0
+Chesapeake Bay,Chesapeake,-77.4,36.8,-75.6,39.7,0
+Delaware Bay,,-75.6,38.7,-74.8,39.6,0
+Long Island Sound,,-73.9,40.7,-71.8,41.4,0
+Block Island Sound,,-72.0,41.0,-71.3,41.4,0
+Narragansett Bay,,-71.5,41.4,-71.1,41.85,0
+Buzzards Bay,,-71.1,41.4,-70.6,41.8,0
+Nantucket Sound,,-70.7,41.25,-69.9,41.7,0
+Cape Cod Bay,,-70.7,41.7,-69.9,42.15,0
+Massachusetts Bay,,-71.1,41.9,-70.0,42.7,0
+Penobscot Bay,,-69.2,43.8,-68.5,44.6,0
+Gulf of Maine,,-71.0,41.5,-65.5,45.3,0
+Bay of Fundy,,-67.3,44.2,-63.3,45.9,0
+Bras d'Or Lake,Bras d'Or,-61.2,45.6,-60.2,46.35,1
+Gulf of St Lawrence,Gulf of Saint Lawrence,-67.0,45.5,-56.5,51.6,0
+St Lawrence River,Saint Lawrence;St Lawrence Seaway,-76.6,44.1,-66.5,50.3,1
+Hudson Bay,,-95.0,51.0,-76.0,65.0,0
+Great Lakes,,-92.3,41.3,-76.0,49.1,1
+Lake Superior,,-92.3,46.3,-84.3,49.1,1
+Lake Michigan,,-88.1,41.5,-84.7,46.2,1
+Lake Huron,,-84.8,42.9,-79.6,46.4,1
+Georgian Bay,,-82.0,44.4,-79.6,46.2,1
+Lake Erie,,-83.6,41.3,-78.8,42.95,1
+Lake Ontario,,-79.9,43.1,-76.0,44.3,1
+Lake Champlain,,-73.6,43.5,-73.0,45.1,1
+Bahamas Banks,Bahama Banks,-80.6,20.8,-72.6,27.5,0
+Abacos,Sea of Abaco;Abaco,-78.5,25.8,-76.8,27.1,0
+Exumas,Exuma Cays;Exuma,-77.0,23.3,-75.5,24.9,0
+Turks and Caicos,,-72.6,21.0,-71.0,22.1,0
+Caribbean Sea,Caribbean,-88.0,8.5,-59.5,22.0,0
+Windward Passage,,-74.7,18.8,-73.2,20.5,0
+Mona Passage,,-68.8,17.8,-67.1,18.8,0
+Virgin Islands,BVI;USVI;British Virgin Islands,-65.2,17.6,-64.2,18.8,0
+Leeward Islands,,-65.2,15.6,-61.1,18.8,0
+Windward Islands,,-61.9,11.9,-60.7,15.7,0
+Lesser Antilles,,-65.2,10.0,-59.3,18.8,0
+Grenadines,The Grenadines,-61.6,12.3,-61.1,13.2,0
+Bay Islands,Islas de la Bahía,-87.1,16.0,-85.7,16.6,0
+Gulf of Honduras,,-88.9,15.6,-86.0,17.6,0
+Panama Canal,,-80.1,8.8,-79.4,9.5,0
+Galapagos Islands,Galápagos,-92.1,-1.5,-89.1,0.8,0
+Rio de la Plata,River Plate;La Plata,-58.6,-36.4,-54.9,-33.9,0
+Strait of Magellan,Magellan Strait,-75.0,-54.3,-68.2,-52.0,0
+Beagle Channel,,-70.5,-55.3,-66.4,-54.7,0
+Cape Horn,Cabo de Hornos,-68.5,-56.3,-66.0,-55.2,0
+Drake Passage,,-70.0,-63.0,-55.0,-55.5,0
+Patagonia,Patagonian Channels,-76.0,-56.0,-63.0,-41.0,0
+Falkland Islands,Falklands;Malvinas,-61.5,-52.6,-57.6,-50.9,0
+Atlantic Ocean,Atlantic,-83.0,-60.0,20.0,66.0,0
+Azores,Açores,-31.4,36.8,-24.9,39.8,0
+Madeira,,-17.4,32.3,-16.2,33.2,0
+Canary Islands,Canaries;Islas Canarias,-18.3,27.5,-13.3,29.5,0
+Cape Verde Islands,Cabo Verde Islands,-25.5,14.7,-22.6,17.3,0
+Cape of Good Hope,,18.2,-34.5,18.6,-33.8,0
+False Bay,,18.4,-34.4,18.9,-34.05,0
+Seychelles Islands,,55.1,-4.9,56.0,-4.2,0
+Pacific Ocean,Pacific,120.0,-60.0,-70.0,65.0,0
+Timor Sea,,122.5,-14.5,131.0,-8.5,0
+Arafura Sea,,130.0,-12.5,142.5,-3.5,0
+Torres Strait,,141.2,-11.0,143.8,-9.0,0
+Gulf of Carpentaria,,135.3,-17.8,142.2,-10.8,0
+Great Barrier Reef,,142.0,-24.7,153.0,-10.5,0
+Whitsundays,Whitsunday Islands,148.4,-20.7,149.4,-19.9,0
+Coral Sea,,142.0,-26.0,168.0,-9.0,0
+Moreton Bay,,153.0,-27.9,153.5,-27.0,0
+Sydney Harbour,Port Jackson,151.1,-33.9,151.35,-33.75,0
+Port Phillip,Port Phillip Bay,144.3,-38.4,145.2,-37.8,0
+Bass Strait,,143.5,-41.2,149.0,-37.8,0
+Tasman Sea,,147.0,-47.0,175.0,-28.0,0
+Great Australian Bight,,124.0,-37.0,136.0,-31.4,0
+Spencer Gulf,,135.5,-35.4,138.1,-32.4,0
+Shark Bay,,112.9,-26.8,114.4,-24.7,0
+Bay of Islands,,174.0,-35.4,174.45,-35.1,0
+Hauraki Gulf,,174.6,-37.3,175.9,-36.0,0
+Marlborough Sounds,,173.6,-41.4,174.5,-40.7,0
+Cook Strait,,173.8,-41.8,175.4,-40.6,0
+Fiordland,,166.3,-46.3,168.2,-44.4,0
+Society Islands,Tahiti Islands,-154.8,-18.0,-147.9,-15.7,0
+Tuamotu Islands,Tuamotus,-149.0,-23.4,-134.3,-14.0,0
+Marquesas Islands,Marquesas,-141.0,-10.7,-138.2,-7.7,0
+Cook Islands Group,,-166.0,-22.1,-157.2,-8.8,0
+Southern Ocean,Antarctic Ocean,-180.0,-78.0,180.0,-60.0,0
+Arctic Ocean,Arctic,-180.0,66.5,180.0,90.0,0
+Lake Constance,Bodensee,8.9,47.4,9.8,47.85,1
+Lake Balaton,Balaton,17.2,46.68,18.2,47.08,1
+Lake Geneva,Lac Léman;Lake Leman,6.1,46.15,7.0,46.55,1
+Lake Garda,Lago di Garda,10.5,45.4,10.95,45.95,1
+Lake Maggiore,Lago Maggiore,8.4,45.7,8.95,46.25,1
+Lake Como,Lago di Como,9.0,45.75,9.5,46.25,1
+Lake Zurich,Zürichsee,8.5,47.17,9.0,47.4,1
+Lake Saimaa,Saimaa,27.2,61.0,30.1,62.7,1
+Lake Vanern,Vänern,12.3,58.3,14.2,59.5,1
+Lake Vattern,Vättern,14.0,57.7,15.1,58.95,1
+Lake Malaren,Mälaren,16.0,59.1,18.1,59.8,1
+Lake Ladoga,,29.7,59.8,33.1,61.8,1
+Lake Onega,,34.2,60.8,36.6,62.9,1
+Lake Victoria,,31.5,-3.1,34.9,0.6,1
+Lake Tanganyika,,29.0,-8.9,31.3,-3.3,1
+Lake Malawi,Lake Nyasa,33.8,-14.5,35.4,-9.4,1
+Lake Titicaca,,-70.2,-16.8,-68.5,-15.2,1
+Lake Tahoe,,-120.2,38.9,-119.9,39.3,1
+Netherlands Waterways,Zeeland;Zeeuwse Wateren,3.3,51.3,4.4,51.9,1
+Rhine,Rhein;Rhin,3.9,47.4,8.7,52.0,1
+Danube,Donau,8.0,43.6,29.8,49.1,1
+Mallorca,Majorca,2.3,39.25,3.5,39.97,0
+Menorca,Minorca,3.78,39.8,4.35,40.1,0
+Ibiza and Formentera,Eivissa,1.15,38.63,1.63,39.13,0
+Elba,,10.1,42.7,10.45,42.9,0
+Corfu Island,Kerkyra,19.6,39.35,20.15,39.85,0
+Santorini,Thira,25.3,36.3,25.5,36.5,0
+Rhodes Island,Rodos,27.65,35.85,28.3,36.5,0
+Bermuda Waters,,-65.0,32.2,-64.6,32.5,0
+Vancouver Island,,-128.5,48.3,-123.2,50.9,0
+Martha's Vineyard,,-70.85,41.3,-70.45,41.5,0
+Long Island,,-74.05,40.5,-71.85,41.2,0
+Langkawi,,99.6,6.15,100.0,6.5,0
+Phuket Island,,98.2,7.7,98.5,8.25,0

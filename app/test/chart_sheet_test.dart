@@ -136,6 +136,17 @@ ChartHereDto here(
   state: state,
 );
 
+PluginLayerInfoDto rangeRings({bool stopped = false}) => PluginLayerInfoDto(
+  plugin: ringsId,
+  layer: 'ring',
+  name: 'Range rings',
+  on_: true,
+  opacity: 1,
+  stopped: stopped,
+  timed: false,
+  timeState: 0,
+);
+
 class _MemStore implements TidePrefsStore {
   @override
   Future<void> save(TidePrefs prefs) async {}
@@ -216,6 +227,7 @@ void main() {
   }
 
   const sizes = [UiSize.comfortable, UiSize.compact];
+  double floor(UiSize ui) => ui == UiSize.compact ? 44 : 48;
 
   // The Charts place in the sidebar: the same panel, fed by the chart's
   // camera, with its choices handed to the host.
@@ -309,6 +321,116 @@ void main() {
             expect(api.pluginShown(weather), isTrue);
           },
         );
+      }
+
+      for (final linux in [false, true]) {
+        final at = '${ui.name}${linux ? '_linux' : ''}';
+        const more = Key('pluginLayersMore');
+        const rings = Key('pluginLayer_${ringsId}_ring');
+
+        Future<void> pumpLayers(
+          WidgetTester tester,
+          List<PluginLayerInfoDto> layers,
+        ) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          }
+          await installInto(
+            api,
+            offerOf(manifest: manifestOf(name: 'Harbour tools')),
+          );
+          api.pluginLayerList = layers;
+          await pumpPanel(tester, ui: ui);
+          await tester.pumpAndSettle();
+        }
+
+        testWidgets('plugin_layers_are_under_More_$at', (tester) async {
+          await pumpLayers(tester, [rangeRings()]);
+          expect(find.byKey(const Key('pluginShown_$ringsId')), findsOneWidget);
+          expect(find.byKey(more), findsOneWidget);
+          expect(find.text('More'), findsOneWidget);
+          expect(find.byIcon(Icons.expand_more), findsOneWidget);
+          expect(find.byKey(rings), findsNothing);
+          expect(
+            tester.getSize(find.byKey(more)).height,
+            greaterThanOrEqualTo(floor(ui)),
+          );
+          // At the end of Layers, under the plugin's one switch.
+          expect(
+            tester.getTopLeft(find.byKey(more)).dy,
+            greaterThan(
+              tester
+                  .getTopLeft(find.byKey(const Key('pluginShown_$ringsId')))
+                  .dy,
+            ),
+          );
+          await tester.tap(find.byKey(more));
+          await tester.pumpAndSettle();
+          expect(find.byKey(rings), findsOneWidget);
+          expect(find.byIcon(Icons.expand_less), findsOneWidget);
+          expect(
+            tester.getTopLeft(find.byKey(rings)).dy,
+            greaterThan(tester.getTopLeft(find.byKey(more)).dy),
+          );
+          await tester.tap(find.byKey(more));
+          await tester.pumpAndSettle();
+          expect(find.byKey(rings), findsNothing);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        testWidgets('no_More_without_layer_rows_$at', (tester) async {
+          await pumpLayers(tester, const []);
+          expect(find.byKey(more), findsNothing);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        testWidgets('a_plugin_switched_off_has_no_layers_$at', (tester) async {
+          await pumpLayers(tester, [rangeRings()]);
+          await tester.tap(find.byKey(more));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('pluginShown_$ringsId')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(rings), findsNothing);
+          expect(find.byKey(more), findsNothing);
+          // On again: they are back.
+          await tester.tap(find.byKey(const Key('pluginShown_$ringsId')));
+          await tester.pumpAndSettle();
+          expect(find.byKey(rings), findsOneWidget);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        testWidgets('a_stopped_plugin_says_so_at_its_switch_$at', (
+          tester,
+        ) async {
+          await pumpLayers(tester, [rangeRings(stopped: true)]);
+          expect(
+            find.descendant(
+              of: find.byKey(const Key('pluginShownRow_$ringsId')),
+              matching: find.text('Harbour tools (stopped)'),
+            ),
+            findsOneWidget,
+          );
+          await tester.tap(find.byKey(more));
+          await tester.pumpAndSettle();
+          expect(find.text('Range rings (stopped)'), findsOneWidget);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        testWidgets('a_layer_with_no_plugin_info_is_under_More_$at', (
+          tester,
+        ) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          }
+          api.pluginLayerList = [rangeRings()];
+          await pumpPanel(tester, ui: ui);
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('pluginShown_$ringsId')), findsNothing);
+          await tester.tap(find.byKey(more));
+          await tester.pumpAndSettle();
+          expect(find.byKey(rings), findsOneWidget);
+          debugDefaultTargetPlatformOverride = null;
+        });
       }
 
       testWidgets('charts_place_refreshes_after_pan_${ui.name}', (
@@ -487,20 +609,23 @@ void main() {
       }
     }
 
-    testWidgets('sheet_is_titled_on_the_chart', (tester) async {
-      await pumpApp(tester, UiSize.comfortable, size: const Size(400, 900));
-      await openSheet(tester);
-      final title = find.descendant(
-        of: find.byType(BottomSheet),
-        matching: find.text('On the chart'),
-      );
-      expect(title, findsOneWidget);
-      final mob = find.descendant(
-        of: find.byType(BottomSheet),
-        matching: find.byKey(const Key('mobButton')),
-      );
-      expect(tester.getRect(title).overlaps(tester.getRect(mob)), isFalse);
-    });
+    for (final ui in sizes) {
+      for (final linux in [false, true]) {
+        final at = '${ui.name}${linux ? '_linux' : ''}';
+        testWidgets('phone_sheet_has_one_title_$at', (tester) async {
+          await pumpApp(tester, ui, linux: linux, size: const Size(400, 900));
+          await openSheet(tester);
+          Finder inSheet(Finder f) =>
+              find.descendant(of: find.byType(BottomSheet), matching: f);
+          final title = inSheet(find.text('Charts'));
+          expect(title, findsOneWidget);
+          expect(inSheet(find.text('On the chart')), findsNothing);
+          final mob = inSheet(find.byKey(const Key('mobButton')));
+          expect(tester.getRect(title).overlaps(tester.getRect(mob)), isFalse);
+          debugDefaultTargetPlatformOverride = null;
+        });
+      }
+    }
 
     testWidgets('chart_settings_opens_from_the_sheet', (tester) async {
       await pumpApp(tester, UiSize.comfortable, size: const Size(400, 900));
@@ -555,7 +680,6 @@ void main() {
       );
     });
   }
-  double floor(UiSize ui) => ui == UiSize.compact ? 44 : 48;
 
   for (final ui in sizes) {
     testWidgets('sections_in_order_${ui.name}', (tester) async {

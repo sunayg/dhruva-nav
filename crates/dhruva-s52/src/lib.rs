@@ -47,3 +47,4 @@ pub use plugin_palette::{
 };
 pub use portray::{CellContext, portray, portray_lookup, scamin_exempt, select_lookup};
 pub use settings::S52Settings;
+pub use thin::is_major_light;

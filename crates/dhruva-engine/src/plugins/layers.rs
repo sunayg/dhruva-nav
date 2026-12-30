@@ -70,9 +70,11 @@ use dhruva_s52::{
     tile_clip_line, tile_clip_ring,
 };
 
+use super::field_render::glyphs;
 use super::lock;
 use super::services::{LOG_LINES_PER_SECOND, LogGate, strip_text};
 use super::validate::{MAX_DETAILS_CHARS, MAX_LABEL_CHARS};
+use super::view_box::ViewBox;
 
 /// Engine-side plugin data, all plugins together (spec §6.6).
 #[cfg(not(target_os = "android"))]
@@ -101,6 +103,15 @@ pub const FILL_ALPHA_CAP: u8 = 128;
 pub const FILL_ALPHA_CAP_NIGHT: u8 = 89;
 /// The size of a plugin symbol, in millimetres.
 const SYMBOL_MM: f64 = 6.0;
+/// The flag stands on its place (0,0), unlike the other symbols, which are
+/// centred on theirs (units of [`SYMBOL_MM`], y down): its pole, its
+/// pennant and the dot that marks the place.
+const FLAG_TOP: [f64; 2] = [0.0, -1.0];
+const FLAG_TIP: [f64; 2] = [0.55, -0.8];
+const FLAG_DOT: f64 = 0.1;
+/// Farthest any part of a symbol is from its place (the flag's pole, with a
+/// little over for the line's width).
+const SYMBOL_REACH: f64 = 1.1;
 /// Tile units per pixel (4096 / 256).
 const UNITS_PER_PX: f64 = 16.0;
 /// Bucket zoom of the grid index.
@@ -136,6 +147,17 @@ pub struct PanelPick {
     pub panel: String,
     pub node: String,
     pub row: String,
+}
+
+/// A place of a plugin's panel that can be dragged on the chart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginPlace {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    /// The node's own label.
+    pub label: String,
+    pub at: dhruva_core::LatLon,
 }
 
 /// What the engine holds of one layer. Test hook.
@@ -291,7 +313,11 @@ fn feature_mem(f: &Feature) -> usize {
         Geometry::Polygon { points, .. } => points.len() * size_of::<LatLon>(),
         Geometry::Text { text, .. } => text.len(),
     };
-    size_of::<Feature>() + strings + geometry + index_entries(f) * INDEX_ENTRY_BYTES
+    size_of::<Feature>()
+        + size_of::<ViewBox>()
+        + strings
+        + geometry
+        + index_entries(f) * INDEX_ENTRY_BYTES
 }
 
 /// What a time range costs a time-based layer: the range itself and its
@@ -365,6 +391,11 @@ pub(crate) fn thin_steps(mut v: Vec<i64>) -> Vec<i64> {
 struct Stored {
     version: u64,
     features: Vec<Feature>,
+    /// The box of each feature, made once when the layer is stored: asked
+    /// for on every move of the chart.
+    boxes: Vec<ViewBox>,
+    /// The box round them all: the early "no". `None` for no features.
+    all: Option<ViewBox>,
     /// Empty (a plain layer) or one range for each feature.
     times: Vec<TimeRange>,
     /// The distinct `from` times of `times`, for the time bar.
@@ -649,6 +680,29 @@ impl Layers {
             .is_some_and(|s| s.offered)
     }
 
+    /// Whether a feature in any layer of `plugin` touches `view`, whatever
+    /// its time and whether or not its layer is switched on. `None`: its
+    /// layers hold no feature.
+    pub(crate) fn in_view(&self, plugin: &str, view: &ViewBox) -> Option<bool> {
+        let live: Vec<Arc<Stored>> = lock(&self.inner)
+            .slots
+            .iter()
+            .filter(|((p, _), _)| p == plugin)
+            .filter_map(|(_, s)| s.live.clone())
+            .collect();
+        let mut any = false;
+        for layer in &live {
+            let Some(all) = layer.all else {
+                continue;
+            };
+            any = true;
+            if all.touches(view) && layer.boxes.iter().any(|b| b.touches(view)) {
+                return Some(true);
+            }
+        }
+        any.then_some(false)
+    }
+
     /// The distinct `from` times of a time-based layer (at most
     /// [`MAX_TIME_STEPS`], sorted): what the time bar steps through. Empty
     /// for a plain layer or one that is not there.
@@ -774,7 +828,10 @@ impl Layers {
         mem: usize,
     ) -> Arc<Stored> {
         self.hooks.alive.fetch_add(1, Ordering::Relaxed);
+        let boxes: Vec<ViewBox> = features.iter().filter_map(box_of).collect();
         Arc::new(Stored {
+            all: boxes.iter().copied().reduce(ViewBox::with),
+            boxes,
             version: self.version.fetch_add(1, Ordering::Relaxed),
             steps: time_steps(&times),
             edges: OnceLock::new(),
@@ -1580,6 +1637,16 @@ fn anchor_of(g: &Geometry) -> Option<&LatLon> {
     }
 }
 
+/// The box of a feature. A point or a text is its anchor: none has a
+/// radius of its own on the ground.
+fn box_of(f: &Feature) -> Option<ViewBox> {
+    let at = |p: &LatLon| (p.lat_deg, p.lon_deg);
+    match anchor_of(&f.geometry) {
+        Some(a) => ViewBox::around([at(a)]),
+        None => ViewBox::around(points_of(&f.geometry).map(at)),
+    }
+}
+
 /// The zoom-8 tiles a feature's box covers: columns `c0..=c1` (before
 /// wrapping) and rows `r0..=r1`.
 fn cell_range(f: &Feature) -> Option<(i64, i64, i64, i64)> {
@@ -1783,6 +1850,8 @@ struct Ctx {
     ppm: f64,
     night: bool,
     opacity: f32,
+    /// How far past the tile a symbol's place may be and still show, px.
+    reach_px: f64,
 }
 
 impl Ctx {
@@ -1801,7 +1870,8 @@ impl Ctx {
             a = a.min(p[0]);
             b = b.max(p[0]);
         }
-        wrap_offsets(a, b, self.world, self.tx0 - 6.0, self.tx0 + 262.0)
+        let m = self.reach_px;
+        wrap_offsets(a, b, self.world, self.tx0 - m, self.tx0 + 256.0 + m)
     }
 
     fn fill_alpha(&self, asked: u8) -> u8 {
@@ -1845,11 +1915,12 @@ fn build_tile(
         ppm,
         night,
         opacity,
+        reach_px: (SYMBOL_MM * ppm * SYMBOL_REACH).max(6.0),
     };
     let mut items: Vec<DrawItem> = Vec::new();
     let mut labels: Vec<DrawItem> = Vec::new();
     let mut bytes = 0usize;
-    for &i in &index.query(t, 6.0) {
+    for &i in &index.query(t, ctx.reach_px) {
         // Every feature: the fill of one can be slow, so the time is looked
         // at before each and after the last.
         if Instant::now() >= deadline {
@@ -2037,11 +2108,20 @@ fn draw_feature(
             let w = project(std::slice::from_ref(at), z);
             for o in c.copies(&w) {
                 let u = c.unit(w[0], o);
-                if !in_tile(u) {
+                // A flag reaches up from its place, so it is drawn in every
+                // tile it meets (each cuts it at its edge). A label is
+                // never cut, so one tile draws it.
+                let meets = match symbol {
+                    Symbol::Plugin(PluginSymbol::Flag) => flag_meets_tile(u, *rotation_deg, c),
+                    _ => in_tile(u),
+                };
+                if !meets {
                     continue;
                 }
                 symbol_items(symbol, u, *rotation_deg, colour, c, items);
-                if let Some(l) = label {
+                if let Some(l) = label
+                    && in_tile(u)
+                {
                     labels.push(label_item(l, u, colour, SYMBOL_MM / 2.0 * c.ppm + 2.0, 3));
                 }
             }
@@ -2073,6 +2153,30 @@ fn label_item(text: &str, at: [f64; 2], colour: u16, offset_px: f64, vjust: u8) 
 }
 
 // -------------------------------------------------------------- symbols
+
+/// Whether the box around a flag at `u` (tile units), turned `rot_deg`
+/// clockwise, overlaps the tile.
+fn flag_meets_tile(u: [f64; 2], rot_deg: f32, c: &Ctx) -> bool {
+    let size = SYMBOL_MM * c.ppm * UNITS_PER_PX;
+    let (s, co) = f64::from(rot_deg).to_radians().sin_cos();
+    let corners = [
+        [-FLAG_DOT, -FLAG_DOT],
+        [FLAG_DOT, -FLAG_DOT],
+        [-FLAG_DOT, FLAG_DOT],
+        [FLAG_DOT, FLAG_DOT],
+        FLAG_TOP,
+        FLAG_TIP,
+    ];
+    let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for [x, y] in corners {
+        let p = [x * co - y * s, x * s + y * co];
+        for k in 0..2 {
+            lo[k] = lo[k].min(u[k] + p[k] * size);
+            hi[k] = hi[k].max(u[k] + p[k] * size);
+        }
+    }
+    (0..2).all(|k| hi[k] > 0.0 && lo[k] < 4096.0)
+}
 
 /// A symbol as draw-list items at `at` (tile units), turned `rot_deg`
 /// clockwise. The plugin set is drawn at 6 mm from lines and triangles.
@@ -2122,22 +2226,36 @@ fn symbol_items(
         alpha: 255,
         vertices: pts.iter().map(|p| at_(*p)).collect(),
     };
+    // A filled circle about the place.
+    let disc = |radius: f64, colour: u16| {
+        let n = 12;
+        let ring = |k: usize| {
+            let a = std::f64::consts::TAU * k as f64 / n as f64;
+            [radius * a.cos(), radius * a.sin()]
+        };
+        let mut v = Vec::with_capacity(n * 3);
+        for k in 0..n {
+            v.extend([[0.0, 0.0], ring(k), ring(k + 1)].map(&at_));
+        }
+        DrawItem::Triangles {
+            colour,
+            alpha: 255,
+            vertices: v,
+        }
+    };
+    // The dot and the flag mark a place: an outline under them, as under
+    // the wind barbs, so that they stand out on any chart.
+    let edge = f64::from(glyphs::OUTLINE_PX) / (SYMBOL_MM * c.ppm);
+    let under = |pts: &[[f64; 2]]| DrawItem::Line {
+        colour: glyphs::OUTLINE,
+        width_px: stroke + 2.0 * glyphs::OUTLINE_PX,
+        dash: LineKind::Solid,
+        points: pts.iter().map(|p| at_(*p)).collect(),
+    };
     match plugin {
         PluginSymbol::Dot => {
-            let n = 12;
-            let ring = |k: usize| {
-                let a = std::f64::consts::TAU * k as f64 / n as f64;
-                [0.22 * a.cos(), 0.22 * a.sin()]
-            };
-            let mut v = Vec::with_capacity(n * 3);
-            for k in 0..n {
-                v.extend([[0.0, 0.0], ring(k), ring(k + 1)].map(&at_));
-            }
-            out.push(DrawItem::Triangles {
-                colour,
-                alpha: 255,
-                vertices: v,
-            });
+            out.push(disc(0.22 + edge, glyphs::OUTLINE));
+            out.push(disc(0.22, colour));
         }
         PluginSymbol::Cross => {
             out.push(line(&[[-0.4, 0.0], [0.4, 0.0]]));
@@ -2153,8 +2271,18 @@ fn symbol_items(
             out.push(line(&[[0.0, -0.3], [0.3, -0.15]]));
         }
         PluginSymbol::Flag => {
-            out.push(line(&[[-0.25, 0.5], [-0.25, -0.5]]));
-            out.push(fill(&[[-0.25, -0.5], [0.3, -0.3], [-0.25, -0.1]]));
+            let pennant = [FLAG_TOP, FLAG_TIP, [0.0, -0.6]];
+            out.push(under(&[
+                [0.0, 0.0],
+                pennant[2],
+                FLAG_TIP,
+                FLAG_TOP,
+                pennant[2],
+            ]));
+            out.push(disc(FLAG_DOT + edge, glyphs::OUTLINE));
+            out.push(line(&[[0.0, 0.0], FLAG_TOP]));
+            out.push(fill(&pennant));
+            out.push(disc(FLAG_DOT, colour));
         }
         PluginSymbol::Boat => {
             out.push(line(&[

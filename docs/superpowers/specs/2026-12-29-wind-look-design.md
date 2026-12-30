@@ -138,6 +138,10 @@ and the water right round it look as they do with nothing over them. A
 plugin's own lines and symbols are not cut. Raster charts have their marks in
 the picture and cannot do this (#261).
 
+Buoys, beacons, lights and their topmarks are left clear in the same way.
+Over water shallower than the safety depth the wash is at half its opacity,
+so shallow blue still reads as shallow (2026-12-30, from the 1.0 review).
+
 Builder: base map polygons are cut into cells (1 degree in GSHHG, 10 degrees
 in the crude shapefile). Stroking them whole would show the cell edges as
 lines at sea, so a stretch that runs along a whole degree is left out. That

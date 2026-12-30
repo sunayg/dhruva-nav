@@ -50,6 +50,8 @@ class _Store implements UiPrefsStore {
   Future<void> saveSidebarFolded(bool folded) async => sidebar.add(folded);
   @override
   Future<void> saveChartView(ChartView view) async {}
+  @override
+  Future<void> saveHoldHintSeen() async {}
 }
 
 const _credit = '© OpenStreetMap contributors, © OpenSeaMap';

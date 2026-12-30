@@ -376,13 +376,25 @@ void main() {
           map.mapController!.move(LatLng(_spot.lat, _spot.lon), 14);
           await _settle(tester);
           expect(find.text('MOB 1 09:12Z'), findsOneWidget);
-          final pin = tester.getRect(find.byKey(const Key('mark_old')));
+          final glyph = find.descendant(
+            of: find.byKey(const Key('mark_old')),
+            matching: find.byType(Icon),
+          );
+          // The pin's place against the chart: the panel resizes the chart.
+          Offset pin() =>
+              tester.getRect(glyph).topLeft -
+              tester.getTopLeft(find.byType(FlutterMap)) -
+              map.mapController!.camera.latLngToScreenOffset(
+                const LatLng(18.801, 72.701),
+              );
+          final before = pin();
           await start(tester);
           map.mapController!.move(LatLng(_spot.lat, _spot.lon), 14);
           await _settle(tester);
           expect(find.text('MOB 1 09:12Z'), findsNothing);
           expect(find.byKey(const Key('mark_old')), findsOneWidget);
-          expect(tester.getSize(find.byKey(const Key('mark_old'))), pin.size);
+          // The box is shorter without the name; the pin is where it was.
+          expect((pin() - before).distance, lessThan(0.5));
           expect(find.text('Fuel berth'), findsOneWidget);
           await tester.tap(_cancel);
           await _settle(tester);

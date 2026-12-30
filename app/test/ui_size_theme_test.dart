@@ -9,6 +9,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'helpers/segment_chosen.dart';
+
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'helpers/open_settings_row.dart';
@@ -28,6 +30,8 @@ class FakeUiPrefsStore implements UiPrefsStore {
   Future<void> saveSidebarFolded(bool folded) async {}
   @override
   Future<void> saveChartView(ChartView view) async => views.add(view);
+  @override
+  Future<void> saveHoldHintSeen() async {}
 }
 
 DhruvaSizes sizesAt(WidgetTester tester, Key key) =>
@@ -117,7 +121,7 @@ void main() {
     await tester.tap(both);
     await tester.pumpAndSettle();
     expect(store.bearings, [BearingMode.both]);
-    expect(tester.widget(both), isA<FilledButton>());
+    expect(segmentChosen(tester, 'bearings_both'), isTrue);
   });
 
   testWidgets('app_uses_saved_bearings', (tester) async {
@@ -126,14 +130,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 100));
     await openSettings(tester);
-    expect(
-      tester.widget(find.byKey(const Key('bearings_magnetic'))),
-      isA<FilledButton>(),
-    );
-    expect(
-      tester.widget(find.byKey(const Key('bearings_trueOnly'))),
-      isA<OutlinedButton>(),
-    );
+    expect(segmentChosen(tester, 'bearings_magnetic'), isTrue);
+    expect(segmentChosen(tester, 'bearings_trueOnly'), isFalse);
   });
 
   testWidgets('fold_is_saved', (tester) async {
