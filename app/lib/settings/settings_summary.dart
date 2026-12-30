@@ -56,12 +56,15 @@ String depthText(double m) {
   return t.endsWith('.0') ? t.substring(0, t.length - 2) : t;
 }
 
-/// The grey line under Depths: "Safety depth 3 m".
+/// The safety depth in force: "Safety depth 3 m".
 String depthsLine(S52SettingsDto s) => 'Safety depth ${depthText(s.safetyM)} m';
 
-/// The grey line under Detail.
-String detailLine(DisplayCategoryDto c) => switch (c) {
-  DisplayCategoryDto.base => 'Least. Buoys and lights are hidden.',
-  DisplayCategoryDto.standard => 'Standard',
-  DisplayCategoryDto.other => 'All',
-};
+/// The grey line under Chart settings.
+String chartLookLine(S52SettingsDto s) {
+  final detail = switch (s.category) {
+    DisplayCategoryDto.base => 'Least',
+    DisplayCategoryDto.standard => 'Standard',
+    DisplayCategoryDto.other => 'All',
+  };
+  return 'Detail $detail · ${depthsLine(s)}';
+}

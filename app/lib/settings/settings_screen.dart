@@ -15,6 +15,7 @@ import '../gps/gps_off.dart';
 import '../layout/places.dart';
 import '../plugins/plugins_screen.dart';
 import '../tides/tide_prefs.dart';
+import '../theme.dart';
 import '../tides/tide_settings_screen.dart';
 import '../widgets/dhruva_page.dart';
 import 'about_page.dart';
@@ -53,6 +54,7 @@ class SettingsScreen extends StatefulWidget {
     this.chart,
     this.gpsOff,
     this.onTurnOnGps,
+    this.onChartSettings,
   });
 
   final EngineApi api;
@@ -97,6 +99,9 @@ class SettingsScreen extends StatefulWidget {
   /// For Settings › GPS (see [SettingsDeps.gpsOff]).
   final ValueListenable<GpsOff?>? gpsOff;
   final VoidCallback? onTurnOnGps;
+
+  /// Opens Chart settings over the map, from this page. No row without it.
+  final Future<void> Function(BuildContext page)? onChartSettings;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -144,7 +149,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (!mounted) return;
       if (e.kind == EngineEventKind.chartsChanged ||
           e.kind == EngineEventKind.tidesChanged ||
-          e.kind == EngineEventKind.plugins) {
+          e.kind == EngineEventKind.plugins ||
+          // The depths are in the data file: it may be lost, or open later.
+          e.kind == EngineEventKind.dataStore) {
         _refresh();
       }
     });
@@ -210,6 +217,35 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  /// The detail and the safety depth in force, or that the depths were
+  /// lost.
+  Widget _lookLine(BuildContext context) {
+    String? line;
+    var warn = false;
+    try {
+      if (widget.api.s52RestoreError() == null) {
+        final s = widget.api.s52Settings();
+        line = chartLookLine(s);
+        warn = s.category == DisplayCategoryDto.base;
+      } else {
+        line = 'Back to the defaults. Check them.';
+        warn = true;
+      }
+    } catch (e) {
+      // The row still opens the panel, which says why.
+      debugPrint('Dhruva: no chart settings line: $e');
+    }
+    return Text(
+      line ?? '',
+      key: const Key('settingsRowLine_chartLook'),
+      style: warn
+          ? TextStyle(
+              color: Theme.of(context).extension<DhruvaColors>()!.warning,
+            )
+          : null,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final tidePrefs = _deps.tidePrefs;
@@ -219,6 +255,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
       title: 'Settings',
       child: ListView(
         children: [
+          if (widget.onChartSettings case final open?)
+            _row('chartLook', 'Chart settings', _lookLine(context), () async {
+              await open(context);
+              if (mounted) setState(() {});
+            }),
           _row(
             'charts',
             'Charts',

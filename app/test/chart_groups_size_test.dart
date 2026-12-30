@@ -293,7 +293,7 @@ void main() {
               .jumpTo(0);
           await tester.pump();
           final sizes = DhruvaSizes.forDensity(density);
-          for (final k in ['depthsRow', 'detailRow', 'chartGroupsButton']) {
+          for (final k in ['chartGroupsButton']) {
             final f = find.byKey(Key(k));
             await tester.scrollUntilVisible(
               f,

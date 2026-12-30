@@ -206,20 +206,16 @@ void main() {
           'problemFilesRow',
           'setRow0',
           'setRow1',
-          'depthsRow',
-          'detailRow',
           'chartGroupsButton',
         ]);
         expect(k('noChartsText'), findsNothing);
         expect(find.text('On this device'), findsOneWidget);
-        expect(find.text('How they look'), findsOneWidget);
         expect(within('setRow0', '2 charts, 1 hidden · '), findsOneWidget);
         expect(within('setRow0', 'OpenSeaMap'), findsOneWidget);
         expect(within('setRow1', '1 chart · Your files'), findsOneWidget);
         expect(find.text('1 problem file'), findsOneWidget);
         expect(find.text('Your other charts work'), findsOneWidget);
-        expect(within('depthsRow', 'Safety depth 3 m'), findsOneWidget);
-        expect(within('detailRow', 'Standard'), findsOneWidget);
+        expect(find.text('How they look'), findsNothing);
         expect(within('chartGroupsButton', 'None yet'), findsOneWidget);
         final floor = DhruvaSizes.forDensity(density).tapFloor;
         for (final key in [
@@ -230,7 +226,6 @@ void main() {
           'card_j1',
           'problemFilesRow',
           'setRow0',
-          'depthsRow',
         ]) {
           if (key == 'checkUpdatesButton') continue; // no installed pack
           expect(
@@ -250,12 +245,7 @@ void main() {
         ),
         findsOneWidget,
       );
-      expectOrder(tester, [
-        'noChartsText',
-        'getChartsButton',
-        'depthsRow',
-        'detailRow',
-      ]);
+      expectOrder(tester, ['noChartsText', 'getChartsButton']);
       expect(find.text('On this device'), findsNothing);
       expect(k('chartGroupsButton'), findsNothing);
       expect(k('chartsMenu'), findsNothing);
@@ -271,32 +261,6 @@ void main() {
     expect(k('addFilesButton'), findsOneWidget);
   });
 
-  testWidgets('lost_depths_and_least_are_warned', (tester) async {
-    api
-      ..s52RestoreErrorText = 'unreadable'
-      ..s52 = const S52SettingsDto(
-        shallowM: 2,
-        safetyM: 3,
-        deepM: 6,
-        category: DisplayCategoryDto.base,
-        text: true,
-        showNames: false,
-        showLightDescriptions: false,
-      );
-    await pump(tester, UiDensity.comfortable);
-    final warning = DhruvaTheme.of(ColourModeDto.day)
-        .extension<DhruvaColors>()!
-        .warning;
-    for (final (key, words) in [
-      ('depthsRow', 'Back to the defaults. Check them.'),
-      ('detailRow', 'Least. Buoys and lights are hidden.'),
-    ]) {
-      final f = find.descendant(of: k(key), matching: find.text(words));
-      expect(f, findsOneWidget);
-      expect(tester.widget<Text>(f).style?.color, warning);
-    }
-  });
-
   testWidgets('groups_line_names_the_groups_and_rows_open', (tester) async {
     withCharts();
     api.groups.addAll(const [
@@ -305,11 +269,7 @@ void main() {
     ]);
     await pump(tester, UiDensity.compact);
     expect(within('chartGroupsButton', 'Bay, West'), findsOneWidget);
-    for (final (row, page) in [
-      ('depthsRow', 'depthsPage'),
-      ('detailRow', 'detailPage'),
-      ('setRow0', 'chartFolderPage'),
-    ]) {
+    for (final (row, page) in [('setRow0', 'chartFolderPage')]) {
       await tapKey(tester, row);
       expect(k(page), findsOneWidget);
       await tapKey(tester, 'backButton');
@@ -328,7 +288,7 @@ void main() {
     await settle(tester);
     api.hold!.complete();
     await settle(tester);
-    await tapKey(tester, 'depthsRow');
+    await tapKey(tester, 'setRow0');
     await tapKey(tester, 'backButton');
     expect(find.text('Reading charts…'), findsNothing);
     expect(api.setChartDirsCalls, [

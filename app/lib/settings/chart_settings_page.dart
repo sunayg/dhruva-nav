@@ -22,12 +22,9 @@ import 'chart_groups_screen.dart';
 import 'chart_import_controller.dart';
 import 'chart_import_screen.dart';
 import 'chart_set.dart';
-import 'depths_page.dart';
-import 'detail_page.dart';
 import 'problem_files_page.dart';
 import 'settings_deps.dart';
 import 'settings_platform.dart';
-import 'settings_summary.dart';
 import 'settings_widgets.dart';
 import 'updates_section.dart';
 
@@ -49,7 +46,7 @@ String? oldFolderPickerUri(String path) {
 }
 
 /// Settings › Charts: get or add charts, what is on the device and what is
-/// wrong with it, and how charts look. Opening it reads the chart folders
+/// wrong with it. Opening it reads the chart folders
 /// once, so a file copied in by USB shows up.
 class ChartSettingsPage extends StatefulWidget {
   const ChartSettingsPage({super.key, required this.deps});
@@ -79,8 +76,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   List<String> _noAccess = const [];
   List<String> _groups = const [];
   int _problems = 0;
-  S52SettingsDto? _s52;
-  bool _lostDepths = false;
 
   /// The sets have been read once, so "no charts" can be said.
   bool _loaded = false;
@@ -103,7 +98,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     // The engine scans in the background after it opens: subscribe first,
     // then read (as the chart screen does).
     _sub = _api.events().listen((e) {
-      // The depths are in the data file: it may be lost, or open later.
+      // What the data file holds may be lost, or open later.
       if (e.kind == EngineEventKind.chartsChanged ||
           e.kind == EngineEventKind.dataStore) {
         unawaited(_load());
@@ -215,13 +210,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
         if (!noAccess.contains(s.path)) s,
     ];
     _problems = problemsOf(_api, android: _android).length;
-    try {
-      _s52 = _api.s52Settings();
-      _lostDepths = _api.s52RestoreError() != null;
-    } catch (_) {
-      // The Depths page says why.
-      _s52 = null;
-    }
   }
 
   // ---- Reading the chart folders ----
@@ -410,7 +398,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     final charts = _sets.any((s) => s.charts.isNotEmpty);
     final importLine = _importLine();
     final rows = _sets.isNotEmpty || _noAccess.isNotEmpty;
-    final s52 = _s52;
     final buttonSize = Size(sizes.buttonMinWidth, sizes.button);
 
     return DhruvaPage(
@@ -580,39 +567,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
                   ],
                 ),
             ],
-            Padding(
-              padding: side.add(EdgeInsets.only(top: sizes.sectionGap)),
-              child: Text(
-                'How they look',
-                style: text.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-              ),
-            ),
-            SettingsRow(
-              key: const Key('depthsRow'),
-              title: 'Depths',
-              line: s52 == null
-                  ? null
-                  : _lostDepths
-                  ? Text(
-                      'Back to the defaults. Check them.',
-                      style: TextStyle(color: warning),
-                    )
-                  : Text(depthsLine(s52)),
-              onTap: () => _open(() => DepthsPage(deps: _deps)),
-            ),
-            SettingsRow(
-              key: const Key('detailRow'),
-              title: 'Detail',
-              line: s52 == null
-                  ? null
-                  : Text(
-                      detailLine(s52.category),
-                      style: s52.category == DisplayCategoryDto.base
-                          ? TextStyle(color: warning)
-                          : null,
-                    ),
-              onTap: () => _open(() => DetailPage(deps: _deps)),
-            ),
             if (charts)
               SettingsRow(
                 key: const Key('chartGroupsButton'),
