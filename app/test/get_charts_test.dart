@@ -1040,12 +1040,14 @@ void main() {
           if (mode == ColourModeDto.night) {
             expectNoWhite(tester, find.byKey(const Key('groupSheet')));
           }
-          final all = find.byKey(const Key('groupChoice_all'));
           expect(
-            find.descendant(of: all, matching: find.text('No charts here')),
+            find.descendant(
+              of: find.byKey(const Key('noChartsHere')),
+              matching: find.text('No charts here'),
+            ),
             findsOneWidget,
           );
-          // One button, on the "All charts" line: nothing covers this view.
+          // One button: nothing covers this view.
           expect(find.text('Get charts'), findsOneWidget);
           final button = find.byKey(const Key('getCharts_all'));
           expect(

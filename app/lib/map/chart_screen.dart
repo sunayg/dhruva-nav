@@ -26,6 +26,7 @@ import '../layout/wide.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
 import '../settings/chart_import_controller.dart';
+import '../settings/chart_settings_page.dart';
 import '../settings/chart_view.dart';
 import '../settings/depths_page.dart';
 import '../settings/s52_settings_store.dart' show s52RestoreNotice;
@@ -742,6 +743,10 @@ class _ChartScreenState extends State<ChartScreen> {
       _openGetCharts(centre);
       return;
     }
+    if (choice == chartSettingsChoice) {
+      unawaited(_openChartSettings(context));
+      return;
+    }
     if (choice == null) {
       // Switches may have changed in the sheet: say if that emptied the
       // map, but not that there was never a chart here.
@@ -758,7 +763,7 @@ class _ChartScreenState extends State<ChartScreen> {
       context,
       (page) => DhruvaPage(
         api: widget.api,
-        title: 'Charts',
+        title: 'On the chart',
         child: ValueListenableBuilder<String?>(
           valueListenable: _activeNote,
           builder: (context, active, _) => ChartsPanel(
@@ -772,6 +777,7 @@ class _ChartScreenState extends State<ChartScreen> {
             onGetCharts: widget.downloads == null
                 ? null
                 : () => _openGetCharts(_cameraNote.value.center),
+            onChartSettings: () => _openChartSettings(page),
           ),
         ),
       ),
@@ -782,6 +788,9 @@ class _ChartScreenState extends State<ChartScreen> {
     // that there was never a chart here.
     await _sayWhyEmpty(quietWhenNothing: true);
   }
+
+  Future<void> _openChartSettings(BuildContext from) =>
+      openPlace<void>(from, (page) => ChartSettingsPage(deps: _settingsDeps()));
 
   /// Why the active automatic group was dropped, once per notice.
   void _sayGroupNotice() {

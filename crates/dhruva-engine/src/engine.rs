@@ -1397,7 +1397,13 @@ impl Charts {
             let Some(folder) = auto_group_ids::auto_group_folder(&id) else {
                 return extra;
             };
-            if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+            if self.repeats_all_charts(&folder) {
+                // Not listed any more, and nothing on the chart changes:
+                // All charts, saved, without a notice.
+                self.group = None;
+                self.pending_auto = None;
+                forget_group(store, db_path, &mut extra);
+            } else if let Some(g) = self.auto.iter().find(|g| g.id == id) {
                 // Still has charts: stays, whatever is unreadable below it.
                 self.group = Some(g.clone());
             } else if self.folder_unreadable(&folder, unreadable) {
@@ -1408,17 +1414,15 @@ impl Charts {
                 self.group = None;
                 self.pending_auto = None;
                 self.notice = Some(GroupNotice::Gone { name });
-                if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
-                    extra.push((
-                        db_path.to_path_buf(),
-                        format!("could not save the chart group: {e}"),
-                    ));
-                }
+                forget_group(store, db_path, &mut extra);
             }
         } else if self.group.is_none()
             && let Some(id) = self.pending_auto.clone()
         {
-            if let Some(g) = self.auto.iter().find(|g| g.id == id) {
+            if auto_group_ids::auto_group_folder(&id).is_some_and(|f| self.repeats_all_charts(&f)) {
+                self.pending_auto = None;
+                forget_group(store, db_path, &mut extra);
+            } else if let Some(g) = self.auto.iter().find(|g| g.id == id) {
                 self.group = Some(g.clone());
                 self.pending_auto = None;
             } else if auto_group_ids::auto_group_folder(&id)
@@ -1431,15 +1435,25 @@ impl Charts {
                     .and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
                     .unwrap_or_else(|| id.clone());
                 self.notice = Some(GroupNotice::Gone { name });
-                if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
-                    extra.push((
-                        db_path.to_path_buf(),
-                        format!("could not save the chart group: {e}"),
-                    ));
-                }
+                forget_group(store, db_path, &mut extra);
             }
         }
         extra
+    }
+
+    /// Whether `folder` is the app's own Charts folder and holds every
+    /// chart: a group of it would only be All charts again.
+    fn repeats_all_charts(&self, folder: &Path) -> bool {
+        let folder = normalise(folder);
+        let mut charts = self
+            .catalog
+            .charts()
+            .into_iter()
+            .filter(|c| c.kind != ChartKind::Basemap)
+            .peekable();
+        self.library.iter().any(|l| normalise(l) == folder)
+            && charts.peek().is_some()
+            && charts.all(|c| c.path.starts_with(&folder))
     }
 
     /// Work out the automatic groups from the chart folders and the
@@ -1453,12 +1467,28 @@ impl Charts {
             .collect();
         let charts = self.catalog.charts();
         self.folders = dhruva_charts::auto_groups::chart_folders(&dirs, &charts);
-        self.auto = if self.auto_on {
+        let mut auto = if self.auto_on {
             dhruva_charts::auto_groups::auto_groups(&dirs, &charts)
         } else {
             Vec::new()
         };
+        auto.retain(|g| {
+            !g.elements
+                .first()
+                .is_some_and(|e| self.repeats_all_charts(&e.path))
+        });
+        self.auto = auto;
         self.name_auto_groups();
+    }
+}
+
+/// Save All charts as the active group; a failure goes in `extra`.
+fn forget_group(store: &Store, db_path: &Path, extra: &mut Vec<(PathBuf, String)>) {
+    if let Err(e) = store.delete_setting(KEY_GROUP_ACTIVE) {
+        extra.push((
+            db_path.to_path_buf(),
+            format!("could not save the chart group: {e}"),
+        ));
     }
 }
 
@@ -3867,7 +3897,8 @@ impl Engine {
     }
 
     /// Automatic groups, one per chart folder (empty while the switch is
-    /// off). They change with each scan.
+    /// off), but none for the app's own Charts folder while it holds every
+    /// chart. They change with each scan.
     ///
     /// Before the first scan ends the list holds the groups of the saved
     /// chart list, or with no list is empty; then, if an automatic group
