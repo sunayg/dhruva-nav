@@ -9,11 +9,13 @@ until Sunay says so.** The two are independent and can be separate PRs.
 medium shallow and very shallow another, and land and drying areas two more.
 Nothing is dimmed twice. ENC and CM93 share the table.
 
+**Picked by Sunay, 2026-12-30: Softer.** Use that column.
+
 **Design.** Dhruva sets its own Night colours for areas: water goes from near
 black (deep) to dark blue (shallow), drying is dark green, land dark brown.
 Red stays for the controls. Day and Dusk do not change.
 
-| Token | Now | Clearer (recommended) | Softer |
+| Token | Now | Clearer (not picked) | Softer (picked) |
 |---|---|---|---|
 | `DEPDW` deep | 7, 7, 7 | 4, 5, 7 | 4, 5, 7 |
 | `DEPMD` medium deep | 7, 7, 7 | 8, 20, 32 | 7, 16, 26 |
@@ -30,14 +32,13 @@ now, 8.8 in Clearer and 7.2 in Softer.
 Lighter shallows lower the contrast of marks, so Night marks get about
 1.25 times more gain in `lift.rs`, within today's limits (no channel over
 225, greys at most 120). Worked out for ten mark colours, all keep at least
-3:1 on every area in Clearer; the lowest is about 3.04 (`CHBLK`), so Clearer
-is about as light as areas can go.
+3:1 on every area in Softer; the lowest is about 3.2 (`CHBLK`).
 
 **Steps** (failing test first)
 1. `crates/dhruva-s52/tests/library.rs`: new test that at Night the four
    depths, drying and land each differ from every other by at least 7
    (CIE76), and that the water gets lighter from deep to shallow. Replace the
-   Night part of `area_tokens_and_day_are_unchanged` with the table above;
+   Night part of `area_tokens_and_day_are_unchanged` with the Softer column;
    Day and Dusk still match the file. Add `DEPIT` and `LANDA` to the areas
    marks must reach 3:1 on.
 2. `crates/dhruva-s52/src/colours.rs`: a Night table for the eight tokens,
