@@ -151,6 +151,7 @@ use std::thread::JoinHandle;
 use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
+use dhruva_charts::quilt::too_far_out;
 use dhruva_charts::{
     Band, Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, Drawn, GroupElement,
     PREPARED_CACHE_BYTES, Quilt, QuiltSettings, ScanOptions, TileRenderer,
@@ -4526,6 +4527,63 @@ impl Engine {
         drop(data);
         self.inner.emit(EngineEvent::ChartsChanged);
         Ok(())
+    }
+
+    /// Where to look instead when none of the charts in `folder` would
+    /// draw in `area` at zoom `z`: the lowest zoom at which one does, and a
+    /// place for it (the middle of `area`, else the middle of the chart
+    /// nearest to that). `None` to stay: one draws at `z` or closer out, or
+    /// none that is on lies in `area`. Base maps do not count.
+    pub fn pack_view(
+        &self,
+        folder: &Path,
+        area: dhruva_core::Bounds,
+        z: u8,
+    ) -> Option<(LatLon, u8)> {
+        let folder = normalise(folder);
+        let (catalog, quilts) = {
+            let c = lock(&self.inner.charts);
+            (
+                c.catalog.clone(),
+                [c.renderer.chart_quilt(), c.renderer.overlay_quilt()],
+            )
+        };
+        // Each chart's first drawing zoom; off and hidden charts are in
+        // neither quilt.
+        let charts: Vec<(u8, dhruva_core::Bounds)> = catalog
+            .sources()
+            .iter()
+            .filter_map(|c| {
+                let i = c.info();
+                if i.kind == ChartKind::Basemap
+                    || !i.path.starts_with(&folder)
+                    || !i.bounds.intersects(&area)
+                {
+                    return None;
+                }
+                let reach = quilts.iter().find_map(|q| q.first_zoom(&i.path))?;
+                let first = (reach.max(c.min_draw_zoom())..=MAX_ZOOM)
+                    .find(|&n| !too_far_out(c.as_ref(), n))?;
+                Some((first, i.bounds))
+            })
+            .collect();
+        let lowest = charts.iter().map(|c| c.0).min()?;
+        if lowest <= z {
+            return None;
+        }
+        let middle = |b: &dhruva_core::Bounds| LatLon {
+            lat: (b.south + b.north) / 2.0,
+            lon: norm_lon(b.west + b.lon_span_deg() / 2.0),
+        };
+        let centre = middle(&area);
+        let at_lowest = || charts.iter().filter(|c| c.0 == lowest).map(|c| c.1);
+        if at_lowest().any(|b| b.contains(centre)) {
+            return Some((centre, lowest));
+        }
+        let near = at_lowest()
+            .map(|b| middle(&b))
+            .min_by(|a, b| distance_nm(centre, *a).total_cmp(&distance_nm(centre, *b)))?;
+        Some((near, lowest))
     }
 
     /// Why the map may show no chart at `at`, zoom `z`, in the active

@@ -30,7 +30,7 @@ SettingsDeps settingsDeps({
   ChartImportController? chartImport,
   DownloadsController? downloads,
   NetworkState? network,
-  void Function(PackBoxDto area)? onShowOnChart,
+  void Function(PackBoxDto area, String? folder)? onShowOnChart,
 }) {
   final ownBearings = ValueNotifier(BearingMode.trueOnly);
   return SettingsDeps(

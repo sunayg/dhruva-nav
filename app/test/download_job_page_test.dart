@@ -117,7 +117,7 @@ void main() {
     bool linux = false,
     bool unknownPack = false,
     DownloadJobDto? job,
-    void Function(PackBoxDto)? onShow,
+    void Function(PackBoxDto, String?)? onShow,
     Size size = const Size(500, 1400),
   }) async {
     linuxIf(linux);
@@ -194,12 +194,13 @@ void main() {
           tester,
         ) async {
           PackBoxDto? shown;
+          String? shownFolder;
           await pump(
             tester,
             mode: mode,
             density: density,
             linux: linux,
-            onShow: (b) => shown = b,
+            onShow: (b, f) => (shown, shownFolder) = (b, f),
           );
           await tester.tap(find.byKey(const Key('downloadButton')));
           await settle(tester);
@@ -285,6 +286,7 @@ void main() {
           }
           await tester.tap(find.byKey(const Key('showOnChartButton')));
           expect(shown, box(10, 53, 30, 66));
+          expect(shownFolder, api.installed.single.folder);
           await tester.tap(find.byKey(const Key('removeButton')));
           await settleDialog(tester);
           expect(find.text('Remove Baltic?'), findsOneWidget);
@@ -787,10 +789,12 @@ void main() {
     ];
     api.chartList = [chart('/c/California/a.000')];
     PackBoxDto? shown;
-    await pump(tester, onShow: (b) => shown = b);
+    String? shownFolder;
+    await pump(tester, onShow: (b, f) => (shown, shownFolder) = (b, f));
     expect(find.text('NOAA Office of Coast Survey'), findsOneWidget);
     await tester.tap(find.byKey(const Key('showOnChartButton')));
     expect(shown, box(11, 54, 29, 65));
+    expect(shownFolder, '/c/California');
   });
 
   testWidgets('rough_box_is_said', (tester) async {

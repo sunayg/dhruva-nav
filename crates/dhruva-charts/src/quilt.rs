@@ -183,6 +183,14 @@ fn fits_out(reach: f64, v: f64) -> bool {
     v < reach * 1.05
 }
 
+/// Large packs are not drawn far underzoomed (mbtiles.cpp: more than 500
+/// tiles and view beyond 20x the scale of the coarsest level).
+pub fn too_far_out(c: &dyn ChartSource, z: u8) -> bool {
+    c.info().kind == ChartKind::MbTiles
+        && view_scale(z) > 20.0 * f64::from(c.coarsest_scale())
+        && c.tile_count().is_some_and(|n| n > 500)
+}
+
 /// The quilt for one set of active charts and settings: every chart's reach,
 /// worked out once so that each tile only looks them up.
 ///
@@ -308,6 +316,16 @@ impl Quilt {
         &self.settings
     }
 
+    /// The lowest zoom at which the chart is within its reach: `None` if it
+    /// is not in the quilt, or only past zoom 22. A CM93 set: 0.
+    pub fn first_zoom(&self, path: &Path) -> Option<u8> {
+        if self.cm93.contains(path) {
+            return Some(0);
+        }
+        let r = *self.reach.get(path)?;
+        (0..=22).find(|&z| fits_out(r, view_scale(z)))
+    }
+
     /// Folder rank of a chart (0 is the top); `u32::MAX` if it has none.
     pub fn rank_of(&self, path: &Path) -> u32 {
         self.settings.rank.get(path).copied().unwrap_or(u32::MAX)
@@ -326,13 +344,7 @@ impl Quilt {
             })
             .cloned()
             .collect();
-        // Large packs are not drawn far underzoomed (mbtiles.cpp: more than
-        // 500 tiles and view beyond 20x the scale of the coarsest level).
-        out.retain(|c| {
-            c.info().kind != ChartKind::MbTiles
-                || v <= 20.0 * f64::from(c.coarsest_scale())
-                || c.tile_count().is_none_or(|n| n <= 500)
-        });
+        out.retain(|c| !too_far_out(c.as_ref(), z));
 
         let mut maps: Vec<Arc<dyn ChartSource>> = candidates
             .iter()

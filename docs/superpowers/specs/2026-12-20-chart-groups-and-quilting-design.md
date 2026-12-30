@@ -79,6 +79,7 @@ Source files on GitHub: `gui/src/quilt.cpp`, `gui/src/mbtiles/mbtiles.cpp`, `gui
 - A tile pack loses it to any KAP or ENC over more than that strip, measured on either box.
 - Hole filling looks only at those same coarser charts.
 - A tile draws every chart over it that reaches its zoom. There is no reference chart and no zoom-in limit (÷ 4) any more: the limit is only used to stretch a finer chart's reach.
+- "Show" of a downloaded pack fits its area; if none of its charts draws at that zoom, the map goes on to the lowest zoom where one does.
 
 ## Approaches considered
 1. **Per-view reference chart, like OpenCPN.** One reference is picked for the whole screen. This matches OpenCPN exactly, but fights Dhruva's tile-based renderer (tiles are cached and drawn independently).

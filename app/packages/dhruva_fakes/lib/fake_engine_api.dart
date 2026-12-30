@@ -1006,6 +1006,22 @@ class FakeEngineApi extends EngineApi {
     );
   }
 
+  /// What [packView] answers; every request is kept (folder, area, zoom).
+  /// [packViewGate] holds the answer back; [packViewError] fails it.
+  PackViewDto? packViewAnswer;
+  final packViewRequests = <(String, PackBoxDto, int)>[];
+  Completer<void>? packViewGate;
+  BridgeError? packViewError;
+
+  @override
+  Future<PackViewDto?> packView(String folder, PackBoxDto area, int z) async {
+    packViewRequests.add((folder, area, z));
+    await packViewGate?.future;
+    final error = packViewError;
+    if (error != null) throw error;
+    return packViewAnswer;
+  }
+
   /// What [chartCard] answers; every request is kept (lat, lon, z).
   ChartCardKind? card;
   final cardRequests = <(double, double, int)>[];

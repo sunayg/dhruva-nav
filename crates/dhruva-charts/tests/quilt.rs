@@ -882,3 +882,26 @@ fn bands_of_cells_never_hide_detail_or_leave_holes() {
         }
     }
 }
+
+#[test]
+fn first_zoom_is_where_a_chart_starts_to_reach() {
+    let all = [bsb(4_550), bsb(350_000)];
+    let q = quilt(&all, 0);
+    // Stretched to 1:9100 only (there is a coarser chart over it).
+    assert_eq!(q.first_zoom(Path::new("/charts/4550.kap")), Some(16));
+    assert_eq!(q.first_zoom(Path::new("/charts/350000.kap")), Some(6));
+    assert_eq!(q.first_zoom(Path::new("/charts/none.kap")), None);
+    let alone = quilt(&[bsb(4_550)], 0);
+    assert_eq!(alone.first_zoom(Path::new("/charts/4550.kap")), Some(13));
+    // Past the last zoom.
+    let tiny = quilt(&[bsb(1)], 0);
+    assert_eq!(tiny.first_zoom(Path::new("/charts/1.kap")), None);
+}
+
+#[test]
+fn first_zoom_of_a_cm93_set_is_zero() {
+    let d = tempfile::tempdir().unwrap();
+    let set = cm93(&d, "set");
+    let q = quilt(std::slice::from_ref(&set), 0);
+    assert_eq!(q.first_zoom(&set.info().path), Some(0));
+}
