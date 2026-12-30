@@ -231,10 +231,10 @@ class _RoutesScreenState extends State<RoutesScreen> {
     }
     // Night has no dimmer red that still reads: there the weight alone says it.
     final grey = Theme.of(context).extension<DhruvaColors>()?.stale;
-    // The leg being sailed ends at the next point; to the first point, the
-    // first leg stands for it.
+    // The leg being sailed ends at the next point. On the way to the first
+    // point the boat is on no leg: none is bold, none grey.
     final next = following ? _next : null;
-    final now = next == null ? null : (next < 1 ? 1 : next) - 1;
+    final now = next == null ? null : next - 1;
     final done = next == null ? 0 : next - 1;
     return ValueListenableBuilder<BearingMode>(
       valueListenable: widget.bearings ?? _trueOnly,
