@@ -2966,6 +2966,9 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     }
     if (!mounted || seq != _pickSeq || _edit != null) return;
+    // A tap opens only what is drawn: the rest is under Info (hold, or
+    // right click).
+    if (!found.onObject) return;
     // What the shown fields say there, at the chart time. A failure leaves
     // them out; the objects are shown as ever.
     var fields = <(String, FieldBlock)>[];
