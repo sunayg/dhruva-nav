@@ -237,4 +237,40 @@ void main() {
     expect(d.color, isNull);
     expect(d.border, isNotNull);
   });
+
+  testWidgets('an_action_can_be_off_and_the_first_outlined', (tester) async {
+    calls = [];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(ColourModeDto.day),
+        home: Scaffold(
+          body: QuietRow(
+            key: const Key('row'),
+            title: 'Rock',
+            detailLead: 'Following',
+            detail: '2 points',
+            mainFirst: false,
+            open: true,
+            onTap: () {},
+            actions: [
+              QuietAction(
+                key: const Key('a'),
+                label: 'Stop',
+                onPressed: () => calls.add('a'),
+              ),
+              const QuietAction(key: Key('b'), label: 'Skip', onPressed: null),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(FilledButton), findsNothing);
+    expect(
+      tester.widget<OutlinedButton>(find.byKey(const Key('b'))).enabled,
+      isFalse,
+    );
+    await tester.tap(find.byKey(const Key('a')));
+    expect(calls, ['a']);
+    expect(find.text('Following · 2 points'), findsOneWidget);
+  });
 }

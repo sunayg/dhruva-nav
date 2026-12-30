@@ -120,6 +120,8 @@ void main() {
                 );
                 api.restoreError =
                     'The saved anchor could not be read: the file is damaged.';
+                // And the follow line, with the route's name and Stop.
+                _follow(api);
               }
               tester.view.physicalSize = const Size(800, 1200);
               tester.view.devicePixelRatio = 1;
@@ -385,4 +387,129 @@ void main() {
     expect(find.byKey(const Key('topStrips')), findsOneWidget);
     expect(identical(page(), before), isTrue);
   });
+
+  // The follow line with several safety strips: SOG and COG whole (or, on a
+  // screen they do not fit, the strips win, as without the line), Stop
+  // reached by scrolling at most.
+  for (final density in UiDensity.values) {
+    for (final linux in [false, true]) {
+      for (final view in const [Size(360, 640), Size(640, 360)]) {
+        testWidgets('follow_line_under_three_strips_${density.name}'
+            '${linux ? '_as_linux' : ''}_${view.width.toInt()}x'
+            '${view.height.toInt()}', (tester) async {
+          if (linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          }
+          final gps = ValueNotifier<String?>('Location is off');
+          addTearDown(gps.dispose);
+          api.s52RestoreErrorText = 'Saved depths could not be read.';
+          api.restoreError = 'The saved anchor could not be read.';
+          _follow(api);
+          tester.view.physicalSize = view;
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            DhruvaApp(
+              api: api,
+              gpsOff: gps,
+              alarmService: FakeAlarmService(),
+              alarmPlayer: FakeAlarmPlayer(),
+              initialInstrumentsFolded: false,
+              initialSize: density == UiDensity.compact
+                  ? UiSize.compact
+                  : UiSize.comfortable,
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          final beside = view.width > view.height;
+          final port = tester.getRect(
+            find.byKey(Key(beside ? 'sideStrips' : 'topStrips')),
+          );
+          var tallest = 0.0;
+          for (final f in [
+            find.byKey(const Key('gpsOffBanner')),
+            find.byKey(const Key('s52RestoreStrip')),
+            find.byKey(const Key('restoreErrorBanner')),
+          ]) {
+            tallest = math.max(tallest, tester.getRect(f).height);
+          }
+          var whole = true;
+          for (final k in ['sogValue', 'cogValue']) {
+            final f = find.byKey(Key(k));
+            if (tester.getRect(f).bottom > view.height + 0.5 ||
+                f.hitTestable().evaluate().isEmpty) {
+              whole = false;
+            }
+          }
+          if (beside) {
+            expect(whole || port.height <= tallest + 0.5, isTrue);
+          } else {
+            expect(whole, isTrue);
+          }
+          final stop = find.byKey(const Key('followStop'));
+          await tester.ensureVisible(stop);
+          await tester.pumpAndSettle();
+          expect(stop.hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        });
+      }
+
+      // With room for both, the line does not take the MOB button's.
+      testWidgets('follow_line_leaves_mob_its_room_${density.name}'
+          '${linux ? '_as_linux' : ''}', (tester) async {
+        if (linux) {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        }
+        final gps = ValueNotifier<String?>('Location is off');
+        addTearDown(gps.dispose);
+        _follow(api);
+        api.follow = const FollowStatusDto(
+          nextIndex: 1,
+          nextName: 'WP2',
+          dtwNm: 1.5,
+          btwDeg: 90,
+          xteNm: 0.1,
+          finished: false,
+        );
+        tester.view.physicalSize = const Size(360, 640);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          DhruvaApp(
+            api: api,
+            gpsOff: gps,
+            initialInstrumentsFolded: false,
+            initialBearings: BearingMode.both,
+            initialSize: density == UiDensity.compact
+                ? UiSize.compact
+                : UiSize.comfortable,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('followStop')), findsOneWidget);
+        expect(
+          find.byKey(const Key('mobButton')).hitTestable(),
+          findsOneWidget,
+        );
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+}
+
+/// A followed route of two points.
+void _follow(FakeEngineApi api) {
+  api.routes['r1'] = const RouteDto(
+    id: 'r1',
+    name: 'Harbour',
+    points: [
+      WaypointDto(id: 'a', name: 'WP1', pos: LatLonDto(lat: 15, lon: 73.8)),
+      WaypointDto(id: 'b', name: 'WP2', pos: LatLonDto(lat: 15.1, lon: 73.8)),
+    ],
+  );
+  api.activeId = 'r1';
+  api.activeNext = 1;
 }

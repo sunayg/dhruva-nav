@@ -144,40 +144,95 @@ String errorText(Object e) => switch (e) {
 };
 
 /// Ask before deleting. True only if the user confirms.
+///
+/// With [changes] and [still] the question goes by itself, as a no, once
+/// [still] says it is about nothing.
 Future<bool> confirmDelete(
   BuildContext context, {
   required String title,
   required String body,
   String confirmLabel = 'Delete',
   String cancelLabel = 'Cancel',
+  Listenable? changes,
+  bool Function()? still,
 }) async {
+  Widget ask(BuildContext dialog) => AlertDialog(
+    scrollable: true,
+    title: Text(title),
+    content: Text(body),
+    actions: [
+      TextButton(
+        key: const Key('cancelButton'),
+        style: TextButton.styleFrom(
+          minimumSize: DhruvaSizes.of(dialog).dialogButton,
+        ),
+        onPressed: () => Navigator.of(dialog).pop(false),
+        child: Text(cancelLabel),
+      ),
+      TextButton(
+        key: const Key('confirmDeleteButton'),
+        style: TextButton.styleFrom(
+          minimumSize: DhruvaSizes.of(dialog).dialogButton,
+        ),
+        onPressed: () => Navigator.of(dialog).pop(true),
+        child: Text(confirmLabel),
+      ),
+    ],
+  );
   final ok = await showClearDialog<bool>(
     context: context,
-    builder: (dialog) => AlertDialog(
-      scrollable: true,
-      title: Text(title),
-      content: Text(body),
-      actions: [
-        TextButton(
-          key: const Key('cancelButton'),
-          style: TextButton.styleFrom(
-            minimumSize: DhruvaSizes.of(dialog).dialogButton,
+    builder: changes == null || still == null
+        ? ask
+        : (dialog) => _WhileStill(
+            changes: changes,
+            still: still,
+            child: Builder(builder: ask),
           ),
-          onPressed: () => Navigator.of(dialog).pop(false),
-          child: Text(cancelLabel),
-        ),
-        TextButton(
-          key: const Key('confirmDeleteButton'),
-          style: TextButton.styleFrom(
-            minimumSize: DhruvaSizes.of(dialog).dialogButton,
-          ),
-          onPressed: () => Navigator.of(dialog).pop(true),
-          child: Text(confirmLabel),
-        ),
-      ],
-    ),
   );
   return ok ?? false;
+}
+
+/// A question about something that can end meanwhile: once [still] says so,
+/// after a tick of [changes], its dialog is taken away with no answer.
+class _WhileStill extends StatefulWidget {
+  const _WhileStill({
+    required this.changes,
+    required this.still,
+    required this.child,
+  });
+
+  final Listenable changes;
+  final bool Function() still;
+  final Widget child;
+
+  @override
+  State<_WhileStill> createState() => _WhileStillState();
+}
+
+class _WhileStillState extends State<_WhileStill> {
+  @override
+  void initState() {
+    super.initState();
+    widget.changes.addListener(_check);
+  }
+
+  @override
+  void dispose() {
+    widget.changes.removeListener(_check);
+    super.dispose();
+  }
+
+  void _check() {
+    if (!mounted || widget.still()) return;
+    final route = ModalRoute.of(context);
+    // This dialog, even with something above it.
+    if (route != null && route.isActive) {
+      Navigator.of(context).removeRoute(route);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Ask for a text, pre-filled with [initial]. Null if cancelled.

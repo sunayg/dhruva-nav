@@ -13,11 +13,13 @@ import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../theme.dart';
 import '../widgets/quiet_row.dart';
+import 'follow_line.dart';
 import 'leg_text.dart';
 
 /// Saved routes as quiet rows: name, length and points; a row opens to its
 /// legs and buttons (Follow, Edit; Export and Delete under ⋯). The route
-/// being followed sits first, tagged, and is open when the page opens.
+/// being followed sits first, says "Following", is open when the page opens,
+/// and has Stop and Skip in place of Follow.
 class RoutesScreen extends StatefulWidget {
   const RoutesScreen({
     super.key,
@@ -35,7 +37,11 @@ class RoutesScreen extends StatefulWidget {
     this.onShowBounds,
     this.onShow,
     this.initialOpenId,
+    this.onSkip,
   });
+
+  /// Skip the followed route's next point, [from] (the one shown).
+  final void Function(String id, int from)? onSkip;
 
   /// The files GPX needs; the real ones when null.
   final GpxFiles? files;
@@ -98,6 +104,9 @@ class _RoutesScreenState extends State<RoutesScreen> {
 
   /// The route being followed, tracked here after Follow and Stop.
   String? _activeId;
+
+  /// The followed route's next point, as the page shows it.
+  int? _next;
 
   /// The followed route's summary, kept even when it is not on a loaded
   /// page; it is shown first and never repeated below.
@@ -212,11 +221,18 @@ class _RoutesScreenState extends State<RoutesScreen> {
     return [...top, ..._routes.where((r) => top.every((t) => t.id != r.id))];
   }
 
-  Widget _legs(TextTheme text) {
+  Widget _legs(TextTheme text, {required bool following}) {
     final pts = _openRoute?.points ?? const <WaypointDto>[];
     if (pts.length < 2) {
       return Text('No legs', key: const Key('noLegs'), style: text.titleMedium);
     }
+    // Night has no dimmer red that still reads: there the weight alone says it.
+    final grey = Theme.of(context).extension<DhruvaColors>()?.stale;
+    // The leg being sailed ends at the next point; to the first point, the
+    // first leg stands for it.
+    final next = following ? _next : null;
+    final now = next == null ? null : (next < 1 ? 1 : next) - 1;
+    final done = next == null ? 0 : next - 1;
     return ValueListenableBuilder<BearingMode>(
       valueListenable: widget.bearings ?? _trueOnly,
       builder: (context, mode, _) => Column(
@@ -239,11 +255,14 @@ class _RoutesScreenState extends State<RoutesScreen> {
                 } catch (_) {
                   line = 'Leg ${i + 1}: no reading';
                 }
-                return Text(
-                  line,
-                  key: Key('leg_${_open}_$i'),
-                  style: text.titleMedium,
-                );
+                var style = text.titleMedium;
+                if (next != null) {
+                  style = style?.copyWith(
+                    color: i < done ? grey : null,
+                    fontWeight: i == now ? FontWeight.w700 : FontWeight.normal,
+                  );
+                }
+                return Text(line, key: Key('leg_${_open}_$i'), style: style);
               },
             ),
         ],
@@ -260,6 +279,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
     // Subscribe first, then read: a change in between arrives as an event.
     // An import adds routes while this page is open.
     _activeId = widget.activeId;
+    _next = widget.api.activeRouteNext();
     _sub = widget.api.events().listen((e) {
       if (e.kind == EngineEventKind.dataChanged && mounted) _reload();
     });
@@ -275,8 +295,12 @@ class _RoutesScreenState extends State<RoutesScreen> {
     final read = widget.readActiveId;
     if (!mounted || read == null) return;
     final now = read();
-    if (now == _activeId) return;
-    setState(() => _activeId = now);
+    final next = widget.api.activeRouteNext();
+    if (now == _activeId && next == _next) return;
+    setState(() {
+      _activeId = now;
+      _next = next;
+    });
     // A stopped route stays listed until the next reload, as after Stop.
     if (now != null) unawaited(_pin());
   }
@@ -363,7 +387,10 @@ class _RoutesScreenState extends State<RoutesScreen> {
     final route = await widget.api.getRoute(r.id);
     await widget.api.activateRoute(r.id);
     if (mounted) {
-      setState(() => _activeId = r.id);
+      setState(() {
+        _activeId = r.id;
+        _next = widget.api.activeRouteNext();
+      });
       await _pin();
     }
     widget.onActivate(route);
@@ -377,9 +404,17 @@ class _RoutesScreenState extends State<RoutesScreen> {
     if (mounted) setState(() => _activeId = read?.call());
   }
 
-  /// The Stop following button: narrow goes back to the chart, as Follow
-  /// does; the sidebar list stays.
-  void _stop() {
+  /// The Stop button asks first. Then narrow goes back to the chart, as
+  /// Follow does; the sidebar list stays.
+  Future<void> _stop(RouteSummaryDto r) async {
+    bool still() => _activeId == r.id;
+    final ok = await confirmStopFollowing(
+      context,
+      r.name,
+      changes: widget.changes,
+      still: still,
+    );
+    if (!ok || !mounted || !still()) return;
     final close = !_inSidebar(context);
     _stopOnly();
     if (close) Navigator.of(context).pop();
@@ -390,6 +425,18 @@ class _RoutesScreenState extends State<RoutesScreen> {
     final route = await widget.api.getRoute(r.id);
     if (mounted) widget.onShow?.call(route);
   });
+
+  /// Skip: off at the last point.
+  QuietAction _skip(RouteSummaryDto r) {
+    final next = _next;
+    return QuietAction(
+      key: Key('skip_${r.id}'),
+      label: 'Skip',
+      onPressed: next == null || next >= r.points - 1
+          ? null
+          : () => widget.onSkip?.call(r.id, next),
+    );
+  }
 
   Future<void> _delete(RouteSummaryDto r) async {
     final active = r.id == _activeId;
@@ -467,19 +514,21 @@ class _RoutesScreenState extends State<RoutesScreen> {
           return QuietRow(
             key: Key('routeRow_${r.id}'),
             title: r.name,
-            tag: active ? const Text('FOLLOWING') : null,
+            detailLead: active ? 'Following' : null,
+            mainFirst: !active,
             detail:
                 '${InstrumentStrip.distance(r.lengthNm)} nm · '
                 '${r.points} points',
             open: _open == r.id && _openRoute?.id == r.id,
             onTap: () => _tap(r),
-            body: _open == r.id ? _legs(text) : null,
+            body: _open == r.id ? _legs(text, following: active) : null,
             actions: [
               QuietAction(
                 key: Key('activate_${r.id}'),
-                label: active ? 'Stop following' : 'Follow',
-                onPressed: active ? _stop : () => _follow(r),
+                label: active ? 'Stop' : 'Follow',
+                onPressed: active ? () => _stop(r) : () => _follow(r),
               ),
+              if (active) _skip(r),
               if (!active && !_sidebar)
                 QuietAction(
                   key: Key('show_${r.id}'),

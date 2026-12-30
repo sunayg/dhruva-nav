@@ -23,6 +23,7 @@ import '../gpx/gpx_actions.dart';
 import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../layout/wide.dart';
+import '../routes/follow_line.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
 import '../routes/shown_route_bar.dart';
@@ -2647,6 +2648,73 @@ class _ChartScreenState extends State<ChartScreen> {
     _showFollowed();
   }
 
+  /// The line with the instruments, while a route is followed. It needs no
+  /// position and no status.
+  Widget? _followLine() {
+    final route = _activeRoute;
+    if (route == null) return null;
+    return FollowLine(
+      name: route.name,
+      next: widget.api.activeRouteNext(),
+      count: route.points.length,
+      onOpen: _openFollowed,
+      onStop: () => unawaited(_askStop(route)),
+    );
+  }
+
+  /// A tap on the line: Routes, which opens at the followed route.
+  void _openFollowed() {
+    // The chart's taps are for something else: one thing at a time.
+    if (_edit != null || _areaEdit != null || _placePick != null) return;
+    // Beside the chart: not a second Routes page over the first.
+    if (opensInSidebar(context)) _places?.popToMenu();
+    _openRoutes();
+  }
+
+  Future<void> _askStop(RouteDto route) async {
+    bool still() => _activeRoute?.id == route.id;
+    final ok = await confirmStopFollowing(
+      context,
+      route.name,
+      changes: _menuTick,
+      still: still,
+    );
+    if (ok && mounted && still()) _stopFollowingAndSay();
+  }
+
+  void _stopFollowingAndSay() {
+    final id = _activeRoute?.id;
+    _stopFollowing();
+    // Refused: the engine's reason has been said.
+    if (id != null && _activeRoute?.id != id) _say('Stopped following');
+  }
+
+  /// Skip and its Undo are on their way to the engine.
+  bool _skipping = false;
+
+  /// Go to point [to] instead of [from], the one the screen showed; the
+  /// engine refuses if that is no longer so.
+  Future<void> _skipTo(String id, int from, int to, {bool undo = false}) async {
+    if (_skipping) return;
+    _skipping = true;
+    final ok = await _tryAsync(() => widget.api.goToRoutePoint(id, from, to));
+    _skipping = false;
+    if (!ok || !mounted || undo) return;
+    // Skipped to a point already reached: that is an arrival.
+    if (widget.api.activeRouteId() != id) {
+      _say('Route finished');
+      return;
+    }
+    _say(
+      'Now to point ${to + 1}',
+      duration: const Duration(seconds: 8),
+      action: (
+        label: 'Undo',
+        onPressed: () => unawaited(_skipTo(id, to, from, undo: true)),
+      ),
+    );
+  }
+
   /// After a call or event that may have changed following: show the
   /// route the engine follows now, with its points, not the one the call
   /// meant to leave. If the engine cannot be read, keep the line rather
@@ -3496,10 +3564,9 @@ class _ChartScreenState extends State<ChartScreen> {
           onRouteDeleted: _routeDeleted,
           changes: _menuTick,
           readActiveId: () => _activeRoute?.id,
-          onStopFollowing: () {
-            // The page closes itself (or stays) as its own button decides.
-            _stopFollowing();
-          },
+          // The page closes itself (or stays) as its own button decides.
+          onStopFollowing: _stopFollowingAndSay,
+          onSkip: (id, from) => unawaited(_skipTo(id, from, from + 1)),
         ),
       ),
     );
@@ -3750,6 +3817,7 @@ class _ChartScreenState extends State<ChartScreen> {
                     onPositionTap: _openPositionPanel,
                     // With no position, a route's numbers are old ones too.
                     old: _old || _fix == null,
+                    followLine: _followLine(),
                   ),
                 ),
               ),
@@ -4595,11 +4663,14 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
         // Beside the chart the instruments leave the page room for its map
         // buttons (the MOB button above all), but never less than their
         // first row.
+        // Across the top the same holds: what is over the first row (the
+        // follow line among it) never takes the MOB button's room.
         maxHeight: math.max(
           0,
-          beside
-              ? math.min(h - t.height, math.max(floor, h - t.height - pageMin))
-              : h - t.height - keep,
+          math.min(
+            h - t.height - keep,
+            math.max(floor, h - t.height - math.max(keep, pageMin)),
+          ),
         ),
       ),
     );
