@@ -271,6 +271,36 @@ void main() {
         expect(find.byKey(_ring), findsNothing);
       });
 
+      both('a hold on the handle takes the place, and drops no mark', (
+        tester,
+      ) async {
+        await start(tester, v);
+        final g = await tester.startGesture(screenOf(tester, _from));
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(find.byKey(_ring), findsOneWidget);
+        final want = placeAt(
+          tester,
+          screenOf(tester, _from) + const Offset(50, 0),
+        );
+        await g.moveBy(const Offset(50, 0));
+        await tester.pump(const Duration(milliseconds: 16));
+        await g.up();
+        await settle(tester);
+        expectSent(want);
+        expect((await api.listMarksPage(0, 1)).total, 0);
+      });
+
+      both('a hold let go in place moves nothing', (tester) async {
+        await start(tester, v);
+        final g = await tester.startGesture(screenOf(tester, _from));
+        await tester.pump(const Duration(milliseconds: 700));
+        await g.up();
+        await settle(tester);
+        expect(api.uiActions, isEmpty);
+        expect((await api.listMarksPage(0, 1)).total, 0);
+        expect(find.byKey(_ring), findsNothing);
+      });
+
       both('a pinch starting on the handle zooms the chart', (tester) async {
         await start(tester, v);
         final zoom = camera(tester).zoom;

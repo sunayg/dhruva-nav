@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -14,6 +16,8 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -90,7 +94,122 @@ List<WaypointDto> _grid(int n) {
   ];
 }
 
+/// The real icon font: the test one has none of the glyphs' shapes.
+Future<void> loadMaterialIcons() async {
+  final root = Platform.environment['FLUTTER_ROOT']!;
+  final file = File(
+    '$root/bin/cache/artifacts/material_fonts/MaterialIcons-Regular.otf',
+  );
+  final loader = FontLoader('MaterialIcons')
+    ..addFont(file.readAsBytes().then((b) => ByteData.view(b.buffer)));
+  await loader.load();
+}
+
+/// One symbol of each kind of point: the pin and MOB tips, the flag's foot,
+/// and one that sits by its middle.
+const _spots = <(String?, IconData)>[
+  (null, Icons.place),
+  ('mob', Icons.place_outlined),
+  ('flag', Icons.flag),
+  ('anchor', Icons.anchor),
+];
+
+const _at = LatLonDto(lat: 18.92, lon: 72.83);
+
+WaypointDto _spot(int i, {String? name}) => WaypointDto(
+  id: 's$i',
+  name: name ?? 'Spot $i',
+  pos: _at,
+  sym: _spots[i].$1,
+);
+
+/// The point of the drawn symbol of mark `s[i]` that must be on its place.
+Offset _drawnPoint(WidgetTester tester, int i) {
+  final rect = tester.getRect(
+    find.descendant(
+      of: find.byKey(Key('mark_s$i')),
+      matching: find.byIcon(_spots[i].$2),
+    ),
+  );
+  expect(rect.width, closeTo(44, 1e-6));
+  expect(rect.height, closeTo(44, 1e-6));
+  final f = markSymbolPoint(markSymbolFor(_spots[i].$1));
+  return rect.topLeft + Offset(f.dx * rect.width, f.dy * rect.height);
+}
+
+void _expectOnPlace(
+  WidgetTester tester,
+  MapController map,
+  int i, {
+  String? reason,
+}) {
+  final want =
+      tester.getTopLeft(find.byType(FlutterMap)) +
+      map.camera.latLngToScreenOffset(LatLng(_at.lat, _at.lon));
+  final got = _drawnPoint(tester, i);
+  expect(got.dx, closeTo(want.dx, 0.5), reason: reason);
+  expect(got.dy, closeTo(want.dy, 0.5), reason: reason);
+}
+
 void main() {
+  setUpAll(loadMaterialIcons);
+
+  test('mark_symbol_points', () {
+    expect(markSymbolPoint(MarkSymbol.pin), const Offset(0.5, 22 / 24));
+    expect(markSymbolPoint(MarkSymbol.mob), const Offset(0.5, 22 / 24));
+    expect(markSymbolPoint(MarkSymbol.flag), const Offset(6 / 24, 21 / 24));
+    for (final s in MarkSymbol.values) {
+      if (const [MarkSymbol.pin, MarkSymbol.mob, MarkSymbol.flag].contains(s)) {
+        continue;
+      }
+      expect(markSymbolPoint(s), const Offset(0.5, 0.5), reason: s.name);
+    }
+  });
+
+  // Against the font itself, so a changed glyph is noticed.
+  for (final (sym, icon) in _spots.take(3)) {
+    testWidgets('the_${sym ?? 'pin'}_glyph_ends_at_its_point', (tester) async {
+      const size = 480.0;
+      final boundary = GlobalKey();
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Center(
+            child: RepaintBoundary(
+              key: boundary,
+              child: Icon(icon, size: size, color: const Color(0xFF000000)),
+            ),
+          ),
+        ),
+      );
+      final pixels = await tester.runAsync(() async {
+        final render =
+            boundary.currentContext!.findRenderObject()!
+                as RenderRepaintBoundary;
+        final ui.Image image = await render.toImage();
+        expect((image.width, image.height), (480, 480));
+        final data = await image.toByteData();
+        image.dispose();
+        return data!;
+      });
+      bool painted(int x, int y) =>
+          pixels!.getUint8((y * 480 + x) * 4 + 3) > 127;
+      var last = -1;
+      for (var y = 0; y < 480; y++) {
+        for (var x = 0; x < 480; x++) {
+          if (painted(x, y)) last = y;
+        }
+      }
+      final xs = [
+        for (var x = 0; x < 480; x++)
+          if (painted(x, last)) x,
+      ];
+      final f = markSymbolPoint(markSymbolFor(sym));
+      expect((last + 1) / size, closeTo(f.dy, 0.015));
+      expect((xs.first + xs.last + 1) / 2 / size, closeTo(f.dx, 0.015));
+    });
+  }
+
   test('sym_icon_table', () {
     // OpenCPN's name, and Garmin's, in any case.
     expect(markSymbolFor('anchor'), MarkSymbol.anchor);
@@ -185,6 +304,160 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(delete);
     await tester.pumpAndSettle();
+  }
+
+  /// The marks layer alone on a map, so very large text meets nothing else.
+  Future<void> pumpLayer(
+    WidgetTester tester,
+    _Run run,
+    MapController map, {
+    bool hideMobNames = false,
+    void Function(WaypointDto)? onTap,
+  }) async {
+    if (run == _Run.linux) {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: DhruvaTheme.of(
+          ColourModeDto.day,
+          density: run == _Run.comfortable
+              ? UiDensity.comfortable
+              : UiDensity.compact,
+        ),
+        home: Scaffold(
+          body: FlutterMap(
+            mapController: map,
+            options: MapOptions(
+              initialCenter: LatLng(_at.lat, _at.lon),
+              initialZoom: 14,
+            ),
+            children: [
+              MarksLayer(
+                api: api,
+                version: 0,
+                hideMobNames: hideMobNames,
+                onTap: onTap ?? (_) {},
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await settle(tester);
+  }
+
+  for (final run in _Run.values) {
+    group('mark places (${run.name})', () {
+      for (var i = 0; i < _spots.length; i++) {
+        final sym = _spots[i].$1 ?? 'pin';
+
+        testWidgets('${sym}_is_on_its_position_at_every_zoom', (tester) async {
+          api.waypoints.add(_spot(i));
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(tester, run, ColourModeDto.day, map: map);
+          for (final zoom in [9.0, 11.0, 14.0, 17.0]) {
+            map.move(LatLng(_at.lat + 0.0007, _at.lon - 0.0005), zoom);
+            await settle(tester);
+            expect(
+              find.text('Spot $i'),
+              zoom >= marksLabelZoom ? findsOneWidget : findsNothing,
+            );
+            _expectOnPlace(tester, map, i, reason: 'zoom $zoom');
+          }
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        testWidgets('${sym}_stays_put_with_large_text', (tester) async {
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          // A script with taller letters than Latin.
+          api.waypoints.add(_spot(i, name: 'बंदरगाह ཨོཾ'));
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpLayer(tester, run, map);
+          // Changed while the mark is already drawn.
+          for (final scale in [2.0, 3.0, 1.0, 3.0]) {
+            tester.platformDispatcher.textScaleFactorTestValue = scale;
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
+            expect(tester.takeException(), isNull, reason: 'scale $scale');
+            _expectOnPlace(tester, map, i, reason: 'scale $scale');
+            // The box holds the whole name, so all of it can be tapped.
+            expect(
+              tester.getRect(find.byKey(Key('mark_s$i'))).bottom,
+              greaterThanOrEqualTo(
+                tester.getRect(find.text('बंदरगाह ཨོཾ')).bottom - 0.5,
+              ),
+              reason: 'scale $scale',
+            );
+          }
+          // And drawn large from the start, at a zoom without names.
+          map.move(LatLng(_at.lat, _at.lon), 9);
+          await settle(tester);
+          _expectOnPlace(tester, map, i);
+          expect(tester.takeException(), isNull);
+          debugDefaultTargetPlatformOverride = null;
+        });
+
+        testWidgets('${sym}_and_its_name_open_the_mark', (tester) async {
+          api.waypoints.add(_spot(i));
+          final map = MapController();
+          addTearDown(map.dispose);
+          final tapped = <String>[];
+          await pumpLayer(tester, run, map, onTap: (m) => tapped.add(m.id));
+          await tester.tapAt(
+            _drawnPoint(tester, i) -
+                Offset(0, markSymbolPoint(markSymbolFor(_spots[i].$1)).dy * 8),
+          );
+          await tester.tap(find.text('Spot $i'));
+          await tester.pump(const Duration(milliseconds: 500));
+          expect(tapped, ['s$i', 's$i']);
+          expect(tester.getSize(find.byKey(Key('mark_s$i'))).width, 120);
+          debugDefaultTargetPlatformOverride = null;
+        });
+      }
+
+      // "Mark here" puts a mark under the boat: the boat takes no taps.
+      for (final i in [0, 3]) {
+        final sym = _spots[i].$1 ?? 'pin';
+        testWidgets('a_${sym}_under_the_boat_still_opens', (tester) async {
+          api.waypoints.add(_spot(i));
+          api.fix = const PositionFixDto(
+            pos: _at,
+            sogKn: 0,
+            accuracyM: 5,
+            timeMs: 1766000000000,
+            source: FixSourceDto.device,
+          );
+          final map = MapController();
+          addTearDown(map.dispose);
+          await pumpApp(tester, run, ColourModeDto.day, map: map);
+          map.move(LatLng(_at.lat, _at.lon), 14);
+          await settle(tester);
+          final boat = tester.getRect(find.byKey(const Key('boat')));
+          await tester.tapAt(boat.center - const Offset(0, 8));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('markRename')), findsOneWidget);
+          debugDefaultTargetPlatformOverride = null;
+        });
+      }
+
+      testWidgets('a_hidden_mob_name_does_not_move_the_pin', (tester) async {
+        api.waypoints.add(_spot(1));
+        final map = MapController();
+        addTearDown(map.dispose);
+        await pumpLayer(tester, run, map);
+        final before = _drawnPoint(tester, 1);
+        await pumpLayer(tester, run, map, hideMobNames: true);
+        expect(find.text('Spot 1'), findsNothing);
+        expect(_drawnPoint(tester, 1), before);
+        _expectOnPlace(tester, map, 1);
+        // No name, so no room for one.
+        expect(tester.getSize(find.byKey(const Key('mark_s1'))).height, 48);
+        debugDefaultTargetPlatformOverride = null;
+      });
+    });
   }
 
   for (final run in _Run.values) {

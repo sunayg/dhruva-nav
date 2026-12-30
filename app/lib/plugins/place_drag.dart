@@ -146,7 +146,9 @@ class _PlaceDragLayerState extends State<PlaceDragLayer> {
   Future<void> _end() async {
     final d = _drag;
     if (_gone || d == null) return;
-    if (widget.blocked()) {
+    // Held and let go where it was: nothing to send.
+    final still = (d.at + d.grab - _onScreen(d.place.at)).distance < 1;
+    if (still || widget.blocked()) {
       setState(() => _drag = null);
       return;
     }
@@ -260,11 +262,15 @@ class _PlaceDragLayerState extends State<PlaceDragLayer> {
 
 /// A [PointDragRecognizer] a mouse can use (the chart takes a mouse drag
 /// after a far shorter way than a finger's), and one that gives way when a
-/// second finger comes down before the drag: that is a pinch.
+/// second finger comes down before the drag: that is a pinch. A hold takes the
+/// place too, before the chart's own long press would.
 class _PlaceDragRecognizer extends PointDragRecognizer {
   int? _first;
   bool _watching = false;
   bool _dragging = false;
+
+  static const _holdTime = Duration(milliseconds: 400);
+  Timer? _hold;
 
   /// The pointer was taken away, not lifted.
   bool cancelled = false;
@@ -279,12 +285,14 @@ class _PlaceDragRecognizer extends PointDragRecognizer {
       _from = _to = event.position;
       _watching = true;
       GestureBinding.instance.pointerRouter.addGlobalRoute(_watch);
+      _hold = Timer(_holdTime, () => resolve(GestureDisposition.accepted));
     }
     super.addAllowedPointer(event);
   }
 
   void _watch(PointerEvent e) {
     if (e is PointerDownEvent && e.pointer != _first && !_dragging) {
+      _hold?.cancel();
       resolve(GestureDisposition.rejected);
     }
   }
@@ -316,6 +324,8 @@ class _PlaceDragRecognizer extends PointDragRecognizer {
 
   void _unwatch() {
     _first = null;
+    _hold?.cancel();
+    _hold = null;
     if (!_watching) return;
     _watching = false;
     GestureBinding.instance.pointerRouter.removeGlobalRoute(_watch);
