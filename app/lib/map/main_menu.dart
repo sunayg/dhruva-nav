@@ -16,8 +16,13 @@ import '../widgets/segments.dart';
 enum MenuPlace { charts, marks, routes, tracks, settings }
 
 /// A row the menu shows after its own places: one per panel a plugin
-/// offers. [id] keys the row (`menuExtra_<id>`).
-typedef MenuExtra = ({String id, String label, VoidCallback onTap});
+/// offers. [id] keys the row (`menuExtra_<id>`); [icon] is the plugin's.
+typedef MenuExtra = ({
+  String id,
+  String label,
+  IconData icon,
+  VoidCallback onTap,
+});
 
 /// How the Drop anchor button shows.
 enum AnchorButton { hidden, needsBoatGps, ready, armed }
@@ -148,7 +153,7 @@ class MainMenu extends StatelessWidget {
           contentPadding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
           horizontalTitleGap: sizes.gapSmall,
           minLeadingWidth: 0,
-          leading: const Icon(Icons.extension),
+          leading: Icon(x.icon),
           title: Text(x.label),
           trailing: const Icon(Icons.chevron_right),
           onTap: x.onTap,

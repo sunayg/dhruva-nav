@@ -45,6 +45,8 @@ class RoutingSim extends SimPlugin {
   @override
   String get name => 'Weather routing';
   @override
+  String get icon => 'fork';
+  @override
   List<PermissionDto> get permissions => const [
     PermissionDto.position,
     PermissionDto.propose,

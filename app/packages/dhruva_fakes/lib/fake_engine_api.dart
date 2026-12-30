@@ -2546,6 +2546,7 @@ class FakeEngineApi extends EngineApi {
     _plugins[m.id] = _FakePlugin(
       id: m.id,
       name: m.name,
+      icon: m.icon,
       version: m.version,
       author: m.author,
       licence: m.licence,
@@ -3232,6 +3233,7 @@ class _FakePlugin {
   _FakePlugin({
     required this.id,
     required this.name,
+    required this.icon,
     required this.version,
     required this.author,
     required this.licence,
@@ -3245,6 +3247,7 @@ class _FakePlugin {
 
   final String id;
   final String name;
+  final String? icon;
   final String version;
   final String author;
   final String licence;
@@ -3262,6 +3265,7 @@ class _FakePlugin {
   PluginInfoDto dto() => PluginInfoDto(
     id: id,
     name: name,
+    icon: icon,
     version: version,
     author: author,
     licence: licence,

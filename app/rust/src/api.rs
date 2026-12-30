@@ -4435,6 +4435,8 @@ pub struct PluginPermissionDto {
 pub struct PluginInfoDto {
     pub id: String,
     pub name: String,
+    /// The icon name the plugin asks for; the app may not know it.
+    pub icon: Option<String>,
     pub version: String,
     pub author: String,
     pub licence: String,
@@ -4471,6 +4473,7 @@ impl From<dhruva_engine::PluginInfo> for PluginInfoDto {
         PluginInfoDto {
             id: i.id,
             name: i.name,
+            icon: i.icon,
             version: i.version,
             author: i.author,
             licence: i.licence,
@@ -4520,6 +4523,8 @@ pub enum TrustDto {
 pub struct PluginManifestDto {
     pub id: String,
     pub name: String,
+    /// The icon name the plugin asks for; the app may not know it.
+    pub icon: Option<String>,
     pub version: String,
     /// The plugin API it was written for.
     pub api: String,
@@ -4583,6 +4588,7 @@ impl From<dhruva_engine::InstallOffer> for InstallOfferDto {
             manifest: PluginManifestDto {
                 id: m.id,
                 name: m.name,
+                icon: m.icon,
                 version: m.version.to_string(),
                 api: m.api.to_string(),
                 author: m.author,
@@ -8427,6 +8433,7 @@ mod tests {
         let info = dhruva_engine::PluginInfo {
             id: "a.b".into(),
             name: "Rings".into(),
+            icon: Some("wind".into()),
             version: "1.2.3".into(),
             author: "Me".into(),
             licence: "MIT".into(),
@@ -8450,6 +8457,7 @@ mod tests {
         assert!(!d.permissions[0].granted);
         assert_eq!(d.host, PluginHostDto::Other);
         assert!(d.notices_muted);
+        assert_eq!(d.icon.as_deref(), Some("wind"));
 
         let manifest = dhruva_engine::plugins::package::Manifest {
             id: "a.b".into(),
@@ -8460,6 +8468,7 @@ mod tests {
             licence: "MIT".into(),
             source: None,
             description: "Rings".into(),
+            icon: Some("fork".into()),
             permissions: vec![(proto::Permission::Position, "Where you are".into())],
             hosts: vec![
                 HostRule::Exact("api.example.org".into()),
@@ -8490,6 +8499,7 @@ mod tests {
         assert_eq!(d.storage_raised_from_bytes, None);
         assert_eq!(d.key_fingerprint, None);
         assert_eq!(d.manifest.version, "1.2.3");
+        assert_eq!(d.manifest.icon.as_deref(), Some("fork"));
         assert!(d.position_and_network);
 
         // A draft hash is exactly 32 bytes.

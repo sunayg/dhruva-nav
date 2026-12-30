@@ -182,6 +182,9 @@ pub struct Manifest {
     pub licence: String,
     pub source: Option<String>,
     pub description: String,
+    /// The name of an icon for the plugin: 1 to 32 of a-z, 0-9 and `-`, a
+    /// letter first. Only the app knows which names it can draw.
+    pub icon: Option<String>,
     /// Sorted by permission name; each with the plugin's reason.
     pub permissions: Vec<(Permission, String)>,
     /// Host names (HTTPS on port 443 only; there is no plain HTTP).
@@ -657,6 +660,8 @@ struct RawManifest {
     source: Option<String>,
     #[serde(default)]
     description: String,
+    /// Any TOML type: a bad icon never refuses a package.
+    icon: Option<toml::Value>,
     #[serde(default)]
     permissions: BTreeMap<String, String>,
     network: Option<RawNetwork>,
@@ -708,6 +713,18 @@ fn valid_id(id: &str) -> bool {
                     c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-' || *c == b'_'
                 })
         })
+}
+
+/// The `icon` value if it has the shape of a name, else nothing.
+fn icon_name(v: toml::Value) -> Option<String> {
+    let toml::Value::String(s) = v else {
+        return None;
+    };
+    let ok = s.len() <= 32
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
+    ok.then_some(s)
 }
 
 fn permission_from_name(n: &str) -> Option<Permission> {
@@ -847,6 +864,7 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, PackageError> {
         licence: raw.licence,
         source: raw.source,
         description: raw.description,
+        icon: raw.icon.and_then(icon_name),
         permissions,
         hosts,
         memory_bytes: mem * 1024 * 1024,

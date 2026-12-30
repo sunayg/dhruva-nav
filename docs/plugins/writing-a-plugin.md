@@ -662,6 +662,14 @@ Rules the installer checks:
 - `name` up to 60 characters; `author` up to 100; `description` up to 1000.
 - `version` and `api` are semver.
 - `licence` is an SPDX expression, or `LicenseRef-Proprietary`.
+- `icon` is optional: one of the names below, as in `icon = "wind"`. Dhruva
+  shows it by your plugin's name. It is drawn in one colour, which Dhruva
+  chooses for Day, Dusk and Night. No name, or one that this Dhruva does not
+  know, shows a puzzle piece; it never stops an install.
+  The icon names: `wind`, `cloud`, `rain`, `sun`, `moon`, `snow`,
+  `thermometer`, `fork`, `sailboat`, `compass`, `globe`, `satellite`,
+  `radio`, `phone`, `people`, `camera`, `book`, `list`, `calendar`, `clock`,
+  `chart`, `gauge`, `ruler`, `calculator`, `fuel`, `battery`, `tools`, `star`.
 - `source` is a web address, required unless the licence is proprietary.
 - Write `id`, `name`, `version` and the other top-level values as plain
   `key = "value"` lines; `scripts/pack-plugin.sh` reads `id` and `version`

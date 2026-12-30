@@ -7,6 +7,7 @@ import '../layout/sidebar.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
 import 'clear_dialog.dart';
+import 'icon_title.dart';
 import 'simulator_banner.dart';
 import 'wrong_text.dart';
 
@@ -19,12 +20,16 @@ class DhruvaPage extends StatelessWidget {
     required this.title,
     required this.child,
     this.actions = const [],
+    this.icon,
   });
 
   final EngineApi api;
   final String title;
   final Widget child;
   final List<Widget> actions;
+
+  /// Decoration before the title, shown where the title has room for it.
+  final IconData? icon;
 
   @override
   Widget build(BuildContext context) {
@@ -63,10 +68,10 @@ class DhruvaPage extends StatelessWidget {
                 ),
                 SizedBox(width: sizes.pageHeaderPad),
                 Expanded(
-                  child: Text(
-                    title,
+                  child: IconTitle(
+                    icon: icon,
+                    title: title,
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     style: sizes.pageTitle(Theme.of(context).textTheme),
                   ),
                 ),
@@ -115,8 +120,9 @@ class DhruvaPage extends StatelessWidget {
                       ),
                       SizedBox(width: DhruvaSizes.of(context).pageHeaderPad),
                       Expanded(
-                        child: Text(
-                          title,
+                        child: IconTitle(
+                          icon: icon,
+                          title: title,
                           style: DhruvaSizes.of(context)
                               .pageTitle(Theme.of(context).textTheme),
                         ),

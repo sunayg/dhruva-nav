@@ -97,6 +97,8 @@ pub(crate) struct Held {
 pub struct PluginInfo {
     pub id: String,
     pub name: String,
+    /// The icon name from the installed `plugin.toml`, if it has one.
+    pub icon: Option<String>,
     pub version: String,
     pub author: String,
     pub licence: String,
@@ -216,7 +218,7 @@ struct Widening {
 ///   built for; it only has to be one the host supports, and grants
 ///   nothing), `author` (a different *signing key* is `Trust::DifferentKey`,
 ///   which has its own warning), `licence` (picks which host process runs
-///   the plugin, and grants nothing), `source`, `description`, and `files`
+///   the plugin, and grants nothing), `source`, `description`, `icon` (a picture's name), and `files`
 ///   (the code's hash: new code on every update is what an update is).
 fn widening(old: Option<&Installed>, m: &Manifest) -> Widening {
     let Manifest {
@@ -228,6 +230,7 @@ fn widening(old: Option<&Installed>, m: &Manifest) -> Widening {
         licence: _,
         source: _,
         description: _,
+        icon: _,
         permissions,
         hosts,
         memory_bytes,
@@ -660,6 +663,7 @@ pub(crate) fn list(m: &PluginManager) -> Vec<PluginInfo> {
             name: manifest
                 .as_ref()
                 .map_or_else(|| row.id.clone(), |mf| mf.name.clone()),
+            icon: manifest.as_ref().and_then(|mf| mf.icon.clone()),
             author: manifest
                 .as_ref()
                 .map_or_else(String::new, |mf| mf.author.clone()),

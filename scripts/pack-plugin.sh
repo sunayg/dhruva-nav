@@ -36,7 +36,7 @@ done
 
 # The top-level keys and tables of plugin.toml that Dhruva reads ([files] is
 # added below). Keep in step with RawManifest in the engine's package.rs.
-known="id name version api author licence source description memory_mib storage_mib permissions network"
+known="id name version api author licence source description icon memory_mib storage_mib permissions network"
 
 # The first top-level key or table that is not in $known. It follows strings,
 # comments and brackets, so that text inside them is not read as a key. It
