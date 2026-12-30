@@ -912,6 +912,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required int max,
   });
 
+  /// Take back the last move of a MOB mark. A mark first placed by hand
+  /// goes back to pending.
+  void undoMobMove({required String id});
+
   VariationDto variationAt({required double lat, required double lon});
 
   /// The draw list of one vector band for one tile, or null when it draws
@@ -964,9 +968,10 @@ class AnchorConfigDto {
 }
 
 /// Anchor watch state. Which fields are set depends on `kind`:
-/// Watching: `distance_m`, `bearing_deg`; Dragging: `distance_m`;
+/// Watching and Dragging: `distance_m`, `bearing_deg`;
 /// GpsLost: `since_ms`; PoorAccuracy: `accuracy_m` (`None` when the GPS
-/// reported no usable accuracy).
+/// reported no usable accuracy). GpsLost and PoorAccuracy also carry the
+/// last good `distance_m` and `bearing_deg`, if there was a good fix.
 class AnchorStateDto {
   final AnchorStateKind kind;
 

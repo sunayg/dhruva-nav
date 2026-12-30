@@ -831,7 +831,7 @@ void main() {
       reason: 'the screen cannot be closed while the sound may be on',
     );
     expect(
-      find.text('Alarm stopped'),
+      find.text('Anchor watch is off'),
       findsNothing,
       reason: 'must not look stopped while it may still be playing',
     );
@@ -1083,12 +1083,42 @@ void main() {
       // Fixes come back, outside the circle: the engine holds GpsLost.
       api.emitFix(fixAt(15.001, 73.8));
       await tester.pump(const Duration(milliseconds: 100));
-      expect(
-        find.textContaining('OUTSIDE ANCHOR CIRCLE — GPS was lost'),
-        findsWidgets,
-      );
+      expect(find.text('OUTSIDE ANCHOR CIRCLE'), findsOneWidget);
+      expect(find.text('GPS was lost'), findsOneWidget);
       expect(find.textContaining('111 m'), findsWidgets);
-      expect(find.textContaining('no position for 30 seconds'), findsNothing);
+      expect(find.text('No position for 30 seconds'), findsNothing);
+    });
+
+    testWidgets('a_held_alarm_with_a_new_distance_still_says_outside', (
+      tester,
+    ) async {
+      await armed(tester);
+      api.emitAnchor(gpsLost);
+      await tester.pump(const Duration(milliseconds: 100));
+      api.emitFix(fixAt(15.001, 73.8));
+      await tester.pump(const Duration(milliseconds: 100));
+      final told = service.alarms.length;
+      // The engine holds the same alarm, now with the newest distance.
+      for (final (lat, m) in [(15.0012, 133.0), (15.0014, 155.0)]) {
+        api.emitFix(fixAt(lat, 73.8));
+        api.emitAnchor(
+          AnchorStateDto(
+            kind: AnchorStateKind.gpsLost,
+            isAlarm: true,
+            sinceMs: gpsLost.sinceMs,
+            distanceM: m,
+            bearingDeg: 0,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(
+          find.textContaining('OUTSIDE ANCHOR CIRCLE — GPS was lost'),
+          findsWidgets,
+        );
+        expect(find.textContaining('no position for 30 seconds'), findsNothing);
+      }
+      // The notification alerted once, not again for every distance.
+      expect(service.alarms.length, told);
     });
 
     testWidgets('fix_inside_circle_does_not_say_outside', (tester) async {

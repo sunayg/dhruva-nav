@@ -26,7 +26,17 @@ class MapButtons extends StatelessWidget {
     required this.onMenu,
     required this.onCentre,
     required this.onMob,
+    this.placing = false,
+    this.lift = 0,
   });
+
+  /// A MOB mark is being placed by hand: the other buttons step aside, and
+  /// MOB stays where it was.
+  final bool placing;
+
+  /// While [placing], how much shorter the box is than it was before (the
+  /// panel is taller than the instruments), so MOB can keep its place.
+  final double lift;
 
   final VoidCallback onGroup;
 
@@ -63,12 +73,20 @@ class MapButtons extends StatelessWidget {
   /// Menu and Centre: the buttons under the group button.
   static const _toolbar = 2;
 
-  /// The top of MOB in a box of [height] (the room [MapButtons] is given):
-  /// it sits above the others at the box's foot, or at the box's top when
-  /// the buttons wrap into columns.
-  static double mobTop(DhruvaSizes sizes, double height) {
-    final p = _Plan(sizes, height, double.infinity, _toolbar);
-    return p.wraps ? 0 : height - _Plan.oneColumn(sizes, _toolbar);
+  /// The top of MOB in a box of [height] × [width] (the room [MapButtons]
+  /// is given): MOB is the first in the column at the right, which sits at
+  /// the box's foot. At the box's top where the other buttons scroll.
+  static double mobTop(DhruvaSizes sizes, double height, double width) {
+    final p = _Plan(sizes, height, width, _toolbar);
+    if (p.scrolls) return 0;
+    if (!p.wraps) return height - _Plan.oneColumn(sizes, _toolbar);
+    var column = 0.0;
+    for (final (h, _) in _items(sizes, _toolbar)) {
+      final next = column == 0 ? h : column + p.spacing + h;
+      if (column > 0 && next > height) break;
+      column = next;
+    }
+    return height - column;
   }
 
   /// Distance from the chart's right and bottom edges.
@@ -91,6 +109,21 @@ class MapButtons extends StatelessWidget {
     );
   }
 
+  /// The height and width of each thing in the columns, MOB first, at the
+  /// sizes the buttons have when they wrap.
+  static List<(double, double)> _items(DhruvaSizes sizes, int toolbar) {
+    final small = sizes.isCompact ? sizes.fab : sizes.squeezedButton;
+    return [
+      (sizes.mobButton, sizes.mobButton),
+      if (sizes.isCompact) ...[
+        (small, small),
+        (toolbar * sizes.fab, sizes.fab),
+      ] else ...[
+        for (var i = 0; i < toolbar + 1; i++) (small, small),
+      ],
+    ];
+  }
+
   /// The width the buttons take when they wrap into columns of [height]:
   /// each column holds what fits (as the Wrap packs them), and is as wide as
   /// its widest button.
@@ -101,18 +134,8 @@ class MapButtons extends StatelessWidget {
     double gap,
     int toolbar,
   ) {
-    final small = sizes.isCompact ? sizes.fab : sizes.squeezedButton;
-    final items = <(double, double)>[
-      (sizes.mobButton, sizes.mobButton),
-      if (sizes.isCompact) ...[
-        (small, small),
-        (toolbar * sizes.fab, sizes.fab),
-      ] else ...[
-        for (var i = 0; i < toolbar + 1; i++) (small, small),
-      ],
-    ];
     var width = 0.0, runWidth = 0.0, used = 0.0;
-    for (final (h, w) in items) {
+    for (final (h, w) in _items(sizes, toolbar)) {
       if (used > 0 && used + spacing + h > height) {
         width += runWidth + gap;
         runWidth = 0;
@@ -153,6 +176,24 @@ class MapButtons extends StatelessWidget {
         child: MobButton(onPressed: onMob),
       ),
     );
+    if (placing) {
+      // Where MOB was, worked out from the box as it was; never past the
+      // foot of the box (the panel is under it).
+      final top = math.max(
+        0.0,
+        math.min(
+          MapButtons.mobTop(sizes, height + lift, width),
+          height - sizes.mobButton,
+        ),
+      );
+      return Align(
+        alignment: Alignment.topRight,
+        child: Padding(
+          padding: EdgeInsets.only(top: top),
+          child: mob,
+        ),
+      );
+    }
     final group = GroupButton(
       key: const Key('groupButton'),
       onPressed: onGroup,

@@ -177,6 +177,7 @@ Future<bool> confirmDelete(
   required String title,
   required String body,
   String confirmLabel = 'Delete',
+  String cancelLabel = 'Cancel',
 }) async {
   final ok = await showClearDialog<bool>(
     context: context,
@@ -191,7 +192,7 @@ Future<bool> confirmDelete(
             minimumSize: DhruvaSizes.of(dialog).dialogButton,
           ),
           onPressed: () => Navigator.of(dialog).pop(false),
-          child: const Text('Cancel'),
+          child: Text(cancelLabel),
         ),
         TextButton(
           key: const Key('confirmDeleteButton'),

@@ -88,32 +88,38 @@ String? mobCauseNotice(MobAlarmCause? c) => switch (c) {
 };
 
 /// The alarm block's title and line on the MOB screen. A null cause is the
-/// failed-stop block.
-({String title, String line}) mobCauseText(MobAlarmCause? c, MobStateDto s) =>
-    switch (c) {
-      null => mobSoundMayBeOnBlock,
-      MobAlarmCause.press => (
-        title: 'MOB MARKED',
-        line: 'Keep pointing at them.',
-      ),
-      MobAlarmCause.secondMark => (
-        title: 'MOB ${_targetNumber(s)} MARKED',
-        line: 'The arrow now points to MOB ${_targetNumber(s)}.',
-      ),
-      MobAlarmCause.gpsLost => (
-        title: 'GPS LOST',
-        line: 'Arrow and numbers are from the last fix.',
-      ),
-      MobAlarmCause.poorAccuracy => (title: 'GPS POOR', line: _poorLine(s)),
-      MobAlarmCause.stateLost => (
-        title: 'SAVED MOB LOST',
-        line: 'Mark again if still needed.',
-      ),
-      MobAlarmCause.monitorLost => (
-        title: 'MOB NOT MONITORED',
-        line: 'Restart Dhruva.',
-      ),
-    };
+/// failed-stop block. With no position there is no arrow and no number, so
+/// no line speaks of one.
+({String title, String line}) mobCauseText(
+  MobAlarmCause? c,
+  MobStateDto s,
+) => switch (c) {
+  null => mobSoundMayBeOnBlock,
+  MobAlarmCause.press || MobAlarmCause.secondMark when mobNeedsPlacing(s) => (
+    title: 'MOB ${_targetNumber(s)}, NO POSITION',
+    line: 'Keep pointing at them.',
+  ),
+  MobAlarmCause.press => (title: 'MOB MARKED', line: 'Keep pointing at them.'),
+  MobAlarmCause.secondMark => (
+    title: 'MOB ${_targetNumber(s)} MARKED',
+    line: 'The arrow now points to MOB ${_targetNumber(s)}.',
+  ),
+  MobAlarmCause.gpsLost => (
+    title: 'GPS LOST',
+    line: mobNeedsPlacing(s)
+        ? 'MOB ${_targetNumber(s)} has no position yet.'
+        : 'Arrow and numbers are from the last fix.',
+  ),
+  MobAlarmCause.poorAccuracy => (title: 'GPS POOR', line: _poorLine(s)),
+  MobAlarmCause.stateLost => (
+    title: 'SAVED MOB LOST',
+    line: 'Mark again if still needed.',
+  ),
+  MobAlarmCause.monitorLost => (
+    title: 'MOB NOT MONITORED',
+    line: 'Restart Dhruva.',
+  ),
+};
 
 /// The notification's title and body.
 ({String title, String body}) mobNotificationText(
@@ -195,6 +201,10 @@ String mobDistanceText(double nm) {
 String mobPositionText(LatLonDto p) =>
     '${formatLat(p.lat, decimals: 3)} ${formatLon(p.lon, decimals: 3)}';
 
+/// The position on two lines, for a narrow column.
+String mobPositionLines(LatLonDto p) =>
+    '${formatLat(p.lat, decimals: 3)}\n${formatLon(p.lon, decimals: 3)}';
+
 /// The bearing lines to show: one for True or Magnetic, two for Both. The
 /// magnetic value is the engine's (`bearingMagDeg`); null shows "—°M".
 List<String> mobBearingLines(MobGuidanceDto g, BearingMode mode) => [
@@ -250,8 +260,10 @@ List<String> mobUrgentNotices(MobWatch mob) {
   ];
 }
 
-/// The other notes about the MOB, after the numbers.
-List<String> mobOtherNotices(MobWatch mob) {
+/// The other notes about the MOB, after the numbers. With [onScreen], the
+/// ones the MOB screen already says in its figures (placed or moved by hand,
+/// no position, the last known one) are left out.
+List<String> mobOtherNotices(MobWatch mob, {bool onScreen = false}) {
   final s = mob.state;
   final target = mobTarget(s);
   final placed = target != null && target.placedByHand;
@@ -260,33 +272,129 @@ List<String> mobOtherNotices(MobWatch mob) {
     if (s.restored) mobRestoredText,
     if (target != null && target.simulated) mobSimulatedText,
     if (target != null && target.pos == null) ...[
-      if (mobMarkAgeS(s, target) >= mobGiveUpAfterS)
-        mobNoPositionText
-      else
-        mobPendingText,
-      if (target.lastKnown != null)
-        'Last known position, '
-            '${_minutes((target.lastKnownAgeS ?? 0) + mobMarkAgeS(s, target))}'
-            ' min old',
+      if (!onScreen) ...[
+        if (mobMarkAgeS(s, target) >= mobGiveUpAfterS)
+          mobNoPositionText
+        else
+          mobPendingText,
+        if (target.lastKnown != null) mobLastKnownText(s, target),
+      ],
     ] else if (s.guidance == null && target != null)
       mobWaitingForGpsText,
-    if (placed)
-      mobPlacedByHandText
-    else if (target != null && target.movedByHand)
-      mobMovedByHandText
-    else if (target != null && (target.filledLateS ?? 0) > 0)
+    if (placed) ...[
+      if (!onScreen) mobPlacedByHandText,
+    ] else if (target != null && target.movedByHand) ...[
+      if (!onScreen) mobMovedByHandText,
+    ] else if (target != null && (target.filledLateS ?? 0) > 0)
       'Marked ${_lateMinutes(target.filledLateS!)} min after the press',
   ];
 }
 
-/// Every note about the MOB that must be read, most urgent first. The
-/// screen shows them in one list.
-List<String> mobNotices(MobWatch mob) => [
+/// The notes the MOB screen shows, most urgent first.
+List<String> mobScreenNotices(MobWatch mob) => [
   ...mobUrgentNotices(mob),
-  ...mobOtherNotices(mob),
+  ...mobOtherNotices(mob, onScreen: true),
 ];
+
+/// "Last known position, 6 min old": its age now, not at the press.
+String mobLastKnownText(MobStateDto s, MobMarkDto m) =>
+    'Last known position, '
+    '${_minutes((m.lastKnownAgeS ?? 0) + mobMarkAgeS(s, m))} min old';
 
 int _lateMinutes(int seconds) {
   final m = _minutes(seconds);
   return m < 1 ? 1 : m;
+}
+
+/// Where the arrow points, in words: eight sectors of 45°, each centred on
+/// its direction. Relative to the course, or with [northUp] to the compass.
+String mobDirectionWords(double angleDeg, {required bool northUp}) {
+  const relative = [
+    'Ahead',
+    'Ahead, to starboard',
+    'To starboard',
+    'Behind, to starboard',
+    'Behind',
+    'Behind, to port',
+    'To port',
+    'Ahead, to port',
+  ];
+  const compass = [
+    'north',
+    'north-east',
+    'east',
+    'south-east',
+    'south',
+    'south-west',
+    'west',
+    'north-west',
+  ];
+  final i = (((angleDeg % 360 + 360) % 360 + 22.5) ~/ 45) % 8;
+  return northUp ? 'To the ${compass[i]}' : relative[i];
+}
+
+/// This close to the mark there is no direction to give.
+const mobAtMarkM = 10;
+
+/// The boat is at the mark: within [mobAtMarkM] by a live fix of good
+/// accuracy. Never with GPS lost or poor, silenced or not, nor when the
+/// numbers are [stale] (location off, the engine gone quiet).
+bool mobAtMark(MobStateDto s, {bool stale = false}) {
+  final g = s.guidance;
+  if (g == null || stale) return false;
+  final doubtful = s.causes.any(
+    (c) =>
+        c.kind == MobCauseKind.gpsLost || c.kind == MobCauseKind.poorAccuracy,
+  );
+  return !doubtful && g.distanceNm * _mPerNm <= mobAtMarkM;
+}
+
+/// The device GPS's words for location being off (DeviceGps).
+const _locationOff = 'Location is turned off on this device';
+
+/// Why there is no bearing to a mark that has a position: the device GPS's
+/// reason if it gave one, else that it is still looking.
+String mobNoGpsText(String? gpsOff) => switch (gpsOff) {
+  null => mobWaitingForGpsText,
+  _locationOff => 'Location is off on this device.',
+  final why => why.endsWith('.') ? why : '$why.',
+};
+
+/// Why the mark has no position. Location is called off only when [gpsOff]
+/// (the device GPS's reason) says so.
+String mobNoPositionReason(String? gpsOff, int ageS) {
+  if (gpsOff == _locationOff) {
+    return 'No position. Location is off on this device.';
+  }
+  if (gpsOff != null) {
+    final why = gpsOff.endsWith('.') ? gpsOff : '$gpsOff.';
+    return 'No position. $why';
+  }
+  return ageS >= mobGiveUpAfterS
+      ? 'No position.'
+      : 'No position yet. Looking for GPS.';
+}
+
+/// The question before a clear, which clears every mark.
+({String title, String body}) mobClearQuestion(List<MobMarkDto> marks) {
+  if (marks.isEmpty) return (title: 'Clear MOB?', body: 'The alarm stops.');
+  final lost = [
+    for (final m in marks)
+      if (m.pos == null) m.number,
+  ];
+  final kept = marks.length - lost.length;
+  return (
+    title: marks.length == 1
+        ? 'Clear MOB ${marks.single.number}?'
+        : 'Clear all MOBs?',
+    body: [
+      'The alarm and the arrow stop.',
+      if (kept == 1) 'The place is kept in Marks.',
+      if (kept > 1) 'The places are kept in Marks.',
+      if (lost.length == 1)
+        'MOB ${lost.single} has no position, so it is not kept.',
+      if (lost.length > 1)
+        'MOB ${lost.join(', ')} have no position, so they are not kept.',
+    ].join(' '),
+  );
 }

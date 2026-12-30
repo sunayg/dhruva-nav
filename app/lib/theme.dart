@@ -201,6 +201,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mobNumeral,
     required this.mobArrow,
     required this.mobArrowSounding,
+    required this.mobArrowLarge,
     required this.mobFigure,
     required this.mobStripMaxHeight,
     required this.tideMarker,
@@ -261,6 +262,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sliderNowWidth,
     required this.sliderTickWidth,
     required this.sliderLabelInset,
+    required this.anchorDrawing,
+    required this.anchorDrawingMin,
+    required this.anchorColumnsMin,
+    required this.anchorPickBeside,
+    required this.anchorText,
+    required this.anchorSmallText,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -311,6 +318,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobNumeral: 64,
     mobArrow: 140,
     mobArrowSounding: 112,
+    mobArrowLarge: 320,
     mobFigure: 48,
     mobStripMaxHeight: 280,
     tideMarker: 48,
@@ -371,6 +379,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    anchorDrawing: 360,
+    anchorDrawingMin: 96,
+    anchorColumnsMin: 600,
+    anchorPickBeside: 300,
+    anchorText: 20,
+    anchorSmallText: 16,
   );
 
   static const compact = DhruvaSizes._(
@@ -421,6 +435,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobNumeral: 48,
     mobArrow: 140,
     mobArrowSounding: 96,
+    mobArrowLarge: 280,
     mobFigure: 40,
     mobStripMaxHeight: 200,
     tideMarker: 40,
@@ -481,6 +496,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    anchorDrawing: 320,
+    anchorDrawingMin: 96,
+    anchorColumnsMin: 600,
+    anchorPickBeside: 300,
+    anchorText: 18,
+    anchorSmallText: 14,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -608,6 +629,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The smaller arrow while the alarm sounds, so the figures and the
   /// alarm block fit on a phone.
   final double mobArrowSounding;
+
+  /// The MOB screen's arrow ring in a large window.
+  final double mobArrowLarge;
 
   /// The bearing and distance numbers on the MOB screen.
   final double mobFigure;
@@ -751,6 +775,18 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sliderNowWidth;
   final double sliderTickWidth;
   final double sliderLabelInset;
+
+  /// The anchor alarm screen: the largest and least side of its drawing,
+  /// the width at which the figures go beside it, and the least width (at
+  /// normal text) for a choice's words beside its button.
+  final double anchorDrawing;
+  final double anchorDrawingMin;
+  final double anchorColumnsMin;
+  final double anchorPickBeside;
+
+  /// That screen's lines and buttons, and its smaller words.
+  final double anchorText;
+  final double anchorSmallText;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
@@ -1050,6 +1086,11 @@ abstract final class DhruvaTheme {
     );
   }
 }
+
+/// From this size on, the MOB screen puts its arrow at the left and its
+/// figures at the right, both large.
+const double mobLargeMinWidth = 700;
+const double mobLargeMinHeight = 600;
 
 /// Below this screen height every safety strip uses compact type and gaps,
 /// so they all fit with room left for the chart.
