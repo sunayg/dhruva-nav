@@ -5910,7 +5910,7 @@ class AnchorStrip extends StatelessWidget {
 }
 
 /// Desktop pointer readout: range and bearing from the boat to the pointer,
-/// and the variation at the boat. Only built while a mouse hovers over the chart.
+/// and the variation at the boat when bearings are magnetic. Only built while a mouse hovers over the chart.
 class _PointerReadout extends StatelessWidget {
   const _PointerReadout({
     required this.api,
@@ -5934,13 +5934,15 @@ class _PointerReadout extends StatelessWidget {
       // Everything is the engine's, and the magnetic bearing and the Var
       // both use the variation at the boat, so the two agree.
       final rb = api.rangeBearing(boat, at);
-      final m = mode == BearingMode.trueOnly
-          ? null
-          : api.magneticBearing(boat.lat, boat.lon, rb.bearingDeg);
-      final v = api.variationAt(boat.lat, boat.lon).varDeg;
+      final magnetic = mode != BearingMode.trueOnly;
+      final m = magnetic
+          ? api.magneticBearing(boat.lat, boat.lon, rb.bearingDeg)
+          : null;
+      final v = magnetic ? api.variationAt(boat.lat, boat.lon).varDeg : null;
       text =
-          '${InstrumentStrip.distance(rb.distanceNm)} nm · '
-          '${bearingLabel(rb.bearingDeg, m, mode)} · Var ${formatVariation(v)}';
+          'From boat ${InstrumentStrip.distance(rb.distanceNm)} nm · '
+          '${bearingLabel(rb.bearingDeg, m, mode)}'
+          '${v == null ? '' : ' · Var ${formatVariation(v)}'}';
     } catch (_) {
       text = 'No reading';
     }
