@@ -43,6 +43,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Map<String, String> dco_decode_Map_String_String_None(dynamic raw);
+
+  @protected
   DhruvaEngine
   dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
     dynamic raw,
@@ -97,6 +100,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartGroupDto dco_decode_box_autoadd_chart_group_dto(dynamic raw);
+
+  @protected
+  ChartNoticeDto dco_decode_box_autoadd_chart_notice_dto(dynamic raw);
 
   @protected
   DataStoreErrorDto dco_decode_box_autoadd_data_store_error_dto(dynamic raw);
@@ -280,6 +286,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartKindDto dco_decode_chart_kind_dto(dynamic raw);
+
+  @protected
+  ChartNoticeDto dco_decode_chart_notice_dto(dynamic raw);
 
   @protected
   ChartObjectDto dco_decode_chart_object_dto(dynamic raw);
@@ -579,6 +588,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  List<(String, String)> dco_decode_list_record_string_string(dynamic raw);
+
+  @protected
   List<RouteSummaryDto> dco_decode_list_route_summary_dto(dynamic raw);
 
   @protected
@@ -706,6 +718,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartFolderDto? dco_decode_opt_box_autoadd_chart_folder_dto(dynamic raw);
+
+  @protected
+  ChartNoticeDto? dco_decode_opt_box_autoadd_chart_notice_dto(dynamic raw);
 
   @protected
   DataStoreErrorDto? dco_decode_opt_box_autoadd_data_store_error_dto(
@@ -937,6 +952,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RangeBearingDto dco_decode_range_bearing_dto(dynamic raw);
 
   @protected
+  (String, String) dco_decode_record_string_string(dynamic raw);
+
+  @protected
   RouteDto dco_decode_route_dto(dynamic raw);
 
   @protected
@@ -1096,6 +1114,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  Map<String, String> sse_decode_Map_String_String_None(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DhruvaEngine
   sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
     SseDeserializer deserializer,
@@ -1162,6 +1185,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartGroupDto sse_decode_box_autoadd_chart_group_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ChartNoticeDto sse_decode_box_autoadd_chart_notice_dto(
     SseDeserializer deserializer,
   );
 
@@ -1411,6 +1439,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartKindDto sse_decode_chart_kind_dto(SseDeserializer deserializer);
+
+  @protected
+  ChartNoticeDto sse_decode_chart_notice_dto(SseDeserializer deserializer);
 
   @protected
   ChartObjectDto sse_decode_chart_object_dto(SseDeserializer deserializer);
@@ -1790,6 +1821,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  List<(String, String)> sse_decode_list_record_string_string(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<RouteSummaryDto> sse_decode_list_route_summary_dto(
     SseDeserializer deserializer,
   );
@@ -1949,6 +1985,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartFolderDto? sse_decode_opt_box_autoadd_chart_folder_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ChartNoticeDto? sse_decode_opt_box_autoadd_chart_notice_dto(
     SseDeserializer deserializer,
   );
 
@@ -2260,6 +2301,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RangeBearingDto sse_decode_range_bearing_dto(SseDeserializer deserializer);
 
   @protected
+  (String, String) sse_decode_record_string_string(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RouteDto sse_decode_route_dto(SseDeserializer deserializer);
 
   @protected
@@ -2432,6 +2478,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_Map_String_String_None(
+    Map<String, String> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void
   sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDhruvaEngine(
     DhruvaEngine self,
@@ -2519,6 +2571,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_chart_group_dto(
     ChartGroupDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_chart_notice_dto(
+    ChartNoticeDto self,
     SseSerializer serializer,
   );
 
@@ -2851,6 +2909,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_chart_kind_dto(ChartKindDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_chart_notice_dto(
+    ChartNoticeDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_chart_object_dto(
@@ -3351,6 +3415,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_record_string_string(
+    List<(String, String)> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_route_summary_dto(
     List<RouteSummaryDto> self,
     SseSerializer serializer,
@@ -3566,6 +3636,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_chart_folder_dto(
     ChartFolderDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_chart_notice_dto(
+    ChartNoticeDto? self,
     SseSerializer serializer,
   );
 
@@ -3962,6 +4038,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_range_bearing_dto(
     RangeBearingDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_record_string_string(
+    (String, String) self,
     SseSerializer serializer,
   );
 

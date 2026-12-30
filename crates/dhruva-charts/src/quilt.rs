@@ -107,25 +107,40 @@ pub fn too_rough(scale: u32, z: u8) -> bool {
 /// - then coarse under fine (a CM93 set counts as the coarsest);
 /// - then the larger area under the smaller;
 /// - then by path.
-pub(crate) fn draw_key(
+pub fn draw_key(
     info: &ChartInfo,
     overlay: bool,
     z: u8,
 ) -> (u8, Reverse<u32>, Reverse<u64>, PathBuf) {
-    let tier = match info.kind {
+    (
+        tier(info, overlay, z),
+        Reverse(info.scale),
+        Reverse(area_m2(&info.bounds)),
+        info.path.clone(),
+    )
+}
+
+/// [`draw_key`] without the path, for listing charts, top drawn greatest
+/// (equal: by path, as there): of an ENC and a KAP of one scale the ENC is
+/// above, as the KAP is cut where the ENC covers.
+pub fn stack_key(info: &ChartInfo, overlay: bool, z: u8) -> (u8, Reverse<u32>, bool, Reverse<u64>) {
+    (
+        tier(info, overlay, z),
+        Reverse(info.scale),
+        info.kind == ChartKind::Enc,
+        Reverse(area_m2(&info.bounds)),
+    )
+}
+
+fn tier(info: &ChartInfo, overlay: bool, z: u8) -> u8 {
+    match info.kind {
         _ if overlay => 4,
         ChartKind::Basemap => 0,
         ChartKind::Cm93 => 1,
         _ if too_rough(info.scale, z) => 1,
         ChartKind::MbTiles => 2,
         ChartKind::Bsb | ChartKind::Enc => 3,
-    };
-    (
-        tier,
-        Reverse(info.scale),
-        Reverse(area_m2(&info.bounds)),
-        info.path.clone(),
-    )
+    }
 }
 
 /// The size of `b` in square metres, roughly; a box whose west is past its
@@ -377,6 +392,23 @@ impl Quilt {
         }
         let r = *self.reach.get(path)?;
         (0..=22).find(|&z| fits_out(r, view_scale(z)))
+    }
+
+    /// Whether a tile of zoom `z` over the chart draws it: what
+    /// [`Quilt::select`] and the catalog ask of it, wherever the tile is.
+    pub fn draws(&self, c: &dyn ChartSource, z: u8) -> bool {
+        if z < c.min_draw_zoom() {
+            return false;
+        }
+        let i = c.info();
+        match i.kind {
+            ChartKind::Basemap => true,
+            ChartKind::Cm93 => self.cm93.contains(&i.path),
+            _ => {
+                let r = self.reach.get(&i.path);
+                r.is_some_and(|&r| fits_out(r, view_scale(z))) && !too_far_out(c, z)
+            }
+        }
     }
 
     /// Folder rank of a chart (0 is the top); `u32::MAX` if it has none.

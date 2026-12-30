@@ -1136,6 +1136,20 @@ fn set_chart_dirs_during_the_first_scan_wins() {
 
 // Chart groups, detail and hidden charts.
 
+/// [`Engine::view_coverage`] of a view that is only the point `at`.
+fn cover(e: &Engine, at: LatLon, z: u8) -> ViewCoverage {
+    e.view_coverage(ViewArea {
+        centre: at,
+        bounds: dhruva_core::Bounds {
+            south: at.lat,
+            west: at.lon,
+            north: at.lat,
+            east: at.lon,
+        },
+        z,
+    })
+}
+
 mod groups {
     use super::*;
     use dhruva_charts::{ChartGroup, GroupElement};
@@ -2236,24 +2250,24 @@ mod groups {
         let po = f.b.join("pack.mbtiles");
         e.save_chart_group(&group("gb", "Beta", &f.b)).unwrap();
         e.set_active_chart_group(Some("gb")).unwrap();
-        assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
-        assert_eq!(e.view_coverage(nowhere(), 0), ViewCoverage::Nothing);
+        assert_eq!(cover(&e, here(), 0), ViewCoverage::Shown);
+        assert_eq!(cover(&e, nowhere(), 0), ViewCoverage::Nothing);
         e.rename_chart_folder(&f.b, "Satellite").unwrap();
         e.set_chart_on(&po, false).unwrap();
         assert_eq!(
-            e.view_coverage(here(), 0),
+            cover(&e, here(), 0),
             ViewCoverage::Off {
                 folders: vec![(f.b.clone(), "Satellite".to_string())]
             }
         );
-        assert_eq!(e.view_coverage(nowhere(), 0), ViewCoverage::Nothing);
+        assert_eq!(cover(&e, nowhere(), 0), ViewCoverage::Nothing);
         // Hidden in Settings is not "switched off".
         e.set_chart_hidden(&po, true).unwrap();
-        assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Nothing);
+        assert_eq!(cover(&e, here(), 0), ViewCoverage::Nothing);
         e.set_chart_hidden(&po, false).unwrap();
         // "Switch Satellite on".
         e.set_folder_on(&f.b, true).unwrap();
-        assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
+        assert_eq!(cover(&e, here(), 0), ViewCoverage::Shown);
     }
 
     #[test]
@@ -2261,7 +2275,7 @@ mod groups {
         let f = fixture();
         let e = open_fx(&f);
         e.set_chart_on(&f.b.join("pack.mbtiles"), false).unwrap();
-        assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
+        assert_eq!(cover(&e, here(), 0), ViewCoverage::Shown);
     }
 
     // The card at the top of the chart (`chart_card`).
@@ -2297,7 +2311,7 @@ mod groups {
         let empty = group("ge", "Empty", &f.dir.path().join("none"));
         e.save_chart_group(&empty).unwrap();
         e.set_active_chart_group(Some("ge")).unwrap();
-        assert_eq!(e.view_coverage(here(), z), ViewCoverage::Nothing);
+        assert_eq!(cover(&e, here(), z), ViewCoverage::Nothing);
         assert_eq!(e.chart_card(here(), z), None);
         assert_eq!(e.chart_card(nowhere(), z), Some(ChartCard::NoChartHere));
         // Switched off, or hidden in Settings: still loaded, and here.
@@ -2432,7 +2446,7 @@ mod groups {
             let (px, py) = dhruva_core::lonlat_to_world_px(at, z);
             let p = img.get_pixel((px % 256.0) as u32, (py % 256.0) as u32).0;
             assert_eq!(p, GREEN, "zoom {z}");
-            assert_eq!(e.view_coverage(at, z), ViewCoverage::Shown, "zoom {z}");
+            assert_eq!(cover(&e, at, z), ViewCoverage::Shown, "zoom {z}");
         }
         // Further out it keeps its limit, and the empty map says to zoom in,
         // with the folder and its area.
@@ -2443,7 +2457,7 @@ mod groups {
                 .is_none()
         );
         for z in [11u8, 3] {
-            match e.view_coverage(at, z) {
+            match cover(&e, at, z) {
                 ViewCoverage::ZoomIn {
                     zoom,
                     folder: f,
@@ -2464,8 +2478,8 @@ mod groups {
         let off = ViewCoverage::Off {
             folders: vec![(folder.clone(), "sat".to_string())],
         };
-        assert_eq!(e.view_coverage(at, 11), off);
-        assert_eq!(e.view_coverage(at, 16), off);
+        assert_eq!(cover(&e, at, 11), off);
+        assert_eq!(cover(&e, at, 16), off);
     }
 
     #[test]
@@ -2480,9 +2494,9 @@ mod groups {
         single_zoom_pack(&charts.join("z16.mbtiles"), at, RED, false);
         let e = open(config(dir.path(), &clock));
         assert!(e.set_chart_dirs(vec![charts.clone()]).is_empty());
-        assert_eq!(e.view_coverage(at, 12), ViewCoverage::Shown);
+        assert_eq!(cover(&e, at, 12), ViewCoverage::Shown);
         assert!(matches!(
-            e.view_coverage(at, 8),
+            cover(&e, at, 8),
             ViewCoverage::ZoomIn { zoom: 12, .. }
         ));
     }
@@ -3321,54 +3335,350 @@ mod vectors {
         use ChartHereState::*;
         let (f, e) = charts_here_fixture();
         let s = |n: &str, st| (n.to_string(), st);
-        // Most detailed first. At z15 the pack, the ENC and the KAP draw.
+        // As drawn, top first: the ENC and the KAPs over the pack. The KAP
+        // hidden in Settings keeps the place it would have, as off.
         assert_eq!(
             listed(&e, 15),
             [
-                s("sea.mbtiles", On),
                 s("DH5TEST1.000", On),
                 s("coarse.kap", On),
-                s("hid.kap", HiddenInSettings),
+                s("hid.kap", Off),
+                s("sea.mbtiles", On),
             ]
         );
-        // Zoomed far out, only the KAP is picked: the others are listed
-        // (they cover the point) but not drawn at this zoom.
-        assert_eq!(
-            listed(&e, 11),
-            [
-                s("sea.mbtiles", NotDrawnAtThisZoom),
-                s("DH5TEST1.000", NotDrawnAtThisZoom),
-                s("coarse.kap", On),
-                s("hid.kap", HiddenInSettings),
-            ]
-        );
-        // Off beats the zoom; Settings beats off.
-        let path = |n: &str| {
-            e.charts()
-                .into_iter()
-                .find(|c| c.path.file_name().is_some_and(|f| f == n))
-                .unwrap()
-                .path
-        };
+        // Zoomed far out the others draw only closer in.
+        let far: Vec<_> = listed(&e, 9);
+        assert!(far.contains(&s("sea.mbtiles", ZoomIn)), "{far:?}");
+        assert!(far.contains(&s("coarse.kap", On)), "{far:?}");
+        let path = |n: &str| f.charts.join(n);
         e.set_chart_on(&path("sea.mbtiles"), false).unwrap();
         e.set_chart_on(&path("DH5TEST1.000"), false).unwrap();
-        e.set_chart_on(&path("hid.kap"), false).unwrap();
         assert_eq!(
             listed(&e, 15),
             [
-                s("sea.mbtiles", Off),
                 s("DH5TEST1.000", Off),
                 s("coarse.kap", On),
-                s("hid.kap", HiddenInSettings),
+                s("hid.kap", Off),
+                s("sea.mbtiles", Off),
             ]
         );
-        assert_eq!(
-            listed(&e, 11)[0],
-            s("sea.mbtiles", Off),
-            "off beats not drawn"
+        assert_eq!(listed(&e, 9)[3], s("sea.mbtiles", Off), "off beats zoom");
+    }
+
+    /// The order is the quilt's own (`draw_key`), hidden charts included.
+    #[test]
+    fn charts_here_follows_draw_key() {
+        let (_f, e) = charts_here_fixture();
+        for z in [9u8, 12, 15, 18] {
+            let list = e.charts_here(here_at(z));
+            let keys: Vec<_> = list
+                .iter()
+                .map(|c| dhruva_charts::quilt::draw_key(&c.info, c.on_top, z))
+                .collect();
+            assert!(keys.windows(2).all(|w| w[0] > w[1]), "zoom {z}: {keys:?}");
+        }
+    }
+
+    /// A folder's charts stay together, at the place of its top one.
+    #[test]
+    fn charts_here_keeps_a_folder_together() {
+        let (f, e) = two_kaps();
+        let other = f.root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        solid_kap(&other.join("mid.kap"), around_tile(0.2), 20_000);
+        assert!(
+            e.set_chart_dirs(vec![f.charts.clone(), other.clone()])
+                .is_empty()
         );
-        e.set_folder_on(&f.charts, true).unwrap();
-        assert!(listed(&e, 15).iter().all(|(_, st)| *st != Off));
+        // By scale: fine (top), mid, coarse.
+        assert_eq!(
+            names(&e, here_at(15)),
+            ["fine.kap", "coarse.kap", "mid.kap"]
+        );
+    }
+
+    #[test]
+    fn charts_here_lists_what_touches_the_view() {
+        let (f, e) = two_kaps();
+        let tb = tile_bounds(enc_tile_z15());
+        // A chart in a corner of the view, one just outside it.
+        let corner = Bounds {
+            south: tb.south - 1.02,
+            west: tb.west - 1.02,
+            north: tb.south - 0.98,
+            east: tb.west - 0.98,
+        };
+        let outside = Bounds {
+            south: tb.south - 3.0,
+            west: tb.west - 3.0,
+            north: tb.south - 2.9,
+            east: tb.west - 2.9,
+        };
+        solid_kap(&f.charts.join("corner.kap"), corner, 30_000);
+        solid_kap(&f.charts.join("outside.kap"), outside, 30_000);
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let view = ViewArea {
+            bounds: Bounds {
+                south: tb.south - 1.0,
+                west: tb.west - 1.0,
+                north: tb.north,
+                east: tb.east,
+            },
+            ..here_at(9)
+        };
+        let got = names(&e, view);
+        assert!(got.contains(&"corner.kap".to_string()), "{got:?}");
+        assert!(!got.contains(&"outside.kap".to_string()), "{got:?}");
+    }
+
+    #[test]
+    fn charts_here_across_180_degrees() {
+        let (f, e) = two_kaps();
+        let east = Bounds {
+            south: 10.0,
+            west: 179.0,
+            north: 10.5,
+            east: 179.5,
+        };
+        solid_kap(&f.charts.join("east.kap"), east, 100_000);
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let view = ViewArea {
+            centre: LatLon {
+                lat: 10.0,
+                lon: 180.0,
+            },
+            bounds: Bounds {
+                south: 9.0,
+                west: 178.0,
+                north: 11.0,
+                east: -178.0,
+            },
+            z: 9,
+        };
+        assert_eq!(names(&e, view), ["east.kap"]);
+        assert!(e.charts_under(view).is_empty());
+    }
+
+    #[test]
+    fn charts_here_names_the_nearest_town() {
+        let (f, e) = two_kaps();
+        let around = |lat: f64, lon: f64, d: f64| Bounds {
+            south: lat - d,
+            west: lon - d,
+            north: lat + d,
+            east: lon + d,
+        };
+        solid_kap(
+            &f.charts.join("cowes.kap"),
+            around(50.763, -1.298, 0.01),
+            8_000,
+        );
+        solid_kap(&f.charts.join("sea.kap"), around(45.0, -30.0, 0.01), 8_000);
+        solid_kap(
+            &f.charts.join("ocean.kap"),
+            around(50.763, -1.298, 8.0),
+            5_000_000,
+        );
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let place = |n: &str| {
+            e.charts_here(ViewArea {
+                bounds: around(48.0, -16.0, 30.0),
+                ..here_at(5)
+            })
+            .into_iter()
+            .find(|c| c.info.path.ends_with(n))
+            .unwrap()
+            .place
+        };
+        assert_eq!(place("cowes.kap").as_deref(), Some("Cowes"));
+        assert_eq!(place("sea.kap"), None);
+        assert_eq!(place("ocean.kap"), None);
+    }
+
+    #[test]
+    #[ignore = "timing: run with `--release -- --ignored`"]
+    fn charts_here_with_10_000_charts() {
+        let (f, e) = two_kaps();
+        let one = f.charts.join("fine.kap");
+        for i in 0..10_000 {
+            std::fs::copy(&one, f.charts.join(format!("c{i}.kap"))).unwrap();
+        }
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let view = ViewArea {
+            bounds: Bounds {
+                south: -85.0,
+                west: -180.0,
+                north: 85.0,
+                east: 180.0,
+            },
+            ..here_at(2)
+        };
+        for round in ["first", "again"] {
+            let t = std::time::Instant::now();
+            let list = e.charts_here(view);
+            let took = t.elapsed();
+            eprintln!("charts_here over 10,002 charts, {round}: {took:?}");
+            assert_eq!(list.len(), 10_002);
+            if round == "again" && !cfg!(debug_assertions) {
+                assert!(took < std::time::Duration::from_millis(20), "{took:?}");
+            }
+        }
+    }
+
+    /// A box `d` degrees around the z15 tile.
+    fn around_tile(d: f64) -> Bounds {
+        let tb = tile_bounds(enc_tile_z15());
+        Bounds {
+            south: tb.south - d,
+            west: tb.west - d,
+            north: tb.north + d,
+            east: tb.east + d,
+        }
+    }
+
+    fn names(e: &Engine, view: ViewArea) -> Vec<String> {
+        e.charts_here(view)
+            .into_iter()
+            .map(|c| {
+                c.info
+                    .path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    /// File names of the covered charts at `view`, with the covering folder.
+    fn under(e: &Engine, view: ViewArea) -> Vec<(String, PathBuf)> {
+        let mut got: Vec<_> = e
+            .charts_under(view)
+            .into_iter()
+            .map(|(p, f)| (p.file_name().unwrap().to_string_lossy().into_owned(), f))
+            .collect();
+        got.sort();
+        got
+    }
+
+    /// The two KAPs of [`two_kaps`] with the fine one off, and an overlay
+    /// pack in its own folder whose z15 tile is `image`.
+    fn kap_under_pack(image: image::RgbaImage) -> (Fx, Engine, PathBuf) {
+        let (f, e) = two_kaps();
+        let top = f.root.join("top");
+        std::fs::create_dir_all(&top).unwrap();
+        let path = top.join("sat.mbtiles");
+        let t = enc_tile_z15();
+        write_pack(&path, t, [0, 0, 0, 255]);
+        let mut png = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute("UPDATE tiles SET tile_data = ?1", [png.into_inner()])
+            .unwrap();
+        db.execute("INSERT INTO metadata VALUES ('type', 'overlay')", [])
+            .unwrap();
+        drop(db);
+        assert!(
+            e.set_chart_dirs(vec![f.charts.clone(), top.clone()])
+                .is_empty()
+        );
+        e.set_chart_on(&f.charts.join("fine.kap"), false).unwrap();
+        (f, e, top)
+    }
+
+    /// A view inside the one z15 tile.
+    fn in_tile() -> ViewArea {
+        let tb = tile_bounds(enc_tile_z15());
+        let (dlat, dlon) = ((tb.north - tb.south) / 10.0, (tb.east - tb.west) / 10.0);
+        ViewArea {
+            bounds: Bounds {
+                south: tb.south + dlat,
+                west: tb.west + dlon,
+                north: tb.north - dlat,
+                east: tb.east - dlon,
+            },
+            ..here_at(15)
+        }
+    }
+
+    fn solid(alpha: u8) -> image::RgbaImage {
+        image::RgbaImage::from_pixel(256, 256, image::Rgba([200, 0, 200, alpha]))
+    }
+
+    #[test]
+    fn charts_under_an_opaque_pack() {
+        let (_f, e, top) = kap_under_pack(solid(255));
+        assert_eq!(under(&e, in_tile()), [("coarse.kap".to_string(), top)]);
+    }
+
+    #[test]
+    fn a_clear_pack_covers_nothing() {
+        let (_f, e, _) = kap_under_pack(solid(0));
+        assert_eq!(under(&e, in_tile()), []);
+    }
+
+    #[test]
+    fn a_pack_with_a_hole_covers_nothing() {
+        let mut image = solid(255);
+        for y in 80..180 {
+            for x in 80..180 {
+                image.put_pixel(x, y, image::Rgba([0, 0, 0, 0]));
+            }
+        }
+        let (_f, e, _) = kap_under_pack(image);
+        assert_eq!(under(&e, in_tile()), []);
+    }
+
+    #[test]
+    fn a_pack_without_a_tile_covers_nothing() {
+        let (_f, e, _) = kap_under_pack(solid(255));
+        // A wider view than the pack's one tile.
+        let view = ViewArea {
+            bounds: around_tile(0.02),
+            ..here_at(15)
+        };
+        assert_eq!(under(&e, view), []);
+    }
+
+    #[test]
+    fn charts_under_a_finer_chart_of_its_own_folder() {
+        let (f, e) = two_kaps();
+        // The fine KAP draws from zoom 16.
+        let near = ViewArea { z: 16, ..in_tile() };
+        assert_eq!(
+            under(&e, near),
+            [("coarse.kap".to_string(), f.charts.clone())]
+        );
+        // Off, or not drawn at this zoom: no entry.
+        e.set_chart_on(&f.charts.join("coarse.kap"), false).unwrap();
+        assert_eq!(under(&e, near), []);
+        e.set_chart_on(&f.charts.join("coarse.kap"), true).unwrap();
+        let far = ViewArea { z: 12, ..in_tile() };
+        assert_eq!(under(&e, far), []);
+    }
+
+    #[test]
+    fn view_is_off_only_when_every_chart_touching_it_is() {
+        let (f, e) = two_kaps();
+        let east = around_tile(0.0).east + 0.5;
+        let aside = Bounds {
+            west: east,
+            east: east + 0.1,
+            ..around_tile(0.0)
+        };
+        solid_kap(&f.charts.join("aside.kap"), aside, 50_000);
+        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+        let view = ViewArea {
+            bounds: around_tile(1.0),
+            ..here_at(15)
+        };
+        for n in ["fine.kap", "coarse.kap"] {
+            e.set_chart_on(&f.charts.join(n), false).unwrap();
+        }
+        // One beside the middle is still on: nothing to say.
+        assert_eq!(e.view_coverage(view), ViewCoverage::Shown);
+        e.set_chart_on(&f.charts.join("aside.kap"), false).unwrap();
+        assert!(matches!(e.view_coverage(view), ViewCoverage::Off { .. }));
     }
 
     #[test]

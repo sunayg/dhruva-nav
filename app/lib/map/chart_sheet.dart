@@ -348,12 +348,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
   /// Not on the UI isolate: an overlay pack's switch is saved.
   Future<void> _toggle(String path, bool on) async {
     try {
-      await widget.api.setChartOn(
-        path,
-        on,
-        _centre.latitude,
-        _centre.longitude,
-      );
+      await widget.api.setChartOn(path, on);
     } on BridgeError {
       // Show what the engine has.
     }
@@ -362,12 +357,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
 
   Future<void> _toggleFolder(String folder, bool on) async {
     try {
-      await widget.api.setFolderOn(
-        folder,
-        on,
-        _centre.latitude,
-        _centre.longitude,
-      );
+      await widget.api.setFolderOn(folder, on);
     } on BridgeError {
       // Show what the engine has.
     }
@@ -394,15 +384,11 @@ class _ChartsPanelState extends State<ChartsPanel> {
 
   static String? _stateText(ChartHereStateDto s) => switch (s) {
     ChartHereStateDto.on_ => null,
-    ChartHereStateDto.onlyChartHere => 'Only chart here',
-    ChartHereStateDto.notDrawnAtThisZoom => 'Not drawn at this zoom',
+    ChartHereStateDto.zoomIn => 'Zoom in to see',
     ChartHereStateDto.off => 'Switched off',
-    ChartHereStateDto.hiddenInSettings => 'Hidden in Settings',
   };
 
-  static bool _isOn(ChartHereDto c) =>
-      c.state != ChartHereStateDto.off &&
-      c.state != ChartHereStateDto.hiddenInSettings;
+  static bool _isOn(ChartHereDto c) => c.state != ChartHereStateDto.off;
 
   /// One folder in "Charts here": an eye to show or hide all of its charts,
   /// its name, how many charts and the most detailed scale, and a handle to
@@ -418,16 +404,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
         .map((c) => c.info.scale)
         .reduce((a, b) => a < b ? a : b);
     final n = charts.length;
-    final switchable = charts
-        .where((c) => c.state != ChartHereStateDto.hiddenInSettings)
-        .toList();
-    final on = switchable.any(_isOn);
-    // Off would take away every chart on at the centre (the engine says
-    // which folder holds them all).
-    final locked = charts.any(
-      (c) => c.folderHoldsLast || c.state == ChartHereStateDto.onlyChartHere,
-    );
-    final lockedOn = on && locked;
+    final on = charts.any(_isOn);
     // The row's own height, so the eye and the handle fill it.
     final box = Size(sizes.sheetRow, sizes.sheetRow);
     return ListTile(
@@ -442,16 +419,12 @@ class _ChartsPanelState extends State<ChartsPanel> {
           tapTargetSize: MaterialTapTargetSize.padded,
         ),
         icon: Icon(on ? Icons.visibility : Icons.visibility_off),
-        onPressed: switchable.isEmpty || lockedOn
-            ? null
-            : () => _toggleFolder(folder, !on),
+        onPressed: () => _toggleFolder(folder, !on),
       ),
       title: Text(charts.first.folderName),
       subtitle: Text(
-        lockedOn
-            ? 'The only charts here, so they stay on'
-            : '$n ${n == 1 ? 'chart' : 'charts'} · 1:$scale'
-                  '${on ? '' : ' · hidden'}',
+        '$n ${n == 1 ? 'chart' : 'charts'} · 1:$scale'
+        '${on ? '' : ' · hidden'}',
       ),
       onTap: () => setState(() => _folder = folder),
       trailing: canDrag
@@ -506,27 +479,17 @@ class _ChartsPanelState extends State<ChartsPanel> {
       for (final c in charts)
         (context) {
           final state = _stateText(c.state);
-          final hidden = c.state == ChartHereStateDto.hiddenInSettings;
           final subtitle =
               '${_kind(c.info.kind)} · 1:${c.info.scale}'
               '${c.onTop ? ' · on top' : ''}'
               '${state == null ? '' : ' · $state'}';
           final title = Text(c.info.path.split('/').last);
-          if (hidden) {
-            return ListTile(
-              key: Key('chartRow_${c.info.path}'),
-              title: title,
-              subtitle: Text(subtitle),
-            );
-          }
           return SwitchListTile(
             key: Key('chartRow_${c.info.path}'),
             title: title,
             subtitle: Text(subtitle),
             value: c.state != ChartHereStateDto.off,
-            onChanged: c.state == ChartHereStateDto.onlyChartHere
-                ? null
-                : (on) => _toggle(c.info.path, on),
+            onChanged: (on) => _toggle(c.info.path, on),
           );
         },
     ];

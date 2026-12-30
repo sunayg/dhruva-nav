@@ -27,7 +27,7 @@ import 'plugins/weather_support.dart' as w;
 /// from what was switched off, as the engine does.
 class _Api extends FakeEngineApi {
   final setCalls = <String?>[];
-  final onCalls = <(String, bool, double, double)>[];
+  final onCalls = <(String, bool)>[];
   final hereArgs = <List<num>>[];
   List<ChartHereDto> base = [];
   bool failOrder = false;
@@ -56,13 +56,13 @@ class _Api extends FakeEngineApi {
   }
 
   @override
-  Future<void> setChartOn(String path, bool on, double lat, double lon) {
-    onCalls.add((path, on, lat, lon));
-    return super.setChartOn(path, on, lat, lon);
+  Future<void> setChartOn(String path, bool on) {
+    onCalls.add((path, on));
+    return super.setChartOn(path, on);
   }
 
   @override
-  Future<void> setFolderOn(String folder, bool on, double lat, double lon) {
+  Future<void> setFolderOn(String folder, bool on) {
     // The sheet's charts are in [base], not in the fake's lists.
     final paths = base.where((c) => c.folder == folder).map((c) => c.info.path);
     if (on) {
@@ -70,7 +70,7 @@ class _Api extends FakeEngineApi {
     } else {
       switchedOff.addAll(paths);
     }
-    return super.setFolderOn(folder, on, lat, lon);
+    return super.setFolderOn(folder, on);
   }
 
   @override
@@ -94,7 +94,6 @@ class _Api extends FakeEngineApi {
                 folder: c.folder,
                 folderName: folderNames[c.folder] ?? c.folderName,
                 onTop: c.onTop,
-                folderHoldsLast: c.folderHoldsLast,
               )
             : ChartHereDto(
                 info: c.info,
@@ -102,7 +101,6 @@ class _Api extends FakeEngineApi {
                 folder: c.folder,
                 folderName: folderNames[c.folder] ?? c.folderName,
                 onTop: c.onTop,
-                folderHoldsLast: c.folderHoldsLast,
               ),
     ];
   }
@@ -117,12 +115,10 @@ ChartHereDto here(
   ChartKindDto kind = ChartKindDto.bsb,
   int scale = 50000,
   bool onTop = false,
-  bool holdsLast = false,
 }) => ChartHereDto(
   folder: path.substring(0, path.lastIndexOf('/')),
   folderName: path.split('/')[path.split('/').length - 2],
   onTop: onTop,
-  folderHoldsLast: holdsLast,
   info: ChartInfoDto(
     path: path,
     name: path.split('/').last,
@@ -170,16 +166,16 @@ void main() {
     ];
     api.base = [
       here('/c/a.kap', ChartHereStateDto.on_),
-      here('/c/b.kap', ChartHereStateDto.onlyChartHere),
+      here('/c/b.kap', ChartHereStateDto.on_),
       here(
         '/c/c.mbtiles',
-        ChartHereStateDto.hiddenInSettings,
+        ChartHereStateDto.off,
         kind: ChartKindDto.mbTiles,
         scale: 250000,
       ),
       here(
         '/c/d.000',
-        ChartHereStateDto.notDrawnAtThisZoom,
+        ChartHereStateDto.zoomIn,
         kind: ChartKindDto.enc,
         scale: 22000,
       ),
@@ -944,24 +940,10 @@ void main() {
       await openSheet(tester);
       // Folders, not files: names, counts, the finest scale, on top.
       expect(find.byKey(const Key('folderRow_/c')), findsOneWidget);
-      // b.kap is the only chart on here: the folder cannot go off.
-      expect(
-        find.text('The only charts here, so they stay on'),
-        findsOneWidget,
-      );
       expect(find.byKey(const Key('folderRow_/sat')), findsOneWidget);
       expect(find.text('2 charts · 1:8000'), findsOneWidget);
       expect(find.text('x.mbtiles'), findsNothing);
       expect(find.byKey(const Key('chartRow_/c/a.kap')), findsNothing);
-      // The folder holding the only chart here cannot go off.
-      final c = tester.widget<IconButton>(
-        find.byKey(const Key('folderEye_/c')),
-      );
-      expect(c.onPressed, isNull);
-      final sat = tester.widget<IconButton>(
-        find.byKey(const Key('folderEye_/sat')),
-      );
-      expect(sat.onPressed, isNotNull);
     });
 
     testWidgets('folder_row_has_eye_and_handle_at_tap_floor_${ui.name}', (
@@ -1013,24 +995,6 @@ void main() {
       expect(api.folderCalls, [('/sat', false)]);
       expect(find.text('1 chart · 1:50000 · hidden'), findsOneWidget);
       expect(tester.widget<IconButton>(eye).tooltip, 'Show');
-    });
-
-    testWidgets('locked_eye_disabled_with_only_chart_here_${ui.name}', (
-      tester,
-    ) async {
-      api.base = [here('/c/a.kap', ChartHereStateDto.onlyChartHere)];
-      await pumpApp(tester, ui, size: const Size(800, 2400));
-      await openSheet(tester);
-      final eye = find.byKey(const Key('folderEye_/c'));
-      expect(tester.widget<IconButton>(eye).onPressed, isNull);
-      expect(
-        find.descendant(of: eye, matching: find.byIcon(Icons.visibility)),
-        findsOneWidget,
-      );
-      expect(
-        find.text('The only charts here, so they stay on'),
-        findsOneWidget,
-      );
     });
 
     testWidgets('drag_sends_new_order_${ui.name}', (tester) async {
@@ -1098,7 +1062,7 @@ void main() {
       api.base = [
         here('/a/a.kap', ChartHereStateDto.on_),
         here('/b/b.kap', ChartHereStateDto.off),
-        here('/c/c.kap', ChartHereStateDto.onlyChartHere),
+        here('/c/c.kap', ChartHereStateDto.on_),
       ];
       await pumpApp(tester, ui, size: const Size(800, 2400));
       await setColourMode(tester, ColourModeDto.night);
@@ -1128,7 +1092,7 @@ void main() {
     testWidgets('row_tap_still_opens_folder_${ui.name}', (tester) async {
       await pumpApp(tester, ui, size: const Size(800, 2400));
       await openSheet(tester);
-      await tester.tap(find.text('The only charts here, so they stay on'));
+      await tester.tap(find.byKey(const Key('folderRow_/c')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('folderBack')), findsOneWidget);
     });
@@ -1159,44 +1123,6 @@ void main() {
       );
     });
 
-    testWidgets('folder_holding_every_chart_here_is_locked_${ui.name}', (
-      tester,
-    ) async {
-      // Two charts of one folder are all that is on here: the folder
-      // cannot go off, though each chart in it may.
-      api.base = [
-        here('/c/a.kap', ChartHereStateDto.on_, holdsLast: true),
-        here('/c/b.kap', ChartHereStateDto.on_, holdsLast: true),
-        here('/sat/x.mbtiles', ChartHereStateDto.off),
-      ];
-      await pumpApp(tester, ui, size: const Size(800, 2400));
-      await openSheet(tester);
-      final sw = find.byKey(const Key('folderEye_/c'));
-      expect(tester.widget<IconButton>(sw).onPressed, isNull);
-      expect(
-        find.descendant(of: sw, matching: find.byIcon(Icons.visibility)),
-        findsOneWidget,
-      );
-      expect(
-        find.text('The only charts here, so they stay on'),
-        findsOneWidget,
-      );
-      // Another folder is not locked.
-      expect(
-        tester
-            .widget<IconButton>(find.byKey(const Key('folderEye_/sat')))
-            .onPressed,
-        isNotNull,
-      );
-      await tester.tap(find.byKey(const Key('folderRow_/c')));
-      await tester.pumpAndSettle();
-      final one = find.descendant(
-        of: find.byKey(const Key('chartRow_/c/a.kap')),
-        matching: find.byType(Switch),
-      );
-      expect(tester.widget<Switch>(one).onChanged, isNotNull);
-    });
-
     testWidgets('open_folder_lists_its_charts_with_states_${ui.name}', (
       tester,
     ) async {
@@ -1207,20 +1133,10 @@ void main() {
       expect(find.byKey(const Key('folderBack')), findsOneWidget);
       // File names show here.
       expect(find.text('a.kap'), findsOneWidget);
-      expect(find.text('KAP · 1:50000'), findsOneWidget);
-      expect(find.text('KAP · 1:50000 · Only chart here'), findsOneWidget);
-      expect(find.text('pack · 1:250000 · Hidden in Settings'), findsOneWidget);
-      expect(
-        find.text('vector · 1:22000 · Not drawn at this zoom'),
-        findsOneWidget,
-      );
+      expect(find.text('KAP · 1:50000'), findsNWidgets(2));
+      expect(find.text('pack · 1:250000 · Switched off'), findsOneWidget);
+      expect(find.text('vector · 1:22000 · Zoom in to see'), findsOneWidget);
       Finder row(String path) => find.byKey(Key('chartRow_$path'));
-      expect(
-        find.descendant(of: row('/c/c.mbtiles'), matching: find.byType(Switch)),
-        findsNothing,
-      );
-      final only = tester.widget<SwitchListTile>(row('/c/b.kap'));
-      expect(only.onChanged, isNull);
       final on = tester.widget<SwitchListTile>(row('/c/a.kap'));
       expect(on.onChanged, isNotNull);
       expect(on.value, isTrue);

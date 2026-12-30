@@ -1238,9 +1238,18 @@ class _ChartScreenState extends State<ChartScreen> {
   }) async {
     final at = _mapReady ? _map.camera.center : _startCentre;
     final zoom = _mapReady ? _map.camera.zoom.round() : _startZoom.round();
+    final view = _mapReady ? _map.camera.visibleBounds : LatLngBounds(at, at);
     final ViewCoverageDto why;
     try {
-      why = await widget.api.viewCoverage(at.latitude, at.longitude, zoom);
+      why = await widget.api.viewCoverage(
+        at.latitude,
+        at.longitude,
+        view.south,
+        view.west,
+        view.north,
+        view.east,
+        zoom,
+      );
     } on BridgeError {
       return false;
     }
@@ -1309,10 +1318,9 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   Future<void> _switchFoldersOn(List<ChartFolderDto> folders) async {
-    final at = _mapReady ? _map.camera.center : _startCentre;
     try {
       for (final f in folders) {
-        await widget.api.setFolderOn(f.path, true, at.latitude, at.longitude);
+        await widget.api.setFolderOn(f.path, true);
       }
     } on BridgeError catch (e) {
       if (!mounted) return;

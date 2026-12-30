@@ -152,14 +152,15 @@ use std::thread::JoinHandle;
 use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
-use dhruva_charts::quilt::{too_far_out, too_rough};
+use dhruva_charts::quilt::{stack_key, too_far_out, too_rough};
 use dhruva_charts::{
     Band, Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, Drawn, GroupElement,
-    PREPARED_CACHE_BYTES, Quilt, QuiltSettings, ScanOptions, TileRenderer,
+    PREPARED_CACHE_BYTES, QuiltSettings, ScanOptions, TileRenderer,
 };
 use dhruva_core::WmmModel;
 use dhruva_core::{
     ColourMode, LatLon, M_PER_NM, TileId, distance_nm, lonlat_to_world_px, norm_lon,
+    world_px_to_lonlat,
 };
 use dhruva_s52::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DrawList, DrawListCache, Library, PickRequest, RasterClip,
@@ -190,6 +191,7 @@ use crate::mob::{
 use crate::mob_sidecar;
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 use crate::motion::{Motion, MotionSmoother};
+use crate::places;
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::safety_split::split;
 use crate::safety_store::{
@@ -841,7 +843,7 @@ pub struct ViewArea {
     pub z: u8,
 }
 
-/// One chart in the "Charts here" list.
+/// One chart in the "Charts on screen" list.
 #[derive(Clone, Debug)]
 pub struct ChartHere {
     pub info: ChartInfo,
@@ -851,19 +853,19 @@ pub struct ChartHere {
     pub folder_name: String,
     /// A `type=overlay` pack: drawn on top of the other charts.
     pub on_top: bool,
-    /// Always false: any folder may be switched off.
-    pub folder_holds_last: bool,
+    /// The town nearest the chart's middle; `None` when none is near, and
+    /// for a CM93 set or a chart covering a large area.
+    pub place: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChartHereState {
+    /// Drawn at this zoom.
     On,
-    /// No longer given: any chart may be switched off.
-    OnlyChartHere,
-    NotDrawnAtThisZoom,
-    /// Switched off by the user (saved).
+    /// On, but drawn only closer in.
+    ZoomIn,
+    /// Switched off (or hidden in Settings).
     Off,
-    HiddenInSettings,
 }
 
 /// Why the map may show no chart at a point: see [`Engine::view_coverage`].
@@ -880,7 +882,7 @@ pub enum ViewCoverage {
         folder_name: String,
         bounds: dhruva_core::Bounds,
     },
-    /// Only charts the user switched off cover the point: their folders
+    /// Every chart that touches the view is switched off: their folders
     /// and names, in path order.
     Off { folders: Vec<(PathBuf, String)> },
     /// No chart of the active group covers the point.
@@ -1018,13 +1020,6 @@ struct Charts {
     /// The chart folders (the automatic groups' folders, made whether or
     /// not those groups are on); see [`folder_of`]. Rebuilt on each install.
     folders: Vec<PathBuf>,
-    /// The quilts "Charts here" picks with: only the charts hidden in
-    /// Settings and the failed ones are out (not the ones switched off for
-    /// the session, nor the overlay packs that are off). These are the
-    /// renderer's own quilts while that makes no difference, so no second
-    /// `Quilt::new` is built then.
-    listing_chart_quilt: Arc<Quilt>,
-    listing_overlay_quilt: Arc<Quilt>,
     /// CM93 cells reported as bad, per set root: what is listed and what
     /// was seen (see [`Charts::cm93_cells_bad`]). Bounded; cleared by the
     /// next scan.
@@ -1199,9 +1194,8 @@ impl Charts {
         self.drawing_changed();
     }
 
-    /// The renderer and the "Charts here" quilts, from the current state.
+    /// The renderer, from the current state.
     fn rebuild_quilts(&mut self) {
-        let (overlays, others) = self.catalog.split_overlay_paths();
         let (rank, folder_rank, bands) = self.ranks_and_bands();
         // Until the user has dragged, no ranks: every rank rule is as before.
         let rank = if self.folder_order.is_empty() {
@@ -1219,22 +1213,6 @@ impl Charts {
             self.catalog.clone(),
             settings(self.effective_hidden()),
         ));
-        let settings_hidden: HashSet<PathBuf> =
-            self.hidden.union(&self.failed_cells).cloned().collect();
-        // The renderer's chart quilt hides the overlay packs and what is off.
-        self.listing_chart_quilt = if others.iter().all(|p| !self.off.contains(p)) {
-            renderer.chart_quilt()
-        } else {
-            let hidden = settings_hidden.union(&overlays).cloned().collect();
-            Arc::new(self.catalog.quilt(settings(hidden)))
-        };
-        // Its overlay quilt hides everything else, and the overlay packs off.
-        self.listing_overlay_quilt = if overlays.iter().all(|p| !self.off.contains(p)) {
-            renderer.overlay_quilt()
-        } else {
-            let hidden = settings_hidden.union(&others).cloned().collect();
-            Arc::new(self.catalog.quilt(settings(hidden)))
-        };
         self.renderer = renderer;
         self.folder_rank = folder_rank;
         self.band_kinds = bands
@@ -1802,61 +1780,84 @@ fn forget_group(store: &Store, db_path: &Path, extra: &mut Vec<(PathBuf, String)
     }
 }
 
-/// What `charts_here` reads of the chart state, copied under the lock.
-struct HereSnapshot {
-    /// Each folder's place in the person's folder order, top first. Unlike
-    /// [`Charts::folder_rank`] it counts folders that are switched off, so
-    /// a hidden folder keeps its row.
-    folder_place: HashMap<PathBuf, u32>,
-    group: Option<ChartGroup>,
-    hidden: HashSet<PathBuf>,
-    failed: HashSet<PathBuf>,
-    off: HashSet<PathBuf>,
-    overlays: HashSet<PathBuf>,
-    folder_names: HashMap<PathBuf, String>,
-    folders: Vec<PathBuf>,
+/// One chart touching the view, for [`Engine::charts_here`].
+struct Here {
+    source: Arc<dyn ChartSource>,
+    state: ChartHereState,
+    /// Index into [`StackedHere::folders`].
+    folder: usize,
+    overlay: bool,
 }
 
-/// The most tiles "Charts here" looks at.
-const MAX_LISTING_TILES: u64 = 100;
+/// What [`Engine::stacked_here`] finds.
+struct StackedHere {
+    /// Top drawn first, not yet by folder.
+    charts: Vec<Here>,
+    /// The folders of those charts, each once.
+    folders: Vec<PathBuf>,
+    /// The names the user gave chart folders.
+    names: HashMap<PathBuf, String>,
+}
 
-/// The tiles of `bounds` at zoom `z`, or at the highest lower zoom where
-/// they number at most [`MAX_LISTING_TILES`].
-fn visible_tiles(bounds: dhruva_core::Bounds, z: u8) -> Vec<TileId> {
-    let mut z = z.min(22);
-    loop {
-        let n = 1u64 << z;
-        let last = n - 1;
-        let lons: Vec<(f64, f64)> = if bounds.west <= bounds.east {
-            vec![(bounds.west, bounds.east)]
-        } else {
-            vec![(bounds.west, 180.0), (-180.0, bounds.east)]
-        };
-        let px = |lat: f64, lon: f64| lonlat_to_world_px(LatLon { lat, lon }, z);
-        let tile = |v: f64| ((v / 256.0).floor().max(0.0) as u64).min(last);
-        let (mut y0, mut y1) = (tile(px(bounds.north, 0.0).1), tile(px(bounds.south, 0.0).1));
-        if y0 > y1 {
-            std::mem::swap(&mut y0, &mut y1);
-        }
-        let xs: Vec<(u64, u64)> = lons
-            .iter()
-            .map(|&(w, e)| (tile(px(0.0, w).0), tile(px(0.0, e).0)))
-            .map(|(a, b)| (a.min(b), a.max(b)))
-            .collect();
-        let count: u64 = xs.iter().map(|&(a, b)| (b - a + 1) * (y1 - y0 + 1)).sum();
-        if count <= MAX_LISTING_TILES || z == 0 {
-            return xs
-                .iter()
-                .flat_map(|&(a, b)| (a..=b).flat_map(move |x| (y0..=y1).map(move |y| (x, y))))
-                .map(|(x, y)| TileId {
-                    z,
-                    x: x as u32,
-                    y: y as u32,
-                })
-                .collect();
-        }
-        z -= 1;
+/// [`Engine::charts_under`] samples this many points across and down.
+const UNDER_ACROSS: u32 = 12;
+const UNDER_DOWN: u32 = 20;
+
+/// A chart taller or wider than this has no place: its middle says nothing.
+const MAX_PLACE_SPAN_DEG: f64 = 3.0;
+/// The furthest a chart's place may be from its middle.
+const MAX_PLACE_NM: f64 = 10.0;
+/// Most chart places kept.
+const MAX_PLACES_KEPT: usize = 20_000;
+
+/// Chart middles (in thousandths of a degree) and the places found for them.
+type PlaceCache = HashMap<(i32, i32), Option<&'static str>>;
+
+/// The town nearest the chart's middle, when that says something.
+fn chart_place(kept: &mut PlaceCache, info: &ChartInfo) -> Option<String> {
+    let b = &info.bounds;
+    if info.kind == ChartKind::Cm93
+        || b.north - b.south > MAX_PLACE_SPAN_DEG
+        || b.lon_span_deg() > MAX_PLACE_SPAN_DEG
+    {
+        return None;
     }
+    let at = LatLon {
+        lat: (b.south + b.north) / 2.0,
+        lon: norm_lon(b.west + b.lon_span_deg() / 2.0),
+    };
+    let key = (
+        (at.lat * 1000.0).round() as i32,
+        (at.lon * 1000.0).round() as i32,
+    );
+    if kept.len() >= MAX_PLACES_KEPT && !kept.contains_key(&key) {
+        kept.clear();
+    }
+    kept.entry(key)
+        .or_insert_with(|| places::nearest_town(at, MAX_PLACE_NM))
+        .map(str::to_owned)
+}
+
+/// The points of `view` that [`Engine::charts_under`] looks at: the middles
+/// of an even grid on the screen.
+fn sample_points(view: ViewArea) -> Vec<LatLon> {
+    let z = view.z.min(22);
+    let b = view.bounds;
+    let px = |lat, lon| lonlat_to_world_px(LatLon { lat, lon }, z);
+    let (west, top) = px(b.north, b.west);
+    let (mut east, bottom) = px(b.south, b.east);
+    if b.west > b.east {
+        east += f64::from(1u32 << z) * 256.0;
+    }
+    let mut out = Vec::with_capacity((UNDER_ACROSS * UNDER_DOWN) as usize);
+    for j in 0..UNDER_DOWN {
+        let y = top + (bottom - top) * (f64::from(j) + 0.5) / f64::from(UNDER_DOWN);
+        for i in 0..UNDER_ACROSS {
+            let x = west + (east - west) * (f64::from(i) + 0.5) / f64::from(UNDER_ACROSS);
+            out.push(world_px_to_lonlat(x, y, z));
+        }
+    }
+    out
 }
 
 /// A path as chart paths are formed (folder joined with the entries found):
@@ -1950,6 +1951,8 @@ pub(crate) struct Inner {
     /// Where the user's `WMM.COF` lives.
     model_path: PathBuf,
     charts: Mutex<Charts>,
+    /// Places of charts already looked up ([`chart_place`]).
+    places: Mutex<PlaceCache>,
     /// Signalled when `first_scan_done` is set.
     first_scan: Condvar,
     /// Held for a whole `set_chart_dirs` so two rescans do not interleave.
@@ -2779,7 +2782,6 @@ impl Engine {
             },
         ));
 
-        let renderer_quilts = (renderer.chart_quilt(), renderer.overlay_quilt());
         let aux = Aux::new(db_path.clone(), OPENING_MESSAGE);
         // A third one, for plugin reads only: a plugin can never hold the
         // connection a route, chart or MOB path waits for.
@@ -2881,6 +2883,7 @@ impl Engine {
             before_chart_scan: hooks.before_chart_scan.clone(),
             model: RwLock::new(model),
             model_path,
+            places: Mutex::default(),
             charts: Mutex::new(Charts {
                 dirs: dirs.clone(),
                 renderer,
@@ -2916,8 +2919,6 @@ impl Engine {
                 band_kinds: vec![ChartBand { vector: false }],
                 folder_rank: HashMap::new(),
                 folders: Vec::new(),
-                listing_chart_quilt: renderer_quilts.0,
-                listing_overlay_quilt: renderer_quilts.1,
                 cm93_bad: HashMap::new(),
             }),
             first_scan: Condvar::new(),
@@ -3007,6 +3008,10 @@ impl Engine {
                 )
             })
             .map_err(|e| EngineError::Store(format!("cannot start the data-open thread: {e}")))?;
+        // The town names for the chart list, read before they are asked for.
+        let _ = std::thread::Builder::new()
+            .name("dhruva-places".into())
+            .spawn(places::warm);
         // A locked safety file is tried again in the background.
         let (safety_stop, safety_rx) = mpsc::channel::<()>();
         let safety_thread = if safety_waiting {
@@ -4758,20 +4763,25 @@ impl Engine {
         Some((near, lowest))
     }
 
-    /// Why the map may show no chart at `at`, zoom `z`, in the active
-    /// group. Base maps do not count; packs drawn on top do.
-    /// [`ViewCoverage::Shown`] when a chart that is on draws there;
-    /// [`ViewCoverage::ZoomIn`] when charts that are on cover the point but
-    /// none draws at `z` (a pack is not drawn far out of its own zoom
-    /// levels); [`ViewCoverage::Off`] when only charts the user switched
-    /// off cover it (not those hidden in Settings or failed); else
-    /// [`ViewCoverage::Nothing`].
-    pub fn view_coverage(&self, at: LatLon, z: u8) -> ViewCoverage {
-        let z = z.min(MAX_ZOOM);
-        let (catalog, quilts, on_here, off_folders, on_charts, names, chart_folders) = {
+    /// Why the map may show no chart in `view` (at its centre and zoom),
+    /// in the active group. Base maps do not count; packs drawn on top do.
+    /// [`ViewCoverage::Off`] when charts touch the view and every one is
+    /// switched off (failed and Settings-hidden ones aside); else, at the centre,
+    /// [`ViewCoverage::Shown`] when a chart that is on draws there,
+    /// [`ViewCoverage::ZoomIn`] when charts that are on cover it but none
+    /// draws at this zoom (a pack is not drawn far out of its own zoom
+    /// levels), and [`ViewCoverage::Nothing`] when no chart covers it. A
+    /// switched-off chart at the centre, with another on in the view, gives
+    /// [`ViewCoverage::Shown`]: there is nothing to say.
+    pub fn view_coverage(&self, view: ViewArea) -> ViewCoverage {
+        let at = view.centre;
+        let z = view.z.min(MAX_ZOOM);
+        let (catalog, quilts, on_here, off_here, off_folders, on_charts, names, chart_folders) = {
             let c = lock(&self.inner.charts);
             let hidden = c.effective_hidden();
             let mut on_here = false;
+            let mut off_here = false;
+            let mut on_in_view = false;
             let mut off_folders: Vec<PathBuf> = Vec::new();
             // Every chart that is on in the group: (path, bounds).
             let mut on_charts: Vec<(PathBuf, dhruva_core::Bounds)> = Vec::new();
@@ -4785,21 +4795,28 @@ impl Engine {
                     continue;
                 }
                 let here = i.bounds.contains(at);
+                let in_view = here || i.bounds.intersects(&view.bounds);
                 if !hidden.contains(&i.path) {
                     on_charts.push((i.path.clone(), i.bounds));
                     on_here |= here;
-                } else if here
+                    on_in_view |= in_view;
+                } else if in_view
                     && c.off.contains(&i.path)
                     && !c.hidden.contains(&i.path)
                     && !c.failed_cells.contains(&i.path)
                 {
+                    off_here |= here;
                     off_folders.push(folder_of(&c.folders, &i.path));
                 }
+            }
+            if on_in_view {
+                off_folders.clear();
             }
             (
                 c.catalog.clone(),
                 [c.renderer.chart_quilt(), c.renderer.overlay_quilt()],
                 on_here,
+                off_here,
                 off_folders,
                 on_charts,
                 c.folder_names.clone(),
@@ -4807,22 +4824,25 @@ impl Engine {
             )
         };
         let name = |f: &Path| names.get(f).cloned().unwrap_or_else(|| own_folder_name(f));
-        if !on_here {
+        if !off_folders.is_empty() {
             let mut folders = off_folders;
             folders.sort();
             folders.dedup();
-            return if folders.is_empty() {
-                ViewCoverage::Nothing
+            return ViewCoverage::Off {
+                folders: folders
+                    .into_iter()
+                    .map(|f| {
+                        let n = name(&f);
+                        (f, n)
+                    })
+                    .collect(),
+            };
+        }
+        if !on_here {
+            return if off_here {
+                ViewCoverage::Shown
             } else {
-                ViewCoverage::Off {
-                    folders: folders
-                        .into_iter()
-                        .map(|f| {
-                            let n = name(&f);
-                            (f, n)
-                        })
-                        .collect(),
-                }
+                ViewCoverage::Nothing
             };
         }
         // The charts the renderer would draw in the tile holding the point.
@@ -5025,110 +5045,169 @@ impl Engine {
         })
     }
 
-    /// The charts of the active group that cover `view.centre`, and every
-    /// chart the quilt picks for the visible tiles (at most 100: the zoom
-    /// is lowered until they fit), most detailed first. Failed charts are
-    /// left out (they are in `chart_errors`).
+    /// Every chart of the active group whose box touches `view` (base maps
+    /// and failed charts are not listed), top drawn first and hidden ones at
+    /// the place they would have; the charts of one folder together, at the
+    /// place of its top one.
     pub fn charts_here(&self, view: ViewArea) -> Vec<ChartHere> {
-        // Take what is needed under the lock, then pick without it.
-        let (catalog, chart_q, over_q, draw_q, snap) = {
+        let StackedHere {
+            charts: mut here,
+            folders,
+            names,
+        } = self.stacked_here(view);
+        // The folders in the order their first (top) chart comes.
+        let mut order: Vec<Option<usize>> = vec![None; folders.len()];
+        let mut next = 0;
+        for h in &here {
+            order[h.folder].get_or_insert_with(|| {
+                next += 1;
+                next
+            });
+        }
+        // Stable: in a folder the draw order stays.
+        here.sort_by_key(|h| order[h.folder]);
+        let folder_names: Vec<String> = folders
+            .iter()
+            .map(|f| names.get(f).cloned().unwrap_or_else(|| own_folder_name(f)))
+            .collect();
+        let mut places = lock(&self.inner.places);
+        here.into_iter()
+            .map(|h| {
+                let info = h.source.info().clone();
+                ChartHere {
+                    place: chart_place(&mut places, &info),
+                    info,
+                    state: h.state,
+                    folder: folders[h.folder].clone(),
+                    folder_name: folder_names[h.folder].clone(),
+                    on_top: h.overlay,
+                }
+            })
+            .collect()
+    }
+
+    /// The charts that are drawn and yet seen nowhere in `view`, each with
+    /// the folder that covers most of it (which may be its own). Sampled;
+    /// empty when it cannot be told cheaply. It may decode tiles: keep it
+    /// off the UI thread.
+    pub fn charts_under(&self, view: ViewArea) -> HashMap<PathBuf, PathBuf> {
+        let StackedHere {
+            charts, folders, ..
+        } = self.stacked_here(view);
+        let drawn: Vec<&Here> = charts
+            .iter()
+            .filter(|h| h.state == ChartHereState::On)
+            .collect();
+        let sources: Vec<Arc<dyn ChartSource>> = drawn.iter().map(|h| h.source.clone()).collect();
+        let Some(hidden) =
+            dhruva_charts::under::hidden_under(&sources, &sample_points(view), view.z.min(22))
+        else {
+            return HashMap::new();
+        };
+        hidden
+            .into_iter()
+            .filter_map(|(chart, covers)| {
+                let mut count: BTreeMap<&Path, usize> = BTreeMap::new();
+                for c in covers {
+                    *count.entry(&folders[drawn[c].folder]).or_default() += 1;
+                }
+                let (folder, _) = count.into_iter().max_by_key(|&(_, n)| n)?;
+                Some((sources[chart].info().path.clone(), folder.to_path_buf()))
+            })
+            .collect()
+    }
+
+    /// The charts touching `view`, top drawn first.
+    fn stacked_here(&self, view: ViewArea) -> StackedHere {
+        // Take what is needed under the lock, then work without it.
+        let (catalog, quilts, group, hidden, failed, off, names, folders, place) = {
             let c = lock(&self.inner.charts);
-            let (overlays, _) = c.catalog.split_overlay_paths();
+            // Only a saved folder order says anything here.
+            let place: HashMap<PathBuf, u32> = if c.folder_order.is_empty() {
+                HashMap::new()
+            } else {
+                c.effective_folder_order().into_iter().zip(0u32..).collect()
+            };
             (
                 c.catalog.clone(),
-                c.listing_chart_quilt.clone(),
-                c.listing_overlay_quilt.clone(),
-                (c.renderer.chart_quilt(), c.renderer.overlay_quilt()),
-                HereSnapshot {
-                    folder_place: c.effective_folder_order().into_iter().zip(0u32..).collect(),
-                    group: c.group.clone(),
-                    hidden: c.hidden.clone(),
-                    failed: c.failed_cells.clone(),
-                    off: c.off.clone(),
-                    overlays,
-                    folder_names: c.folder_names.clone(),
-                    folders: c.folders.clone(),
-                },
+                [c.renderer.chart_quilt(), c.renderer.overlay_quilt()],
+                c.group.clone(),
+                c.hidden.clone(),
+                c.failed_cells.clone(),
+                c.off.clone(),
+                c.folder_names.clone(),
+                c.folders.clone(),
+                place,
             )
         };
-        // What the renderer draws, from its own quilts: a chart switched off
-        // changes the range of the ones beside it. The listing quilts only
-        // decide which rows there are.
-        let tiles = visible_tiles(view.bounds, view.z);
-        let picked_by = |quilts: [&Arc<Quilt>; 2]| -> HashSet<PathBuf> {
-            let mut set = HashSet::new();
-            for t in &tiles {
-                for q in quilts {
-                    set.extend(
-                        catalog
-                            .charts_for(*t, q)
-                            .iter()
-                            .map(|c| c.info())
-                            .filter(|i| i.kind != ChartKind::Basemap)
-                            .map(|i| i.path.clone()),
-                    );
-                }
-            }
-            set
-        };
-        let listed = picked_by([&chart_q, &over_q]);
-        let drawn = if Arc::ptr_eq(&chart_q, &draw_q.0) && Arc::ptr_eq(&over_q, &draw_q.1) {
-            listed.clone()
-        } else {
-            picked_by([&draw_q.0, &draw_q.1])
-        };
-        let mut out: Vec<ChartHere> = catalog
-            .charts()
+        let known: HashSet<&Path> = folders.iter().map(PathBuf::as_path).collect();
+        // Each parent directory's folder, so it is worked out once.
+        let mut by_parent: HashMap<std::ffi::OsString, usize> = HashMap::new();
+        let mut found: Vec<PathBuf> = Vec::new();
+        let mut ids: HashMap<PathBuf, usize> = HashMap::new();
+        let z = view.z.min(MAX_ZOOM);
+        let mut here: Vec<_> = catalog
+            .sources()
             .into_iter()
-            .filter(|i| i.kind != ChartKind::Basemap && !snap.failed.contains(&i.path))
-            .filter(|i| {
-                listed.contains(&i.path)
-                    || drawn.contains(&i.path)
-                    || (i.bounds.contains(view.centre)
-                        && snap
-                            .group
-                            .as_ref()
-                            .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g)))
+            .filter(|c| {
+                let i = c.info();
+                i.kind != ChartKind::Basemap
+                    && i.bounds.intersects(&view.bounds)
+                    && !failed.contains(&i.path)
+                    && group
+                        .as_ref()
+                        .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
             })
-            .map(|i| {
-                let p = &i.path;
-                let state = if snap.hidden.contains(p) {
-                    ChartHereState::HiddenInSettings
-                } else if snap.off.contains(p) {
+            .map(|source| {
+                let p = &source.info().path;
+                let state = if hidden.contains(p) || off.contains(p) {
                     ChartHereState::Off
-                } else if !drawn.contains(p) {
-                    ChartHereState::NotDrawnAtThisZoom
-                } else {
+                } else if quilts[usize::from(source.is_overlay_pack())].draws(source.as_ref(), z) {
                     ChartHereState::On
+                } else {
+                    ChartHereState::ZoomIn
                 };
-                let folder = folder_of(&snap.folders, p);
-                ChartHere {
-                    info: i.clone(),
+                // As [`folder_of`], but quick with many charts and folders.
+                let parent = p.parent().unwrap_or(Path::new(""));
+                let folder = match by_parent.get(parent.as_os_str()) {
+                    Some(&id) => id,
+                    None => {
+                        let f = parent
+                            .ancestors()
+                            .find(|a| known.contains(a))
+                            .unwrap_or(parent);
+                        let id = *ids.entry(f.to_path_buf()).or_insert_with(|| {
+                            found.push(f.to_path_buf());
+                            found.len() - 1
+                        });
+                        by_parent.insert(parent.as_os_str().to_owned(), id);
+                        id
+                    }
+                };
+                let overlay = source.is_overlay_pack();
+                let key = (
+                    Reverse(place.get(&found[folder]).copied().unwrap_or(u32::MAX)),
+                    stack_key(source.info(), overlay, z),
+                );
+                let h = Here {
+                    source,
                     state,
-                    folder_name: snap
-                        .folder_names
-                        .get(&folder)
-                        .cloned()
-                        .unwrap_or_else(|| own_folder_name(&folder)),
-                    folder_holds_last: false,
                     folder,
-                    on_top: snap.overlays.contains(p),
-                }
+                    overlay,
+                };
+                (key, h)
             })
             .collect();
-        // By folder (the person's order, top first; a folder with no place
-        // goes last), then most detailed first. Switched-off folders keep
-        // their place.
-        let place = |c: &ChartHere| {
-            snap.folder_place
-                .get(&c.folder)
-                .copied()
-                .unwrap_or(u32::MAX)
-        };
-        out.sort_by(|a, b| {
-            (place(a), a.info.scale, &a.info.path).cmp(&(place(b), b.info.scale, &b.info.path))
+        // Greatest first; the path settles what is left.
+        here.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.source.info().path.cmp(&a.1.source.info().path))
         });
-        out
+        StackedHere {
+            charts: here.into_iter().map(|(_, h)| h).collect(),
+            folders: found,
+            names,
+        }
     }
 
     /// How many areas of the CM93 set at `set_root` have an offset. 0 for
