@@ -363,6 +363,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// beside it. Display only; empty when the page goes.
   final _packOutlines = ValueNotifier<List<PackOutline>>(const []);
 
+  /// How many Get charts pages there are, and whether there is one.
+  var _getChartsPages = 0;
+  final _onGetCharts = ValueNotifier(false);
+
   /// What the chart shows, as Get charts reads it: set once the camera has
   /// been still for a moment, so the list does not flicker while panning.
   final _stillView = ValueNotifier<LatLngBounds>(
@@ -1110,8 +1114,10 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The card to show now. It is no safety strip: it gives way while a route
   /// is drawn, an area or a place is picked, a MOB is up or an alarm shows.
+  /// And while Get charts is open: it says what that page is there for.
   ChartCardKind? get _cardShown =>
       _closedCards.contains(_card) ||
+          _onGetCharts.value ||
           _edit != null ||
           _areaEdit != null ||
           _viewArea != null ||
@@ -1126,7 +1132,12 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The card at the top of the chart, in a chart [height] high.
   Widget _noChartCard(double height) => ListenableBuilder(
-    listenable: Listenable.merge([widget.mob, widget.watch, _bottomLeftHeight]),
+    listenable: Listenable.merge([
+      widget.mob,
+      widget.watch,
+      _bottomLeftHeight,
+      _onGetCharts,
+    ]),
     builder: (context, _) {
       final card = _cardShown;
       if (card == null) return const SizedBox.shrink();
@@ -1471,6 +1482,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _anchorPreview.dispose();
     _stillTimer?.cancel();
     _packOutlines.dispose();
+    _onGetCharts.dispose();
     _stillView.dispose();
     _edit?.dispose();
     _areaEdit?.dispose();
@@ -4024,7 +4036,17 @@ class _ChartScreenState extends State<ChartScreen> {
         if (mounted) _packOutlines.value = o;
       },
       onFit: _fitPackArea,
+      onOpen: _getChartsPage,
     );
+  }
+
+  /// A Get charts page came or went. That is told while the tree is built
+  /// or taken down, so the card follows once the frame is done.
+  void _getChartsPage(bool open) {
+    _getChartsPages += open ? 1 : -1;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _onGetCharts.value = _getChartsPages > 0;
+    });
   }
 
   /// "Show" of a pack: its area, then in to its charts where needed.
