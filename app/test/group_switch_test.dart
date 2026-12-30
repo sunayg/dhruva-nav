@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -353,7 +354,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       api.simulating.value = true;
-      final gps = ValueNotifier<String?>('Location is off');
+      final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
       await tester.pumpWidget(
         DhruvaApp(
           initialChartView: testView,
@@ -412,7 +413,7 @@ void main() {
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.reset);
           api.simulating.value = true;
-          final gps = ValueNotifier<String?>('Location is off');
+          final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
           await tester.pumpWidget(
             DhruvaApp(
               initialChartView: testView,

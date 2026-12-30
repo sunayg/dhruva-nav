@@ -530,6 +530,14 @@ void main() {
 
   testWidgets('start_recording_calls_engine', (tester) async {
     await pumpApp(tester);
+    api.emitFix(
+      const PositionFixDto(
+        pos: LatLonDto(lat: 18.92, lon: 72.83),
+        timeMs: 0,
+        source: FixSourceDto.device,
+      ),
+    );
+    await tester.pumpAndSettle();
     await openMenuItem(tester, 'Start track');
 
     expect(api.startedTracks, hasLength(1));

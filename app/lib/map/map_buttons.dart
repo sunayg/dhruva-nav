@@ -21,6 +21,7 @@ class MapButtons extends StatelessWidget {
     super.key,
     required this.following,
     this.old = false,
+    this.noFix = false,
     required this.onGroup,
     this.groupMarked = false,
     required this.onMenu,
@@ -38,6 +39,9 @@ class MapButtons extends StatelessWidget {
 
   /// The boat's position is old (see [centreLook]).
   final bool old;
+
+  /// There has never been a position: Centre is off (see [centreLook]).
+  final bool noFix;
   final VoidCallback onMenu;
   final VoidCallback onCentre;
 
@@ -80,10 +84,16 @@ class MapButtons extends StatelessWidget {
     final (centreLabel, centreIcon) = centreLook(
       following: following,
       old: old,
+      noFix: noFix,
     );
-    final buttons = [
+    final buttons = <(Key, String, IconData, VoidCallback?)>[
       (const Key('menuButton'), 'Menu', Icons.menu, onMenu),
-      (const Key('centreButton'), centreLabel, centreIcon, onCentre),
+      (
+        const Key('centreButton'),
+        centreLabel,
+        centreIcon,
+        noFix ? null : onCentre,
+      ),
     ];
     return LayoutBuilder(
       builder: (context, box) =>
@@ -126,7 +136,7 @@ class MapButtons extends StatelessWidget {
 
   Widget _build(
     BuildContext context,
-    List<(Key, String, IconData, VoidCallback)> buttons,
+    List<(Key, String, IconData, VoidCallback?)> buttons,
     double height,
     double width,
   ) {
@@ -216,6 +226,10 @@ class MapButtons extends StatelessWidget {
                   heroTag: null,
                   tooltip: tip,
                   onPressed: onTap,
+                  // Off: faded, or it would look ready to press.
+                  foregroundColor: onTap == null
+                      ? theme.colorScheme.onSurface.withValues(alpha: 0.38)
+                      : null,
                   child: Icon(icon),
                 ),
               ),

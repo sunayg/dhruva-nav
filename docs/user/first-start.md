@@ -18,16 +18,35 @@ menu bar:
 With no charts yet you see the built-in world base map: land outlines,
 enough to find your way round the globe but not for navigation.
 
-**On Android** Dhruva asks for your location. Allow it, or the boat
-position and MOB get nothing from the device GPS. (A phone or tablet
-does not run the anchor watch: see
-[Anchor watch](anchor-watch.md#where-it-runs).) Dhruva also asks to show
-notifications the first time a MOB starts; allow that too, so the alarm
-can show on the lock screen.
+**On Android** Dhruva does not ask for your location at launch. A strip
+says `GPS is off`: tap **Turn on** and allow it, or the boat position and
+MOB get nothing from the device GPS. (A phone or tablet does not run the
+anchor watch: see [Anchor watch](anchor-watch.md#where-it-runs).) Dhruva
+also asks to show notifications the first time a MOB starts; allow that
+too, so the alarm can show on the lock screen.
+
+The strip has one button:
+
+- **Turn on** asks for the permission. If location is off on the device, it
+  opens Android's location settings instead.
+- **Settings** opens Dhruva's page in Android's settings, once Android will
+  not ask again.
+
+Come back to Dhruva afterwards and the GPS starts by itself. Once you have
+given the permission, it starts by itself at every launch.
 
 **On Linux** the position comes from the system location service
 (GeoClue). Many laptops have no GPS; they may show no position or only a
-rough one from the network. Use the simulator to try things out.
+rough one from the network. If the strip says `No GPS found`, **Set up**
+opens **Settings → GPS**. Use the simulator to try things out.
+
+**Settings → GPS** starts with the state: `GPS is working`, `Looking for
+GPS`, or `GPS is off` (on Linux `No GPS found`). On Android the
+**Battery** row opens the battery settings: turn off battery optimisation
+for Dhruva there, so a track goes on with the screen off.
+
+Until there is a position, **Mark here** and **Start track** are off, and
+the centre button reads `No position`.
 
 Until the first position arrives, the chart opens where you last left it.
 The very first time, it shows the whole world.
@@ -41,14 +60,14 @@ If no position comes for 15 seconds, or the device GPS goes off, Dhruva
 stops showing the last one as if it were now:
 
 - A strip says `NO GPS POSITION — last one at 14:32` (or
-  [`NO DEVICE GPS — …`](troubleshooting.md#gps), with the reason).
+  [`GPS is off`](troubleshooting.md#gps), with its button).
 - SOG, COG and a route's DTW, BTW and XTE show dashes.
 - The position stays, quieter, labelled `LAST POS 14:32`.
 - The boat is a hollow ring with a `?`: the last known place.
 - The centre button reads `Last position`, with a no-GPS sign, and hovering
   shows no range and bearing.
-- **Mark here** and dropping the anchor at the boat wait for a new
-  position.
+- **Mark here**, **Start track** and dropping the anchor at the boat wait
+  for a new position. A recording can always be stopped.
 
 It all comes back with the next position.
 

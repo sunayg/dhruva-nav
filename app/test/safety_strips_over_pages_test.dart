@@ -8,6 +8,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/anchor/anchor_sheet.dart' show AnchorSheet;
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -62,13 +63,13 @@ void main() {
   late FakeEngineApi api;
   late FakeAlarmService service;
   late FakeAlarmPlayer player;
-  late ValueNotifier<String?> gpsOff;
+  late ValueNotifier<GpsOff?> gpsOff;
 
   setUp(() {
     api = FakeEngineApi();
     service = FakeAlarmService();
     player = FakeAlarmPlayer();
-    gpsOff = ValueNotifier<String?>(null);
+    gpsOff = ValueNotifier<GpsOff?>(null);
   });
   tearDown(() => api.close());
 
@@ -197,7 +198,7 @@ void main() {
           await pump(tester);
           await openPage(tester);
           expect(_gpsOff, findsNothing);
-          gpsOff.value = 'Location is turned off on this device';
+          gpsOff.value = GpsOff.locationOff;
           await tester.pump();
           shownOnce(tester, _gpsOff, 'page');
           // Back on the chart: still one.
@@ -248,7 +249,7 @@ void main() {
           api.setSimulator(
             const SimConfigDto(start: _boat, sogKn: 6, cogDeg: 250),
           );
-          gpsOff.value = 'Location is turned off on this device';
+          gpsOff.value = GpsOff.locationOff;
           await pump(tester);
           await openPage(tester);
           expect(tester.takeException(), isNull);
@@ -293,7 +294,7 @@ void main() {
 
         testWidgets('alarm_over_a_page_stays_full_size_$where', (tester) async {
           armedAtStart();
-          gpsOff.value = 'Location is turned off on this device';
+          gpsOff.value = GpsOff.locationOff;
           await pump(tester);
           await openPage(tester);
           api.emitAnchor(_dragging);
@@ -319,7 +320,7 @@ void main() {
     tester.view.physicalSize = const Size(360, 640);
     addTearDown(tester.view.reset);
     armedAtStart();
-    gpsOff.value = 'Location is turned off on this device';
+    gpsOff.value = GpsOff.locationOff;
     await tester.pumpWidget(
       DhruvaApp(
         api: api,

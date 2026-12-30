@@ -527,9 +527,7 @@ void main() {
     }
   }
 
-  const batteryLine =
-      'To keep tracks going with the screen off, turn off battery '
-      'optimisation for Dhruva in Android settings.';
+  const batteryLine = 'Lets a track go on with the screen off';
   final testFix = PositionFixDto(
     pos: const LatLonDto(lat: 11, lon: 71),
     timeMs: 0,

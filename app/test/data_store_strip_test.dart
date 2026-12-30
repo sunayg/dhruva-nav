@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
 import 'package:dhruva/engine/engine_api.dart';
@@ -339,7 +340,7 @@ void main() {
                   debugDefaultTargetPlatformOverride = TargetPlatform.linux;
                   addTearDown(() => debugDefaultTargetPlatformOverride = null);
                 }
-                final gps = ValueNotifier<String?>(null);
+                final gps = ValueNotifier<GpsOff?>(null);
                 addTearDown(gps.dispose);
                 final player = FakeAlarmPlayer();
                 api.boat = true;
@@ -403,7 +404,7 @@ void main() {
                 );
                 // The MOB's own stop works: only the anchor's sound may be on.
                 player.failStop = null;
-                gps.value = 'Location is off';
+                gps.value = GpsOff.locationOff;
                 api.setDataStoreError(_broken);
                 if (withMob) {
                   api.emitMob(_activeMob);

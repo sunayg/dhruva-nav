@@ -3,6 +3,7 @@
 // Issue #50: with the safety strips across the top (narrow windows), the
 // data-file strip is last and must still be reachable by scrolling.
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
@@ -67,7 +68,7 @@ void main() {
             debugDefaultTargetPlatformOverride = TargetPlatform.linux;
             addTearDown(() => debugDefaultTargetPlatformOverride = null);
           }
-          final gps = ValueNotifier<String?>(null);
+          final gps = ValueNotifier<GpsOff?>(null);
           addTearDown(gps.dispose);
           final player = FakeAlarmPlayer();
           api.boat = true;
@@ -130,7 +131,7 @@ void main() {
           );
           // The MOB's own stop works: only the anchor's sound may be on.
           player.failStop = null;
-          gps.value = 'Location is off';
+          gps.value = GpsOff.locationOff;
           api.setDataStoreError(_broken);
           api.emitMob(_activeMob);
           await tester.pump(const Duration(milliseconds: 100));

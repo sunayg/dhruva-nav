@@ -121,7 +121,7 @@ class DhruvaApp extends StatefulWidget {
 
   /// Why the device GPS is off, if it is (DeviceGps.off); shown on the
   /// chart. Null in tests that do not use it.
-  final ValueListenable<String?>? gpsOff;
+  final ValueListenable<GpsOff?>? gpsOff;
 
   /// The device GPS, so the engine's request (interval, keep running with
   /// the screen off) can be applied to it. Null in tests that do not use
@@ -197,7 +197,11 @@ class _DhruvaAppState extends State<DhruvaApp> {
     final gps = widget.deviceGps;
     if (gps != null) _gpsLink = GpsLink(widget.api, gps, _hub)..start();
     _lifecycle = AppLifecycleListener(
-      onResume: () => unawaited(_hub.recheckWarnings()),
+      onResume: () {
+        // Perhaps back from a settings page: the GPS may work now.
+        unawaited(widget.deviceGps?.recheck());
+        unawaited(_hub.recheckWarnings());
+      },
       onShow: () => widget.api.setAppVisible(true),
       onHide: () => widget.api.setAppVisible(false),
     );
@@ -511,6 +515,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
         initialView: widget.initialChartView,
         onViewChanged: _setChartView,
         gpsOff: widget.gpsOff,
+        onTurnOnGps: widget.deviceGps?.turnOn,
         tidePrefs: widget.tidePrefs,
         gpxFiles: widget.gpxFiles,
         openedGpx: widget.openedGpx,

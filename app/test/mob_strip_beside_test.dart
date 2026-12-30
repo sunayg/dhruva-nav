@@ -5,6 +5,7 @@
 // insets (status bar, navigation bar, notch): its numbers stay in view, and
 // its Place-by-hand button is whole, full size and tappable.
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
@@ -81,7 +82,7 @@ void main() {
                 cause: DataStoreCauseDto.damaged,
               ),
             );
-            final gps = ValueNotifier<String?>('Location is off');
+            final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
             addTearDown(gps.dispose);
             api.fix = const PositionFixDto(
               pos: LatLonDto(lat: 18.9, lon: 72.8),

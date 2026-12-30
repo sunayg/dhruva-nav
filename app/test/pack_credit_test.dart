@@ -6,6 +6,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/downloads/pack_credit.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -541,9 +542,7 @@ void main() {
           linuxIf(linux);
           api.installed = [pack('/c/OpenSeaMap Baltic', osm)];
           api.chartList = [chart('/c/OpenSeaMap Baltic/a.kap')];
-          final off = ValueNotifier<String?>(
-            'Location is turned off on this device',
-          );
+          final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
           tester.view.physicalSize = Size(w, h);
           tester.view.devicePixelRatio = 1;
           addTearDown(tester.view.reset);

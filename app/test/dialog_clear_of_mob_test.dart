@@ -6,6 +6,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
@@ -99,7 +100,7 @@ void main() {
     tester.platformDispatcher.textScaleFactorTestValue = textScale;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-    final off = ValueNotifier<String?>(strips ? 'Location is off' : null);
+    final off = ValueNotifier<GpsOff?>(strips ? GpsOff.locationOff : null);
     addTearDown(off.dispose);
     api.boat = true;
     await tester.pumpWidget(

@@ -162,6 +162,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.shortScreen,
     required this.stripMin,
     required this.bannerMin,
+    required this.stripTextMax,
     required this.numeral,
     required this.instrumentLabel,
     required this.instrumentPadV,
@@ -270,6 +271,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     shortScreen: 480,
     stripMin: 56,
     bannerMin: 48,
+    stripTextMax: 220,
     numeral: 44,
     instrumentLabel: 18,
     instrumentPadV: 6,
@@ -378,6 +380,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     shortScreen: 480,
     stripMin: 40,
     bannerMin: 40,
+    stripTextMax: 200,
     numeral: 40,
     instrumentLabel: 14,
     instrumentPadV: 2,
@@ -510,6 +513,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// Minimum heights of the anchor strip and the GPS-off banner.
   final double stripMin;
   final double bannerMin;
+
+  /// The widest a strip's words go beside its button; the button goes under
+  /// them where both do not fit.
+  final double stripTextMax;
 
   /// Instrument strip.
   final double numeral;

@@ -6,6 +6,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_objects_sheet.dart';
@@ -76,7 +77,7 @@ void main() {
     UiDensity density, {
     ColourModeDto mode = ColourModeDto.day,
     Size screen = const Size(800, 1200),
-    ValueListenable<String?>? gpsOff,
+    ValueListenable<GpsOff?>? gpsOff,
   }) async {
     tester.view.physicalSize = screen;
     tester.view.devicePixelRatio = 1;
@@ -161,6 +162,14 @@ void main() {
         asLinux();
         api.objectsAtResult = answer([_buoy, _depth, _buoy, _depth]);
         await pumpApp(tester, density, screen: const Size(412, 800));
+        api.emitFix(
+          const PositionFixDto(
+            pos: LatLonDto(lat: 18.92, lon: 72.83),
+            timeMs: 0,
+            source: FixSourceDto.device,
+          ),
+        );
+        await tester.pumpAndSettle();
         expect(find.byTooltip('Following boat'), findsOneWidget);
         final chart = tester.getRect(find.byType(FlutterMap));
         await tester.tapAt(Offset(chart.center.dx - 40, chart.bottom - 200));
@@ -277,7 +286,7 @@ void main() {
             tester,
             density,
             screen: screen,
-            gpsOff: ValueNotifier('Location is off'),
+            gpsOff: ValueNotifier(GpsOff.locationOff),
           );
           await tapChart(tester);
           await tester.pumpAndSettle();

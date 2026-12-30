@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/downloads/get_charts_screen.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -87,7 +88,7 @@ void main() {
     bool linux = false,
     UiPrefsStore? store,
     bool folded = false,
-    ValueListenable<String?>? gpsOff,
+    ValueListenable<GpsOff?>? gpsOff,
     Key? key,
     ChartView? view,
   }) async {
@@ -456,6 +457,14 @@ void main() {
         expect(find.byKey(const Key('menuPlace_settings')), findsOneWidget);
 
         // Recording: the dot comes and goes while the menu stays open.
+        api.emitFix(
+          const PositionFixDto(
+            pos: LatLonDto(lat: 18.92, lon: 72.83),
+            timeMs: 0,
+            source: FixSourceDto.device,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
         expect(find.byKey(const Key('trackDot')), findsNothing);
         await tester.tap(find.byKey(const Key('menuTrack')));
         await tester.pump(const Duration(milliseconds: 100));
@@ -483,7 +492,7 @@ void main() {
     api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
     api.anchor = _watching;
     api.simulating.value = true;
-    final off = ValueNotifier<String?>('Location is off');
+    final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
     addTearDown(off.dispose);
     await pump(tester, gpsOff: off);
     final bar = tester.getRect(_sidebar);
@@ -517,7 +526,7 @@ void main() {
           api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
           api.anchor = _watching;
           api.simulating.value = true;
-          final off = ValueNotifier<String?>('Location is off');
+          final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
           addTearDown(off.dispose);
           final store = _Store();
           await pump(
@@ -643,7 +652,7 @@ void main() {
           api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
           api.anchor = _watching;
           api.simulating.value = true;
-          final off = ValueNotifier<String?>('Location is off');
+          final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
           addTearDown(off.dispose);
           await pump(
             tester,
@@ -805,7 +814,7 @@ void main() {
         api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
         api.anchor = _watching;
         api.simulating.value = true;
-        final off = ValueNotifier<String?>('Location is off');
+        final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
         addTearDown(off.dispose);
         await pump(tester, ui: ui, linux: linux, gpsOff: off);
         await scrollMenuToEnd(

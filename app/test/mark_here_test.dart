@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/marks/mark_here.dart';
@@ -27,11 +28,11 @@ void main() {
   test('blocked_reason_table', () {
     expect(markHereBlockedReason(fix: null, gpsOff: null), 'No GPS position');
     expect(
-      markHereBlockedReason(fix: null, gpsOff: 'Location is off'),
+      markHereBlockedReason(fix: null, gpsOff: GpsOff.locationOff),
       'No GPS position',
     );
     expect(
-      markHereBlockedReason(fix: _fix(), gpsOff: 'Location is off'),
+      markHereBlockedReason(fix: _fix(), gpsOff: GpsOff.locationOff),
       'GPS position is out of date',
     );
     expect(markHereBlockedReason(fix: _fix(), gpsOff: null), isNull);
@@ -40,7 +41,7 @@ void main() {
     expect(
       markHereBlockedReason(
         fix: _fix(),
-        gpsOff: 'Location is off',
+        gpsOff: GpsOff.locationOff,
         simulating: true,
       ),
       isNull,
@@ -58,7 +59,7 @@ void main() {
 
     Future<void> openMenu(
       WidgetTester tester, {
-      ValueListenable<String?>? gpsOff,
+      ValueListenable<GpsOff?>? gpsOff,
     }) async {
       tester.view.physicalSize = const Size(800, 1600);
       tester.view.devicePixelRatio = 1;
@@ -109,7 +110,7 @@ void main() {
     testWidgets('mark_here_disabled_without_fix', (tester) async {
       await openMenu(tester);
       await tapMenu(tester);
-      expect(find.text('No GPS position'), findsOneWidget);
+      expect(find.text('Mark here and Start track need GPS.'), findsOneWidget);
       await tester.tap(find.byKey(const Key('menuMarkHere')));
       await tester.pumpAndSettle();
       expect(api.savedWaypoints, isEmpty);
@@ -117,12 +118,12 @@ void main() {
     });
 
     testWidgets('mark_here_disabled_when_gps_off', (tester) async {
-      final off = ValueNotifier<String?>('Location is turned off');
+      final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
       await openMenu(tester, gpsOff: off);
       api.emitFix(_fix());
       await tester.pump(const Duration(milliseconds: 100));
       await tapMenu(tester);
-      expect(find.text('GPS position is out of date'), findsOneWidget);
+      expect(find.text('Mark here and Start track need GPS.'), findsOneWidget);
       await tester.tap(find.byKey(const Key('menuMarkHere')));
       await tester.pumpAndSettle();
       expect(api.savedWaypoints, isEmpty);
@@ -131,13 +132,13 @@ void main() {
     testWidgets('mark_here_works_while_simulating_with_gps_off', (
       tester,
     ) async {
-      final off = ValueNotifier<String?>('Location is turned off');
+      final off = ValueNotifier<GpsOff?>(GpsOff.locationOff);
       api.simulating.value = true;
       await openMenu(tester, gpsOff: off);
       api.emitFix(_fix());
       await tester.pump(const Duration(milliseconds: 100));
       await tapMenu(tester);
-      expect(find.text('GPS position is out of date'), findsNothing);
+      expect(find.byKey(const Key('menuNeedsGps')), findsNothing);
       await tester.tap(find.byKey(const Key('menuMarkHere')));
       await tester.pumpAndSettle();
       expect(api.savedWaypoints, hasLength(1));
@@ -146,12 +147,12 @@ void main() {
     testWidgets('mark_here_rechecks_when_gps_drops_with_menu_open', (
       tester,
     ) async {
-      final off = ValueNotifier<String?>(null);
+      final off = ValueNotifier<GpsOff?>(null);
       await openMenu(tester, gpsOff: off);
       api.emitFix(_fix());
       await tester.pump(const Duration(milliseconds: 100));
       await tapMenu(tester);
-      off.value = 'Location is turned off';
+      off.value = GpsOff.locationOff;
       await tester.tap(find.byKey(const Key('menuMarkHere')));
       await tester.pumpAndSettle();
       expect(api.savedWaypoints, isEmpty);

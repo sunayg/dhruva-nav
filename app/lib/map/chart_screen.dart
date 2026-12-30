@@ -3,7 +3,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show ValueListenable;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -19,12 +19,14 @@ import '../downloads/network_state.dart';
 import '../downloads/pack_credit.dart';
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
+import '../gps/gps_off.dart';
 import '../gpx/gpx_actions.dart';
 import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../layout/wide.dart';
 import '../routes/route_edit_mode.dart';
 import '../routes/routes_screen.dart';
+import '../settings/gps_settings_page.dart';
 import '../settings/chart_import_controller.dart';
 import '../settings/chart_view.dart';
 import '../settings/settings_deps.dart';
@@ -113,6 +115,7 @@ class ChartScreen extends StatefulWidget {
     this.initialView,
     this.onViewChanged,
     this.gpsOff,
+    this.onTurnOnGps,
     this.tidePrefs,
     this.gpxFiles,
     this.openedGpx,
@@ -156,7 +159,10 @@ class ChartScreen extends StatefulWidget {
   final EngineApi api;
 
   /// Why the device GPS is off, if it is: shown above the chart.
-  final ValueListenable<String?>? gpsOff;
+  final ValueListenable<GpsOff?>? gpsOff;
+
+  /// The GPS strip's "Turn on" and "Settings" (DeviceGps.turnOn).
+  final VoidCallback? onTurnOnGps;
 
   /// The app-wide anchor watch (owned by DhruvaApp).
   final AnchorWatch watch;
@@ -2573,6 +2579,9 @@ class _ChartScreenState extends State<ChartScreen> {
   Future<void> _toggleRecording() async {
     if (_isRecording()) {
       if (_try(widget.api.stopTrack)) _say('Recording stopped');
+    } else if (_noPosition) {
+      // The button is off; the GPS dropped since it was drawn.
+      _say('Start track needs GPS.');
     } else {
       final name = 'Track ${dateStamp(DateTime.now())}';
       if (await _tryAsync(() => widget.api.startTrack(name))) {
@@ -2581,6 +2590,16 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     if (mounted) _menuTick.value++;
   }
+
+  /// No current position: nothing to mark or to start a track from.
+  bool get _noPosition =>
+      markHereBlockedReason(
+        fix: widget.api.lastFix(),
+        gpsOff: widget.gpsOff?.value,
+        simulating: widget.api.simulating.value,
+        old: widget.api.positionIsOld(),
+      ) !=
+      null;
 
   /// Told when what the menu shows may have changed (a fix, a data change,
   /// a track started or stopped): the menu in the sidebar stays open.
@@ -2615,18 +2634,20 @@ class _ChartScreenState extends State<ChartScreen> {
         boatGps: boatGps,
         armed: widget.watch.armed,
       );
-      final markHereBlocked = markHereBlockedReason(
-        fix: widget.api.lastFix(),
-        gpsOff: widget.gpsOff?.value,
-        simulating: widget.api.simulating.value,
-        old: _positionOld,
-      );
+      final noPosition =
+          markHereBlockedReason(
+            fix: widget.api.lastFix(),
+            gpsOff: widget.gpsOff?.value,
+            simulating: widget.api.simulating.value,
+            old: _positionOld,
+          ) !=
+          null;
       return MainMenu(
         mode: widget.modeListenable.value,
         onSetMode: (m) => choose(() => widget.onSetMode(m)),
         recording: _isRecording(),
         onMarkHere: () => choose(_markHere),
-        markHereBlocked: markHereBlocked,
+        noPosition: noPosition,
         onToggleTrack: () => choose(_toggleRecording),
         onNewRoute: () => choose(_startEdit),
         anchor: anchor,
@@ -3197,7 +3218,21 @@ class _ChartScreenState extends State<ChartScreen> {
     network: widget.network,
     onShowOnChart: _showPackArea,
     chart: _chartLink,
+    gpsOff: widget.gpsOff,
+    onTurnOnGps: widget.onTurnOnGps,
   );
+
+  /// The strip's "Set up" (Linux): straight to Settings › GPS.
+  void _openGpsSettings() {
+    // From the strip above that page: it is open already.
+    if (widget.strips?.gpsPageOpen ?? false) return;
+    unawaited(
+      openPlace<void>(
+        context,
+        (page) => GpsSettingsPage(deps: _settingsDeps()),
+      ),
+    );
+  }
 
   void _openSettings() {
     unawaited(
@@ -3219,6 +3254,8 @@ class _ChartScreenState extends State<ChartScreen> {
           mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
           onShowOnChart: _showPackArea,
           chart: _chartLink,
+          gpsOff: widget.gpsOff,
+          onTurnOnGps: widget.onTurnOnGps,
         ),
       ),
     );
@@ -3382,7 +3419,12 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           shownId: _shownTrack?.id,
           onToggleTrack: _toggleRecording,
-          changes: _menuTick,
+          noPosition: () => _noPosition,
+          changes: Listenable.merge([
+            _menuTick,
+            widget.gpsOff,
+            widget.api.simulating,
+          ]),
           onRecordingMaybeChanged: () => _menuTick.value++,
           onPreview: _fitBounds,
           onShow: (track) {
@@ -3532,7 +3574,12 @@ class _ChartScreenState extends State<ChartScreen> {
       SoundPlayerStrip(text: why),
     // A quiet GPS gives no reason: say when the last position came.
     if (widget.gpsOff?.value case final why?)
-      GpsOffBanner(why: why)
+      GpsOffBanner(
+        why: why,
+        onPressed: defaultTargetPlatform == TargetPlatform.linux
+            ? _openGpsSettings
+            : widget.onTurnOnGps,
+      )
     else if (_old)
       GpsOffBanner.lastAt(formatFixTime(_fix!.timeMs)),
     if (widget.watch.restoreError != null)
@@ -4030,6 +4077,7 @@ class _ChartScreenState extends State<ChartScreen> {
                               child: MapButtons(
                                 following: _following,
                                 old: _old,
+                                noFix: _fix == null,
                                 onGroup: _openGroups,
                                 groupMarked: _chartsSwitched,
                                 onMenu: _openMenu,
@@ -4168,6 +4216,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 onCentre: _onCentrePressed,
                 following: _following,
                 old: _old,
+                noFix: _fix == null,
                 menu: _menu(choose: (then) => then(), showCharts: true),
                 // Editing a route shows the sidebar, folded or not (that is
                 // not saved).
@@ -4558,53 +4607,97 @@ class S52RestoreStrip extends StatelessWidget {
 }
 
 /// No GPS. Either the device's own is off (location off, permission
-/// refused, stream failed: the boat position and the anchor watch get
-/// nothing from this device), or positions just stopped coming.
+/// missing, stream failed: the boat position and the anchor watch get
+/// nothing from this device), with the one button that can put it right, or
+/// positions just stopped coming.
 class GpsOffBanner extends StatelessWidget {
-  const GpsOffBanner({super.key, required String why})
-    : text = 'NO DEVICE GPS — $why';
+  const GpsOffBanner({super.key, required GpsOff this.why, this.onPressed})
+    : _lastAt = null;
 
   /// The last position came at [time].
   const GpsOffBanner.lastAt(String time, {super.key})
-    : text = 'NO GPS POSITION — last one at $time';
+    : why = null,
+      onPressed = null,
+      _lastAt = time;
 
-  final String text;
+  final GpsOff? why;
+  final VoidCallback? onPressed;
+  final String? _lastAt;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final sizes = DhruvaSizes.of(context);
+    final words = why == null
+        ? null
+        : gpsOffWords(
+            why!,
+            linux: defaultTargetPlatform == TargetPlatform.linux,
+          );
+    final button = onPressed == null ? null : words?.button;
+    final style = theme.textTheme.titleMedium?.copyWith(color: scheme.primary);
+    final says = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.gps_off, color: scheme.primary),
+        const SizedBox(width: 12),
+        Flexible(
+          child: ConstrainedBox(
+            // Beside a button, long words wrap rather than push it down.
+            constraints: BoxConstraints(
+              maxWidth: button == null ? double.infinity : sizes.stripTextMax,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  words?.title ?? 'NO GPS POSITION — last one at $_lastAt',
+                  style: style?.copyWith(fontWeight: FontWeight.w800),
+                ),
+                if (words?.detail case final detail?)
+                  Text(detail, style: style),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
     return Material(
       key: const Key('gpsOffBanner'),
       color: scheme.surface,
       child: Container(
         constraints: BoxConstraints(
-          minHeight: isShortScreen(context)
-              ? 0
-              : DhruvaSizes.of(context).bannerMin,
+          minHeight: isShortScreen(context) ? 0 : sizes.bannerMin,
         ),
         padding: EdgeInsets.symmetric(
           horizontal: 16,
-          vertical: isShortScreen(context) ? 4 : 8,
+          // The button brings its own room.
+          vertical: isShortScreen(context) || button != null ? 4 : 8,
         ),
         decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: scheme.primary, width: 3)),
         ),
-        child: Row(
-          children: [
-            Icon(Icons.gps_off, color: scheme.primary),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                text,
-                style: theme.textTheme.titleMedium?.copyWith(
-                  color: scheme.primary,
-                  fontWeight: FontWeight.w800,
-                ),
+        child: button == null
+            ? Row(children: [Expanded(child: says)])
+            // In a narrow column the button goes under the words.
+            : Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: sizes.gapSmall,
+                children: [
+                  says,
+                  OutlinedButton(
+                    key: const Key('gpsFixButton'),
+                    onPressed: onPressed,
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
+                    ),
+                    child: Text(button),
+                  ),
+                ],
               ),
-            ),
-          ],
-        ),
       ),
     );
   }

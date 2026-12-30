@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/app.dart';
@@ -173,7 +174,7 @@ void main() {
       DhruvaApp(
         api: api,
         initialSize: UiSize.compact,
-        gpsOff: ValueNotifier('Location is off'),
+        gpsOff: ValueNotifier(GpsOff.locationOff),
         alarmService: FakeAlarmService(),
         alarmPlayer: FakeAlarmPlayer(),
       ),
@@ -181,12 +182,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
     expect(find.byKey(const Key('anchorStrip')), findsOneWidget);
-    final text = tester.widget<Text>(
-      find.descendant(
-        of: find.byKey(const Key('gpsOffBanner')),
-        matching: find.byType(Text),
-      ),
-    );
+    final text = tester.widget<Text>(find.text('GPS is off'));
     expect(text.style?.fontWeight, FontWeight.w800);
     expect(
       DhruvaSizes.of(tester.element(find.byKey(const Key('anchorStrip')))),

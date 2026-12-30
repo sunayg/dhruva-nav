@@ -92,6 +92,14 @@ void main() {
 
   testWidgets('start_stop_from_top_button', (tester) async {
     await pumpApp(tester);
+    api.emitFix(
+      const PositionFixDto(
+        pos: LatLonDto(lat: 18.92, lon: 72.83),
+        timeMs: 0,
+        source: FixSourceDto.device,
+      ),
+    );
+    await tester.pumpAndSettle();
     await openTracks(tester);
     expect(
       find.descendant(

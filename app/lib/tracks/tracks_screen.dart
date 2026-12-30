@@ -33,6 +33,7 @@ class TracksScreen extends StatefulWidget {
     required this.onDeleted,
     required this.onToggleTrack,
     this.changes,
+    this.noPosition,
     this.onRecordingMaybeChanged,
     this.files,
     this.onShowBounds,
@@ -62,7 +63,10 @@ class TracksScreen extends StatefulWidget {
   /// Start or stop recording (the chart's own toggle).
   final FutureOr<void> Function() onToggleTrack;
 
-  /// Ticks when recording may have started or stopped elsewhere.
+  /// No current position: Start track is off (Stop never is).
+  final bool Function()? noPosition;
+
+  /// Ticks when recording, or the position, may have changed elsewhere.
   final Listenable? changes;
 
   /// Told after a failed delete: the recording may have stopped anyway.
@@ -75,6 +79,7 @@ class TracksScreen extends StatefulWidget {
 class _TracksScreenState extends State<TracksScreen> {
   List<TrackSummaryDto> _tracks = const [];
   String? _recording;
+  late bool _noPosition = widget.noPosition?.call() ?? false;
   String? _shownId;
   String? _open;
   String? _error;
@@ -104,7 +109,12 @@ class _TracksScreenState extends State<TracksScreen> {
   void _recordingMayHaveChanged() {
     if (!mounted) return;
     final now = _readRecording();
-    if (now == _recording) return;
+    if (now == _recording) {
+      // The position may have come or gone.
+      final off = widget.noPosition?.call() ?? false;
+      if (off != _noPosition) setState(() => _noPosition = off);
+      return;
+    }
     setState(() => _recording = now);
     _read();
   }
@@ -257,7 +267,7 @@ class _TracksScreenState extends State<TracksScreen> {
           child: OutlinedButton(
             key: const Key('trackToggleButton'),
             style: OutlinedButton.styleFrom(minimumSize: Size(0, sizes.button)),
-            onPressed: _toggle,
+            onPressed: _noPosition && !recording ? null : _toggle,
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -278,6 +288,15 @@ class _TracksScreenState extends State<TracksScreen> {
             ),
           ),
         ),
+        if (_noPosition && !recording)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+            child: Text(
+              'Start track needs GPS.',
+              textAlign: TextAlign.center,
+              style: text.bodyMedium,
+            ),
+          ),
         if (_error != null)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),

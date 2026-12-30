@@ -43,7 +43,7 @@ class MainMenu extends StatelessWidget {
     required this.onSetMode,
     required this.recording,
     required this.onMarkHere,
-    this.markHereBlocked,
+    this.noPosition = false,
     required this.onToggleTrack,
     required this.onNewRoute,
     required this.anchor,
@@ -60,8 +60,9 @@ class MainMenu extends StatelessWidget {
   /// Null: no Mark here button.
   final VoidCallback? onMarkHere;
 
-  /// Why Mark here cannot be used now; it is disabled and shows this.
-  final String? markHereBlocked;
+  /// No current position: Mark here and Start track are off, with one line
+  /// under the buttons that says why. A recording can still be stopped.
+  final bool noPosition;
   final VoidCallback onToggleTrack;
   final VoidCallback onNewRoute;
   final AnchorButton anchor;
@@ -135,14 +136,13 @@ class MainMenu extends StatelessWidget {
           const Key('menuMarkHere'),
           Icons.add_location_alt,
           'Mark here',
-          markHereBlocked == null ? onMarkHere : null,
-          note: markHereBlocked,
+          noPosition ? null : onMarkHere,
         ),
       cell(
         const Key('menuTrack'),
         recording ? Icons.stop_circle : Icons.timeline,
         recording ? 'Stop track · recording' : 'Start track',
-        onToggleTrack,
+        noPosition && !recording ? null : onToggleTrack,
         dot: recording ? _dot(const Key('trackDot'), red, sizes) : null,
       ),
       cell(const Key('menuNewRoute'), Icons.route, 'New route', onNewRoute),
@@ -232,6 +232,20 @@ class MainMenu extends StatelessWidget {
                 );
               },
             ),
+            if (noPosition && (onMarkHere != null || !recording))
+              Padding(
+                padding: EdgeInsets.only(top: sizes.gapSmall),
+                child: Text(
+                  onMarkHere == null
+                      ? 'Start track needs GPS.'
+                      : recording
+                      ? 'Mark here needs GPS.'
+                      : 'Mark here and Start track need GPS.',
+                  key: const Key('menuNeedsGps'),
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: grey),
+                ),
+              ),
             SizedBox(height: sizes.gapSmall * 2),
             Segments<ColourModeDto>(
               value: mode,

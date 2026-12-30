@@ -2,6 +2,7 @@
 
 import 'dart:math' as math;
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/map_buttons.dart';
@@ -208,18 +209,15 @@ void main() {
 
   // Final review: no device GPS is shown, not silent.
   testWidgets('gps_off_is_shown_on_the_chart', (tester) async {
-    final off = ValueNotifier<String?>(null);
+    final off = ValueNotifier<GpsOff?>(null);
     await tester.pumpWidget(DhruvaApp(api: api, gpsOff: off));
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.byKey(const Key('gpsOffBanner')), findsNothing);
 
-    off.value = 'Location is turned off on this device';
+    off.value = GpsOff.locationOff;
     await tester.pump();
     expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
-    expect(
-      find.textContaining('Location is turned off on this device'),
-      findsOneWidget,
-    );
+    expect(find.text('GPS is off'), findsOneWidget);
   });
 
   testWidgets('compact_toolbar_buttons_are_40', (tester) async {

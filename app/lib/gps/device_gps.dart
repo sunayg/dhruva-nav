@@ -8,16 +8,25 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../engine/engine_api.dart';
+import 'gps_access.dart';
+import 'gps_off.dart';
+
+export 'gps_access.dart';
+export 'gps_off.dart';
 
 /// Streams the device's own GPS positions into the engine.
+///
+/// Android is never asked for the location permission at [start], only by
+/// [turnOn], which the person presses.
 ///
 /// The feed never just stops: when the position stream fails or ends
 /// (location turned off, the platform service restarted) it is dropped
 /// and taken again after a back-off, and [off] says why there is no GPS
 /// meanwhile. An engine error on one fix is logged and the feed goes on.
 class DeviceGps {
-  /// [positions] and [permission] replace geolocator in tests.
-  DeviceGps(this.api, {this.positions, this.permission});
+  /// [positions] and [access] replace geolocator in tests.
+  DeviceGps(this.api, {this.positions, GpsAccess? access})
+    : access = access ?? DeviceGpsAccess();
 
   final EngineApi api;
 
@@ -25,19 +34,18 @@ class DeviceGps {
   /// every `interval`.
   final Stream<Position> Function(Duration interval)? positions;
 
-  /// Null when location may be used, else why not. Asked once, at
-  /// [start]: never again from the retry loop.
-  final Future<String?> Function()? permission;
+  /// The permission, location being on, and the settings pages.
+  final GpsAccess access;
 
   /// Why the device GPS is off (shown on the chart), or null while it is
   /// working or still starting.
-  final off = ValueNotifier<String?>(null);
+  final off = ValueNotifier<GpsOff?>(null);
 
   StreamSubscription<Position>? _sub;
   Timer? _retry;
   bool _stopped = false;
 
-  /// True from the moment [start] has permission until [stop].
+  /// True from the moment there is permission until [stop].
   bool _active = false;
 
   /// The fix interval the engine asked for; 1 s until it says otherwise.
@@ -59,24 +67,105 @@ class DeviceGps {
   /// Below this speed the GPS course is noise: COG is reported unknown.
   static const minCourseSpeedKn = 0.3;
 
-  /// Ask for location permission and start pushing fixes. Never throws: a
-  /// platform without location (or a refusal) just means no device fixes,
-  /// told through [off].
+  /// Start pushing fixes if location may be used already; else say why not
+  /// through [off]. Never asks, never throws.
   Future<void> start() async {
     _stopped = false;
-    String? refused;
+    await _startIfAllowed();
+  }
+
+  Future<void> _startIfAllowed() async {
+    final GpsPermission permission;
+    var locationOn = true;
     try {
-      refused = await (permission ?? _geolocatorPermission)();
+      permission = await access.check();
+      if (permission != GpsPermission.granted) {
+        locationOn = await access.locationOn();
+      }
     } catch (e) {
-      refused = 'Device GPS unavailable: $e';
-    }
-    if (_stopped) return;
-    if (refused != null) {
-      debugPrint('Device GPS: $refused');
-      off.value = refused;
+      debugPrint('Device GPS unavailable: $e');
+      if (!_stopped && !_active) off.value = GpsOff.unavailable;
       return;
     }
+    if (_stopped || _active) return;
+    switch (permission) {
+      case GpsPermission.granted:
+        _begin();
+      case GpsPermission.deniedForever:
+        off.value = GpsOff.refused;
+      case GpsPermission.denied:
+        // Android's check never says "for good": keep what a request said.
+        if (off.value != GpsOff.refused) {
+          off.value = locationOn ? GpsOff.notAllowed : GpsOff.locationOff;
+        }
+    }
+  }
+
+  void _begin() {
     _active = true;
+    off.value = null;
+    _subscribe();
+  }
+
+  /// The person pressed "Turn on" or "Settings": ask for the permission, or
+  /// open the settings page that can put it right. Never throws.
+  Future<void> turnOn() async {
+    _stopped = false;
+    try {
+      if (off.value == GpsOff.refused || off.value == GpsOff.imprecise) {
+        await access.openAppSettings();
+        return;
+      }
+      if (!await access.locationOn()) {
+        await access.openLocationSettings();
+        return;
+      }
+      var permission = await access.check();
+      if (permission != GpsPermission.granted) {
+        permission = await access.request();
+      }
+      if (_stopped) return;
+      switch (permission) {
+        case GpsPermission.deniedForever:
+          if (!_active) off.value = GpsOff.refused;
+        case GpsPermission.denied:
+          if (!_active) off.value = GpsOff.notAllowed;
+        case GpsPermission.granted:
+          if (!_active) {
+            _begin();
+          } else if (off.value != null) {
+            _restart();
+          }
+      }
+    } catch (e) {
+      debugPrint('Device GPS: turning on failed: $e');
+    }
+  }
+
+  /// The app is in front again, perhaps from a settings page: start, or
+  /// subscribe at once, if the GPS now can. Never asks.
+  Future<void> recheck() async {
+    if (_stopped) return;
+    if (!_active) return _startIfAllowed();
+    if (off.value == null || off.value == GpsOff.stopped) return;
+    try {
+      if (!await access.locationOn()) return;
+      if (await access.check() != GpsPermission.granted) return;
+    } catch (e) {
+      debugPrint('Device GPS: check failed: $e');
+      return;
+    }
+    if (!_stopped && off.value != null) _restart();
+  }
+
+  /// Drop the stream and any pending retry, and subscribe now.
+  void _restart() {
+    final old = _sub;
+    _sub = null;
+    unawaited(old?.cancel());
+    _retry?.cancel();
+    _backOff = minBackOff;
+    off.value = null;
     _subscribe();
   }
 
@@ -95,24 +184,11 @@ class DeviceGps {
     _subscribe();
   }
 
-  static Future<String?> _geolocatorPermission() async {
-    var perm = await Geolocator.checkPermission();
-    if (perm == LocationPermission.denied) {
-      perm = await Geolocator.requestPermission();
-    }
-    return switch (perm) {
-      LocationPermission.denied ||
-      LocationPermission.deniedForever => 'Location permission refused',
-      LocationPermission.unableToDetermine => 'Location permission unknown',
-      _ => null,
-    };
-  }
-
   static const _channel = EventChannel('org.dhruvanav.dhruva/gps');
 
   /// Android's plain GPS provider, read by `GpsSource.kt` (geolocator
   /// would use the fused provider, which mixes in phone sensors). Errors
-  /// are mapped to the exceptions [_offText] knows.
+  /// are mapped to the exceptions [_offKind] knows.
   static Stream<Position> _androidGpsPositions(Duration interval) => _channel
       .receiveBroadcastStream({'intervalMs': interval.inMilliseconds})
       .transform(
@@ -176,11 +252,11 @@ class DeviceGps {
               : _geolocatorPositions);
       _sub = source(_interval).listen(
         _onPosition,
-        onError: (Object e) => _lost(_offText(e)),
-        onDone: () => _lost('The device GPS stopped sending positions'),
+        onError: (Object e) => _lost(_offKind(e), e),
+        onDone: () => _lost(GpsOff.stopped, 'the stream ended'),
       );
     } catch (e) {
-      _lost(_offText(e));
+      _lost(_offKind(e), e);
     }
   }
 
@@ -197,11 +273,11 @@ class DeviceGps {
 
   /// Drop the stream (an errored geolocator stream may stay open and would
   /// double every fix after a resubscribe) and take it again later.
-  void _lost(String why) {
+  void _lost(GpsOff why, Object detail) {
     if (_stopped) return;
     // Retries come every few seconds: log only a new reason.
     if (off.value != why) {
-      debugPrint('Device GPS: $why; retrying every few seconds');
+      debugPrint('Device GPS: $detail; retrying every few seconds');
     }
     off.value = why;
     final old = _sub;
@@ -217,13 +293,11 @@ class DeviceGps {
     );
   }
 
-  static String _offText(Object e) => switch (e) {
-    LocationServiceDisabledException() =>
-      'Location is turned off on this device',
-    PermissionDeniedException() => 'Location permission refused',
-    PlatformException(code: 'precise') =>
-      'Precise location is off: turn it on for Dhruva in Android settings',
-    _ => 'Device GPS error: $e',
+  static GpsOff _offKind(Object e) => switch (e) {
+    LocationServiceDisabledException() => GpsOff.locationOff,
+    PermissionDeniedException() => GpsOff.notAllowed,
+    PlatformException(code: 'precise') => GpsOff.imprecise,
+    _ => GpsOff.stopped,
   };
 
   Future<void> stop() async {

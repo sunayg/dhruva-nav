@@ -18,17 +18,18 @@ The GPS gave no reason but has sent nothing for 15 seconds, for example
 with no view of the sky. Move the device where it can see the sky. See
 [When the position is old](first-start.md#when-the-position-is-old).
 
-### `NO DEVICE GPS — …`
+### `GPS is off` or `No GPS found`
 
-This device's GPS gives Dhruva nothing. The text after the dash says why:
+This device's GPS gives Dhruva nothing. The strip and its button say what
+to do:
 
-| Reason | What to do |
+| Strip | What to do |
 |---|---|
-| `Location is turned off on this device` | Turn location on. |
-| `Location permission refused` | Allow location for Dhruva in the system settings. |
-| `Location permission unknown` | Allow location for Dhruva in the system settings. |
-| `The device GPS stopped sending positions` | Dhruva tries again by itself. Check the GPS. |
-| `Device GPS error: …` | Dhruva tries again by itself. |
+| `GPS is off`, **Turn on** | Tap it: allow location, or turn location on. |
+| `Android does not let Dhruva use it`, **Settings** | Allow location for Dhruva there. |
+| `Precise location is off`, **Settings** | Turn on precise location for Dhruva. |
+| `No positions. Dhruva keeps trying.` | Check the GPS. |
+| `No GPS found`, **Set up** (Linux) | Turn on location in the computer's settings. Dhruva keeps looking. |
 
 While this strip shows, an armed anchor watch gets no positions and will
 raise its GPS lost alarm after 30 seconds. That is on purpose.

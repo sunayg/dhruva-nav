@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/anchor/alarm_service.dart' show alarmLimitation;
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/app.dart';
@@ -255,7 +256,7 @@ void main() {
     bool folded = false,
     Size view = const Size(800, 1200),
     bool asLinux = false,
-    ValueListenable<String?>? gpsOff,
+    ValueListenable<GpsOff?>? gpsOff,
   }) async {
     if (run == _Run.linux || asLinux) {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -2732,8 +2733,8 @@ void main() {
           bool withMob = true,
         }) async {
           bool want(String k) => only == null || only == k;
-          final gpsOff = ValueNotifier<String?>(
-            want('gpsOffBanner') ? 'Location is off' : null,
+          final gpsOff = ValueNotifier<GpsOff?>(
+            want('gpsOffBanner') ? GpsOff.locationOff : null,
           );
           addTearDown(gpsOff.dispose);
           api.boat = true;
