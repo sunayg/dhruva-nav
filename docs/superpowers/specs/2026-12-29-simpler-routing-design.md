@@ -55,7 +55,7 @@ wind at that time", "6 routes is the most. Remove one first".
 
 **When to leave.** Now, or Pick a time: a day (today to the end of the wind,
 at most 10), a time to the minute, or any date. Picking starts at tomorrow
-06:00. Below it, how long until then and where the wind ends, or the reason it
+06:00. The app draws this and works out the days (§6.4). Below it, how long until then and where the wind ends, or the reason it
 can't be used. Now means the moment Find route is pressed.
 
 **Your boat.** Typical boats: Sailing boat 30, 35 and 40 ft, Catamaran 40 ft,
@@ -163,8 +163,23 @@ The draft's note carries the same words, so they are seen again at Approve.
 | `look` = `row` | `Position`, `DateTime` | Drawn as a list row; the whole row picks |
 | `look` = `chips` | `Choice` | Chips that wrap, for any number of options |
 | `look` = `time` | `DateTime` | Asks only the time; the day stays |
+| `look` = `when` | `DateTime` | The whole choice of a time, in the user's zone: days, time, any date (below) |
+| `now` = `yes` or `no` | with `look` = `when` | Adds "Now" and "Pick a time" above; `yes`: Now is picked |
+| `first` = `HH:MM` | with `now` | "Pick a time" starts at this time tomorrow |
+| `until` = UTC ms | with `look` = `when` | No day chip after this moment's day |
 | `chart` = a layer's id | `Rows` | A tap on a feature of that layer with a row's id picks that row, also with the panel closed (it opens) |
 
+   **Times are the app's job (added 2026-12-30).** A plugin cannot know the
+   user's zone, so it must never work out "tomorrow", a day or a clock time. It
+   sends a moment and gets a moment back. Rules for every `DateTime` control:
+   - It reads and writes the zone the user's times are shown in: the device's,
+     or UTC if they chose that, and then it says UTC. Never one zone in the
+     picker and another beside it.
+   - Days are calendar days in that zone, not steps of 24 hours. Another day
+     keeps the clock time, also over a change to or from summer time. A clock
+     time that day does not have moves on by the hour that was skipped.
+   - With `now`, a press on Now sends the present moment. The plugin takes a
+     moment within 60 seconds of its own clock as Now.
 5. **Any file name a plugin asks for** can be picked on Android (#220).
 
 ## 7. Failure
