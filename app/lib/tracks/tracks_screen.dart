@@ -175,7 +175,7 @@ class _TracksScreenState extends State<TracksScreen> {
       });
     } catch (e) {
       if (!mounted || mine != _readSeq) return;
-      setState(() => _error = 'Could not read the tracks: ${errorText(e)}');
+      setState(() => _error = failedText('Could not read the tracks', e));
     }
   }
 

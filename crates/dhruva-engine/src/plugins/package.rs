@@ -527,6 +527,15 @@ fn open_reader<R: Read + Seek>(mut file: R, len: u64) -> Result<Package, Package
         return Err(PackageError::Missing(MANIFEST.into()));
     }
     let manifest_bytes = read(&mut zip, MANIFEST, MAX_MANIFEST_BYTES)?;
+    // The API version before the strict read: a plugin of another version
+    // may hold things this build does not know, and it is not broken.
+    if let Some(api) = read_api(&manifest_bytes) {
+        match api_fit(&api) {
+            ApiFit::Fits => {}
+            ApiFit::Older => return Err(PackageError::ApiTooOld),
+            ApiFit::Newer => return Err(PackageError::ApiTooNew(api)),
+        }
+    }
     let manifest = parse_manifest(&manifest_bytes)?;
 
     // Reserved ids and names are decided by `verify`: they are allowed only
@@ -579,12 +588,6 @@ fn open_reader<R: Read + Seek>(mut file: R, len: u64) -> Result<Package, Package
         }
     }
 
-    match api_fit(&manifest.api) {
-        ApiFit::Fits => {}
-        ApiFit::Older => return Err(PackageError::ApiTooOld),
-        ApiFit::Newer => return Err(PackageError::ApiTooNew(manifest.api.clone())),
-    }
-
     if !is_component(&files[WASM]) {
         return Err(PackageError::NotAPluginWasm);
     }
@@ -629,8 +632,21 @@ fn is_reserved_name(name: &str) -> bool {
     RESERVED_NAMES.contains(&folded_name(name).as_str())
 }
 
+/// Only `api`, whatever else the file holds. `None` if it cannot be read;
+/// the strict read then says why.
+fn read_api(bytes: &[u8]) -> Option<Version> {
+    #[derive(Deserialize)]
+    struct RawApi {
+        api: String,
+    }
+    let raw: RawApi = toml::from_str(std::str::from_utf8(bytes).ok()?).ok()?;
+    Version::parse(&raw.api).ok()
+}
+
+/// Unknown top-level keys and tables are skipped, so that one added later
+/// does not shut out this build. A skipped key grants nothing. It must be
+/// safe to ignore; anything else needs a higher `api`.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct RawManifest {
     id: String,
     name: String,

@@ -23,7 +23,7 @@ the boat drags.
 > The anchor watch runs only on an always-on device with a fixed GPS on
 > the boat, not on a phone's or tablet's own GPS.
 
-and there is no **Drop anchor here** and no Boat GPS switch. Later,
+and there is no **Drop anchor** and no Boat GPS switch. Later,
 phones, tablets and the watch will connect to the boat's device and get
 its alarms there ("connected to the boat's watch"). That is not built
 yet.
@@ -62,7 +62,7 @@ alarm sounds after 30 seconds.
    circle of that radius shows round the boat on the chart, where the chart
    is beside the page (on a laptop). On a phone the page covers the chart.
    The circle turns solid when the watch is on.
-3. Tap **Drop anchor here** when the boat is over the anchor.
+3. Tap **Drop anchor** when the boat is over the anchor.
 
 The anchor goes at the boat's current position. Dhruva needs a GPS
 position first; without one it says "No GPS position yet. Wait for a
@@ -78,14 +78,19 @@ the top of the chart says how the watch is going:
 
 Tap the strip to open the Anchor page.
 
-To stop watching, open the Anchor page and tap **Turn the anchor watch
-off**, then **Turn off**. Dhruva asks first, because nothing will wake you
-if the anchor drags.
+To stop watching, open the Anchor page and tap **Turn off**. Dhruva
+asks first, because nothing will wake you if the anchor drags.
 
 ## The alarms
 
 When an alarm goes off, a full-screen red alarm (red on black at night)
-covers every page and the sound plays. Its first line says why:
+covers every page and the sound plays. Its title says why, with the details
+under it. A drawing, north up, shows the anchor, your limit as a dashed ring
+and the boat, for example "Boat is north-east of the anchor". Below it are
+the figures `From anchor` and `Your limit`. When the position is old, the
+drawing is dimmed and the distance is the `Last distance`.
+
+The notification says the same in one line:
 
 | Alarm text | What happened |
 |---|---|
@@ -106,22 +111,22 @@ alarm is up, a `Now: …` line under the alarm says what Dhruva sees now.
 ### Stopping the alarm
 
 Tap **Stop alarm**, the big button at the bottom. **This also turns the
-anchor watch off.** The screen then says `Alarm stopped` and "The anchor
-watch is OFF. Nothing will wake you until you re-arm it." Choose one:
+anchor watch off.** The screen then says `Anchor watch is off` and "Nothing
+will wake you until you start it again." Choose one:
 
-- **Re-arm at the same anchor spot**: watch the same anchor and radius
-  again.
-- **Re-arm here**: drop the anchor again at the boat's position now, with
-  the same radius.
-- **Leave the watch off**.
+- **Same spot**, if the anchor has not moved: watch the same place and radius
+  again. If the boat is already outside, the alarm sounds again.
+- **New spot**, if you have anchored again: watch from where the boat is now,
+  with the same radius. It is off until there is a GPS position.
+- **Leave off**.
 
 If the sound could not be stopped, the screen says `SOUND MAY STILL BE
-ON` and keeps the Stop button. Tap **Stop alarm** again. Once you close
-the alarm screen like that, a `SOUND MAY STILL BE ON` strip with a
+ON` and keeps the Stop button. Tap **Stop alarm** again. **Close** leaves
+the screen anyway; then a `SOUND MAY STILL BE ON` strip with a
 **Stop** button stays on the chart.
 
 The alarm screen has the MOB button at the bottom, away from Stop:
-"Man overboard? Hold the red button for 1 s." See [MOB](mob.md).
+"Man overboard: hold 1 s". See [MOB](mob.md).
 
 ## With the screen off
 
@@ -152,7 +157,7 @@ anchor again, or **Dismiss** if you no longer need the watch.
 | `GPS is off` or `No GPS found` | This device's GPS is off or not allowed (see [Troubleshooting](troubleshooting.md#gps)). The anchor watch gets no positions and will raise GPS lost. | Use the strip's button. |
 | `NO ALARM SOUND PLAYER — install pw-play, paplay or gst-launch-1.0` | Linux only: no program to play the alarm sound was found when the watch was armed. The alarm would be silent. | Install one of them (see [Troubleshooting](troubleshooting.md#alarm-sound)). |
 | `CAN'T CHECK THE ALARM SOUND — it may be silent` | Linux only: the check for a sound player failed. | Test the alarm before you rely on it. |
-| `THE ALARM SOUND FAILED (…). Stay on watch.` | Dhruva could not play the alarm sound. | Stay on watch yourself. On Linux, check that `pw-play`, `paplay` or `gst-launch-1.0` is installed. |
+| `NO ALARM SOUND. Stay on watch.` | Dhruva could not play the alarm sound. | Stay on watch yourself. On Linux, check that `pw-play`, `paplay` or `gst-launch-1.0` is installed. |
 | `The alarm service did not start in time. Keep Dhruva open with the screen on.` | Android's background service did not start. | Keep Dhruva open, screen on. |
 
 ## The simulator and the anchor watch

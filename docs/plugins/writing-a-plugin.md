@@ -64,7 +64,13 @@ today supports API 0.2.x. It refuses a plugin built for a newer API, with
 "Needs a newer Dhruva", and one built for an older one, with "This plugin was
 made for an older Dhruva. Get a newer version of it." From 1.0, older minor
 versions of the same major version are accepted. One already installed that
-no longer fits is stopped, and says that it needs an update.
+no longer fits is stopped, and says that it needs an update. Dhruva reads
+`api` first, so a plugin of another API version gets these messages even if
+its manifest holds things this Dhruva does not know.
+
+A rule for later versions of Dhruva: a new top-level key in `plugin.toml`
+must be safe to ignore. Anything an older Dhruva must not ignore, such as a
+new permission or a limit, needs a higher `api`, which older versions refuse.
 
 A built plugin that does not link with this Dhruva (it imports a version of
 the `dhruva:plugin` interface that this Dhruva does not provide, or a
@@ -518,7 +524,7 @@ RoutePoint {
 
 - It is a draft like any other: it waits in the engine's queue (20 for each
   plugin, 24 hours), the engine writes the summary the person reads, and
-  nothing is saved until a person taps Approve. Then the route is saved with
+  nothing is saved until a person taps Save. Then the route is saved with
   new ids; the names, notes and times are kept.
 - At least 2 points, at most 10,000. A trip over several days needs far
   fewer: one point for each course change of more than 10 degrees, or every
@@ -544,16 +550,16 @@ you propose in that `on-ui` call is then saved at once, and the app says
 
 - The engine checks the button as it is when the person presses it: it must be
   a `Button` in your panel, with the hint, showing the label the person saw.
-  If not, the press is an ordinary one and your draft waits for Approve. The
+  If not, the press is an ordinary one and your draft waits for Save. The
   hint does nothing on any other node, a chart button or a place button.
 - One press saves one route, proposed before `on-ui` returns. A second route,
-  marks and tracks wait for Approve, and so does anything proposed from a job,
+  marks and tracks wait for Save, and so does anything proposed from a job,
   an event or after `on-ui` returned. A press your job takes with `jobs.wait`
   never saves.
 - You get `DraftResult` with `approved` true when it is saved. A later
   `DraftResult` for the same draft with `approved` false means the person
   undid it and the route is gone: offer Save again.
-- If saving fails, the draft waits for Approve like any other.
+- If saving fails, the draft waits for Save like any other.
 - `kit.warnings()` names the hint on anything but such a button. The test kit
   does not save anything itself.
 
@@ -662,7 +668,11 @@ Rules the installer checks:
   that way.
 - Do **not** write a `[files]` table. The packer adds it (the sha256 of every
   file but `plugin.toml`).
-- Unknown keys are refused.
+- An unknown key inside `[permissions]` or `[network]` is refused, and so is
+  an unknown permission name.
+- Dhruva skips any other key or table it does not know, so a later version
+  can add one without shutting out this one. `scripts/pack-plugin.sh` refuses
+  such a key, so a misspelt `memory_mib` is caught when you pack.
 
 ### Permissions
 
@@ -796,7 +806,7 @@ when you need it. An update never gets more than the user agreed to without
 asking: a **new permission, a new network host, a
 higher `memory_mib` or a higher `storage_mib`** makes the user press Install
 again, and the install screen lists only what is new, each item in plain
-words ("Memory: 64 MiB → 256 MiB"). Asking for the same or less is no
+words ("Memory: 67 MB → 268 MB"). Asking for the same or less is no
 change: such an update installs as before. Nothing else in the manifest
 widens what a plugin may do (name, description, author, licence, `source`
 and the API version grant nothing). If a different key signs the update, the

@@ -342,7 +342,7 @@ double sidebarFloor(DhruvaSizes sizes) =>
   if (noFix) return ('No position', Icons.location_disabled);
   if (old) return ('Last position', Icons.gps_off);
   return following
-      ? ('Following boat', Icons.my_location)
+      ? ('Centred on boat', Icons.my_location)
       : ('Centre on boat', Icons.location_searching);
 }
 
@@ -485,7 +485,7 @@ class _SidebarState extends State<Sidebar> {
     Widget foldButton(bool iconOnly) => iconOnly
         ? IconButton(
             key: const Key('sidebarFold'),
-            tooltip: 'Fold the sidebar',
+            tooltip: 'Hide',
             onPressed: widget.editing == null
                 ? () => widget.onFolded(true)
                 : null,
@@ -502,7 +502,7 @@ class _SidebarState extends State<Sidebar> {
               minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
             ),
             icon: const Icon(Icons.keyboard_double_arrow_right),
-            label: const Text('Fold the sidebar'),
+            label: const Text('Hide'),
           );
 
     final (centreLabel, centreIcon) = centreLook(

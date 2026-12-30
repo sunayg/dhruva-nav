@@ -27,7 +27,8 @@ enum GpsOff {
 
 /// One sentence for the MOB screen, which has no button for it.
 String gpsOffSentence(GpsOff off) => switch (off) {
-  GpsOff.notAllowed || GpsOff.unavailable => 'GPS is off.',
+  GpsOff.notAllowed => 'GPS is off.',
+  GpsOff.unavailable => "Can't get location.",
   GpsOff.refused => 'GPS is off: Android does not let Dhruva use it.',
   GpsOff.locationOff => 'Location is off on this device.',
   GpsOff.imprecise => 'GPS is off: precise location is off.',
@@ -50,7 +51,8 @@ String gpsOffSentence(GpsOff off) => switch (off) {
     GpsOff.locationOff => (null, 'Turn on'),
     GpsOff.imprecise => ('Precise location is off', 'Settings'),
     GpsOff.stopped => ('No positions. Dhruva keeps trying.', null),
-    GpsOff.unavailable => (null, 'Turn on'),
+    GpsOff.unavailable => ("Can't get location", 'Turn on'),
   };
-  return (title: 'GPS is off', detail: detail, button: button);
+  final title = off == GpsOff.unavailable ? 'NO GPS' : 'GPS is off';
+  return (title: title, detail: detail, button: button);
 }

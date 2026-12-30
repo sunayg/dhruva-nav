@@ -433,12 +433,12 @@ void main() {
         }
         api.fixInterval = null;
         await pumpSettings(tester, page: 'gps', density: d);
-        expect(find.text('No fixes yet'), findsOneWidget);
+        expect(find.text('No position yet'), findsOneWidget);
         api.fixInterval = 1.0;
         api.emitFix(testFix);
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.text('A fix every 1.0 s'), findsOneWidget);
-        expect(find.text('No fixes yet'), findsNothing);
+        expect(find.text('A position every 1.0 s'), findsOneWidget);
+        expect(find.text('No position yet'), findsNothing);
       });
 
       testWidgets('shows_fix_interval_at_start_${d.name}_$linux', (
@@ -450,7 +450,7 @@ void main() {
         }
         api.fixInterval = 5.0;
         await pumpSettings(tester, page: 'gps', density: d);
-        expect(find.text('A fix every 5.0 s'), findsOneWidget);
+        expect(find.text('A position every 5.0 s'), findsOneWidget);
       });
     }
   }
@@ -458,7 +458,7 @@ void main() {
   testWidgets('fix_interval_night_has_no_white', (tester) async {
     api.fixInterval = 1.0;
     await pumpSettings(tester, page: 'gps', theme: ColourModeDto.night);
-    expect(find.text('A fix every 1.0 s'), findsOneWidget);
+    expect(find.text('A position every 1.0 s'), findsOneWidget);
     expect(find.text(batteryLine), findsOneWidget);
     const white = Color(0xFFFFFFFF);
     final page = find.byKey(const Key('gpsSettingsPage'));

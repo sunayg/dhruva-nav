@@ -107,7 +107,7 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
     // is done.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!messenger.mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text('Not saved: $message')));
+      messenger.showSnackBar(SnackBar(content: Text(notSavedText(message))));
     });
   }
 
@@ -242,8 +242,8 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
           SizedBox(height: sizes.gapSmall),
           Text(
             _fixIntervalS == null
-                ? 'No fixes yet'
-                : 'A fix every ${_fixIntervalS!.toStringAsFixed(1)} s',
+                ? 'No position yet'
+                : 'A position every ${_fixIntervalS!.toStringAsFixed(1)} s',
             key: const Key('fixInterval'),
             style: theme.textTheme.bodyLarge,
           ),

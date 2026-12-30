@@ -1798,7 +1798,7 @@ void main() {
         expect(api.activeId, isNull);
         expect(find.byKey(const Key('routePoint0')), findsNothing);
         if (editTo != null) await api.saveRoute(editTo);
-        await api.clearMob();
+        await api.clearMob(0);
         await tester.pumpAndSettle();
         api.resumeSuspendedRoute();
         await tester.pumpAndSettle();
@@ -1841,7 +1841,7 @@ void main() {
         api.markMob();
         await tester.pumpAndSettle();
         api.routes.remove('r1');
-        await api.clearMob();
+        await api.clearMob(0);
         await tester.pumpAndSettle();
         api.resumeSuspendedRoute();
         await tester.pumpAndSettle();
@@ -1853,7 +1853,7 @@ void main() {
         await followR1(tester);
         api.markMob();
         await tester.pumpAndSettle();
-        await api.clearMob();
+        await api.clearMob(0);
         await tester.pumpAndSettle();
         api.failResume = _storeError;
         expect(api.resumeSuspendedRoute, throwsA(isA<BridgeError>()));
@@ -2704,7 +2704,7 @@ void main() {
             find.byKey(const Key('followLine'), skipOffstage: false),
             findsNothing,
           );
-          await api.clearMob();
+          await api.clearMob(0);
           await tester.pumpAndSettle();
           api.resumeSuspendedRoute();
           await tester.pumpAndSettle();

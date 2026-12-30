@@ -23,7 +23,10 @@ enum InstallResult {
   again,
 }
 
-const unsignedTitle = 'Nobody vouches for this file';
+const unsignedTitle = 'Not signed. Maker unknown.';
+
+/// For an update signed by another maker: the file is signed.
+const differentAuthorTitle = 'Maker unknown.';
 const unsignedBody =
     'This plugin is not signed. Install it only if you trust where it came '
     'from. It will be able to:';
@@ -139,8 +142,8 @@ class _InstallScreenState extends State<InstallScreen> {
               Text('Not signed', style: detail),
             SizedBox(height: sizes.gapSmall),
             Text(
-              'Asks for up to ${mib(m.memoryBytes)} of memory and '
-              '${mib(m.storageBytes)} of storage.',
+              'Asks for up to ${megabytes(m.memoryBytes)} of memory and '
+              '${megabytes(m.storageBytes)} of storage.',
               style: detail,
             ),
             if (downgrade)
@@ -155,7 +158,7 @@ class _InstallScreenState extends State<InstallScreen> {
                   key: const Key('unsignedWarning'),
                   children: [
                     Text(
-                      unsignedTitle,
+                      other ? differentAuthorTitle : unsignedTitle,
                       style: theme.textTheme.titleLarge?.copyWith(
                         fontWeight: FontWeight.w800,
                       ),
@@ -184,13 +187,15 @@ class _InstallScreenState extends State<InstallScreen> {
                 SizedBox(height: sizes.gapSmall),
                 if (memoryFrom != null)
                   Text(
-                    'Memory: ${mib(memoryFrom)} \u2192 ${mib(m.memoryBytes)}',
+                    'Memory: ${megabytes(memoryFrom)} \u2192 '
+                    '${megabytes(m.memoryBytes)}',
                     key: const Key('memoryRaised'),
                     style: title,
                   ),
                 if (storageFrom != null)
                   Text(
-                    'Storage: ${mib(storageFrom)} \u2192 ${mib(m.storageBytes)}',
+                    'Storage: ${megabytes(storageFrom)} \u2192 '
+                    '${megabytes(m.storageBytes)}',
                     key: const Key('storageRaised'),
                     style: title,
                   ),

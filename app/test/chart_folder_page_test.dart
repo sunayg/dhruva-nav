@@ -325,19 +325,24 @@ void main() {
   });
 
   for (final (source, words) in [
-    (null, 'The files in this folder are deleted.'),
-    ('content://tree/maps', 'Your originals are not touched.'),
-    ('download:noaa-enc/state-ri', 'You can download them again.'),
+    (
+      null,
+      '2 charts leave the chart. 48 MB is freed. '
+          'The files in this folder are deleted.',
+    ),
+    (
+      'content://tree/maps',
+      '2 charts leave the chart. 48 MB is freed. '
+          'Your originals are not touched.',
+    ),
+    ('download:noaa-enc/state-ri', 'Frees 48 MB. You can download it again.'),
   ]) {
     testWidgets('Remove of a set deletes the copy: $source', (tester) async {
       harbour(source: source);
       await open(tester);
       await tapKey(tester, 'removeSet');
       expect(find.text('Remove Harbour?'), findsOneWidget);
-      expect(
-        find.text('2 charts leave the chart. 48 MB is freed. $words'),
-        findsOneWidget,
-      );
+      expect(find.text(words), findsOneWidget);
       await tapKey(tester, 'cancelButton');
       expect(f.api.sets, hasLength(1));
       // The engine's charts go with the set.

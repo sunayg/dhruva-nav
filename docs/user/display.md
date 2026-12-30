@@ -22,7 +22,7 @@ stay large, and the safety strips and alarm screens never shrink or hide.
 A window wide enough (a laptop, a tablet held sideways) shows the chart
 with a sidebar on the right. MOB and **Centre on boat** are at its top.
 Below them is the menu, or the page you opened from it; **‹** goes back.
-**Fold the sidebar** shrinks it to a thin strip with MOB and Centre; your
+**Hide** shrinks it to a thin strip with MOB and Centre; your
 choice is kept. On a short screen the sidebar folds by itself so the
 safety strips keep their room. A phone held sideways keeps the phone
 layout.
@@ -46,11 +46,11 @@ All bearings are true unless you choose otherwise. Under
 
 - **Bearings**: **True**, **Magnetic** or **Both**. Every bearing says °T
   or °M.
-- **Variation** (shown only for Magnetic or Both): **Automatic (WMM)**
+- **Variation** (shown only for Magnetic or Both): **Automatic**
   works it out from the World Magnetic Model built into Dhruva. **Manual**
   lets you type it, like `3.5 W` or `2 E`; it saves when you leave the
   box.
-- Under Automatic, **Load WMM file** takes a newer `WMM.COF` model file;
+- Under Automatic, **Update** takes a newer `WMM.COF` model file;
   **Remove file** goes back to the built-in one.
 
 Magnetic values are only for display. The alarms and route following
