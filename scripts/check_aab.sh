@@ -8,7 +8,8 @@
 #
 # Fails, with a plain message, unless
 # - the bundle holds the 64-bit CPU types arm64-v8a and x86_64, each with
-#   the Rust engine and Flutter, and no other (no 32-bit ARM);
+#   the Rust engine, the plugin host and Flutter, and no other (no 32-bit
+#   ARM);
 # - its version code is the one given;
 # - it is signed, by the same key as the APK (which the APK check already
 #   holds to the release key, never the debug key);
@@ -31,7 +32,7 @@ apk=$3
 bundletool=$4
 meta=BUNDLE-METADATA/com.android.tools.build.debugsymbols
 abis=(arm64-v8a x86_64)
-libs=(libdhruva_bridge.so libflutter.so libapp.so)
+libs=(libdhruva_bridge.so libdhruva_plugin_host.so libflutter.so libapp.so)
 
 fail() {
   echo "::error::$*" >&2

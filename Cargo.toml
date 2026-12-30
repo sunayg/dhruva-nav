@@ -4,7 +4,7 @@ members = ["crates/dhruva-core", "crates/dhruva-charts", "crates/dhruva-s57", "c
 exclude = ["crates/dhruva-tides/fuzz", "crates/dhruva-plugin-sdk", "crates/dhruva-plugin-testkit", "crates/dhruva-engine/hooks-check", "plugins"]
 
 [workspace.package]
-version = "1.0.0-beta.1"
+version = "1.0.0-beta.2"
 edition = "2024"
 license = "GPL-3.0-or-later"
 
