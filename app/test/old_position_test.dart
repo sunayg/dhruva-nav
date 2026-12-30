@@ -11,6 +11,8 @@ import 'dart:async';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/layout/places.dart';
+import 'package:dhruva/layout/sidebar.dart';
+import 'package:dhruva/map/overlays.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/dhruva_page.dart';
@@ -18,6 +20,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
@@ -62,6 +65,36 @@ String _value(WidgetTester tester, String key) =>
     tester.widget<Text>(find.byKey(Key(key))).data!;
 
 void main() {
+  test('the_centre_button_says_a_word_or_two_when_old', () {
+    for (final following in [false, true]) {
+      expect(centreLook(following: following, old: true).$1, 'Last position');
+    }
+  });
+
+  testWidgets('the_old_boats_mark_uses_the_apps_font', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(
+          fontFamily: 'AppFont',
+          extensions: [
+            DhruvaTheme.of(ColourModeDto.day).extension<DhruvaColors>()!,
+          ],
+        ),
+        home: FlutterMap(
+          options: const MapOptions(initialCenter: LatLng(18.9, 72.8)),
+          children: [BoatLayer(fix: _fix(), old: true)],
+        ),
+      ),
+    );
+    final paint = tester.widget<CustomPaint>(
+      find.descendant(
+        of: find.byKey(const Key('boatOld')),
+        matching: find.byType(CustomPaint),
+      ),
+    );
+    expect((paint.painter as dynamic).font.fontFamily, 'AppFont');
+  });
+
   late FakeEngineApi api;
   late ValueNotifier<String?> gpsOff;
 
@@ -155,7 +188,7 @@ void main() {
           expect(find.text('POS'), findsNothing);
           expect(_oldBoat, findsOneWidget);
           expect(_boat, findsNothing);
-          expect(centre('Following boat (no GPS)'), findsOneWidget);
+          expect(centre('Last position'), findsOneWidget);
           expect(centre('Following boat'), findsNothing);
           expect(_readout, findsNothing);
           expect(_strip, findsOneWidget);

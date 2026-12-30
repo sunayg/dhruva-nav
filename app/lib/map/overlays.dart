@@ -50,6 +50,8 @@ class BoatLayer extends StatelessWidget {
     final colors = Theme.of(context).extension<DhruvaColors>()!;
     final cog = cogDeg;
     if (old) {
+      // The "?" is painted, so it needs the app's font given to it.
+      final font = Theme.of(context).textTheme.titleLarge!;
       return MarkerLayer(
         markers: [
           Marker(
@@ -64,6 +66,7 @@ class BoatLayer extends StatelessWidget {
                 painter: _OldBoatPainter(
                   color: colors.boat,
                   outline: colors.boatOutline,
+                  font: font,
                 ),
               ),
             ),
@@ -98,10 +101,15 @@ class BoatLayer extends StatelessWidget {
 /// A ring and a "?", each with the outline colour behind, so they read on
 /// any chart.
 class _OldBoatPainter extends CustomPainter {
-  _OldBoatPainter({required this.color, required this.outline});
+  _OldBoatPainter({
+    required this.color,
+    required this.outline,
+    required this.font,
+  });
 
   final Color color;
   final Color outline;
+  final TextStyle font;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -118,6 +126,8 @@ class _OldBoatPainter extends CustomPainter {
         text: TextSpan(
           text: '?',
           style: TextStyle(
+            fontFamily: font.fontFamily,
+            fontFamilyFallback: font.fontFamilyFallback,
             fontSize: size.width * 0.5,
             fontWeight: FontWeight.w900,
             foreground: paint,
@@ -132,7 +142,7 @@ class _OldBoatPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_OldBoatPainter old) =>
-      old.color != color || old.outline != outline;
+      old.color != color || old.outline != outline || old.font != font;
 }
 
 class _BoatPainter extends CustomPainter {

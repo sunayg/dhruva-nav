@@ -333,12 +333,7 @@ double sidebarFloor(DhruvaSizes sizes) =>
 /// The words and icon of the Centre button, here and over the chart. [old]:
 /// there is only a last position, not the boat's place now.
 (String, IconData) centreLook({required bool following, required bool old}) {
-  if (old) {
-    return (
-      following ? 'Following boat (no GPS)' : 'Centre on last position',
-      Icons.gps_off,
-    );
-  }
+  if (old) return ('Last position', Icons.gps_off);
   return following
       ? ('Following boat', Icons.my_location)
       : ('Centre on boat', Icons.location_searching);

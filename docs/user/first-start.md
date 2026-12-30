@@ -45,8 +45,8 @@ stops showing the last one as if it were now:
 - SOG, COG and a route's DTW, BTW and XTE show dashes.
 - The position stays, quieter, labelled `LAST POS 14:32`.
 - The boat is a hollow ring with a `?`: the last known place.
-- The centre button shows that there is no GPS, and hovering shows no range
-  and bearing.
+- The centre button reads `Last position`, with a no-GPS sign, and hovering
+  shows no range and bearing.
 - **Mark here** and dropping the anchor at the boat wait for a new
   position.
 
