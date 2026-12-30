@@ -5,6 +5,7 @@
 library;
 
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/layout/places.dart';
 import 'package:dhruva/marks/marks_screen.dart';
 import 'package:material_ui/material_ui.dart';
@@ -115,7 +116,7 @@ final _stripsSequence = <ScriptStep Function(World w)>[
   (w) => ScriptStep(
     const Duration(seconds: 6),
     'The GPS goes off: its strip comes up over the page.',
-    (d) => w.gpsOff.value = 'Location is turned off on this device',
+    (d) => w.gpsOff.value = GpsOff.locationOff,
   ),
   (w) => ScriptStep(
     const Duration(seconds: 10),
@@ -180,9 +181,7 @@ final directories = <WidgetbookNode>[
               knobs: (context, w) {
                 final off = context.knobs.boolean(label: 'GPS off');
                 final drag = context.knobs.boolean(label: 'Anchor drags');
-                final gps = off
-                    ? 'Location is turned off on this device'
-                    : null;
+                final gps = off ? GpsOff.locationOff : null;
                 if (w.gpsOff.value != gps) w.gpsOff.value = gps;
                 if (drag != w.api.anchor.isAlarm) {
                   w.api.emitAnchor(

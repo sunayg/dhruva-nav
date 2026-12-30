@@ -272,6 +272,8 @@ void main() {
     await pumpApp(tester);
     expect(find.byKey(_chip), findsNothing);
     expect(find.byKey(_line), findsNothing);
+    api.emitFix(_fix(0)); // Start track needs a position
+    await settle(tester);
     await fromMenu(tester, 'menuTrack');
     expect(find.byKey(_chip), findsOneWidget);
     expect(
@@ -434,7 +436,7 @@ void main() {
             final chip = tester.getRect(find.byKey(_chip));
             final job = tester.getRect(find.byKey(const Key('jobChip_p')));
             expect(chip.bottom, lessThanOrEqualTo(job.top));
-            final strip = tester.getRect(find.textContaining('GPS is off'));
+            final strip = tester.getRect(find.byKey(const Key('gpsOffBanner')));
             expect(chip.top, greaterThanOrEqualTo(strip.bottom));
             expect(
               chip.height,

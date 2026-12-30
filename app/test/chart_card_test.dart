@@ -260,10 +260,27 @@ void main() {
         const ChartGroupDto(id: 'sat', name: 'Satellite', elements: []),
       );
       api.coverage = coverageOf(ViewCoverageKind.nothing);
+      api.chartList = const [
+        ChartInfoDto(
+          path: '/c/sat/a.kap',
+          name: 'a',
+          kind: ChartKindDto.bsb,
+          south: 18,
+          west: 72,
+          north: 20,
+          east: 74,
+          scale: 50000,
+        ),
+      ];
     });
 
     Future<void> switchGroup(WidgetTester tester) async {
       await tester.tap(find.byKey(const Key('groupButton')));
+      await tester.pumpAndSettle();
+      final row = find.byKey(const Key('showingRow'));
+      await tester.ensureVisible(row);
+      await tester.pumpAndSettle();
+      await tester.tap(row);
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('groupChoice_sat')));
       await settle(tester);

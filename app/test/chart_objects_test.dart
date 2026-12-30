@@ -238,7 +238,7 @@ void main() {
         api.objectsAtResult = answer([_buoy, _depth, _buoy, _depth]);
         await pumpApp(tester, density, screen: const Size(412, 800));
         final chart = tester.getRect(find.byType(FlutterMap));
-        final at = Offset(chart.center.dx - 40, chart.bottom - 200);
+        final at = Offset(chart.center.dx - 40, chart.bottom - 120);
         await tester.tapAt(at);
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pumpAndSettle();

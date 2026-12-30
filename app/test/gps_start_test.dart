@@ -138,8 +138,15 @@ void main() {
     await _settle(tester);
   }
 
-  bool enabled(WidgetTester tester, String key) =>
-      tester.widget<ButtonStyleButton>(find.byKey(Key(key))).enabled;
+  bool enabled(WidgetTester tester, String key) => tester
+      .widget<ButtonStyleButton>(
+        find.descendant(
+          of: find.byKey(Key(key)),
+          matching: find.bySubtype<ButtonStyleButton>(),
+          matchRoot: true,
+        ),
+      )
+      .enabled;
 
   for (final size in [UiSize.compact, UiSize.comfortable]) {
     final n = size.name;
