@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dhruva_charts::{ChartGroup, GroupElement};
 
@@ -2129,6 +2129,27 @@ impl Store {
              ON CONFLICT(key) DO UPDATE SET value = ?2",
             params![key, value],
         )?;
+        Ok(())
+    }
+
+    /// Save `off` as the switched-off charts and delete the old folder
+    /// order, chart group, automatic groups switch and hidden charts, in one
+    /// IMMEDIATE transaction: all or none. The hand-made groups stay.
+    pub fn tidy_charts(&self, off: &[PathBuf]) -> Result<()> {
+        self.check_setting_writes()?;
+        let json = serde_json::to_string(off).map_err(|e| EngineError::Store(e.to_string()))?;
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT INTO settings (key, value) VALUES ('charts_off', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = ?1",
+            params![json],
+        )?;
+        tx.execute(
+            "DELETE FROM settings WHERE key IN
+             ('chart_folder_order', 'chart_group_active', 'chart_groups_auto', 'hidden_charts')",
+            [],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

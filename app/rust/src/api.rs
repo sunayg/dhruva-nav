@@ -3033,7 +3033,8 @@ impl DhruvaEngine {
         self.engine.take_group_notice().map(Into::into)
     }
 
-    /// Switch a chart on or off, saved. `lat`/`lon` is the map centre.
+    /// Switch a chart on or off, saved. `lat`/`lon` (the map centre) are
+    /// not used any more.
     /// Not sync: it writes the data file.
     pub fn set_chart_on(
         &self,
@@ -3042,13 +3043,12 @@ impl DhruvaEngine {
         lat: f64,
         lon: f64,
     ) -> Result<(), BridgeError> {
-        Ok(self
-            .engine
-            .set_chart_on(std::path::Path::new(&path), on, LatLon { lat, lon })?)
+        let _ = (lat, lon);
+        Ok(self.engine.set_chart_on(std::path::Path::new(&path), on)?)
     }
 
-    /// Switch every chart in a folder on or off, saved. `lat`/`lon` is the
-    /// map centre.
+    /// Switch every chart in a folder on or off, saved. `lat`/`lon` (the
+    /// map centre) are not used any more.
     pub fn set_folder_on(
         &self,
         folder: String,
@@ -3056,9 +3056,10 @@ impl DhruvaEngine {
         lat: f64,
         lon: f64,
     ) -> Result<(), BridgeError> {
+        let _ = (lat, lon);
         Ok(self
             .engine
-            .set_folder_on(std::path::Path::new(&folder), on, LatLon { lat, lon })?)
+            .set_folder_on(std::path::Path::new(&folder), on)?)
     }
 
     /// Name a chart folder, saved; a blank name goes back to its own.

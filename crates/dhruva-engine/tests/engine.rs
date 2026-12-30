@@ -1251,22 +1251,6 @@ mod groups {
     }
 
     #[test]
-    fn active_group_and_detail_persist_across_reopen() {
-        let f = fixture();
-        {
-            let e = open_fx(&f);
-            e.save_chart_group(&group("ga", "Alpha", &f.a)).unwrap();
-            e.set_active_chart_group(Some("ga")).unwrap();
-            e.set_chart_detail(-3).unwrap();
-            assert_eq!(e.active_chart_group().as_deref(), Some("ga"));
-            assert_eq!(e.chart_detail(), -3);
-        }
-        let e = open_fx(&f);
-        assert_eq!(e.active_chart_group().as_deref(), Some("ga"));
-        assert_eq!(e.chart_detail(), -3);
-    }
-
-    #[test]
     fn stale_active_group_and_bad_settings_use_defaults() {
         let f = fixture();
         {
@@ -1349,26 +1333,6 @@ mod groups {
     }
 
     #[test]
-    fn group_with_missing_folder_is_kept_and_empty() {
-        let f = fixture();
-        let missing = f.dir.path().join("gone");
-        {
-            let e = open_fx(&f);
-            e.save_chart_group(&group("gm", "Gone", &missing)).unwrap();
-            e.set_active_chart_group(Some("gm")).unwrap();
-            let at = LatLon { lat: 0.0, lon: 0.0 };
-            assert!(!e.group_covers(Some("gm"), at));
-            assert!(e.group_covers(None, at));
-            assert!(!e.group_covers(Some("unknown"), at));
-            // Only the base map (none here) draws: neither pack.
-            assert!(![RED, GREEN].contains(&centre_pixel(&e)));
-        }
-        let e = open_fx(&f);
-        assert_eq!(e.list_chart_groups().unwrap().len(), 1);
-        assert_eq!(e.active_chart_group().as_deref(), Some("gm"));
-    }
-
-    #[test]
     fn setting_group_sends_charts_changed() {
         let f = fixture();
         let e = open_fx(&f);
@@ -1445,95 +1409,6 @@ mod groups {
         assert!(e.auto_chart_groups_on());
         // Hand-made groups stay hand-made only.
         assert!(e.list_chart_groups().unwrap().is_empty());
-    }
-
-    /// Saves auto group A as active, then reopens with the first scan held
-    /// at the `before_chart_scan` hook (after the saved chart list, if
-    /// any, is shown). Returns the engine, the sender that lets the scan
-    /// go on, and A's id.
-    fn reopen_held_with_auto_group(
-        f: &Fixture,
-        keep_list: bool,
-    ) -> (Engine, std::sync::mpsc::Sender<()>, String) {
-        let id = auto_id(&f.a);
-        {
-            let e = open_fx(f);
-            e.set_active_chart_group(Some(&id)).unwrap();
-            assert_eq!(centre_pixel(&e), RED);
-            e.set_active_chart_group(Some(&auto_id(&f.b))).unwrap();
-            assert_eq!(centre_pixel(&e), GREEN);
-            e.set_active_chart_group(Some(&id)).unwrap();
-        }
-        let list = f.dir.path().join("data/charts.list");
-        assert!(list.exists(), "the scans saved a chart list");
-        if !keep_list {
-            std::fs::remove_file(&list).unwrap();
-        }
-        let (go, wait) = std::sync::mpsc::channel::<()>();
-        let wait = Mutex::new(wait);
-        let (shown_tx, shown) = std::sync::mpsc::channel::<()>();
-        let shown_tx = Mutex::new(shown_tx);
-        let hooks = OpenHooks {
-            before_chart_scan: Some(Arc::new(move || {
-                let _ = shown_tx.lock().unwrap().send(());
-                let _ = wait.lock().unwrap().recv();
-            })),
-            ..OpenHooks::default()
-        };
-        let e = Engine::open_with_hooks(config(f.dir.path(), &f.clock), hooks).unwrap();
-        shown
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the first scan reached its start");
-        (e, go, id)
-    }
-
-    /// After the scan: A is still active, and draws.
-    fn after_scan_a_is_active(e: &Engine, go: std::sync::mpsc::Sender<()>, id: &str) {
-        drop(go);
-        assert!(e.wait_for_first_chart_scan(std::time::Duration::from_secs(10)));
-        assert_eq!(e.active_chart_group().as_deref(), Some(id));
-        assert_eq!(centre_pixel(e), RED);
-    }
-
-    fn user_charts(e: &Engine) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = e
-            .charts()
-            .into_iter()
-            .filter(|c| c.kind != ChartKind::Basemap)
-            .map(|c| c.path)
-            .collect();
-        v.sort();
-        v
-    }
-
-    #[test]
-    fn auto_group_active_survives_restart_and_is_named_before_scan() {
-        let f = fixture();
-        let (e, go, id) = reopen_held_with_auto_group(&f, true);
-        // Before the scan: the charts come from the saved list, and the
-        // group is active and listed under its folder's name.
-        assert_eq!(user_charts(&e).len(), 2, "{:?}", user_charts(&e));
-        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
-        let listed = e.list_auto_chart_groups();
-        let a = listed.iter().find(|g| g.id == id).expect("A is listed");
-        assert_eq!(a.name, "a");
-        assert_eq!(centre_pixel(&e), RED, "A draws from the list");
-        after_scan_a_is_active(&e, go, &id);
-    }
-
-    #[test]
-    fn auto_group_active_survives_restart_without_a_chart_list() {
-        let f = fixture();
-        let (e, go, id) = reopen_held_with_auto_group(&f, false);
-        // No list: only the base map before the scan, and the restored
-        // group is still active and named.
-        assert!(user_charts(&e).is_empty(), "{:?}", user_charts(&e));
-        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
-        let listed = e.list_auto_chart_groups();
-        assert_eq!(listed.len(), 1, "only the restored group");
-        assert_eq!(listed[0].id, id);
-        assert_eq!(listed[0].name, "a");
-        after_scan_a_is_active(&e, go, &id);
     }
 
     /// Opens with the saved active auto group `id`, the first scan held up
@@ -1655,54 +1530,6 @@ mod groups {
             e.set_active_chart_group(Some(&auto_id(&f.dir.path().join("nope")))),
             Err(EngineError::InvalidInput(_))
         ));
-        assert_eq!(e.active_chart_group(), None);
-    }
-
-    #[test]
-    fn switch_off_while_active_falls_back_to_all() {
-        let f = fixture();
-        let id = auto_id(&f.a);
-        {
-            let e = open_fx(&f);
-            e.set_active_chart_group(Some(&id)).unwrap();
-            let rx = e.subscribe();
-            e.set_auto_chart_groups_on(false).unwrap();
-            assert!(!e.auto_chart_groups_on());
-            assert_eq!(e.active_chart_group(), None);
-            assert!(e.list_auto_chart_groups().is_empty());
-            assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
-            assert!(matches!(
-                e.set_active_chart_group(Some(&id)),
-                Err(EngineError::InvalidInput(_))
-            ));
-        }
-        // Off and All charts survive a restart.
-        let e = open_fx(&f);
-        assert!(!e.auto_chart_groups_on());
-        assert_eq!(e.active_chart_group(), None);
-        assert!(e.list_auto_chart_groups().is_empty());
-        e.set_auto_chart_groups_on(true).unwrap();
-        assert_eq!(e.list_auto_chart_groups().len(), 3);
-        e.set_active_chart_group(Some(&id)).unwrap();
-    }
-
-    #[test]
-    fn saved_auto_id_ignored_while_switch_off() {
-        let f = fixture();
-        {
-            let e = open_fx(&f);
-            e.set_active_chart_group(Some(&auto_id(&f.a))).unwrap();
-        }
-        let db = Connection::open(f.dir.path().join("data").join("dhruva.sqlite")).unwrap();
-        db.execute(
-            "INSERT INTO settings (key, value) VALUES ('chart_groups_auto', 'false')
-             ON CONFLICT(key) DO UPDATE SET value = 'false'",
-            [],
-        )
-        .unwrap();
-        drop(db);
-        let e = open_fx(&f);
-        assert!(!e.auto_chart_groups_on());
         assert_eq!(e.active_chart_group(), None);
     }
 
@@ -1898,133 +1725,6 @@ mod groups {
     }
 
     #[test]
-    fn pick_clears_pending_auto() {
-        let f = fixture();
-        let id = auto_id(&f.a);
-        {
-            let e = open_fx(&f);
-            e.save_chart_group(&group("gh", "Hand", &f.b)).unwrap();
-            e.set_active_chart_group(Some(&id)).unwrap();
-        }
-        // The folder shows no chart while storage is limited: Unreadable.
-        let pack_a = f.a.join("pack.mbtiles");
-        let kept = f.dir.path().join("kept.mbtiles");
-        std::fs::rename(&pack_a, &kept).unwrap();
-        let mut cfg = config(f.dir.path(), &f.clock);
-        cfg.storage_limited = true;
-        let e = open(cfg);
-        assert_eq!(
-            e.take_group_notice(),
-            Some(GroupNotice::Unreadable { name: "a".into() })
-        );
-        assert_eq!(e.active_chart_group(), None);
-        // The user picks a hand group; then the folder is readable again.
-        e.set_active_chart_group(Some("gh")).unwrap();
-        std::fs::rename(&kept, &pack_a).unwrap();
-        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
-        assert_eq!(e.active_chart_group().as_deref(), Some("gh"));
-        assert_eq!(e.take_group_notice(), None);
-        assert_eq!(stored_active(&f).as_deref(), Some("gh"));
-        // And All charts is a pick too.
-        e.set_active_chart_group(None).unwrap();
-        assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
-        assert_eq!(e.active_chart_group(), None);
-        assert_eq!(stored_active(&f), None);
-    }
-
-    #[test]
-    fn missing_chart_folder_at_open_is_unreadable() {
-        let f = fixture();
-        let id = auto_id(&f.a);
-        {
-            let e = open(config(f.dir.path(), &f.clock));
-            assert!(e.set_chart_dirs(vec![f.a.clone(), f.b.clone()]).is_empty());
-            e.set_active_chart_group(Some(&id)).unwrap();
-        }
-        // The chart folder itself is not there (a card not mounted).
-        let away = f.dir.path().join("away");
-        std::fs::rename(&f.a, &away).unwrap();
-        let e = open(config(f.dir.path(), &f.clock));
-        assert_eq!(
-            e.take_group_notice(),
-            Some(GroupNotice::Unreadable { name: "a".into() })
-        );
-        assert_eq!(e.active_chart_group(), None);
-        assert_eq!(stored_active(&f).as_deref(), Some(id.as_str()));
-        // Mounted again, with charts: the group is back.
-        std::fs::rename(&away, &f.a).unwrap();
-        e.set_chart_dirs(vec![f.a.clone(), f.b.clone()]);
-        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
-        assert_eq!(centre_pixel(&e), RED);
-    }
-
-    #[test]
-    fn storage_limited_ignores_folders_outside_the_chart_dirs() {
-        let f = fixture();
-        let id = auto_id(&f.a);
-        {
-            let e = open_fx(&f);
-            e.set_active_chart_group(Some(&id)).unwrap();
-        }
-        // Chart folders are now only `b`: `a` is not one, so it is gone,
-        // not unreadable, whatever the platform limits.
-        let mut cfg = config(f.dir.path(), &f.clock);
-        cfg.storage_limited = true;
-        cfg.chart_dirs = vec![f.b.clone()];
-        let e = open(cfg);
-        assert!(e.set_chart_dirs(vec![f.b.clone()]).is_empty());
-        assert_eq!(
-            e.take_group_notice(),
-            Some(GroupNotice::Gone { name: "a".into() })
-        );
-        assert_eq!(stored_active(&f), None);
-    }
-
-    #[test]
-    fn storage_limited_empty_folder_counts_as_unreadable() {
-        let f = fixture();
-        let id = auto_id(&f.a);
-        {
-            let e = open_fx(&f);
-            e.set_active_chart_group(Some(&id)).unwrap();
-        }
-        // The folder is there but shows no chart (no all-files access).
-        std::fs::remove_file(f.a.join("pack.mbtiles")).unwrap();
-        let mut cfg = config(f.dir.path(), &f.clock);
-        cfg.storage_limited = true;
-        let e = open(cfg);
-        assert_eq!(
-            e.take_group_notice(),
-            Some(GroupNotice::Unreadable { name: "a".into() })
-        );
-        assert_eq!(e.active_chart_group(), None);
-        assert_eq!(stored_active(&f).as_deref(), Some(id.as_str()));
-        // Without the limit the same folder is simply gone.
-        drop(e);
-        let e = open(config(f.dir.path(), &f.clock));
-        assert_eq!(
-            e.take_group_notice(),
-            Some(GroupNotice::Gone { name: "a".into() })
-        );
-        assert_eq!(stored_active(&f), None);
-    }
-
-    #[test]
-    fn bad_basemap_in_folder_is_not_unreadable() {
-        let f = fixture();
-        let id = auto_id(&f.a);
-        let e = open_fx(&f);
-        e.set_active_chart_group(Some(&id)).unwrap();
-        // A base map that does not load is an error, not an unreadable folder.
-        std::fs::write(f.a.join("basemap_low.shp"), b"not a shapefile").unwrap();
-        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
-        assert!(!errs.is_empty(), "the bad base map is reported");
-        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
-        assert_eq!(e.take_group_notice(), None);
-        assert_eq!(centre_pixel(&e), RED);
-    }
-
-    #[test]
     fn fallback_save_failure_still_shows_all_and_reports() {
         let f = fixture();
         let id = auto_id(&f.a);
@@ -2045,43 +1745,6 @@ mod groups {
                 .any(|(_, why)| why.contains("could not save the chart group")),
             "{errors:?}"
         );
-    }
-
-    #[test]
-    fn pick_during_install_is_not_wiped() {
-        let f = fixture();
-        let e = open_fx(&f);
-        e.save_chart_group(&group("gh", "Hand", &f.b)).unwrap();
-        e.set_active_chart_group(Some(&auto_id(&f.a))).unwrap();
-        // A folder whose scan blocks until the test lets it go.
-        let other = f.dir.path().join("other");
-        std::fs::create_dir_all(&other).unwrap();
-        let fifo = other.join("slow.kap");
-        assert!(
-            std::process::Command::new("mkfifo")
-                .arg(&fifo)
-                .status()
-                .unwrap()
-                .success()
-        );
-        std::thread::scope(|s| {
-            let install = s.spawn(|| e.set_chart_dirs(vec![other.clone()]));
-            // The pick lands while the scan is still reading; the install
-            // then drops group `a` (its folder is gone) but must leave the
-            // pick alone.
-            let picker = s.spawn(|| e.set_active_chart_group(Some("gh")));
-            picker.join().unwrap().unwrap();
-            release_fifo(&fifo);
-            install.join().unwrap();
-        });
-        assert_eq!(e.active_chart_group().as_deref(), Some("gh"));
-        assert_eq!(e.take_group_notice(), None);
-        drop(e);
-        assert_eq!(stored_active(&f).as_deref(), Some("gh"));
-        // The FIFO would block the scan of a reopen.
-        std::fs::remove_file(&fifo).unwrap();
-        let e = open(config(f.dir.path(), &f.clock));
-        assert_eq!(e.active_chart_group().as_deref(), Some("gh"));
     }
 
     #[test]
@@ -2126,7 +1789,7 @@ mod groups {
     }
 
     #[test]
-    fn hidden_chart_persists_and_is_not_drawn() {
+    fn hidden_chart_is_switched_off_at_the_next_start() {
         let f = fixture();
         let a_pack = f.a.join("pack.mbtiles");
         {
@@ -2136,14 +1799,9 @@ mod groups {
             assert_eq!(centre_pixel(&e), GREEN);
         }
         let e = open_fx(&f);
-        assert_eq!(e.hidden_charts(), vec![a_pack.clone()]);
-        assert_eq!(centre_pixel(&e), GREEN);
-        e.set_chart_hidden(&a_pack, false).unwrap();
         assert!(e.hidden_charts().is_empty());
-        // Hiding both leaves nothing to cover the point.
-        e.set_chart_hidden(&a_pack, true).unwrap();
-        e.set_chart_hidden(&f.b.join("pack.mbtiles"), true).unwrap();
-        assert!(!e.group_covers(None, LatLon { lat: 0.0, lon: 0.0 }));
+        assert!(e.any_chart_switched());
+        assert_eq!(centre_pixel(&e), GREEN);
     }
 
     // Session switches ("Charts here").
@@ -2207,7 +1865,7 @@ mod groups {
             let off;
             (off, other) = if top == RED { (&pa, GREEN) } else { (&pb, RED) };
             let rx = e.subscribe();
-            e.set_chart_on(off, false, here()).unwrap();
+            e.set_chart_on(off, false).unwrap();
             assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
             assert_eq!(centre_pixel(&e), other);
             assert_eq!(state_of(&e, off), ChartHereState::Off);
@@ -2220,7 +1878,7 @@ mod groups {
         assert_eq!(centre_pixel(&e), other);
         assert!(e.any_chart_switched());
         let off = if top == RED { &pa } else { &pb };
-        e.set_chart_on(off, true, here()).unwrap();
+        e.set_chart_on(off, true).unwrap();
         drop(e);
         let e = open_fx(&f);
         assert_eq!(centre_pixel(&e), top);
@@ -2233,29 +1891,24 @@ mod groups {
         let (pa, pb) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
         {
             let e = open_fx(&f);
-            e.set_folder_on(&f.a, false, here()).unwrap();
+            e.set_folder_on(&f.a, false).unwrap();
             assert_eq!(state_of(&e, &pa), ChartHereState::Off);
-            assert_eq!(state_of(&e, &pb), ChartHereState::OnlyChartHere);
+            assert_eq!(state_of(&e, &pb), ChartHereState::On);
             assert_eq!(centre_pixel(&e), GREEN);
         }
         let e = open_fx(&f);
         assert_eq!(state_of(&e, &pa), ChartHereState::Off);
         assert_eq!(centre_pixel(&e), GREEN);
-        // The only charts on here are B's: its folder cannot go off.
-        let err = e.set_folder_on(&f.b, false, here()).unwrap_err();
-        assert!(
-            matches!(&err, EngineError::InvalidInput(m) if m == "only chart here"),
-            "{err:?}"
-        );
-        // Away from every chart the rule does not apply.
-        e.set_folder_on(&f.b, false, nowhere()).unwrap();
-        e.set_folder_on(&f.b, true, nowhere()).unwrap();
+        // The last folder here may go off too.
+        e.set_folder_on(&f.b, false).unwrap();
+        assert_eq!(state_of(&e, &pb), ChartHereState::Off);
+        e.set_folder_on(&f.b, true).unwrap();
         // On again: every chart in it.
-        e.set_folder_on(&f.a, true, here()).unwrap();
+        e.set_folder_on(&f.a, true).unwrap();
         assert_eq!(state_of(&e, &pa), ChartHereState::On);
         // A folder with no chart is refused.
         assert!(matches!(
-            e.set_folder_on(&f.dir.path().join("nope"), false, here()),
+            e.set_folder_on(&f.dir.path().join("nope"), false),
             Err(EngineError::InvalidInput(_))
         ));
     }
@@ -2304,19 +1957,17 @@ mod groups {
         let before = order();
         assert_eq!(before, vec![f.a.clone(), f.b.clone(), c.clone()]);
         // Hide the middle folder: it stays in the middle.
-        e.set_folder_on(&f.b, false, here()).unwrap();
+        e.set_folder_on(&f.b, false).unwrap();
         assert_eq!(order(), before);
         // Hide the top one as well, then switch one chart off in the last.
-        e.set_folder_on(&f.a, false, here()).unwrap();
+        e.set_folder_on(&f.a, false).unwrap();
         assert_eq!(order(), before);
-        e.set_folder_on(&f.a, true, here()).unwrap();
-        e.set_chart_on(&c.join("pack.mbtiles"), false, here())
-            .unwrap();
+        e.set_folder_on(&f.a, true).unwrap();
+        e.set_chart_on(&c.join("pack.mbtiles"), false).unwrap();
         assert_eq!(order(), before);
         // And a single chart off in the middle folder.
-        e.set_folder_on(&f.b, true, here()).unwrap();
-        e.set_chart_on(&f.b.join("pack.mbtiles"), false, here())
-            .unwrap();
+        e.set_folder_on(&f.b, true).unwrap();
+        e.set_chart_on(&f.b.join("pack.mbtiles"), false).unwrap();
         assert_eq!(order(), before);
     }
 
@@ -2343,10 +1994,10 @@ mod groups {
         assert_eq!(folder_of(&two), set);
         assert_eq!(folder_of(&f.a.join("pack.mbtiles")), f.a);
         // The folder switch reaches both.
-        e.set_folder_on(&set, false, here()).unwrap();
+        e.set_folder_on(&set, false).unwrap();
         assert_eq!(state_of(&e, &one), ChartHereState::Off);
         assert_eq!(state_of(&e, &two), ChartHereState::Off);
-        e.set_folder_on(&set, true, here()).unwrap();
+        e.set_folder_on(&set, true).unwrap();
         // The name is the automatic group's.
         e.rename_chart_folder(&set, "Survey").unwrap();
         let g = e
@@ -2460,18 +2111,18 @@ mod groups {
         let before = centre_pixel(&e);
         let rx = e.subscribe();
         e.fail_store_writes(true);
-        assert!(e.set_chart_on(&pa, false, here()).is_err());
-        assert!(e.set_chart_on(&pb, false, here()).is_err());
-        assert!(e.set_folder_on(&f.a, false, here()).is_err());
+        assert!(e.set_chart_on(&pa, false).is_err());
+        assert!(e.set_chart_on(&pb, false).is_err());
+        assert!(e.set_folder_on(&f.a, false).is_err());
         assert!(e.rename_chart_folder(&f.a, "X").is_err());
         assert_eq!(centre_pixel(&e), before);
         assert_eq!(state_of(&e, &pa), ChartHereState::On);
         assert!(!e.any_chart_switched());
         assert!(drain(&rx).is_empty());
         e.fail_store_writes(false);
-        e.set_folder_on(&f.a, false, here()).unwrap();
+        e.set_folder_on(&f.a, false).unwrap();
         e.fail_store_writes(true);
-        assert!(e.set_folder_on(&f.a, true, here()).is_err());
+        assert!(e.set_folder_on(&f.a, true).is_err());
         assert_eq!(state_of(&e, &pa), ChartHereState::Off);
     }
 
@@ -2480,8 +2131,7 @@ mod groups {
         let f = fixture();
         {
             let e = open_fx(&f);
-            e.set_chart_on(&f.a.join("pack.mbtiles"), false, here())
-                .unwrap();
+            e.set_chart_on(&f.a.join("pack.mbtiles"), false).unwrap();
             e.rename_chart_folder(&f.a, "Harbour").unwrap();
         }
         let db = Connection::open(f.dir.path().join("data").join("dhruva.sqlite")).unwrap();
@@ -2507,73 +2157,22 @@ mod groups {
     }
 
     #[test]
-    fn cannot_switch_off_last_chart_at_centre() {
+    fn switching_an_unknown_path_is_refused() {
         let f = fixture();
         let e = open_fx(&f);
-        let (pa, pb) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
-        e.set_chart_on(&pa, false, here()).unwrap();
-        let drawn = centre_pixel(&e);
-        let rx = e.subscribe();
-        // B is the only chart on at the centre: refused, nothing changes.
-        let err = e.set_chart_on(&pb, false, here()).unwrap_err();
-        assert!(
-            matches!(&err, EngineError::InvalidInput(m) if m == "only chart here"),
-            "{err:?}"
-        );
-        assert_eq!(centre_pixel(&e), drawn);
-        assert!(drain(&rx).is_empty());
-        assert_eq!(state_of(&e, &pb), ChartHereState::OnlyChartHere);
-        // Away from every chart the rule does not apply.
-        e.set_chart_on(&pb, false, nowhere()).unwrap();
-        // An unknown path is refused too.
-        assert!(matches!(
-            e.set_chart_on(&f.dir.path().join("nope.kap"), false, here()),
-            Err(EngineError::InvalidInput(_))
-        ));
-        assert!(matches!(
-            e.set_chart_on(&f.dir.path().join("nope.kap"), true, here()),
-            Err(EngineError::InvalidInput(_))
-        ));
-    }
-
-    /// Two charts of one folder that are the only ones on here: each may go
-    /// off alone, the folder may not, and "Charts here" says so.
-    #[test]
-    fn folder_holding_every_chart_here_cannot_go_off() {
-        let f = fixture();
-        let set = f.charts.join("set");
-        let one = pack(&set.join("c1"), RED);
-        let two = pack(&set.join("c2"), GREEN);
-        let e = open_fx(&f);
-        let holds_last = |e: &Engine, p: &Path| {
-            e.charts_here(view_at(here(), 0))
-                .into_iter()
-                .find(|c| c.info.path == p)
-                .unwrap()
-                .folder_holds_last
-        };
-        // Other folders are on here too: no folder holds the last.
-        assert!(!holds_last(&e, &one));
-        e.set_folder_on(&f.a, false, here()).unwrap();
-        e.set_folder_on(&f.b, false, here()).unwrap();
-        assert!(holds_last(&e, &one));
-        assert!(holds_last(&e, &two));
-        assert!(!holds_last(&e, &f.a.join("pack.mbtiles")));
-        let err = e.set_folder_on(&set, false, here()).unwrap_err();
-        assert!(
-            matches!(&err, EngineError::InvalidInput(m) if m == "only chart here"),
-            "{err:?}"
-        );
-        // One chart of it may still go off.
-        e.set_chart_on(&one, false, here()).unwrap();
-        assert_eq!(state_of(&e, &two), ChartHereState::OnlyChartHere);
+        for on in [false, true] {
+            assert!(matches!(
+                e.set_chart_on(&f.dir.path().join("nope.kap"), on),
+                Err(EngineError::InvalidInput(_))
+            ));
+        }
     }
 
     #[test]
-    fn on_top_pack_starts_on_and_counts_as_a_chart() {
+    fn on_top_pack_starts_on_and_switches() {
         let f = fixture();
         make_overlay(&f.b);
-        let (pa, po) = (f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles"));
+        let po = f.b.join("pack.mbtiles");
         let e = open_fx(&f);
         assert!(e.overlay_packs_on());
         let overlay_px = |e: &Engine| {
@@ -2590,14 +2189,7 @@ mod groups {
         assert_eq!(overlay_px(&e), Some(GREEN));
         // Drawn on top, not in the chart tile.
         assert_eq!(centre_pixel(&e), RED);
-        // A counts as a chart beside it: either may go off, not both.
-        e.set_chart_on(&pa, false, here()).unwrap();
-        assert!(matches!(
-            e.set_chart_on(&po, false, here()),
-            Err(EngineError::InvalidInput(_))
-        ));
-        e.set_chart_on(&pa, true, here()).unwrap();
-        e.set_chart_on(&po, false, here()).unwrap();
+        e.set_chart_on(&po, false).unwrap();
         assert!(!e.overlay_packs_on());
         assert_eq!(overlay_px(&e), None);
         assert_eq!(state_of(&e, &po), ChartHereState::Off);
@@ -2615,7 +2207,7 @@ mod groups {
         let pa = f.a.join("pack.mbtiles");
         e.save_chart_group(&group("ga", "Alpha", &f.a)).unwrap();
         assert!(e.group_covers(Some("ga"), here()));
-        e.set_chart_on(&pa, false, here()).unwrap();
+        e.set_chart_on(&pa, false).unwrap();
         assert!(e.group_covers(Some("ga"), here()));
         // Hidden in Settings: not there.
         e.set_chart_hidden(&pa, true).unwrap();
@@ -2629,7 +2221,7 @@ mod groups {
         let e = open_fx(&f);
         e.save_chart_group(&group("gb", "Beta", &f.b)).unwrap();
         assert!(e.group_covers(Some("gb"), here()));
-        e.set_folder_on(&f.b, false, nowhere()).unwrap();
+        e.set_folder_on(&f.b, false).unwrap();
         assert!(e.group_covers(Some("gb"), here()));
         assert!(!e.group_covers(Some("gb"), nowhere()));
     }
@@ -2647,7 +2239,7 @@ mod groups {
         assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
         assert_eq!(e.view_coverage(nowhere(), 0), ViewCoverage::Nothing);
         e.rename_chart_folder(&f.b, "Satellite").unwrap();
-        e.set_chart_on(&po, false, nowhere()).unwrap();
+        e.set_chart_on(&po, false).unwrap();
         assert_eq!(
             e.view_coverage(here(), 0),
             ViewCoverage::Off {
@@ -2660,7 +2252,7 @@ mod groups {
         assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Nothing);
         e.set_chart_hidden(&po, false).unwrap();
         // "Switch Satellite on".
-        e.set_folder_on(&f.b, true, here()).unwrap();
+        e.set_folder_on(&f.b, true).unwrap();
         assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
     }
 
@@ -2668,8 +2260,7 @@ mod groups {
     fn view_coverage_with_other_charts_on_is_shown() {
         let f = fixture();
         let e = open_fx(&f);
-        e.set_chart_on(&f.b.join("pack.mbtiles"), false, here())
-            .unwrap();
+        e.set_chart_on(&f.b.join("pack.mbtiles"), false).unwrap();
         assert_eq!(e.view_coverage(here(), 0), ViewCoverage::Shown);
     }
 
@@ -2711,9 +2302,9 @@ mod groups {
         assert_eq!(e.chart_card(nowhere(), z), Some(ChartCard::NoChartHere));
         // Switched off, or hidden in Settings: still loaded, and here.
         e.set_active_chart_group(None).unwrap();
-        e.set_chart_on(&pa, false, here()).unwrap();
+        e.set_chart_on(&pa, false).unwrap();
         e.set_chart_hidden(&pa, true).unwrap();
-        e.set_chart_on(&pb, false, nowhere()).unwrap();
+        e.set_chart_on(&pb, false).unwrap();
         assert_eq!(e.chart_card(here(), z), None);
     }
 
@@ -2867,11 +2458,9 @@ mod groups {
                 other => panic!("zoom {z}: {other:?}"),
             }
         }
-        // The only chart here: it cannot go off from here.
-        assert!(e.set_chart_on(&path, false, at).is_err());
-        // Switched off (from elsewhere), the reason is the switch, at any
+        // Switched off, the reason is the switch, at any
         // zoom.
-        e.set_chart_on(&path, false, nowhere()).unwrap();
+        e.set_chart_on(&path, false).unwrap();
         let off = ViewCoverage::Off {
             folders: vec![(folder.clone(), "sat".to_string())],
         };
@@ -2903,7 +2492,7 @@ mod groups {
         let f = fixture();
         let e = open_fx(&f);
         let pa = f.a.join("pack.mbtiles");
-        e.set_chart_on(&pa, false, here()).unwrap();
+        e.set_chart_on(&pa, false).unwrap();
         assert!(e.any_chart_switched());
         e.set_chart_hidden(&pa, true).unwrap();
         assert!(!e.any_chart_switched());
@@ -2918,14 +2507,14 @@ mod groups {
         let pa = f.a.join("pack.mbtiles");
         let rx = e.subscribe();
         // Already on.
-        e.set_chart_on(&pa, true, here()).unwrap();
-        e.set_folder_on(&f.a, true, here()).unwrap();
+        e.set_chart_on(&pa, true).unwrap();
+        e.set_folder_on(&f.a, true).unwrap();
         assert!(drain(&rx).is_empty());
         // A real change sends one, repeating it sends none.
-        e.set_chart_on(&pa, false, nowhere()).unwrap();
+        e.set_chart_on(&pa, false).unwrap();
         assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
-        e.set_chart_on(&pa, false, nowhere()).unwrap();
-        e.set_folder_on(&f.a, false, nowhere()).unwrap();
+        e.set_chart_on(&pa, false).unwrap();
+        e.set_folder_on(&f.a, false).unwrap();
         assert!(drain(&rx).is_empty());
         e.rename_chart_folder(&f.a, "A").unwrap();
         assert!(drain(&rx).contains(&EngineEvent::ChartsChanged));
@@ -2988,7 +2577,7 @@ mod groups {
         e.arm_anchor(None, 30.0).unwrap();
         // Every chart off, an auto group on.
         for p in [f.a.join("pack.mbtiles"), f.b.join("pack.mbtiles")] {
-            e.set_chart_on(&p, false, nowhere()).unwrap();
+            e.set_chart_on(&p, false).unwrap();
         }
         e.set_active_chart_group(Some(&auto_id(&f.a))).unwrap();
         assert!(e.any_chart_switched());
@@ -3189,11 +2778,7 @@ mod vectors {
         // The other chart takes the far reach from these two.
         let (_, z) = e.pack_view(&set, area, 10).unwrap();
         assert_eq!(z, 16);
-        let centre = LatLon {
-            lat: 50.05,
-            lon: 10.05,
-        };
-        e.set_folder_on(&set, false, centre).unwrap();
+        e.set_folder_on(&set, false).unwrap();
         assert_eq!(e.pack_view(&set, area, 10), None);
     }
 
@@ -3765,17 +3350,15 @@ mod vectors {
                 .unwrap()
                 .path
         };
-        let at = here_at(15).centre;
-        e.set_chart_on(&path("sea.mbtiles"), false, at).unwrap();
-        e.set_chart_on(&path("DH5TEST1.000"), false, at).unwrap();
-        e.set_chart_on(&path("hid.kap"), false, at).unwrap();
-        // The KAP is now the only chart on here.
+        e.set_chart_on(&path("sea.mbtiles"), false).unwrap();
+        e.set_chart_on(&path("DH5TEST1.000"), false).unwrap();
+        e.set_chart_on(&path("hid.kap"), false).unwrap();
         assert_eq!(
             listed(&e, 15),
             [
                 s("sea.mbtiles", Off),
                 s("DH5TEST1.000", Off),
-                s("coarse.kap", OnlyChartHere),
+                s("coarse.kap", On),
                 s("hid.kap", HiddenInSettings),
             ]
         );
@@ -3784,20 +3367,18 @@ mod vectors {
             s("sea.mbtiles", Off),
             "off beats not drawn"
         );
-        assert!(matches!(
-            e.set_chart_on(&path("coarse.kap"), false, at),
-            Err(EngineError::InvalidInput(m)) if m == "only chart here"
-        ));
-        e.set_folder_on(&f.charts, true, at).unwrap();
+        e.set_folder_on(&f.charts, true).unwrap();
         assert!(listed(&e, 15).iter().all(|(_, st)| *st != Off));
     }
 
     #[test]
     fn switched_off_chart_stays_off_when_it_comes_back() {
         let (f, e) = charts_here_fixture();
-        let at = here_at(15).centre;
         let pack = f.charts.join("sea.mbtiles");
-        e.set_chart_on(&pack, false, at).unwrap();
+        // Or the next scan would switch the fixture's hidden chart off.
+        e.set_chart_hidden(&f.charts.join("hid.kap"), false)
+            .unwrap();
+        e.set_chart_on(&pack, false).unwrap();
         assert!(e.any_chart_switched());
         std::fs::remove_file(&pack).unwrap();
         let errs = e.set_chart_dirs(vec![f.charts.clone()]);
@@ -3835,8 +3416,8 @@ mod vectors {
         (f, e)
     }
 
-    /// Like `listed`, but with the centre over no chart, so no chart is
-    /// "only chart here" and the rows come from the tiles alone.
+    /// Like `listed`, but with the centre over no chart, so the rows come
+    /// from the tiles alone.
     fn listed_by_tiles(e: &Engine, z: u8) -> Vec<(String, ChartHereState)> {
         let view = ViewArea {
             centre: LatLon { lat: 0.0, lon: 0.0 },
@@ -3863,7 +3444,6 @@ mod vectors {
         use ChartHereState::*;
         let (f, e) = two_kaps();
         let s = |n: &str, st| (n.to_string(), st);
-        let off = LatLon { lat: 0.0, lon: 0.0 };
         // Zoomed out, the coarse KAP holds the view; the fine one is too
         // small to draw (it is listed because the coarse one is not alone).
         let before = listed_by_tiles(&e, 12);
@@ -3874,8 +3454,7 @@ mod vectors {
         );
         // With the coarse one off, nothing coarser limits the fine one: the
         // renderer draws it, so it is On.
-        e.set_chart_on(&f.charts.join("coarse.kap"), false, off)
-            .unwrap();
+        e.set_chart_on(&f.charts.join("coarse.kap"), false).unwrap();
         assert_eq!(
             listed_by_tiles(&e, 12),
             [s("fine.kap", On), s("coarse.kap", Off)]
@@ -3888,14 +3467,12 @@ mod vectors {
         use ChartHereState::*;
         let (f, e) = two_kaps();
         let s = |n: &str, st| (n.to_string(), st);
-        let off = LatLon { lat: 0.0, lon: 0.0 };
         // Zoomed far in, both draw (the fine one on top).
         assert_eq!(
             listed_by_tiles(&e, 18),
             [s("fine.kap", On), s("coarse.kap", On)]
         );
-        e.set_chart_on(&f.charts.join("fine.kap"), false, off)
-            .unwrap();
+        e.set_chart_on(&f.charts.join("fine.kap"), false).unwrap();
         assert_eq!(
             listed_by_tiles(&e, 18),
             [s("fine.kap", Off), s("coarse.kap", On)]
@@ -3915,14 +3492,10 @@ mod vectors {
                 .execute("INSERT INTO metadata VALUES ('type', 'overlay')", [])
                 .unwrap();
         };
-        let at = LatLon {
-            lat: 40.03,
-            lon: -73.98,
-        };
         put();
         assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
         assert!(e.overlay_packs_on());
-        e.set_chart_on(&path, false, at).unwrap();
+        e.set_chart_on(&path, false).unwrap();
         assert!(!e.overlay_packs_on());
         // A card pulled and put back: the choice is kept with the path.
         std::fs::remove_file(&path).unwrap();
@@ -3937,15 +3510,10 @@ mod vectors {
         let (f, e) = fixture_over_kap();
         let t = enc_tile();
         let cell = f.charts.join("DH5TEST1.000");
-        let at = LatLon {
-            lat: 40.03,
-            lon: -73.98,
-        };
         assert!(tile_bytes(&e, t).is_some(), "the cell draws to begin with");
-        // The KAP under it stays on, so the cell may go off.
-        e.set_chart_on(&cell, false, at).unwrap();
+        e.set_chart_on(&cell, false).unwrap();
         assert!(tile_bytes(&e, t).is_none(), "the switched-off cell drew");
-        e.set_chart_on(&cell, true, at).unwrap();
+        e.set_chart_on(&cell, true).unwrap();
         assert!(tile_bytes(&e, t).is_some(), "the cell did not come back");
     }
 

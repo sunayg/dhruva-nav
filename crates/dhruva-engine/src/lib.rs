@@ -2,6 +2,7 @@
 
 pub mod anchor;
 mod chart_problem;
+mod chart_tidy;
 mod checkpoint;
 mod data_slot;
 pub mod downloads;
@@ -32,6 +33,7 @@ pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use chart_problem::{ChartProblem, chart_problem};
+pub use chart_tidy::ChartNotice;
 pub use data_slot::{DataStoreCause, DataStoreError};
 pub use dhruva_charts::Drawn;
 pub use dhruva_download::sources::SourceList;

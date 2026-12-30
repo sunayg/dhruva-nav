@@ -140,7 +140,7 @@
 //!   position, is not given to the route follower or the track recorder.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -173,6 +173,7 @@ use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
 use crate::chart_problem::{CM93_SKIPPED, OPEN_FAILED, VECTOR_FAILED};
+use crate::chart_tidy::{self, ChartNotice};
 use crate::data_slot::{
     Aux, DataSlot, DataStoreCause, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE,
     open_main,
@@ -829,15 +830,14 @@ pub struct ChartHere {
     pub folder_name: String,
     /// A `type=overlay` pack: drawn on top of the other charts.
     pub on_top: bool,
-    /// The chart's folder holds every chart that is on at the centre, so
-    /// the folder cannot be switched off as a whole (the charts in it
-    /// may, one at a time, while another stays on).
+    /// Always false: any folder may be switched off.
     pub folder_holds_last: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChartHereState {
     On,
+    /// No longer given: any chart may be switched off.
     OnlyChartHere,
     NotDrawnAtThisZoom,
     /// Switched off by the user (saved).
@@ -954,6 +954,12 @@ struct Charts {
     pending_auto: Option<String>,
     /// The last group notice, until taken.
     notice: Option<GroupNotice>,
+    /// What clearing the old chart settings has to say, until taken.
+    chart_notices: BTreeSet<ChartNotice>,
+    /// The folders the installed catalog was scanned from.
+    scanned_dirs: Vec<PathBuf>,
+    /// `off` holds new files that are not saved yet.
+    off_unsaved: bool,
     hidden: HashSet<PathBuf>,
     /// The first scan has finished (installed or dropped), its event has
     /// been sent and its prepared cells pruned.
@@ -1361,17 +1367,6 @@ impl Charts {
         (rank, folder_rank, bands)
     }
 
-    /// The charts that are on and under `centre`: in the active group, not
-    /// hidden, failed or switched off. Packs drawn on top count.
-    fn on_at(&self, centre: LatLon) -> Vec<PathBuf> {
-        self.catalog
-            .charts()
-            .into_iter()
-            .filter(|i| self.can_draw(i) && i.bounds.contains(centre))
-            .map(|i| i.path.clone())
-            .collect()
-    }
-
     /// Record that the vector chart at `path` could not be loaded: listed
     /// in the chart errors and left out of the quilt. True when it is new
     /// (the caller then sends `ChartsChanged`).
@@ -1501,7 +1496,7 @@ impl Charts {
         drawn: DrawErrors,
         pause: Option<&(dyn Fn() + Send + Sync)>,
     ) {
-        self.catalog = catalog;
+        let old = std::mem::replace(&mut self.catalog, catalog);
         self.errors = errors;
         self.errors.extend(drawn.lines());
         // Still failing: left out, as when drawing found them.
@@ -1509,6 +1504,13 @@ impl Charts {
         self.cm93_bad = drawn.cm93;
         self.scanned = true;
         self.rebuild_auto();
+        // Before the quilts are built, so no frame shows them.
+        let fresh =
+            chart_tidy::new_in_off_folders(&old.charts(), &self.catalog.charts(), &self.off, |p| {
+                folder_of(&self.folders, p)
+            });
+        self.off_unsaved |= !fresh.is_empty();
+        self.off.extend(fresh);
         if let Some(g) = self
             .group
             .as_ref()
@@ -1562,6 +1564,70 @@ impl Charts {
             self.rebuild();
         }
         extra
+    }
+
+    /// After a scan has ended and the group is settled: if any of the old
+    /// chart settings (folder order, group, automatic groups switch, hidden
+    /// charts) is saved, save what they showed as switched-off charts and
+    /// clear them, in one step. Nothing changes if the save fails; the next
+    /// scan tries again. Also saves new files that started off. Called with
+    /// `data` (`store`) and `charts` both held, `data` first. Returns what
+    /// could not be saved (also listed in `errors`).
+    fn tidy_after_scan(&mut self, store: &Store, db_path: &Path) -> Vec<(PathBuf, String)> {
+        // A catalog of other folders (main opened late) would miss charts.
+        if self.scanned_dirs != self.dirs {
+            return Vec::new();
+        }
+        let saved = [
+            KEY_FOLDER_ORDER,
+            KEY_GROUP_ACTIVE,
+            KEY_GROUPS_AUTO,
+            KEY_HIDDEN,
+        ]
+        .iter()
+        .try_fold(false, |any, k| {
+            Ok::<_, EngineError>(any || store.get_setting(k)?.is_some())
+        });
+        let result = match saved {
+            Err(e) => Err(e),
+            Ok(true) => {
+                let tidy = chart_tidy::tidy(
+                    &self.catalog.charts(),
+                    &self.off,
+                    &self.hidden,
+                    self.group.as_ref(),
+                    &self.folder_order,
+                );
+                store.tidy_charts(&tidy.off).map(|()| {
+                    self.off = tidy.off.into_iter().collect();
+                    self.off_unsaved = false;
+                    self.chart_notices.extend(tidy.notices);
+                    self.hidden.clear();
+                    self.folder_order.clear();
+                    self.group = None;
+                    self.pending_auto = None;
+                    self.auto_on = true;
+                    self.rebuild_auto();
+                    self.rebuild();
+                })
+            }
+            Ok(false) if self.off_unsaved => {
+                let mut list: Vec<&PathBuf> = self.off.iter().collect();
+                list.sort();
+                serde_json::to_string(&list)
+                    .map_err(|e| EngineError::Store(e.to_string()))
+                    .and_then(|json| store.set_setting(KEY_CHARTS_OFF, &json))
+                    .map(|()| self.off_unsaved = false)
+            }
+            Ok(false) => Ok(()),
+        };
+        let Err(e) = result else { return Vec::new() };
+        let line = (
+            db_path.to_path_buf(),
+            format!("could not save the chart settings: {e}"),
+        );
+        self.errors.push(line.clone());
+        vec![line]
     }
 
     /// Whether the scan could not see folder `folder`: a folder it could
@@ -1728,8 +1794,6 @@ struct HereSnapshot {
     overlays: HashSet<PathBuf>,
     folder_names: HashMap<PathBuf, String>,
     folders: Vec<PathBuf>,
-    only_here: Option<PathBuf>,
-    last_folder: Option<PathBuf>,
 }
 
 /// The most tiles "Charts here" looks at.
@@ -2821,6 +2885,9 @@ impl Engine {
                 library_out: Vec::new(),
                 pending_auto: None,
                 notice: None,
+                chart_notices: BTreeSet::new(),
+                scanned_dirs: Vec::new(),
+                off_unsaved: false,
                 hidden,
                 first_scan_done: false,
                 s52,
@@ -3795,6 +3862,12 @@ impl Engine {
         lock(&self.inner.charts).notice.take()
     }
 
+    /// What clearing the old chart settings has to say, one at a time,
+    /// each once.
+    pub fn take_chart_notice(&self) -> Option<ChartNotice> {
+        lock(&self.inner.charts).chart_notices.pop_first()
+    }
+
     /// Test hook: while on, every write to the safety file fails.
     #[doc(hidden)]
     pub fn fail_safety_writes(&self, on: bool) {
@@ -4496,12 +4569,9 @@ impl Engine {
 
     /// Switch a chart or pack on or off; saved, so it stays so after a
     /// restart (every chart starts on). A store error is returned and
-    /// nothing changes. `centre` is the middle of the map: the last chart
-    /// that is on and covers it cannot be switched off
-    /// (`InvalidInput("only chart here")`, so the group never leaves the
-    /// map empty). Packs drawn on top count as charts. An unknown path (or
-    /// a base map) is `InvalidInput`.
-    pub fn set_chart_on(&self, path: &Path, on: bool, centre: LatLon) -> Result<()> {
+    /// nothing changes. Every chart may be off, also the last one here. An
+    /// unknown path (or a base map) is `InvalidInput`.
+    pub fn set_chart_on(&self, path: &Path, on: bool) -> Result<()> {
         let path = normalise(path);
         {
             let c = lock(&self.inner.charts);
@@ -4517,14 +4587,13 @@ impl Engine {
                 )));
             }
         }
-        self.save_switch(&[path], on, centre)
+        self.save_switch(&[path], on)
     }
 
     /// Switch every chart in folder `folder` (charts whose file is right
-    /// in it) on or off, saved, as [`Engine::set_chart_on`]: the last
-    /// charts that are on at `centre` cannot all go off. A folder with no
-    /// chart is `InvalidInput`.
-    pub fn set_folder_on(&self, folder: &Path, on: bool, centre: LatLon) -> Result<()> {
+    /// in it) on or off, saved, as [`Engine::set_chart_on`]. A folder with
+    /// no chart is `InvalidInput`.
+    pub fn set_folder_on(&self, folder: &Path, on: bool) -> Result<()> {
         let folder = normalise(folder);
         let members = lock(&self.inner.charts).charts_in_folder(&folder);
         if members.is_empty() {
@@ -4533,7 +4602,7 @@ impl Engine {
                 folder.display()
             )));
         }
-        self.save_switch(&members, on, centre)
+        self.save_switch(&members, on)
     }
 
     /// The name shown for chart folder `folder`: the one it was given, or
@@ -4570,24 +4639,13 @@ impl Engine {
         Ok(())
     }
 
-    /// Mark charts `paths` on or off, save the list, then redraw. Switching
-    /// off is refused when it would leave no chart on at `centre` where one
-    /// is now. Nothing is sent or redrawn when nothing changes, and nothing
+    /// Mark charts `paths` on or off, save the list, then redraw. Nothing is sent or redrawn when nothing changes, and nothing
     /// changes when the save fails.
-    fn save_switch(&self, paths: &[PathBuf], on: bool, centre: LatLon) -> Result<()> {
+    fn save_switch(&self, paths: &[PathBuf], on: bool) -> Result<()> {
         // `data` before `charts`, as every setter: the saved list and the
         // one in use stay the same.
         let mut data = lock_data(&self.inner.data);
-        let mut set = {
-            let c = lock(&self.inner.charts);
-            if !on {
-                let here = c.on_at(centre);
-                if !here.is_empty() && here.iter().all(|p| paths.contains(p)) {
-                    return Err(EngineError::InvalidInput("only chart here".into()));
-                }
-            }
-            c.off.clone()
-        };
+        let mut set = lock(&self.inner.charts).off.clone();
         let mut changed = false;
         for p in paths {
             changed |= if on {
@@ -4946,16 +5004,6 @@ impl Engine {
         let (catalog, chart_q, over_q, draw_q, snap) = {
             let c = lock(&self.inner.charts);
             let (overlays, _) = c.catalog.split_overlay_paths();
-            let on_here = c.on_at(view.centre);
-            let only_here = match on_here.as_slice() {
-                [one] => Some(one.clone()),
-                _ => None,
-            };
-            // The one folder all the charts on at the centre are in.
-            let mut on_folders = on_here.iter().map(|p| folder_of(&c.folders, p));
-            let last_folder = on_folders
-                .next()
-                .filter(|first| on_folders.all(|f| &f == first));
             (
                 c.catalog.clone(),
                 c.listing_chart_quilt.clone(),
@@ -4970,8 +5018,6 @@ impl Engine {
                     overlays,
                     folder_names: c.folder_names.clone(),
                     folders: c.folders.clone(),
-                    only_here,
-                    last_folder,
                 },
             )
         };
@@ -5020,8 +5066,6 @@ impl Engine {
                     ChartHereState::HiddenInSettings
                 } else if snap.off.contains(p) {
                     ChartHereState::Off
-                } else if snap.only_here.as_ref() == Some(p) {
-                    ChartHereState::OnlyChartHere
                 } else if !drawn.contains(p) {
                     ChartHereState::NotDrawnAtThisZoom
                 } else {
@@ -5036,7 +5080,7 @@ impl Engine {
                         .get(&folder)
                         .cloned()
                         .unwrap_or_else(|| own_folder_name(&folder)),
-                    folder_holds_last: snap.last_folder.as_ref() == Some(&folder),
+                    folder_holds_last: false,
                     folder,
                     on_top: snap.overlays.contains(p),
                 }
@@ -6501,6 +6545,9 @@ fn first_scan(
         // generation bumps (settings) do not count: the renderer is built
         // here, from the settings as they are now.
         let fresh = !c.scanned;
+        if fresh {
+            c.scanned_dirs = dirs.clone();
+        }
         if fresh && kept.is_some() && Arc::ptr_eq(&c.catalog, &scanned.catalog) {
             // Its errors are the list's; cells that failed since stay.
             c.scanned = true;
@@ -6521,6 +6568,7 @@ fn first_scan(
         match data.store() {
             Ok(store) => {
                 c.settle_after_install(&scanned.unreadable, store, &inner.db_path);
+                c.tidy_after_scan(store, &inner.db_path);
             }
             // As `set_chart_dirs` reports it.
             Err(e) => c.errors.push((inner.db_path.clone(), e.to_string())),
@@ -8121,6 +8169,7 @@ impl Inner {
         // the anchor tick and `push_fix`.
         {
             let mut c = lock(&self.charts);
+            c.scanned_dirs = dirs.clone();
             c.dirs = dirs;
             c.install(
                 scanned.catalog.clone(),
@@ -8135,7 +8184,12 @@ impl Inner {
             let mut c = lock(&self.charts);
             match data.store() {
                 Ok(store) => {
-                    errors.extend(c.settle_after_install(&scanned.unreadable, store, &self.db_path))
+                    errors.extend(c.settle_after_install(
+                        &scanned.unreadable,
+                        store,
+                        &self.db_path,
+                    ));
+                    errors.extend(c.tidy_after_scan(store, &self.db_path));
                 }
                 Err(e) => {
                     // As the first scan reports it.
