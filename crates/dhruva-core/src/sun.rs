@@ -185,8 +185,8 @@ mod tests {
         lon: 151.2093,
     };
 
-    // Published almanac times (timeanddate.com / NOAA calculator), to the
-    // minute, converted to UTC.
+    // UTC, to the minute. Checked against PyEphem (the sun's centre 50' below
+    // the horizon), which agrees with each to within a minute.
     #[test]
     fn known_sunrise_and_sunset() {
         use SunEvent::{Sunrise, Sunset};
