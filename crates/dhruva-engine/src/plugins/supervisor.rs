@@ -4682,8 +4682,10 @@ impl Sup {
         self.deliver_field_notices();
         self.fields_gate.mark();
         self.buttons_changed(self.shared.buttons.touch(self.now()));
-        let layers = lock(&self.shared.offered_layers).get(id).cloned();
-        for layer in layers.unwrap_or_default() {
+        // What is on the chart, not only what is offered: a stopped plugin
+        // offers nothing, and its layers are still drawn.
+        let layers = self.shared.layers.list();
+        for (_, layer, _) in layers.into_iter().filter(|(p, _, _)| p == id) {
             self.emit(PluginEvent::LayerChanged {
                 id: id.to_string(),
                 layer,
