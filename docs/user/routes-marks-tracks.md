@@ -9,6 +9,10 @@ A mark is a single point you save, such as a mooring or a waypoint.
 - **Drop a mark**: press and hold on the chart (with a mouse, right click),
   then **Add mark**. A mark named `Mark 1`, `Mark 2`, … is placed there.
   **Undo** on the message takes it away again.
+- **Mark where the boat is**: hold the boat (with a mouse, right click it),
+  then **Add mark**. The mark goes at the boat's GPS position, not where
+  your finger is, and is named with the date and time, such as
+  `Mark 30 Dec 14:32`.
 - **Tap a mark** on the chart to see its distance and bearing from the boat
   (`Distance needs GPS` without a current position), and:
   - **Go to**: follow a one-point route from the boat to the mark (see
@@ -26,6 +30,13 @@ Press and hold a place on the chart, or right click it, for a small menu. Its
 title is what is drawn there, else the depth, else the position, with how far
 and which way it is from the boat.
 
+On the boat the title is `Your boat`, with its position. **Add mark** and
+**New route** use the boat's GPS position at the moment you held it, and
+there is no **Go to**. Holding the boat opens this menu even over a saved
+mark; tap to open the mark. If the GPS position is old or lost, this is a
+hold on the chart like any other: a mark goes where you held. On the `?`
+boat the menu says `GPS is old: a mark goes where you held.`
+
 - **Add mark**: saves a mark there.
 - **Go to**: follow a one-point route from the boat to the place.
 - **New route**: start drawing a route with this place as point 1.
@@ -40,8 +51,9 @@ no menu.
 
 ### Drawing a route
 
-1. Open **Menu → New route**. The chart says `Tap the chart to add
-   points`.
+1. Open **Menu → Routes** and tap **New route**. The chart says `Tap the
+   chart to add points`. Or hold the chart or the boat and tap
+   **New route**: that place is point 1.
 2. Tap the chart for each point. The bar at the bottom shows the total
    length, the number of points and the last leg.
 3. Drag a point to move it. Tap a point to pick it, then **Delete**.
@@ -81,8 +93,10 @@ points. Tap a route to see its legs, each with distance and bearing, and:
 
 A track records where the boat went.
 
-- **Menu → Start track** starts a track named with the date and time,
-  such as "Track 30 Dec 14:32".
+- **Menu → Tracks**, then **Start track**, starts a track named with the
+  date and time, such as "Track 30 Dec 14:32". Without a current position
+  the button is off and the page says `Start track needs GPS.` While it
+  records, a red dot shows on the **Tracks** row of the menu.
   A point is kept each time the boat has moved 10 m or 10 seconds have
   passed, whichever comes first, and only from positions better than
   100 m accuracy.
@@ -97,7 +111,7 @@ A track records where the boat went.
   closed), the track has a gap. The gap is drawn as a gap, is not counted
   in the length, and stays a gap in an exported GPX file. Tracks recorded
   by an earlier version keep their straight lines.
-- **Menu → Stop track** ends it.
+- **Menu → Tracks**, then **Stop track**, ends it.
 - A MOB press starts a track if none is recording.
 
 **Menu → Tracks** lists the tracks. For each: **Show on chart** (or
