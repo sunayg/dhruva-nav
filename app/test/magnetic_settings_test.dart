@@ -12,6 +12,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'helpers/segment_chosen.dart';
+
 import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:dhruva_fakes/fake_settings_platform.dart';
@@ -190,14 +192,8 @@ void main() {
           for (final k in ['trueOnly', 'magnetic', 'both']) {
             expect(find.byKey(Key('bearings_$k')), findsOneWidget);
           }
-          expect(
-            tester.widget(find.byKey(const Key('bearings_trueOnly'))),
-            isA<FilledButton>(),
-          );
-          expect(
-            tester.widget(find.byKey(const Key('bearings_both'))),
-            isA<OutlinedButton>(),
-          );
+          expect(segmentChosen(tester, 'bearings_trueOnly'), isTrue);
+          expect(segmentChosen(tester, 'bearings_both'), isFalse);
           // True bearings: no Variation yet.
           expect(find.byKey(const Key('variation_manual')), findsNothing);
           expect(find.byKey(const Key('loadModelFile')), findsNothing);
@@ -255,10 +251,7 @@ void main() {
       await tester.tap(both);
       await tester.pump();
       expect(bearingsSet, [BearingMode.both]);
-      expect(
-        tester.widget(find.byKey(const Key('bearings_both'))),
-        isA<FilledButton>(),
-      );
+      expect(segmentChosen(tester, 'bearings_both'), isTrue);
     });
 
     testWidgets('shows_a_saved_manual_value', (tester) async {
