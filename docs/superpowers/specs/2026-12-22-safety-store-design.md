@@ -162,7 +162,10 @@ on main at all:
   `recording_track` in one main transaction. The MOB never waits for it.
 - **Built:** Start and Stop ops ignore the 20,000 cap, so they are never dropped. A
   queued Start or Stop lost on a kill leaves the old `recording_track` (best effort, Q3).
-  A restored MOB always starts a new MOB track.
+  A restored MOB goes on with its track: the safety store keeps which track records
+  during a MOB, and whether man overboard started it (the `mob_track` key, #336). With
+  no usable key it starts a new MOB track. Clear stops the track man overboard started,
+  in the same safety write that deletes the MOB.
 - After a kill, points still in the queue are lost (at most a few seconds' worth, unless
   main was stuck). That is no worse than today's dropped points. Decided (Q3, coordinator
   ruling): the MOB track is best effort; the MOB position itself never is, since the marks

@@ -765,6 +765,49 @@ fn an_unknown_top_level_key_is_skipped_and_grants_nothing() {
     }
 }
 
+/// The icon is a name of 1 to 32 of a-z, 0-9 and '-', a letter first.
+#[test]
+fn an_icon_name_is_read() {
+    let long = "a".repeat(32);
+    for name in ["a", "wind", "chart-line", "moon2", "no-such-icon", &long] {
+        let extra = format!("icon = \"{name}\"\n");
+        let m = open_package(&with_api("0.2.0", &extra)).unwrap().manifest;
+        assert_eq!(m.icon.as_deref(), Some(name));
+    }
+    assert_eq!(
+        open_package(&with_api("0.2.0", "")).unwrap().manifest.icon,
+        None
+    );
+}
+
+/// Anything else counts as no icon. It never refuses the package.
+#[test]
+fn a_bad_icon_counts_as_none() {
+    let long = format!("icon = \"{}\"\n", "a".repeat(33));
+    for extra in [
+        "icon = \"\"\n",
+        "icon = \"Wind\"\n",
+        "icon = \"2moons\"\n",
+        "icon = \"-wind\"\n",
+        "icon = \"wind.svg\"\n",
+        "icon = \"chart_line\"\n",
+        "icon = \"wind \"\n",
+        "icon = \"w\\u00efnd\"\n",
+        &long,
+        "icon = 3\n",
+        "icon = true\n",
+        "icon = 1979-05-27\n",
+        "icon = [\"wind\"]\n",
+        "icon = { name = \"wind\" }\n",
+        "[icon]\nname = \"wind\"\n",
+    ] {
+        let m = open_package(&with_api("0.2.0", extra))
+            .unwrap_or_else(|e| panic!("{e}: {extra}"))
+            .manifest;
+        assert_eq!(m.icon, None, "{extra}");
+    }
+}
+
 /// Inside `[permissions]` and `[network]` nothing is skipped: it could be a
 /// limit the author relies on.
 #[test]

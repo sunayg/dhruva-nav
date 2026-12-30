@@ -20,10 +20,10 @@ use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartCard, ChartHere, ChartHereState, ChartObject,
     ChartProblem, Cm93AreaInfo, DataStoreCause, DataStoreError, DoneCounts, DownloadJob, Engine,
     EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus, GroupNotice, ImportState,
-    InstalledPack, JobPhase, MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState,
-    ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy,
-    PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation,
-    VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
+    InstalledPack, JobPhase, MarkItem, MarkView, MobCause, MobClearReport, MobClearTrack, MobMark,
+    MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck,
+    PauseWhy, PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary,
+    Variation, VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -1310,6 +1310,28 @@ pub struct MobClearReportDto {
     pub saved: u32,
     pub skipped: Vec<u32>,
     pub resume_route_name: Option<String>,
+    pub track: MobClearTrackDto,
+}
+
+/// The man overboard track that Clear stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MobClearTrackDto {
+    /// Nothing to say: no such track was stopped, or it has no points.
+    None,
+    /// Stopped, and saved.
+    Saved,
+    /// Stopped; not all of it is saved yet.
+    NotYet,
+}
+
+impl From<MobClearTrack> for MobClearTrackDto {
+    fn from(t: MobClearTrack) -> Self {
+        match t {
+            MobClearTrack::None => MobClearTrackDto::None,
+            MobClearTrack::Saved => MobClearTrackDto::Saved,
+            MobClearTrack::NotYet => MobClearTrackDto::NotYet,
+        }
+    }
 }
 
 impl From<MobCause> for MobCauseDto {
@@ -1423,6 +1445,7 @@ impl From<MobClearReport> for MobClearReportDto {
             saved: u32::try_from(r.saved.len()).unwrap_or(u32::MAX),
             skipped: r.skipped,
             resume_route_name: r.resume_route.map(|(_, name)| name),
+            track: r.track.into(),
         }
     }
 }
@@ -4412,6 +4435,8 @@ pub struct PluginPermissionDto {
 pub struct PluginInfoDto {
     pub id: String,
     pub name: String,
+    /// The icon name the plugin asks for; the app may not know it.
+    pub icon: Option<String>,
     pub version: String,
     pub author: String,
     pub licence: String,
@@ -4448,6 +4473,7 @@ impl From<dhruva_engine::PluginInfo> for PluginInfoDto {
         PluginInfoDto {
             id: i.id,
             name: i.name,
+            icon: i.icon,
             version: i.version,
             author: i.author,
             licence: i.licence,
@@ -4497,6 +4523,8 @@ pub enum TrustDto {
 pub struct PluginManifestDto {
     pub id: String,
     pub name: String,
+    /// The icon name the plugin asks for; the app may not know it.
+    pub icon: Option<String>,
     pub version: String,
     /// The plugin API it was written for.
     pub api: String,
@@ -4560,6 +4588,7 @@ impl From<dhruva_engine::InstallOffer> for InstallOfferDto {
             manifest: PluginManifestDto {
                 id: m.id,
                 name: m.name,
+                icon: m.icon,
                 version: m.version.to_string(),
                 api: m.api.to_string(),
                 author: m.author,
@@ -7337,7 +7366,15 @@ mod tests {
             saved: vec![Uuid::new_v4(), Uuid::new_v4()],
             skipped: vec![3],
             resume_route: Some((Uuid::new_v4(), "Home".into())),
+            track: MobClearTrack::Saved,
         });
+        assert_eq!(r.track, MobClearTrackDto::Saved);
+        for (from, to) in [
+            (MobClearTrack::None, MobClearTrackDto::None),
+            (MobClearTrack::NotYet, MobClearTrackDto::NotYet),
+        ] {
+            assert_eq!(MobClearTrackDto::from(from), to);
+        }
         assert_eq!(r.saved, 2);
         assert_eq!(r.skipped, vec![3]);
         assert_eq!(r.resume_route_name.as_deref(), Some("Home"));
@@ -8396,6 +8433,7 @@ mod tests {
         let info = dhruva_engine::PluginInfo {
             id: "a.b".into(),
             name: "Rings".into(),
+            icon: Some("wind".into()),
             version: "1.2.3".into(),
             author: "Me".into(),
             licence: "MIT".into(),
@@ -8419,6 +8457,7 @@ mod tests {
         assert!(!d.permissions[0].granted);
         assert_eq!(d.host, PluginHostDto::Other);
         assert!(d.notices_muted);
+        assert_eq!(d.icon.as_deref(), Some("wind"));
 
         let manifest = dhruva_engine::plugins::package::Manifest {
             id: "a.b".into(),
@@ -8429,6 +8468,7 @@ mod tests {
             licence: "MIT".into(),
             source: None,
             description: "Rings".into(),
+            icon: Some("fork".into()),
             permissions: vec![(proto::Permission::Position, "Where you are".into())],
             hosts: vec![
                 HostRule::Exact("api.example.org".into()),
@@ -8459,6 +8499,7 @@ mod tests {
         assert_eq!(d.storage_raised_from_bytes, None);
         assert_eq!(d.key_fingerprint, None);
         assert_eq!(d.manifest.version, "1.2.3");
+        assert_eq!(d.manifest.icon.as_deref(), Some("fork"));
         assert!(d.position_and_network);
 
         // A draft hash is exactly 32 bytes.
