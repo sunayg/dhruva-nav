@@ -1060,3 +1060,63 @@ fn a_saved_charts_folder_group_that_is_all_charts_is_dropped_at_start() {
     assert_eq!(e.active_chart_group(), None);
     assert_eq!(e.take_group_notice(), None);
 }
+
+#[test]
+fn a_charts_folder_group_stays_while_another_folder_cannot_be_read() {
+    let f = fx();
+    let out = library_and_outside(&f);
+    let e = open(f.cfg());
+    e.set_chart_dirs(vec![out.clone()]);
+    let id = auto_id(&f.lib);
+    e.set_active_chart_group(Some(&id)).unwrap();
+    // The other folder's drive is unplugged for a moment.
+    let away = f.dir.path().join("away");
+    fs::rename(&out, &away).unwrap();
+    e.set_chart_dirs(vec![out.clone()]);
+    assert_eq!(e.active_chart_group(), Some(id.clone()));
+    // Nor is it dropped by a start while the folder is away.
+    drop(e);
+    let e = open(f.cfg());
+    fs::rename(&away, &out).unwrap();
+    e.set_chart_dirs(vec![out]);
+    assert_eq!(e.active_chart_group(), Some(id));
+}
+
+#[test]
+fn a_listed_folder_that_is_not_there_is_missing() {
+    let f = fx();
+    let gone = f.dir.path().join("usb/charts");
+    let e = open(f.cfg());
+    let errs = e.set_chart_dirs(vec![gone.clone()]);
+    let msg = error_for(&errs, &gone).unwrap_or_else(|| panic!("{errs:?}"));
+    assert_eq!(
+        dhruva_engine::chart_problem(msg),
+        dhruva_engine::ChartProblem::Missing,
+        "{msg}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_may_not_be_read_has_no_access() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = fx();
+    let locked = f.dir.path().join("locked");
+    fs::create_dir_all(&locked).unwrap();
+    let mode = |m| fs::set_permissions(&locked, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    // Root reads it anyway: the kinds are tested in dhruva-charts.
+    if fs::read_dir(&locked).is_ok() {
+        mode(0o755);
+        return;
+    }
+    let e = open(f.cfg());
+    let errs = e.set_chart_dirs(vec![locked.clone()]);
+    mode(0o755);
+    let msg = error_for(&errs, &locked).unwrap_or_else(|| panic!("{errs:?}"));
+    assert_eq!(
+        dhruva_engine::chart_problem(msg),
+        dhruva_engine::ChartProblem::NoAccess,
+        "{msg}"
+    );
+}

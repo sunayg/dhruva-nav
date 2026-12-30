@@ -3878,10 +3878,44 @@ mod vectors {
             .filter(|ev| *ev == EngineEvent::ChartsChanged)
             .count();
         assert_eq!(changed, 1, "one ChartsChanged for the newly failed cell");
-        // A rescan forgets the failure (the file is still gone: the scan
-        // reports it itself).
+        // The file is gone, so a rescan drops the failure with the chart.
         let errs = e.set_chart_dirs(vec![f.charts.clone()]);
         assert!(errs.iter().all(|(p, _)| *p != cell), "{errs:?}");
+        assert!(e.chart_errors().iter().all(|(p, _)| *p != cell));
+    }
+
+    #[test]
+    fn a_vector_chart_found_bad_drawing_stays_listed_after_a_rescan() {
+        let (f, e) = fixture_over_kap();
+        let t = enc_tile_z15();
+        let cell = f.charts.join("DH5TEST1.000");
+        let good = std::fs::read(&cell).unwrap();
+        // Damaged with its size and time kept: only drawing finds it.
+        let old = std::fs::metadata(&cell).unwrap().modified().unwrap();
+        std::fs::write(&cell, vec![b'x'; good.len()]).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&cell).unwrap();
+        file.set_modified(old).unwrap();
+        drop(file);
+        for p in prepared_files(&f.root.join("data").join("prepared")) {
+            std::fs::remove_file(p).unwrap();
+        }
+        assert!(tile_bytes(&e, t).is_none());
+        let errors = e.chart_errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.iter().any(|(p, _)| *p == cell), "{errs:?}");
+        assert!(tile_bytes(&e, t).is_none());
+        let errors = e.chart_errors();
+        assert_eq!(errors.len(), 1, "no second line: {errors:?}");
+        assert!(centre_is_kap(&e, t), "still not cut under it");
+
+        // Put right: gone, and the cell draws.
+        std::fs::write(&cell, &good).unwrap();
+        let errs = e.set_chart_dirs(vec![f.charts.clone()]);
+        assert!(errs.is_empty(), "{errs:?}");
+        assert!(e.chart_errors().is_empty(), "{:?}", e.chart_errors());
+        assert!(tile_bytes(&e, t).is_some());
     }
 
     #[test]

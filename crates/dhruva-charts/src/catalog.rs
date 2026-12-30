@@ -371,6 +371,27 @@ impl Catalog {
         self.failures.take()
     }
 
+    /// Read the chart at `path` as drawing it would, to see whether a
+    /// chart that failed to draw still does; `None` when the catalog has
+    /// no such chart. A failure is also in
+    /// [`Catalog::take_open_failures`] for a chart from the saved list.
+    pub fn check_chart(&self, path: &Path) -> Option<Result<(), String>> {
+        let s = &self
+            .entries
+            .iter()
+            .find(|e| e.source.info().path == path)?
+            .source;
+        if s.info().kind == ChartKind::Enc {
+            if let Some(enc) = s.as_vector() {
+                return Some(enc.prepared().map(drop).map_err(|e| e.to_string()));
+            }
+        } else {
+            // Opens a chart from the saved list.
+            s.tile_count();
+        }
+        Some(s.open_error().map_or(Ok(()), Err))
+    }
+
     /// Open one file as a chart by its extension, or a folder as a CM93
     /// set; `None` if it is not a chart. A folder is a set only when a
     /// dictionary is found in it or above it. Only S-57 base cells (`.000`) are opened; update files
@@ -743,7 +764,8 @@ fn has_file(items: &[Item], name: &str) -> bool {
 impl Walk<'_> {
     /// Record that `dir` could not be read (once per folder).
     fn fail(&mut self, dir: &Path, e: std::io::Error) {
-        self.errors.push((dir.to_path_buf(), e.into()));
+        self.errors
+            .push((dir.to_path_buf(), ChartError::from(e).at(dir)));
         *self.complete = false;
         if !self.unreadable.iter().any(|p| p == dir) {
             self.unreadable.push(dir.to_path_buf());
@@ -913,7 +935,7 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
                     builtin: false,
                 });
             }
-            Err(e) => w.errors.push((p.clone(), e)),
+            Err(e) => w.errors.push((p.clone(), e.at(p))),
         }
     }
     if let (Some(f), Some(print)) = (w.folders.as_deref_mut(), print) {
