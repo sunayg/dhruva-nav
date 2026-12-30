@@ -38,6 +38,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.tideNow,
     required this.tideMarker,
     required this.tideMarkerOutline,
+    required this.tidePast,
     required this.currentMarker,
     this.filledButtons = true,
   });
@@ -84,6 +85,9 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   final Color tideNow;
   final Color tideMarker;
   final Color tideMarkerOutline;
+
+  /// Events already past, in the tide sheet: greyed, still readable.
+  final Color tidePast;
   final Color currentMarker;
 
   /// Main buttons are filled. False at Night, where filled red is for
@@ -132,6 +136,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
       tideFill: Color.lerp(tideFill, other.tideFill, t)!,
       tideNow: Color.lerp(tideNow, other.tideNow, t)!,
       tideMarker: Color.lerp(tideMarker, other.tideMarker, t)!,
+      tidePast: Color.lerp(tidePast, other.tidePast, t)!,
       tideMarkerOutline: Color.lerp(
         tideMarkerOutline,
         other.tideMarkerOutline,
@@ -201,6 +206,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.tideMarker,
     required this.tideGraphHeight,
     required this.tideEventText,
+    required this.tideNowText,
+    required this.tideNowUnit,
     required this.tidePanelWidth,
     required this.pagePad,
     required this.sectionGap,
@@ -309,6 +316,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     tideMarker: 48,
     tideGraphHeight: 220,
     tideEventText: 22,
+    tideNowText: 46,
+    tideNowUnit: 20,
     tidePanelWidth: 420,
     pagePad: 16,
     sectionGap: 24,
@@ -417,6 +426,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     tideMarker: 40,
     tideGraphHeight: 160,
     tideEventText: 16,
+    tideNowText: 40,
+    tideNowUnit: 18,
     tidePanelWidth: 360,
     pagePad: 12,
     sectionGap: 16,
@@ -610,6 +621,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double tideMarker;
   final double tideGraphHeight;
   final double tideEventText;
+
+  /// The height or speed now, large, and its unit, in the tide sheet.
+  final double tideNowText;
+  final double tideNowUnit;
   final double tidePanelWidth;
 
   /// Settings-style pages (Tide data): the page's padding, the gap between
@@ -797,6 +812,7 @@ abstract final class DhruvaTheme {
         tideNow: Color(0xFFC00060),
         tideMarker: Color(0xFF0B6E8A),
         tideMarkerOutline: Color(0xFF000000),
+        tidePast: Color(0xFF55564F),
         currentMarker: Color(0xFF8A3B00),
       ),
     ),
@@ -829,6 +845,7 @@ abstract final class DhruvaTheme {
         tideNow: Color(0xFFE07030),
         tideMarker: Color(0xFF7FB0A0),
         tideMarkerOutline: Color(0xFF000000),
+        tidePast: Color(0xFFAD9871),
         currentMarker: Color(0xFFE0A050),
       ),
     ),
@@ -861,6 +878,7 @@ abstract final class DhruvaTheme {
         tideNow: nightRed,
         tideMarker: nightRed,
         tideMarkerOutline: _black,
+        tidePast: Color(0xFF900000),
         currentMarker: nightRed,
         filledButtons: false,
       ),

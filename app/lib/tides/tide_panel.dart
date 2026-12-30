@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The station panel: name, distance, the day's curve with a now line and
-/// event marks, the event list, day buttons, units and time zone, source
-/// and the disclaimer. All numbers come from the engine; this file only
-/// shows them. Tides are information, not an alarm.
+/// The station panel, top to bottom: name and distance (pinned, with MOB
+/// and close), the height or speed now with the next turn, the day with its
+/// curve and events, the folded time and units, source and disclaimer. All
+/// numbers come from the engine; this file only shows them. Tides are
+/// information, not an alarm.
 library;
 
 import 'dart:async';
@@ -17,11 +18,18 @@ import '../layout/places.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
-import 'tide_layer.dart' show formatHeight;
+import 'tide_layer.dart' show formatHeight, heightFactor;
 import 'tide_prefs.dart';
 
 const _msPerHour = 3600000;
 const _tickEveryH = 6;
+
+/// How often the value now is asked of the engine again.
+const tideNowEvery = Duration(minutes: 1);
+
+/// A value older than this is not shown any more, whatever the reason it
+/// was not renewed.
+const _tideNowOldest = Duration(minutes: 2);
 
 /// "05:30" for [ms] shifted by [offsetMs].
 String clockText(int ms, int offsetMs) {
@@ -56,8 +64,18 @@ const _months = [
   'Dec',
 ];
 
-String _dateText(DateTime d) =>
-    '${_days[d.weekday - 1]} ${d.day} ${_months[d.month - 1]} ${d.year}';
+/// "Wed 30 Dec", with the year only when it is not [thisYear].
+String _dateText(DateTime d, int thisYear) =>
+    '${_days[d.weekday - 1]} ${d.day} ${_months[d.month - 1]}'
+    '${d.year == thisYear ? '' : ' ${d.year}'}';
+
+/// "2 h 10 min".
+String _until(int ms) {
+  final m = math.max(0, (ms / 60000).round());
+  return '${m > 59 ? '${m ~/ 60} h ' : ''}${m % 60} min';
+}
+
+String _kn(double v) => '${v.abs().toStringAsFixed(1)} kn';
 
 /// Opens the panel for [id]: in Compact [openSide] puts it beside the
 /// chart; in Comfortable it is a bottom sheet. The sheet is never taller
@@ -250,6 +268,17 @@ class _TidePanelState extends State<TidePanel> {
   int _toMs = 0;
   late TideTimeZone _zone = widget.prefs.value.zone;
 
+  /// The station now; null before the first reply and after a failure.
+  TideNowDto? _now;
+  bool _nowFailed = false;
+  int _nowRequest = 0;
+
+  /// The shown day was not picked with the arrows: it moves at midnight.
+  bool _followToday = true;
+  bool _unfolded = false;
+  Timer? _minute;
+  late final AppLifecycleListener _lifecycle;
+
   DateTime _nowUtc() => (widget.now ?? () => DateTime.now().toUtc())();
 
   int _deviceMs(int utcMs) {
@@ -264,13 +293,75 @@ class _TidePanelState extends State<TidePanel> {
     _setToday();
     widget.prefs.addListener(_prefsChanged);
     _load();
+    _loadNow();
+    _minute = Timer.periodic(tideNowEvery, (_) => _tick());
+    // Timers sleep with the app.
+    _lifecycle = AppLifecycleListener(onResume: _tick);
+  }
+
+  @override
+  void didUpdateWidget(TidePanel old) {
+    super.didUpdateWidget(old);
+    if (old.prefs != widget.prefs) {
+      old.prefs.removeListener(_prefsChanged);
+      widget.prefs.addListener(_prefsChanged);
+    }
+    if (old.stationId != widget.stationId || old.api != widget.api) {
+      // Nothing of the old station stays, and its late replies are dropped.
+      _now = null;
+      _nowFailed = false;
+      _result = null;
+      _error = null;
+      _followToday = true;
+      _setToday();
+      _load();
+      _loadNow();
+    }
   }
 
   @override
   void dispose() {
+    _minute?.cancel();
+    _lifecycle.dispose();
     widget.prefs.removeListener(_prefsChanged);
     _request++;
+    _nowRequest++;
     super.dispose();
+  }
+
+  void _tick() {
+    final nowMs = _nowUtc().millisecondsSinceEpoch;
+    final at = _now?.atMs;
+    // Also redraws what is past and where now is on the curve.
+    setState(() {
+      if (at != null && nowMs - at > _tideNowOldest.inMilliseconds) {
+        _now = null;
+      }
+    });
+    _loadNow();
+    if (_followToday && _toMs != 0 && nowMs >= _toMs) {
+      final before = (_y, _m, _d);
+      _setToday();
+      if (before != (_y, _m, _d)) _load();
+    }
+  }
+
+  Future<void> _loadNow() async {
+    final request = ++_nowRequest;
+    TideNowDto? got;
+    try {
+      got = await widget.api.tideNow(
+        widget.stationId,
+        _nowUtc().millisecondsSinceEpoch,
+      );
+    } catch (e) {
+      debugPrint('Tide now not read: $e');
+    }
+    if (!mounted || request != _nowRequest) return;
+    setState(() {
+      _now = got;
+      _nowFailed = got == null;
+    });
   }
 
   void _setToday() {
@@ -312,6 +403,7 @@ class _TidePanelState extends State<TidePanel> {
     final z = widget.prefs.value.zone;
     if (z != _zone) {
       _zone = z;
+      _followToday = true;
       _setToday();
       _load();
     } else {
@@ -324,6 +416,13 @@ class _TidePanelState extends State<TidePanel> {
     _y = next.year;
     _m = next.month;
     _d = next.day;
+    _followToday = false;
+    _load();
+  }
+
+  void _today() {
+    _followToday = true;
+    _setToday();
     _load();
   }
 
@@ -349,14 +448,15 @@ class _TidePanelState extends State<TidePanel> {
     final request = ++_request;
     setState(() => _loading = true);
     try {
+      _fromMs = _toMs = 0;
       final (from, to) = _range();
+      _fromMs = from;
+      _toMs = to;
       final p = await widget.api.tidePrediction(widget.stationId, from, to);
       if (!mounted || request != _request) return;
       setState(() {
         _result = p;
         _times = p.pointsMs.inner;
-        _fromMs = from;
-        _toMs = to;
         _error = null;
         _loading = false;
       });
@@ -373,13 +473,14 @@ class _TidePanelState extends State<TidePanel> {
   static String _noPrediction(String reason) =>
       reason.startsWith('No prediction') ? reason : 'No prediction: $reason';
 
-  /// Offset in ms of the time shown at UTC time [ms].
-  int _offsetMs(int ms, TidePredictionDto p, [int? eventOffsetS]) =>
+  /// Offset in ms of the time shown at UTC time [ms]. [stationOffsetS] is
+  /// the station's own offset then, from the engine.
+  int _offsetMs(int ms, TideStationInfoDto? info, int? stationOffsetS) =>
       switch (_zone) {
         TideTimeZone.utc => 0,
         TideTimeZone.device => _deviceMs(ms),
         TideTimeZone.station =>
-          p.info.zoneKnown ? (eventOffsetS ?? p.stationOffsetS) * 1000 : 0,
+          (info?.zoneKnown ?? false) ? (stationOffsetS ?? 0) * 1000 : 0,
       };
 
   String _zoneText(TidePredictionDto? p) {
@@ -392,9 +493,6 @@ class _TidePanelState extends State<TidePanel> {
         );
         return 'Times in device time (${_offsetText(off)})';
       case TideTimeZone.station:
-        if (p != null && !p.info.zoneKnown) {
-          return 'Station time zone unknown: times are UTC';
-        }
         return 'Times in station time'
             '${p == null ? '' : ' (${p.info.zone}, ${_offsetText(p.stationOffsetS * 1000)})'}';
     }
@@ -407,9 +505,20 @@ class _TidePanelState extends State<TidePanel> {
     final colors = theme.extension<DhruvaColors>()!;
     final prefs = widget.prefs.value;
     final p = _result;
-    final info = p?.info;
+    final now = _now;
+    final info = now?.info ?? p?.info;
     final isCurrent = info?.kind == TideStationKindDto.current;
     final body = theme.textTheme.bodyLarge;
+    final small = theme.textTheme.bodyMedium;
+    final strong = body?.copyWith(fontWeight: FontWeight.w700);
+    final nowMs = _nowUtc().millisecondsSinceEpoch;
+    final isToday = _fromMs <= nowMs && nowMs < _toMs;
+    // Big text: stack what would not fit side by side.
+    final big = MediaQuery.textScalerOf(context).scale(10) > 13;
+    final line = BorderSide(color: theme.dividerColor);
+    final zoneUnknown =
+        _zone == TideTimeZone.station && info != null && !info.zoneKnown;
+    final stationOffsetS = now?.next?.stationOffsetS ?? p?.stationOffsetS;
 
     Widget choice(Key key, String label, bool on, VoidCallback onTap) {
       final style = ButtonStyle(
@@ -435,6 +544,18 @@ class _TidePanelState extends State<TidePanel> {
             );
     }
 
+    /// Choices of one setting, in one row of equal parts.
+    Widget choices(List<Widget> all) => big
+        ? Wrap(spacing: sizes.gap, runSpacing: sizes.gap, children: all)
+        : Row(
+            children: [
+              for (var i = 0; i < all.length; i++) ...[
+                if (i > 0) SizedBox(width: sizes.gapSmall),
+                Expanded(child: all[i]),
+              ],
+            ],
+          );
+
     Widget iconBtn(Key key, IconData icon, String tip, VoidCallback onTap) =>
         IconButton(
           key: key,
@@ -447,10 +568,129 @@ class _TidePanelState extends State<TidePanel> {
           onPressed: onTap,
         );
 
+    /// The value now and the next turn. No number without a fresh answer
+    /// from the engine.
+    List<Widget> nowBlock() {
+      if (now == null) {
+        return [
+          Padding(
+            padding: EdgeInsets.symmetric(vertical: sizes.gap),
+            child: _nowFailed
+                ? Text(
+                    'No prediction for now',
+                    style: theme.textTheme.titleLarge,
+                  )
+                : SizedBox(height: sizes.tideNowText),
+          ),
+        ];
+      }
+      final number = isCurrent
+          ? _kn(now.value)
+          : formatHeight(now.value, prefs.unit);
+      final space = number.lastIndexOf(' ');
+      final dir = now.directionDeg;
+      final state = !isCurrent
+          ? (now.rising ? 'Rising' : 'Falling')
+          : now.slack
+          ? 'Slack'
+          : '${now.value > 0 ? 'Flood' : 'Ebb'}, '
+                '${dir == null ? 'direction unknown' : _deg(dir)}';
+      final next = now.next;
+      // Without the station's offset a station time cannot be told.
+      final timed =
+          _zone != TideTimeZone.station ||
+          stationOffsetS != null ||
+          zoneUnknown;
+      final at = timed
+          ? ', ${clockText(now.atMs, _offsetMs(now.atMs, info, stationOffsetS))}'
+          : '';
+      String? nextText;
+      if (next != null) {
+        final what = switch (next.kind) {
+          TideEventKindDto.high => 'High',
+          TideEventKindDto.low => 'Low',
+          TideEventKindDto.slack => 'Slack',
+          TideEventKindDto.maxFlood => 'Max flood',
+          TideEventKindDto.maxEbb => 'Max ebb',
+        };
+        final height = isCurrent || !next.value.isFinite
+            ? ''
+            : ' ${formatHeight(next.value, prefs.unit)}';
+        final off = _offsetMs(next.tMs, info, next.stationOffsetS);
+        nextText =
+            '$what$height at ${clockText(next.tMs, off)}, '
+            'in ${_until(next.tMs - now.atMs)}';
+      }
+      return [
+        SizedBox(height: sizes.gap),
+        Wrap(
+          spacing: sizes.sectionGap,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text.rich(
+              key: const Key('tideNowValue'),
+              TextSpan(
+                text: number.substring(0, space),
+                style: theme.textTheme.displayMedium?.copyWith(
+                  fontSize: sizes.tideNowText,
+                  fontWeight: FontWeight.w700,
+                  height: 1.1,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+                children: [
+                  TextSpan(
+                    text: number.substring(space),
+                    style: TextStyle(fontSize: sizes.tideNowUnit),
+                  ),
+                ],
+              ),
+            ),
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!isCurrent) ...[
+                      Icon(
+                        now.rising ? Icons.arrow_upward : Icons.arrow_downward,
+                        size: sizes.tideNowUnit,
+                      ),
+                      SizedBox(width: sizes.gapSmall),
+                    ],
+                    Flexible(
+                      child: Text(
+                        state,
+                        key: const Key('tideNowState'),
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                Text(
+                  '${isCurrent ? 'Current' : 'Height'} now$at',
+                  style: small,
+                ),
+              ],
+            ),
+          ],
+        ),
+        if (nextText != null)
+          Padding(
+            padding: EdgeInsets.only(top: sizes.gapSmall),
+            child: Text(nextText, style: strong),
+          ),
+      ];
+    }
+
     final events = <Widget>[];
     if (p != null && _error == null && !_loading) {
-      for (final e in p.events) {
-        final off = _offsetMs(e.tMs, p, e.stationOffsetS);
+      for (var i = 0; i < p.events.length; i++) {
+        final e = p.events[i];
+        final off = _offsetMs(e.tMs, p.info, e.stationOffsetS);
         final label = switch (e.kind) {
           TideEventKindDto.high => 'High',
           TideEventKindDto.low => 'Low',
@@ -458,18 +698,41 @@ class _TidePanelState extends State<TidePanel> {
           TideEventKindDto.maxFlood => 'Max flood',
           TideEventKindDto.maxEbb => 'Max ebb',
         };
-        var text = '$label  ${clockText(e.tMs, off)}';
-        if (e.value.isFinite && e.kind != TideEventKindDto.slack) {
-          text +=
-              '  ${isCurrent ? '${e.value.abs().toStringAsFixed(1)} kn' : formatHeight(e.value, prefs.unit)}';
-        }
+        final value = !e.value.isFinite || e.kind == TideEventKindDto.slack
+            ? ''
+            : isCurrent
+            ? _kn(e.value)
+            : formatHeight(e.value, prefs.unit);
+        // Greyed once past, on today only.
+        final past = isToday && e.tMs < nowMs;
+        final style = body?.copyWith(
+          fontSize: sizes.tideEventText,
+          color: past ? colors.tidePast : null,
+        );
+        final name = Text(label, style: style);
+        final time = Text(
+          clockText(e.tMs, off),
+          style: style?.copyWith(
+            fontWeight: past ? FontWeight.w400 : FontWeight.w700,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        );
+        final amount = Text(value, textAlign: TextAlign.end, style: style);
         events.add(
           Padding(
-            padding: const EdgeInsets.symmetric(vertical: 2),
-            child: Text(
-              text,
-              style: body?.copyWith(fontSize: sizes.tideEventText),
-            ),
+            key: Key('tideEvent$i'),
+            padding: EdgeInsets.symmetric(vertical: sizes.gapSmall / 2),
+            child: big
+                ? Wrap(spacing: sizes.gap, children: [name, time, amount])
+                : Row(
+                    crossAxisAlignment: CrossAxisAlignment.baseline,
+                    textBaseline: TextBaseline.alphabetic,
+                    children: [
+                      Expanded(flex: 4, child: name),
+                      Expanded(flex: 3, child: time),
+                      Expanded(flex: 3, child: amount),
+                    ],
+                  ),
           ),
         );
       }
@@ -485,13 +748,13 @@ class _TidePanelState extends State<TidePanel> {
       }
       if (_error != null) {
         return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
+          padding: EdgeInsets.symmetric(vertical: sizes.gap),
           child: Text(_error!, style: body),
         );
       }
       if (p == null || _times.isEmpty || p.values.isEmpty) {
         return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
+          padding: EdgeInsets.symmetric(vertical: sizes.gap),
           child: Text('No predictions for this day', style: body),
         );
       }
@@ -505,7 +768,16 @@ class _TidePanelState extends State<TidePanel> {
             values: p.values,
             fromMs: _fromMs,
             toMs: _toMs,
-            nowMs: _nowUtc().millisecondsSinceEpoch,
+            nowMs: nowMs,
+            nowValue: isToday ? now?.value : null,
+            scaleFactor: isCurrent ? 1 : heightFactor(prefs.unit),
+            scaleUnit: isCurrent
+                ? 'kn'
+                : prefs.unit == HeightUnit.feet
+                ? 'ft'
+                : 'm',
+            ringColor: theme.colorScheme.surface,
+            fontFamily: theme.textTheme.bodyMedium?.fontFamily,
             eventTimesMs: [for (final e in p.events) e.tMs],
             eventValues: [for (final e in p.events) e.value],
             zeroLine: isCurrent,
@@ -523,39 +795,45 @@ class _TidePanelState extends State<TidePanel> {
                   near = e.stationOffsetS;
                 }
               }
-              return _offsetMs(ms, p, near);
+              return _offsetMs(ms, p.info, near ?? p.stationOffsetS);
             },
           ),
         ),
       );
     }
 
-    String? direction() {
-      if (info == null || !isCurrent) return null;
-      final f = info.floodDirDeg;
-      final e = info.ebbDirDeg;
-      if (f == null && e == null) return 'Flood and ebb direction unknown';
-      return '${f == null ? 'Flood direction unknown' : 'Flood ${_deg(f)}'}, '
-          '${e == null ? 'ebb direction unknown' : 'ebb ${_deg(e)}'}';
-    }
+    // From the engine with the value now; the day's answer until then.
+    final dist = now != null ? now.distanceNm : p?.distanceNm;
+    final bearing = now != null ? now.bearingDeg : p?.bearingDeg;
+    final away = info == null
+        ? null
+        : dist != null && bearing != null && dist.isFinite && bearing.isFinite
+        ? '${dist.toStringAsFixed(1)} nm, ${_deg(bearing)} from the boat'
+        : 'Distance needs GPS';
 
-    final dist = p?.distanceNm;
-    final bearing = p?.bearingDeg;
-    final dir = direction();
-
-    // Big text: one line of the name, so the pinned header leaves the sheet
-    // some room even at its least size.
-    final big = MediaQuery.textScalerOf(context).scale(10) > 13;
     Widget header = Padding(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
       child: Row(
+        crossAxisAlignment: big
+            ? CrossAxisAlignment.start
+            : CrossAxisAlignment.center,
         children: [
           Expanded(
-            child: Text(
-              info?.name ?? 'Tide or current station',
-              maxLines: widget.mobInHeader ? (big ? 1 : 2) : null,
-              overflow: widget.mobInHeader ? TextOverflow.ellipsis : null,
-              style: theme.textTheme.titleLarge,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Big text: one line of the name, and the distance scrolls,
+                // so the pinned header leaves the sheet some room even at
+                // its least size.
+                Text(
+                  info?.name ?? 'Tide or current station',
+                  maxLines: big ? 1 : 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleLarge,
+                ),
+                if (away != null && !big) Text(away, style: small),
+              ],
             ),
           ),
           if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
@@ -573,87 +851,52 @@ class _TidePanelState extends State<TidePanel> {
         ],
       ),
     );
-    // In the sheet the header stays while the rest scrolls, so MOB never
-    // scrolls away. It is part of the scroll view: the sheet drags by it.
-    if (widget.mobInHeader) {
-      final sheet = theme.bottomSheetTheme;
-      header = PinnedHeaderSliver(
-        child: Material(
-          key: const Key('tideHeader'),
-          color:
-              sheet.modalBackgroundColor ??
-              sheet.backgroundColor ??
-              theme.colorScheme.surfaceContainerLow,
-          // The sheet's own top corners.
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-          child: Padding(
-            padding: EdgeInsets.only(bottom: sizes.gapSmall),
-            child: header,
-          ),
+    // The header stays while the rest scrolls, so MOB never scrolls away.
+    // It is part of the scroll view: the sheet drags by it.
+    final sheet = theme.bottomSheetTheme;
+    header = PinnedHeaderSliver(
+      child: Material(
+        key: const Key('tideHeader'),
+        color: widget.mobInHeader
+            ? sheet.modalBackgroundColor ??
+                  sheet.backgroundColor ??
+                  theme.colorScheme.surfaceContainerLow
+            : theme.colorScheme.surface,
+        // The sheet's own top corners.
+        borderRadius: widget.mobInHeader
+            ? const BorderRadius.vertical(top: Radius.circular(28))
+            : null,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: sizes.gapSmall),
+          child: header,
         ),
-      );
-    } else {
-      header = SliverToBoxAdapter(child: header);
-    }
+      ),
+    );
+
+    final today = Visibility(
+      visible: !isToday,
+      maintainSize: !big,
+      maintainAnimation: !big,
+      maintainState: !big,
+      child: choice(const Key('tideToday'), 'Today', false, _today),
+    );
+    final present = [
+      switch (_zone) {
+        TideTimeZone.device => 'Device time',
+        TideTimeZone.station => 'Station time',
+        TideTimeZone.utc => 'UTC',
+      },
+      if (!isCurrent) prefs.unit == HeightUnit.feet ? 'feet' : 'metres',
+    ].join(', ');
+
+    void set(TidePrefs next) => widget.prefs.value = next;
 
     final rest = <Widget>[
-      if (info != null)
-        Text(
-          '${isCurrent ? 'Current' : 'Tide'} station'
-          '${info.isReference ? '' : ' (subordinate)'}',
-          style: body,
-        ),
-      if (dist != null && bearing != null && dist.isFinite && bearing.isFinite)
-        Text(
-          '${dist.toStringAsFixed(1)} nm, ${_deg(bearing)} from the boat',
-          style: body,
-        ),
-      if (dir != null) Text(dir, style: body),
-      const SizedBox(height: 8),
-      Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          choice(
-            const Key('tideZoneDevice'),
-            'Device',
-            prefs.zone == TideTimeZone.device,
-            () =>
-                widget.prefs.value = prefs.copyWith(zone: TideTimeZone.device),
-          ),
-          choice(
-            const Key('tideZoneStation'),
-            'Station',
-            prefs.zone == TideTimeZone.station,
-            () =>
-                widget.prefs.value = prefs.copyWith(zone: TideTimeZone.station),
-          ),
-          choice(
-            const Key('tideZoneUtc'),
-            'UTC',
-            prefs.zone == TideTimeZone.utc,
-            () => widget.prefs.value = prefs.copyWith(zone: TideTimeZone.utc),
-          ),
-          if (!isCurrent) ...[
-            choice(
-              const Key('tideUnitMetres'),
-              'm',
-              prefs.unit == HeightUnit.metres,
-              () =>
-                  widget.prefs.value = prefs.copyWith(unit: HeightUnit.metres),
-            ),
-            choice(
-              const Key('tideUnitFeet'),
-              'ft',
-              prefs.unit == HeightUnit.feet,
-              () => widget.prefs.value = prefs.copyWith(unit: HeightUnit.feet),
-            ),
-          ],
-        ],
-      ),
-      const SizedBox(height: 4),
-      Text(_zoneText(p), style: theme.textTheme.bodyMedium),
-      const SizedBox(height: 8),
+      if (away != null && big) Text(away, style: small),
+      ...nowBlock(),
+      if (zoneUnknown)
+        Text('Station time zone unknown: times are UTC', style: strong),
+      SizedBox(height: sizes.gap),
       Row(
         children: [
           iconBtn(
@@ -664,7 +907,7 @@ class _TidePanelState extends State<TidePanel> {
           ),
           Expanded(
             child: Text(
-              _dateText(DateTime.utc(_y, _m, _d)),
+              _dateText(DateTime.utc(_y, _m, _d), _nowUtc().year),
               textAlign: TextAlign.center,
               style: theme.textTheme.titleMedium,
             ),
@@ -675,34 +918,98 @@ class _TidePanelState extends State<TidePanel> {
             'Next day',
             () => _moveDay(1),
           ),
-          const SizedBox(width: 8),
-          choice(const Key('tideToday'), 'Today', false, () {
-            _setToday();
-            _load();
-          }),
+          if (!big) ...[SizedBox(width: sizes.gapSmall), today],
         ],
       ),
+      if (big) Align(alignment: Alignment.center, child: today),
       graphOrMessage(),
+      SizedBox(height: sizes.gapSmall),
       ...events,
-      const SizedBox(height: 12),
-      if (info != null) ...[
-        Text(
-          'Source file: ${info.sourceName}',
-          style: theme.textTheme.bodyMedium,
-        ),
-        Text('Data: ${info.dataSource}', style: theme.textTheme.bodyMedium),
-        if (info.referenceName != null)
-          Text(
-            'Reference station: ${info.referenceName}',
-            style: theme.textTheme.bodyMedium,
+      SizedBox(height: sizes.gap),
+      DecoratedBox(
+        decoration: BoxDecoration(border: Border(top: line)),
+        child: InkWell(
+          key: const Key('tideTimeUnits'),
+          onTap: () => setState(() => _unfolded = !_unfolded),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: sizes.button),
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          isCurrent ? 'Time' : 'Time and units',
+                          style: strong,
+                        ),
+                        Text(present, style: small),
+                      ],
+                    ),
+                  ),
+                  Icon(_unfolded ? Icons.expand_less : Icons.expand_more),
+                ],
+              ),
+            ),
           ),
+        ),
+      ),
+      if (_unfolded) ...[
+        choices([
+          choice(
+            const Key('tideZoneDevice'),
+            'Device',
+            prefs.zone == TideTimeZone.device,
+            () => set(prefs.copyWith(zone: TideTimeZone.device)),
+          ),
+          choice(
+            const Key('tideZoneStation'),
+            'Station',
+            prefs.zone == TideTimeZone.station,
+            () => set(prefs.copyWith(zone: TideTimeZone.station)),
+          ),
+          choice(
+            const Key('tideZoneUtc'),
+            'UTC',
+            prefs.zone == TideTimeZone.utc,
+            () => set(prefs.copyWith(zone: TideTimeZone.utc)),
+          ),
+        ]),
+        if (!isCurrent) ...[
+          SizedBox(height: sizes.gap),
+          choices([
+            choice(
+              const Key('tideUnitMetres'),
+              'Metres',
+              prefs.unit == HeightUnit.metres,
+              () => set(prefs.copyWith(unit: HeightUnit.metres)),
+            ),
+            choice(
+              const Key('tideUnitFeet'),
+              'Feet',
+              prefs.unit == HeightUnit.feet,
+              () => set(prefs.copyWith(unit: HeightUnit.feet)),
+            ),
+          ]),
+        ],
+        if (!zoneUnknown) ...[
+          SizedBox(height: sizes.gapSmall),
+          Text(_zoneText(p), style: small),
+        ],
       ],
-      const SizedBox(height: 8),
+      SizedBox(height: sizes.gap),
+      if (info != null) ...[
+        Text('Source file: ${info.sourceName}', style: small),
+        Text('Data: ${info.dataSource}', style: small),
+        if (info.referenceName != null)
+          Text('Reference station: ${info.referenceName}', style: small),
+      ],
       Text(
         'Predictions, not for primary navigation',
-        style: theme.textTheme.bodyMedium?.copyWith(
-          fontWeight: FontWeight.w700,
-        ),
+        style: small?.copyWith(fontWeight: FontWeight.w700),
       ),
     ];
 
@@ -735,6 +1042,11 @@ class TideGraphPainter extends CustomPainter {
     required this.colors,
     required this.axisColor,
     this.offsetMsAt,
+    this.nowValue,
+    this.scaleFactor = 1,
+    this.scaleUnit = '',
+    this.ringColor,
+    this.fontFamily,
   });
 
   final Int64List timesMs;
@@ -753,6 +1065,21 @@ class TideGraphPainter extends CustomPainter {
   /// The shift of the shown clock at a UTC time, for the hour labels.
   final int Function(int ms)? offsetMsAt;
 
+  /// The value at [nowMs] from the engine, for the dot; none, no dot.
+  final double? nowValue;
+
+  /// The height scale: values times [scaleFactor], labelled [scaleUnit].
+  final double scaleFactor;
+  final String scaleUnit;
+
+  /// Around the now dot, the ground colour.
+  final Color? ringColor;
+
+  /// The theme's font, for the words on the curve.
+  final String? fontFamily;
+
+  Color get gridColor => axisColor.withValues(alpha: 0.3);
+
   Color get curveColor => colors.tideCurve;
   Color get fillColor => colors.tideFill;
   Color get nowColor => colors.tideNow;
@@ -765,7 +1092,27 @@ class TideGraphPainter extends CustomPainter {
     nowColor,
     markColor,
     axisColor,
+    gridColor,
+    ?ringColor,
   ];
+
+  /// Round values of the height scale between [lo] and [hi], at most five.
+  static (List<double>, int decimals) scaleTicks(double lo, double hi) {
+    var step = 0.1;
+    var decimals = 1;
+    outer:
+    for (var mag = 0.1; mag < 1e6; mag *= 10) {
+      for (final k in const [1, 2, 5]) {
+        step = mag * k;
+        decimals = step < 1 ? 1 : 0;
+        if ((hi - lo) / step <= 4) break outer;
+      }
+    }
+    return (
+      [for (var i = (lo / step).ceil(); i * step <= hi + 1e-9; i++) i * step],
+      decimals,
+    );
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -773,6 +1120,20 @@ class TideGraphPainter extends CustomPainter {
     final n = math.min(timesMs.length, values.length);
     final unit = size.height / 160; // line widths and text scale with height
     final plotH = math.max(1.0, size.height - 22 * unit);
+    final top = math.min(18 * unit, plotH / 2); // room for "Now"
+
+    TextPainter words(String text, {bool bold = false}) => TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: axisColor,
+          fontFamily: fontFamily,
+          fontSize: 12 * unit,
+          fontWeight: bold ? FontWeight.w700 : null,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
 
     var lo = double.infinity;
     var hi = double.negativeInfinity;
@@ -797,11 +1158,43 @@ class TideGraphPainter extends CustomPainter {
     final vMin = haveData ? lo - pad : 0.0;
     final vMax = haveData ? hi + pad : 1.0;
 
-    double x(int ms) => (ms - fromMs) / (toMs - fromMs) * size.width;
-    double y(double v) => plotH - (v - vMin) / (vMax - vMin) * plotH;
+    // The height scale, and the room its labels need.
+    final labels = <(double, TextPainter)>[];
+    if (haveData) {
+      final (ticks, decimals) = scaleTicks(
+        vMin * scaleFactor,
+        vMax * scaleFactor,
+      );
+      for (final t in ticks) {
+        // A current's ebb side is a speed too: no minus.
+        final shown = (zeroLine ? t.abs() : t) + 0.0;
+        final digits = t == 0 ? 0 : decimals;
+        labels.add((
+          t / scaleFactor,
+          words('${shown.toStringAsFixed(digits)} $scaleUnit'.trim()),
+        ));
+      }
+    }
+    var left = 0.0;
+    for (final (_, tp) in labels) {
+      left = math.max(left, tp.width + 6 * unit);
+    }
+    left = math.min(left, size.width / 3);
+
+    double x(int ms) =>
+        left + (ms - fromMs) / (toMs - fromMs) * (size.width - left);
+    double y(double v) => plotH - (v - vMin) / (vMax - vMin) * (plotH - top);
 
     canvas.save();
     canvas.clipRect(Offset.zero & size);
+
+    final grid = Paint()
+      ..color = gridColor
+      ..strokeWidth = math.max(1, unit);
+    for (final (v, tp) in labels) {
+      canvas.drawLine(Offset(left, y(v)), Offset(size.width, y(v)), grid);
+      tp.paint(canvas, Offset(0, y(v) - tp.height / 2));
+    }
 
     // Hour ticks and labels.
     final axis = Paint()
@@ -810,25 +1203,18 @@ class TideGraphPainter extends CustomPainter {
     for (var t = fromMs; t <= toMs; t += _tickEveryH * _msPerHour) {
       final tx = x(t);
       canvas.drawLine(Offset(tx, plotH), Offset(tx, plotH + 4 * unit), axis);
-      final label = clockText(t, offsetMsAt?.call(t) ?? 0);
-      final tp = TextPainter(
-        text: TextSpan(
-          text: label,
-          style: TextStyle(color: axisColor, fontSize: 12 * unit),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
+      final tp = words(clockText(t, offsetMsAt?.call(t) ?? 0));
       final lx = math.min(
         math.max(0.0, tx - tp.width / 2),
         math.max(0.0, size.width - tp.width),
       );
       tp.paint(canvas, Offset(lx, plotH + 4 * unit));
     }
-    canvas.drawLine(Offset(0, plotH), Offset(size.width, plotH), axis);
+    canvas.drawLine(Offset(left, plotH), Offset(size.width, plotH), axis);
 
     if (haveData) {
       if (zeroLine) {
-        canvas.drawLine(Offset(0, y(0)), Offset(size.width, y(0)), axis);
+        canvas.drawLine(Offset(left, y(0)), Offset(size.width, y(0)), axis);
       }
       final base = y(zeroLine ? 0 : vMin);
       final line = Path();
@@ -888,12 +1274,32 @@ class TideGraphPainter extends CustomPainter {
     if (nowMs >= fromMs && nowMs <= toMs) {
       final nx = x(nowMs);
       canvas.drawLine(
-        Offset(nx, 0),
+        Offset(nx, top),
         Offset(nx, plotH),
         Paint()
           ..color = nowColor
           ..strokeWidth = 2 * unit,
       );
+      final tp = words('Now', bold: true);
+      tp.paint(
+        canvas,
+        Offset(
+          math.min(
+            math.max(left, nx - tp.width / 2),
+            math.max(0.0, size.width - tp.width),
+          ),
+          0,
+        ),
+      );
+      final v = nowValue;
+      if (haveData && v != null && v.isFinite) {
+        final at = Offset(nx, y(v));
+        final ring = ringColor;
+        if (ring != null) {
+          canvas.drawCircle(at, 7 * unit, Paint()..color = ring);
+        }
+        canvas.drawCircle(at, 5 * unit, Paint()..color = nowColor);
+      }
     }
     canvas.restore();
   }
