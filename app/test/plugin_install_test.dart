@@ -13,7 +13,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'plugin_ui_support.dart';
 
-const _warningTitle = 'Nobody vouches for this file';
+const _warningTitle = 'Not signed. Maker unknown.';
+const _otherMakerTitle = 'Maker unknown.';
 const _warningBody =
     'This plugin is not signed. Install it only if you trust where it came '
     'from. It will be able to:';
@@ -223,8 +224,8 @@ void main() {
     await api.pluginInspect(Uint8List(3));
     await show(tester, v, offer);
     expect(find.text('New in this version:'), findsOneWidget);
-    expect(find.text('Memory: 64 MiB \u2192 256 MiB'), findsOneWidget);
-    expect(find.text('Storage: 16 MiB \u2192 512 MiB'), findsOneWidget);
+    expect(find.text('Memory: 67 MB \u2192 268 MB'), findsOneWidget);
+    expect(find.text('Storage: 17 MB \u2192 537 MB'), findsOneWidget);
     expect(find.text(_warningTitle), findsNothing);
     expect(tester.takeException(), isNull);
     expectFloor(tester, v.floor, 'update with more memory and storage');
@@ -253,7 +254,7 @@ void main() {
       positionAndNetwork: false,
     );
     await show(tester, v, offer);
-    expect(find.text('Memory: 64 MiB \u2192 128 MiB'), findsOneWidget);
+    expect(find.text('Memory: 67 MB \u2192 134 MB'), findsOneWidget);
     expect(find.textContaining('Storage:'), findsNothing);
     expect(tester.takeException(), isNull);
     expectFloor(tester, v.floor, 'update with more memory');
@@ -267,7 +268,11 @@ void main() {
     await show(tester, v, offerOf());
     expect(find.textContaining('Memory:'), findsNothing);
     expect(find.textContaining('Storage:'), findsNothing);
-    expect(find.textContaining('of memory and'), findsOneWidget);
+    expect(
+      find.text('Asks for up to 67 MB of memory and 17 MB of storage.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('MiB'), findsNothing);
   });
 
   eachVariant('update with nothing new says so', (tester, v) async {
@@ -312,7 +317,9 @@ void main() {
       api.nextOffer = offer;
       await api.pluginInspect(Uint8List(3));
       await show(tester, v, offer);
-      expect(find.text(_warningTitle), findsOneWidget);
+      expect(find.text(_otherMakerTitle), findsOneWidget);
+      // This file is signed: nothing says it is not.
+      expect(find.text(_warningTitle), findsNothing);
       expect(find.text(_differentBody), findsOneWidget);
       expect(find.text(_warningBody), findsNothing);
       expect(find.textContaining('not signed'), findsNothing);

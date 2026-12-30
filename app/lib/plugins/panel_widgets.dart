@@ -1773,8 +1773,8 @@ class _ViewAreaNode extends StatelessWidget {
           Text(node.label ?? '', style: theme.textTheme.titleSmall),
           Text(
             box == null
-                ? 'Move the chart to choose the area'
-                : 'Move the chart to choose the area: ${boxSize(box)}',
+                ? 'Move the chart to set the area'
+                : 'Move the chart to set the area: ${boxSize(box)}',
             style: sizes.rowDetail(theme.textTheme),
           ),
         ],

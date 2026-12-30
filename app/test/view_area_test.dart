@@ -222,7 +222,7 @@ void main() {
       expect(
         find.descendant(
           of: item,
-          matching: find.text('Move the chart to choose the area: 90 × 120 nm'),
+          matching: find.text('Move the chart to set the area: 90 × 120 nm'),
         ),
         findsOneWidget,
       );

@@ -8,6 +8,7 @@ import 'dart:convert';
 
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/plugin_settings_page.dart';
+import 'package:dhruva/plugins/plugin_widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -152,6 +153,36 @@ void main() {
       await expectNoWhite(tester, v);
     },
   );
+
+  test('storage is in real megabytes, the unit once', () {
+    const limit = 64 * 1024 * 1024;
+    expect(storageLine(0, limit), 'Storage: 0 of 67 MB');
+    expect(storageLine(1, limit), 'Storage: <1 of 67 MB');
+    expect(storageLine(999999, limit), 'Storage: <1 of 67 MB');
+    expect(storageLine(1000000, limit), 'Storage: 1 of 67 MB');
+    expect(megabytes(limit), '67 MB');
+  });
+
+  eachVariant('the page says its storage in MB', (tester, v) async {
+    await pumpPage(tester, v, page());
+    final line = find.textContaining('Storage:');
+    await scrollTo(tester, line);
+    expect(
+      tester.widget<Text>(line).data,
+      matches(r'^Storage: (<1|\d+) of \d+ MB$'),
+    );
+  });
+
+  test('a plugin turned off with no reason says it faulted', () {
+    expect(
+      stateWords(PluginStateDto.turnedOff, null),
+      'Off after a fault. Turn on?',
+    );
+    expect(
+      stateWords(PluginStateDto.turnedOff, 'it crashed 3 times'),
+      'Turned off: crashed 3 times. Turn on again?',
+    );
+  });
 
   eachVariant('a plugin that is not running has no settings page yet', (
     tester,

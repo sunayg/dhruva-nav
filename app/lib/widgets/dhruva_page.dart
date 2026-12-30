@@ -138,10 +138,29 @@ class DhruvaPage extends StatelessWidget {
 /// A failed engine call in words (a BridgeError's message, or anything
 /// else, e.g. a Rust panic).
 String errorText(Object e) => switch (e) {
-  BridgeError(message: '') => 'engine error: ${e.kind.name}',
+  BridgeError(message: '') => _noWords(e),
   BridgeError() => e.message,
   _ => '$e',
 };
+
+const _tryAgain = 'Try again.';
+const _somethingWrong = 'Something went wrong. $_tryAgain';
+
+/// An engine error with no words of its own: the kind is for the log only.
+String _noWords(BridgeError e) {
+  debugPrint('Engine error: ${e.kind.name}');
+  return _somethingWrong;
+}
+
+/// "[what]: why", or "[what]. Try again." when the engine gave no words.
+String failedText(String what, Object e) {
+  final why = errorText(e);
+  return why == _somethingWrong ? '$what. $_tryAgain' : '$what: $why';
+}
+
+/// A save that was refused, with [why] from [errorText] or a field's check.
+String notSavedText(String why) =>
+    why == _somethingWrong ? 'Not saved. $_tryAgain' : 'Not saved: $why';
 
 /// Said instead of the reason while the data file is down: the strip on top
 /// has said why.
