@@ -448,6 +448,27 @@ fn rgb(c: [u8; 4]) -> [u8; 3] {
 
 const WATERS: [&str; 4] = ["DEPDW", "DEPMD", "DEPMS", "DEPVS"];
 const DARK_MODES: [ColourMode; 2] = [ColourMode::Dusk, ColourMode::Night];
+
+/// Dhruva's own Night area colours, in place of the S-52 ones.
+const NIGHT_AREAS: [(&str, [u8; 3]); 8] = [
+    ("DEPDW", [4, 5, 7]),
+    ("DEPMD", [7, 16, 26]),
+    ("DEPMS", [10, 27, 47]),
+    ("DEPVS", [14, 38, 68]),
+    ("DEPIT", [18, 38, 28]),
+    ("LANDA", [38, 29, 17]),
+    ("CHBRN", [47, 36, 18]),
+    ("LANDF", [88, 68, 32]),
+];
+
+/// What marks must stand out from: the water, and at Night, where Dhruva's
+/// areas are lighter than the S-52 ones, drying areas and land too.
+fn grounds(mode: ColourMode) -> &'static [&'static str] {
+    match mode {
+        ColourMode::Night => &["DEPDW", "DEPMD", "DEPMS", "DEPVS", "DEPIT", "LANDA"],
+        _ => &WATERS,
+    }
+}
 const LIFTED: [&str; 22] = [
     "CHRED", "CHGRN", "CHYLW", "LITRD", "LITGN", "LITYW", "ISDNG", "DNGHL", "CHBLK", "CHGRD",
     "CHGRF", "CSTLN", "SNDG1", "SNDG2", "DEPSC", "DEPCN", "CHMGD", "CHMGF", "TRFCD", "TRFCF",
@@ -462,7 +483,7 @@ fn marks_stand_out_from_water() {
             "CHRED", "CHGRN", "CHYLW", "LITRD", "LITGN", "LITYW", "ISDNG", "DNGHL", "CHBLK",
             "SNDG2",
         ] {
-            for water in WATERS {
+            for &water in grounds(mode) {
                 let c = contrast(rgb(lib.colour(token, mode)), rgb(lib.colour(water, mode)));
                 println!("CONTRAST {mode:?} {token} vs {water}: {c:.2}");
                 assert!(c >= 3.0, "{mode:?} {token} on {water}: {c:.2}");
@@ -494,7 +515,9 @@ fn area_tokens_and_day_are_unchanged() {
                 attr("b").parse().unwrap(),
             ];
             let got = rgb(lib.colour(&name, mode));
-            if mode == ColourMode::Day || !LIFTED.contains(&name.as_str()) {
+            let own_night =
+                mode == ColourMode::Night && NIGHT_AREAS.iter().any(|(t, _)| *t == name);
+            if mode == ColourMode::Day || (!LIFTED.contains(&name.as_str()) && !own_night) {
                 let want = if mode == ColourMode::Night && src.iter().all(|&c| c >= 180) {
                     let m = f32::from(*src.iter().max().unwrap());
                     src.map(|c| (f32::from(c) * 120.0 / m).round() as u8)
@@ -504,6 +527,124 @@ fn area_tokens_and_day_are_unchanged() {
                 assert_eq!(got, want, "{name} {mode:?}");
             }
         }
+    }
+}
+
+#[test]
+fn night_areas_are_dhruvas_own() {
+    let lib = Library::builtin();
+    for (token, want) in NIGHT_AREAS {
+        assert_eq!(rgb(lib.colour(token, ColourMode::Night)), want, "{token}");
+    }
+}
+
+/// CIE L*a*b* (D65) of an sRGB colour.
+fn lab([r, g, b]: [u8; 3]) -> [f64; 3] {
+    let lin = |c: u8| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (r, g, b) = (lin(r), lin(g), lin(b));
+    let f = |t: f64| {
+        if t > 0.008856 {
+            t.cbrt()
+        } else {
+            7.787 * t + 16.0 / 116.0
+        }
+    };
+    let x = f((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047);
+    let y = f(0.2126 * r + 0.7152 * g + 0.0722 * b);
+    let z = f((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+    [116.0 * y - 16.0, 500.0 * (x - y), 200.0 * (y - z)]
+}
+
+#[test]
+fn night_areas_can_be_told_apart() {
+    let lib = Library::builtin();
+    let areas = ["DEPDW", "DEPMD", "DEPMS", "DEPVS", "DEPIT", "LANDA"];
+    let of = |t| rgb(lib.colour(t, ColourMode::Night));
+    for (i, a) in areas.iter().enumerate() {
+        for b in &areas[i + 1..] {
+            // CIE76: the distance in Lab.
+            let d = lab(of(a))
+                .iter()
+                .zip(lab(of(b)))
+                .map(|(x, y)| (x - y).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            assert!(d >= 7.0, "{a} and {b}: {d:.1}");
+        }
+    }
+    // The water gets lighter from deep to shallow.
+    for pair in WATERS.windows(2) {
+        assert!(lum(of(pair[0])) < lum(of(pair[1])), "{pair:?}");
+    }
+}
+
+#[test]
+fn dusk_marks_are_unchanged() {
+    let lib = Library::builtin();
+    let want: [(&str, [u8; 3]); 22] = [
+        ("CHRED", [192, 67, 84]),
+        ("CHGRN", [77, 167, 64]),
+        ("CHYLW", [146, 131, 43]),
+        ("LITRD", [192, 67, 84]),
+        ("LITGN", [77, 167, 64]),
+        ("LITYW", [146, 131, 43]),
+        ("ISDNG", [141, 110, 154]),
+        ("DNGHL", [192, 67, 84]),
+        ("CHBLK", [123, 137, 139]),
+        ("CHGRD", [92, 103, 104]),
+        ("CHGRF", [62, 70, 70]),
+        ("CSTLN", [103, 114, 116]),
+        ("SNDG1", [78, 87, 87]),
+        ("SNDG2", [135, 148, 150]),
+        ("DEPSC", [103, 114, 116]),
+        ("DEPCN", [55, 61, 61]),
+        ("CHMGD", [98, 77, 108]),
+        ("CHMGF", [66, 23, 65]),
+        ("TRFCD", [84, 66, 92]),
+        ("TRFCF", [66, 23, 65]),
+        ("CHCOR", [135, 68, 34]),
+        ("NINFO", [135, 68, 34]),
+    ];
+    for (token, want) in want {
+        assert_eq!(rgb(lib.colour(token, ColourMode::Dusk)), want, "{token}");
+    }
+    // The Dusk symbol atlas, as a hash (FNV-1a) of its pixels.
+    let img = image::load_from_memory(lib.atlas_png(ColourMode::Dusk))
+        .unwrap()
+        .to_rgba8();
+    let hash = img
+        .as_raw()
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+            (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+        });
+    assert_eq!(hash, 0x91fb_f6db_a51a_1871);
+}
+
+/// Area boundaries and the depth contours are no brighter than before the
+/// Night marks were raised for the lighter Night areas.
+#[test]
+fn night_boundaries_stay_as_bright() {
+    let lib = Library::builtin();
+    for (token, want) in [
+        ("CHMGD", [116u8, 40, 116]),
+        ("CHMGF", [100, 35, 100]),
+        ("TRFCD", [111, 38, 111]),
+        ("TRFCF", [100, 35, 100]),
+        ("DEPCN", [59, 64, 66]),
+    ] {
+        let got = rgb(lib.colour(token, ColourMode::Night));
+        assert!(
+            got.iter().zip(want).all(|(a, b)| a.abs_diff(b) <= 1),
+            "{token}: {got:?}, was {want:?}"
+        );
     }
 }
 
@@ -618,7 +759,7 @@ fn symbol_fills_stand_out_from_water() {
             "LIGHTS13",
         ] {
             let fill = fill_colour(lib, mode, name);
-            for water in WATERS {
+            for &water in grounds(mode) {
                 let c = contrast(fill, rgb(lib.colour(water, mode)));
                 println!("CONTRAST {mode:?} symbol {name} {fill:?} vs {water}: {c:.2}");
                 assert!(c >= 3.0, "{mode:?} {name} {fill:?} on {water}: {c:.2}");

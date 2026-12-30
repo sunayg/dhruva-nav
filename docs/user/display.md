@@ -34,7 +34,10 @@ Pick **Day**, **Dusk** or **Night** in the menu.
 - **Day**: bright, for sunlight.
 - **Dusk**: darker.
 - **Night**: red on black on every screen, with no white anywhere, to
-  keep your night vision. Vector charts use the S-52 night colours.
+  keep your night vision. On vector charts the water goes from near black
+  (deep) to dark blue (shallow), drying areas are dark green and land is
+  dark brown, so you can tell them apart on a dimmed screen. Marks, lines
+  and text are brightened to stand out.
 
 The choice applies to every screen and every chart, and Dhruva remembers
 it.

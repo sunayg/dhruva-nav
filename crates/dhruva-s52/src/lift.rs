@@ -4,10 +4,13 @@
 //!
 //! The official S-52 Dusk and Night colours for buoys, lights, wrecks,
 //! dangers and warnings are too close to the water: about 1.2 to 1.7 contrast
-//! at Night, 2 to 3 at Dusk. They nearly vanish. This module lifts those colours: chart areas keep
-//! their S-52 colours, and marks, lines and text are made brighter. A colour
-//! is multiplied by a gain that depends on its hue family. At Night nothing
-//! becomes white. Day is never changed.
+//! at Night, 2 to 3 at Dusk. They nearly vanish. This module lifts those
+//! colours: marks, lines and text are made brighter. Chart areas are not
+//! lifted: at Dusk they keep their S-52 colours, and at Night they have
+//! Dhruva's own (`colours.rs`), which are lighter, so the Night gains are
+//! set to stand out against those. A colour is multiplied by a gain that
+//! depends on its hue family. At Night nothing becomes white. Day is never
+//! changed.
 
 use dhruva_core::ColourMode;
 
@@ -73,9 +76,9 @@ fn family([r, g, b]: [u8; 3]) -> Family {
 fn gain(kind: Kind, mode: ColourMode, f: Family) -> f32 {
     let g = match (kind, mode) {
         (_, ColourMode::Day) => return 1.0,
-        (Kind::Atlas, ColourMode::Night) => [3.3, 1.7, 2.6, 2.1, 2.4, 2.9, 3.5],
+        (Kind::Atlas, ColourMode::Night) => [4.125, 2.125, 3.25, 2.625, 3.0, 3.625, 4.375],
         (Kind::Atlas, ColourMode::Dusk) => [2.0, 1.4, 1.7, 1.55, 1.5, 1.75, 2.1],
-        (Kind::Table, ColourMode::Night) => [3.2, 2.9, 2.8, 3.6, 2.4, 3.2, 2.7],
+        (Kind::Table, ColourMode::Night) => [4.0, 3.625, 3.5, 4.5, 3.0, 4.0, 3.375],
         (Kind::Table, ColourMode::Dusk) => [2.4, 1.8, 1.8, 2.2, 1.5, 1.9, 1.9],
     };
     g[match f {

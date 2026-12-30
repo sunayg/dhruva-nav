@@ -186,12 +186,14 @@ class ShoreColours {
     contour: Color(0xFF363C3D),
   );
 
+  // The areas are Dhruva's own night colours (dhruva-s52, colours.rs), not
+  // the file's.
   static const night = ShoreColours(
-    land: Color(0xFF0D0A08),
-    veryShallow: Color(0xFF030413),
-    mediumShallow: Color(0xFF030413),
-    mediumDeep: Color(0xFF070707),
-    deep: Color(0xFF070707),
+    land: Color(0xFF261D11),
+    veryShallow: Color(0xFF0E2644),
+    mediumShallow: Color(0xFF0A1B2F),
+    mediumDeep: Color(0xFF07101A),
+    deep: Color(0xFF040507),
     contour: Color(0xFF252929),
   );
 
