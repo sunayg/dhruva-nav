@@ -1319,7 +1319,11 @@ class _ChartScreenState extends State<ChartScreen> {
         _reloadMarks();
         _sayDataNotices();
       case EngineEventKind.dataStore:
-        setState(() => _dataStoreError = e.dataStore);
+        setState(() {
+          _dataStoreError = e.dataStore;
+          // The chart depths are in the same file.
+          _readS52RestoreError();
+        });
         if (e.dataStore == null) _reloadMarks();
         _sayDataNotices();
       case EngineEventKind.tidesChanged:

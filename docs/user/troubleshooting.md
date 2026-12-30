@@ -89,6 +89,10 @@ and tracks no longer show.
 If the data file was missing, Dhruva starts a new one and says once:
 "Marks, routes and tracks file was missing; a new one was started."
 
+The chart depth settings are in the same file. When it can't be used or
+was replaced, they go back to 2, 3 and 6 m, and a strip asks you to check
+them.
+
 ## A chart file failed
 
 A chart file that can't be read is skipped: every other chart still
