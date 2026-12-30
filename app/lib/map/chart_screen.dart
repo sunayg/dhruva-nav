@@ -544,6 +544,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A saved route chosen to be looked at: drawn dashed. One at a time.
   RouteDto? _shownRoute;
 
+  /// The length of [_shownRoute], read once, for its bar.
+  double _shownNm = 0;
+
   /// [_shownRoute] has its bar under the chart (Show, or Done, on a phone).
   /// Else the Routes page beside the chart shows it, and [_shownBy] is that
   /// page's mark: only that page takes it away again.
@@ -571,13 +574,21 @@ class _ChartScreenState extends State<ChartScreen> {
       _shownBar = false;
       _shownBy = page;
     });
-    _fitRoute(route);
+    // The followed route is drawn already: the chart stays where it is.
+    if (route.id != _activeRoute?.id) _fitRoute(route);
   }
 
   /// Draw [route] with its bar under the chart, and fit the chart to it.
   /// [say] is a message for then.
   void _showWithBar(RouteDto route, {String? say}) {
+    var nm = 0.0;
+    for (var i = 1; i < route.points.length; i++) {
+      nm += widget.api
+          .rangeBearing(route.points[i - 1].pos, route.points[i].pos)
+          .distanceNm;
+    }
     setState(() {
+      _shownNm = nm;
       _shownRoute = route;
       _shownBar = true;
       _following = false;
@@ -610,20 +621,12 @@ class _ChartScreenState extends State<ChartScreen> {
       _sheetPlugin == null &&
       widget.mob.placingId == null;
 
-  Widget _shownRouteBar(RouteDto route) {
-    var nm = 0.0;
-    for (var i = 1; i < route.points.length; i++) {
-      nm += widget.api
-          .rangeBearing(route.points[i - 1].pos, route.points[i].pos)
-          .distanceNm;
-    }
-    return ShownRouteBar(
-      route: route,
-      lengthNm: nm,
-      onClose: _clearShown,
-      onFollow: () => unawaited(_followShown(route.id)),
-    );
-  }
+  Widget _shownRouteBar(RouteDto route) => ShownRouteBar(
+    route: route,
+    lengthNm: _shownNm,
+    onClose: _clearShown,
+    onFollow: () => unawaited(_followShown(route.id)),
+  );
 
   Future<void> _followShown(String id) async {
     // Read again: the engine follows the route as saved.
@@ -2719,7 +2722,8 @@ class _ChartScreenState extends State<ChartScreen> {
     // gone from it.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (_edit != null) {
+      // During a MOB the chart stays where the person is looking.
+      if (_edit != null || widget.mob.active) {
         _say(saved);
       } else if (opensInSidebar(context)) {
         _say(saved);
@@ -2862,12 +2866,15 @@ class _ChartScreenState extends State<ChartScreen> {
       _say('Route finished');
       return;
     }
+    // The boat may have reached point [to] already: then the next one is
+    // further on, and Undo must start from there.
+    final next = widget.api.activeRouteNext() ?? to;
     _say(
-      'Now to point ${to + 1}',
+      'Now to point ${next + 1}',
       duration: const Duration(seconds: 8),
       action: (
         label: 'Undo',
-        onPressed: () => unawaited(_skipTo(id, to, from, undo: true)),
+        onPressed: () => unawaited(_skipTo(id, next, from, undo: true)),
       ),
     );
   }
@@ -4698,6 +4705,9 @@ class _SafetyStripsState extends State<_SafetyStrips> {
   double? _floor;
   double? _tallest;
 
+  /// The height the follow line adds above the first row.
+  double _lineHeight = 0;
+
   bool get simulating => widget.simulating;
   List<Widget> get children => widget.children;
   Widget get page => widget.page;
@@ -4837,25 +4847,44 @@ class _SafetyStripsState extends State<_SafetyStrips> {
             // themselves, its buttons never.
             child: widget.placing
                 ? widget.bottom
-                // Shown whole when there is room; otherwise it scrolls.
-                : ScrollWithCue(
-                    shrinkWrap: true,
-                    // No bar over the numbers: the first row stays whole at
-                    // the top, and the scroll bar says there is more.
-                    showCue: false,
-                    child: MeasureProbe(
-                      // The row with SOG and COG, from the real fonts and
-                      // text scale, in the current bearing mode.
-                      measure: (box) => wrapRowsHeight(
-                        box,
-                        InstrumentStrip.firstRowCells - 1,
-                        sizes.instrumentPadV +
-                            MediaQuery.paddingOf(context).bottom,
+                : LayoutBuilder(
+                    builder: (context, room) => FollowLinePlace(
+                      // No room for the line over the first row without
+                      // taking the MOB button's: it goes after the numbers.
+                      last:
+                          room.maxHeight <
+                          (_floor ?? sizes.instrumentFloor) + _lineHeight - 0.5,
+                      // Shown whole when there is room; otherwise it
+                      // scrolls.
+                      child: ScrollWithCue(
+                        shrinkWrap: true,
+                        // No bar over the numbers: the first row stays whole
+                        // at the top, and the scroll bar says there is more.
+                        showCue: false,
+                        child: MeasureProbe(
+                          // The row with SOG and COG, from the real fonts and
+                          // text scale, in the current bearing mode, and the
+                          // line apart, wherever it is.
+                          measure: (box) {
+                            _measureLine(box);
+                            return _numbersHeight(
+                              box,
+                              wrapRowsHeight(
+                                box,
+                                InstrumentStrip.firstRowCells - 1,
+                                sizes.instrumentPadV +
+                                    MediaQuery.paddingOf(context).bottom,
+                              ),
+                            );
+                          },
+                          onMeasured: (v) {
+                            if (mounted && _floor != v) {
+                              setState(() => _floor = v);
+                            }
+                          },
+                          child: widget.bottom,
+                        ),
                       ),
-                      onMeasured: (v) {
-                        if (mounted && _floor != v) setState(() => _floor = v);
-                      },
-                      child: widget.bottom,
                     ),
                   ),
           ),
@@ -4865,6 +4894,23 @@ class _SafetyStripsState extends State<_SafetyStrips> {
     // The same wrapper in both orientations, so turning the phone keeps the
     // page's state. Beside, under a short strip column it is the only colour.
     return ColoredBox(color: theme.scaffoldBackgroundColor, child: layout);
+  }
+
+  /// Keeps [_lineHeight] as the line in [strip] is now.
+  void _measureLine(RenderBox strip) {
+    final line = findFollowLineBox(strip);
+    final h = line == null || !line.stacked ? 0.0 : line.size.height;
+    if (mounted && h != _lineHeight) setState(() => _lineHeight = h);
+  }
+
+  /// [measured], the first row's bottom in [strip], less the follow line
+  /// when that is counted in it: above the row, or anywhere in a folded
+  /// strip, which is measured whole.
+  double _numbersHeight(RenderBox strip, double measured) {
+    final line = findFollowLineBox(strip);
+    return line != null && line.counted
+        ? measured - line.size.height
+        : measured;
   }
 
   /// The width the MOB button needs in the chart page, with its gaps.

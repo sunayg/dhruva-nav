@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -211,23 +212,30 @@ class InstrumentStrip extends StatelessWidget {
         decoration: BoxDecoration(
           border: beside
               ? Border(right: rule)
-              : short
+              : short || FollowLinePlace.lastOf(context)
               ? Border(top: rule)
               : Border(bottom: rule),
         ),
         child: line,
       );
+      final after = short || FollowLinePlace.lastOf(context);
+      final folded = sizes.isCompact && this.folded;
+      final marked = _FollowLineBox(
+        stacked: !beside && (folded || !short),
+        counted: !beside && (folded || !after),
+        child: boxed,
+      );
       content = beside
           ? Row(
               children: [
-                boxed,
+                marked,
                 Expanded(child: numbers),
               ],
             )
           : Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: short ? [numbers, boxed] : [boxed, numbers],
+              children: after ? [numbers, marked] : [marked, numbers],
             );
     }
     return Material(
@@ -276,6 +284,73 @@ class InstrumentStrip extends StatelessWidget {
       ),
     };
   }
+}
+
+/// Tells the strip to put its follow line after the numbers, where there is
+/// no room for it before them.
+class FollowLinePlace extends InheritedWidget {
+  const FollowLinePlace({super.key, required this.last, required super.child});
+
+  final bool last;
+
+  static bool lastOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<FollowLinePlace>()?.last ??
+      false;
+
+  @override
+  bool updateShouldNotify(FollowLinePlace old) => last != old.last;
+}
+
+/// Marks the follow line in the layout, to be measured.
+class _FollowLineBox extends SingleChildRenderObjectWidget {
+  const _FollowLineBox({
+    required this.stacked,
+    required this.counted,
+    required super.child,
+  });
+
+  final bool stacked;
+  final bool counted;
+
+  @override
+  RenderFollowLineBox createRenderObject(BuildContext context) =>
+      RenderFollowLineBox(stacked, counted);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderFollowLineBox renderObject,
+  ) {
+    renderObject
+      ..stacked = stacked
+      ..counted = counted;
+  }
+}
+
+class RenderFollowLineBox extends RenderProxyBox {
+  RenderFollowLineBox(this.stacked, this.counted);
+
+  /// The line is above or below the numbers, where its place is above them.
+  bool stacked;
+
+  /// Its height is part of the measured first row.
+  bool counted;
+}
+
+/// The follow line under [root]; null when there is none.
+RenderFollowLineBox? findFollowLineBox(RenderObject root) {
+  RenderFollowLineBox? found;
+  void find(RenderObject o) {
+    if (found != null) return;
+    if (o is RenderFollowLineBox) {
+      found = o;
+    } else {
+      o.visitChildren(find);
+    }
+  }
+
+  root.visitChildren(find);
+  return found;
 }
 
 Widget _wrap(List<Widget> cells, DhruvaSizes sizes) => Wrap(

@@ -460,6 +460,43 @@ void main() {
     expect(edit.canUndo, isFalse);
   });
 
+  test('moves_after_an_undo_during_a_drag_are_recorded', () {
+    final saved = [wp('a', 'WP1', 18.9, 72.8), wp('b', 'WP2', 19.0, 72.7)];
+    final edit = RouteEdit(id: 'r', name: 'Harbour', points: saved);
+    addTearDown(edit.dispose);
+    edit.beginMove();
+    edit.move(1, const LatLng(19.1, 72.6));
+    edit.undo();
+    // The finger is still down.
+    edit.move(1, const LatLng(19.2, 72.5));
+    expect(edit.canUndo, isTrue);
+    edit.move(1, const LatLng(19.3, 72.4));
+    edit.undo();
+    expect(edit.points, saved);
+    expect(edit.canUndo, isFalse);
+  });
+
+  test('edit_length_reads_only_the_legs_that_changed', () {
+    final edit = RouteEdit(
+      id: 'r',
+      points: [
+        for (var i = 0; i < 6; i++) wp('$i', 'WP$i', 18.0 + i / 10, 72.8),
+      ],
+    );
+    addTearDown(edit.dispose);
+    final length = edit.lengthNm(api);
+    expect(api.rangeBearingCalls, hasLength(5));
+    expect(edit.lengthNm(api), length);
+    expect(api.rangeBearingCalls, hasLength(5));
+    edit.beginMove();
+    edit.move(2, const LatLng(18.25, 72.7));
+    expect(edit.lengthNm(api), greaterThan(length));
+    expect(api.rangeBearingCalls, hasLength(7));
+    edit.removeAt(5);
+    edit.lengthNm(api);
+    expect(api.rangeBearingCalls, hasLength(7));
+  });
+
   test('undo_on_a_saved_route_returns_to_it_and_stops', () {
     final saved = [wp('a', 'WP1', 18.9, 72.8), wp('b', 'WP2', 19.0, 72.7)];
     final edit = RouteEdit(id: 'r', name: 'Harbour', points: saved);
@@ -2097,6 +2134,95 @@ void main() {
         expect(find.byKey(const Key('routePoint0')), findsOneWidget);
       });
 
+      testWidgets('the_shown_route_is_measured_once_$run', (tester) async {
+        api.routes['r1'] = harbour();
+        await start(tester, narrowSize);
+        await narrowShow(tester, 'r1');
+        final leg = (harbour().points[0].pos, harbour().points[1].pos);
+        int reads() => api.rangeBearingCalls.where((c) => c == leg).length;
+        final before = reads();
+        for (var i = 0; i < 3; i++) {
+          tester.view.physicalSize = Size(400, 800.0 - 10 * (i + 1));
+          await tester.pumpAndSettle();
+        }
+        expect(bar, findsOneWidget);
+        expect(reads(), before);
+      });
+
+      testWidgets('stop_on_the_page_beside_draws_the_open_route_$run', (
+        tester,
+      ) async {
+        api.routes['r1'] = harbour();
+        api.activeId = 'r1';
+        final map = await start(tester, wideSize);
+        final at = map.camera.center;
+        await wideRoutes(tester);
+        expect(find.byKey(const Key('leg_r1_0')), findsOneWidget);
+        expect(shown, findsNothing);
+        expect(map.camera.center, at);
+        await press(tester, find.byKey(const Key('activate_r1')));
+        await press(tester, find.byKey(const Key('confirmDeleteButton')));
+        expect(api.activeId, isNull);
+        expect(shownId(tester), 'r1');
+        expect(map.camera.center, at);
+      });
+
+      testWidgets('opening_the_followed_row_leaves_the_chart_$run', (
+        tester,
+      ) async {
+        api.routes['r1'] = harbour();
+        api.activeId = 'r1';
+        final map = await start(tester, wideSize);
+        final at = map.camera.center;
+        await wideRoutes(tester);
+        await tapRoute(tester, 'r1');
+        await tapRoute(tester, 'r1');
+        expect(map.camera.center, at);
+      });
+
+      for (final wide in [false, true]) {
+        final layout = wide ? 'wide' : 'narrow';
+        testWidgets('done_during_a_mob_stays_put_${layout}_$run', (
+          tester,
+        ) async {
+          final map = await start(tester, wide ? wideSize : narrowSize);
+          if (wide) {
+            await press(tester, find.byKey(const Key('menuNewRoute')));
+          } else {
+            await openMenuItem(tester, 'New route');
+          }
+          final c = tester.getCenter(find.byType(FlutterMap));
+          await tapChart(tester, c + const Offset(-60, -40));
+          await tapChart(tester, c + const Offset(60, 40));
+          api.emitMob(
+            const MobStateDto(
+              active: true,
+              marks: [],
+              causes: [
+                MobCauseDto(kind: MobCauseKind.press, acknowledged: true),
+              ],
+              sounding: false,
+              elapsedS: 5,
+              tickSeq: 1,
+              restored: false,
+              simulatorNote: false,
+            ),
+          );
+          await tester.pumpAndSettle();
+          await press(tester, find.byKey(const Key('mobChartButton')));
+          // Somewhere else: by the man in the water.
+          map.move(const LatLng(10, 60), 9);
+          await tester.pumpAndSettle();
+          await press(tester, find.byKey(const Key('doneButton')));
+          final saved = api.savedRoutes.single;
+          expect(find.text('${saved.name} saved'), findsOneWidget);
+          expect(map.camera.center.latitude, closeTo(10, 0.5));
+          expect(map.camera.center.longitude, closeTo(60, 0.5));
+          expect(bar, findsNothing);
+          expect(shown, findsNothing);
+        });
+      }
+
       testWidgets('done_shows_the_saved_route_narrow_$run', (tester) async {
         await start(tester, narrowSize);
         await openMenuItem(tester, 'New route');
@@ -2624,6 +2750,21 @@ void main() {
           expect(api.goToCalls.last, ('r1', 2, 1));
           expect(api.activeNext, 1);
           expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('skip_names_where_it_landed_and_undo_works_$where', (
+          tester,
+        ) async {
+          await start(tester);
+          await routesPage(tester);
+          // The boat had already reached the point skipped to.
+          api.goToLands = 3;
+          await press(tester, skip);
+          expect(find.text('Now to point 4'), findsOneWidget);
+          await press(tester, undo);
+          expect(api.goToCalls.last, ('r1', 3, 1));
+          expect(api.activeNext, 1);
+          expect(find.text('The next point has changed'), findsNothing);
         });
 
         testWidgets('a_refused_skip_or_undo_says_why_$where', (tester) async {

@@ -129,6 +129,36 @@ void main() {
       expect(t.points.last.lat, _at(50000).lat);
     });
 
+    test('a fix the engine does not record is not drawn', () async {
+      api.recording = 'a';
+      final gate = Completer<void>();
+      api.gates.add(gate);
+      final t = LiveTrack(api);
+      final read = t.sync('a');
+      PositionFixDto poor(double m, double accuracyM) => PositionFixDto(
+        pos: _at(m),
+        accuracyM: accuracyM,
+        timeMs: 1766000000000,
+        source: FixSourceDto.device,
+      );
+      // During the read and after it.
+      t.onFix(poor(1000, 101));
+      t.onFix(_fix(0));
+      gate.complete();
+      await read;
+      t.onFix(poor(2000, 500));
+      t.onFix(poor(3000, double.nan));
+      t.onFix(
+        const PositionFixDto(
+          pos: LatLonDto(lat: double.nan, lon: 72.83),
+          timeMs: 1766000000000,
+          source: FixSourceDto.device,
+        ),
+      );
+      t.onFix(poor(100, 100));
+      expect(lats(t), [_at(0).lat, _at(100).lat]);
+    });
+
     test('nothing recorded: no points, fixes ignored', () async {
       api.recording = 'a';
       api.recordingPoints = [_at(0), _at(20)];

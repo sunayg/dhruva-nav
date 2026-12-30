@@ -1625,6 +1625,36 @@ fn skip_to_a_last_point_already_reached_finishes_like_an_arrival() {
     assert_eq!(e.follow_note(), None);
 }
 
+/// A skip to a point the boat has already reached lands on the one after,
+/// `active_route_next` says so, and going back from there sticks: the same
+/// fix does not move it on again.
+#[test]
+fn skip_past_a_reached_point_says_where_it_landed_and_going_back_sticks() {
+    let (_dir, clock, e) = setup();
+    let mut r = trip("There, back and on");
+    r.points[1].pos = at(15.9);
+    r.points[2].pos = at(15.5);
+    let mut last = r.points[2].clone();
+    last.id = uuid::Uuid::new_v4();
+    last.name = "D".into();
+    last.pos = at(15.2);
+    r.points.push(last);
+    e.save_route(&r).unwrap();
+    e.activate_route(r.id).unwrap();
+    e.push_fix(fix_at(at(15.45), &clock));
+    e.push_fix(fix_at(at(15.5), &clock));
+    assert_eq!(e.active_route_next(), Some(1));
+    e.go_to_route_point(r.id, 1, 2).unwrap();
+    assert_eq!(e.active_route_next(), Some(3));
+    assert_eq!(
+        invalid(e.go_to_route_point(r.id, 2, 1)),
+        "The next point has changed"
+    );
+    e.go_to_route_point(r.id, 3, 1).unwrap();
+    assert_eq!(e.active_route_next(), Some(1));
+    assert_eq!(e.follow_status().unwrap().next_index, 1);
+}
+
 #[test]
 fn deactivate_forgets_the_follow_and_its_note() {
     let (dir, clock, e, _r) = following_leg_one();

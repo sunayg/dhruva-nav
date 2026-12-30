@@ -305,17 +305,17 @@ class _RoutesScreenState extends State<RoutesScreen> {
     if (now != null) unawaited(_pin());
   }
 
-  /// The first read. The route asked for is then open and shown; else the
-  /// followed one is open, and the chart already draws it.
+  /// The first read. The route asked for, else the followed one, is then
+  /// open and shown beside the chart: the chart draws the followed one
+  /// already, and keeps the open one drawn after Stop.
   Future<void> _start() async {
     final seq = _openSeq;
     await _reload();
     await _readFirst();
-    final asked = widget.initialOpenId;
-    final id = asked ?? _activeId;
+    final id = widget.initialOpenId ?? _activeId;
     // A row tapped meanwhile wins.
     if (id == null || !mounted || seq != _openSeq) return;
-    await _openRow(id, show: asked != null && _sidebar);
+    await _openRow(id, show: _sidebar);
   }
 
   @override

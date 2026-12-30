@@ -1522,11 +1522,23 @@ class FakeEngineApi extends EngineApi {
 
   /// When set, [goToRoutePoint] throws it and nothing changes.
   BridgeError? failGoTo;
+
+  /// Where the next [goToRoutePoint] ends up, when the boat has already
+  /// reached the point asked for.
+  int? goToLands;
+
   @override
   Future<void> goToRoutePoint(String routeId, int from, int to) async {
     goToCalls.add((routeId, from, to));
     if (failGoTo != null) throw failGoTo!;
-    activeNext = to;
+    if (from != activeNext) {
+      throw const BridgeError(
+        kind: BridgeErrorKind.invalidInput,
+        message: 'The next point has changed',
+      );
+    }
+    activeNext = goToLands ?? to;
+    goToLands = null;
     // The fake works out no status; a test sets [follow] itself.
     follow = null;
     emit(const EngineEventDto(kind: EngineEventKind.follow));

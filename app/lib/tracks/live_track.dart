@@ -21,6 +21,9 @@ class LiveTrack extends ChangeNotifier {
   static const _max = 2000;
   static const _stepM = 10.0;
 
+  /// The engine's MAX_NAV_ACCURACY_M (`usable_for_nav`).
+  static const _maxAccuracyM = 100.0;
+
   String? _id;
   List<LatLonDto> _points = [];
 
@@ -59,8 +62,16 @@ class LiveTrack extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Whether the engine records [fix]: the same rule as its own.
+  static bool _recorded(PositionFixDto fix) {
+    final accuracy = fix.accuracyM;
+    return fix.pos.lat.isFinite &&
+        fix.pos.lon.isFinite &&
+        (accuracy == null || (accuracy.isFinite && accuracy <= _maxAccuracyM));
+  }
+
   void onFix(PositionFixDto fix) {
-    if (_id == null) return;
+    if (_id == null || !_recorded(fix)) return;
     final early = _early;
     if (early != null) {
       early.add(fix.pos);

@@ -5,6 +5,7 @@
 // scrolled to, with its buttons at full size and not under the "More below"
 // cue. The MOB strip stays pinned above them.
 
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:dhruva/app.dart';
@@ -12,6 +13,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -66,6 +68,19 @@ const _activeMob = MobStateDto(
   restored: false,
   simulatorNote: false,
 );
+
+Future<void> loadRoboto() async {
+  final root = Platform.environment['FLUTTER_ROOT'];
+  if (root == null) return;
+  final loader = FontLoader('Roboto');
+  for (final w in ['Regular', 'Medium', 'Bold', 'Black']) {
+    final f = File('$root/bin/cache/artifacts/material_fonts/Roboto-$w.ttf');
+    if (f.existsSync()) {
+      loader.addFont(Future.value(ByteData.sublistView(f.readAsBytesSync())));
+    }
+  }
+  await loader.load();
+}
 
 /// Which strips to bring up.
 enum _Set { armed, restored }
@@ -498,6 +513,86 @@ void main() {
       });
     }
   }
+
+  group('small phone', () {
+    // The real font: the heights are what is tested.
+    setUpAll(loadRoboto);
+
+    // Three strips on a small phone and no follow status: the follow line
+    // gives way, so the MOB button has the room it has with no route.
+    for (final density in UiDensity.values) {
+      for (final linux in [false, true]) {
+        for (final scale in const [1.0, 1.3]) {
+          for (final height in const [520.0, 560.0, 600.0]) {
+            testWidgets('follow_line_gives_way_to_mob_${density.name}'
+                '${linux ? '_as_linux' : ''}_x${scale}_360x${height.toInt()}', (
+              tester,
+            ) async {
+              tester.platformDispatcher.textScaleFactorTestValue = scale;
+              addTearDown(tester.platformDispatcher.clearAllTestValues);
+              if (linux) {
+                debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+                addTearDown(() => debugDefaultTargetPlatformOverride = null);
+              }
+              final gps = ValueNotifier<String?>('Location is off');
+              addTearDown(gps.dispose);
+              tester.view.physicalSize = Size(360, height);
+              tester.view.devicePixelRatio = 1;
+              addTearDown(tester.view.reset);
+              final mob = find.byKey(const Key('mobButton'));
+
+              Future<(Size?, bool)> run({required bool following}) async {
+                api = FakeEngineApi();
+                addTearDown(api.close);
+                api.s52RestoreErrorText = 'Saved depths could not be read.';
+                api.restoreError = 'The saved anchor could not be read.';
+                if (following) _follow(api);
+                await tester.pumpWidget(
+                  DhruvaApp(
+                    key: ValueKey(following),
+                    api: api,
+                    gpsOff: gps,
+                    alarmService: FakeAlarmService(),
+                    alarmPlayer: FakeAlarmPlayer(),
+                    initialInstrumentsFolded: false,
+                    initialSize: density == UiDensity.compact
+                        ? UiSize.compact
+                        : UiSize.comfortable,
+                  ),
+                );
+                await tester.pumpAndSettle();
+                await tester.pump();
+                await tester.pumpAndSettle();
+                expect(tester.takeException(), isNull);
+                return (
+                  mob.evaluate().isEmpty ? null : tester.getSize(mob),
+                  mob.hitTestable().evaluate().isNotEmpty,
+                );
+              }
+
+              final without = await run(following: false);
+              expect(await run(following: true), without);
+              // What is in view first is SOG and COG, whole.
+              for (final k in ['sogValue', 'cogValue']) {
+                final f = find.byKey(Key(k));
+                expect(
+                  tester.getRect(f).bottom,
+                  lessThanOrEqualTo(height + 0.5),
+                  reason: k,
+                );
+                expect(f.hitTestable(), findsOneWidget, reason: k);
+              }
+              // The line is still reached by scrolling.
+              final stop = find.byKey(const Key('followStop'));
+              await tester.ensureVisible(stop);
+              await tester.pumpAndSettle();
+              expect(stop.hitTestable(), findsOneWidget);
+            });
+          }
+        }
+      }
+    }
+  });
 }
 
 /// A followed route of two points.

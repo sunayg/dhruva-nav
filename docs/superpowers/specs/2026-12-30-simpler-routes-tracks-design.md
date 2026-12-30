@@ -90,7 +90,8 @@ a point is reached.
   a restart keeps it. It is refused when the route or the point has changed
   since the screen was drawn, and during a man overboard.
 - When the safety strips need the room, they win: SOG and COG stay whole, as
-  today. On a short screen the follow line comes after the numbers.
+  today. The follow line comes after the numbers on a short screen, and where
+  putting it first would take the MOB button's room.
 
 ## Approaches considered
 

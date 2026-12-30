@@ -37,7 +37,8 @@ class RouteEdit extends ChangeNotifier {
   /// undo never goes back past a saved route as it was opened.
   final _before = <List<WaypointDto>>[];
 
-  /// A drag has begun and not yet moved its point.
+  /// The next move is a new change: a drag has begun and not yet moved its
+  /// point, or Undo was pressed while it went on.
   bool _dragging = false;
 
   bool get canUndo => _before.isNotEmpty;
@@ -104,18 +105,27 @@ class RouteEdit extends ChangeNotifier {
     points
       ..clear()
       ..addAll(_before.removeLast());
-    _dragging = false;
+    // A finger may still be on a point: its next move is recorded.
+    _dragging = true;
     final at = points.indexWhere((p) => p.id == id);
     _selected = at < 0 ? null : at;
     notifyListeners();
   }
 
+  /// The legs read so far, by their ends: a drag reads only the two that
+  /// move.
+  var _legNm = <(LatLonDto, LatLonDto), double>{};
+
   /// The sum of the legs, as the engine measures them.
   double lengthNm(EngineApi api) {
     var total = 0.0;
+    final read = <(LatLonDto, LatLonDto), double>{};
     for (var i = 1; i < points.length; i++) {
-      total += api.rangeBearing(points[i - 1].pos, points[i].pos).distanceNm;
+      final leg = (points[i - 1].pos, points[i].pos);
+      total += read[leg] =
+          _legNm[leg] ?? api.rangeBearing(leg.$1, leg.$2).distanceNm;
     }
+    _legNm = read;
     return total;
   }
 
