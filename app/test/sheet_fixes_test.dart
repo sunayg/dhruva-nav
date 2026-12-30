@@ -113,8 +113,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
+  /// Tap its symbol: on a very short chart a button covers the name.
   Future<void> tapMark(WidgetTester tester) async {
-    await tester.tap(find.byKey(const Key('mark_m1')));
+    await tester.tap(
+      find.descendant(
+        of: find.byKey(const Key('mark_m1')),
+        matching: find.byType(Icon),
+      ),
+    );
     await tester.pumpAndSettle();
   }
 

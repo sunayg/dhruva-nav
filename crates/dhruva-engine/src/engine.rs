@@ -195,7 +195,9 @@ use crate::safety_store::{
     META_LOST, SAFETY_FILE, SafetyOpenError, SafetySlot, SafetyStore,
 };
 use crate::store::Store;
-use crate::tapped::{is_notice, kind, light_lines, main_and_depth, metres, on_object, same_place};
+use crate::tapped::{
+    at_lighthouse, is_notice, kind, light_lines, main_and_depth, metres, on_object, same_place,
+};
 use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
 use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
 use dhruva_s57::Geometry;
@@ -245,6 +247,8 @@ pub struct ChartObject {
     /// The lights at a point object's place, each as on a paper chart
     /// (`Fl R 4s 4M`); empty when unlit.
     pub light_lines: Vec<String>,
+    /// A light known to reach 10 nm or more stands at its place.
+    pub lighthouse: bool,
     /// The depth range of a depth or dredged area (DRVAL1, DRVAL2), metres.
     pub depth_min_m: Option<f64>,
     pub depth_max_m: Option<f64>,
@@ -2388,6 +2392,7 @@ fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> Cha
         area: None,
         kind: kind(f, object_class_name(&f.class).unwrap_or(&f.class)),
         light_lines: Vec::new(),
+        lighthouse: false,
         depth_min_m: metres(f, "DRVAL1"),
         depth_max_m: metres(f, "DRVAL2"),
         sounding_m: depth_m
@@ -3501,6 +3506,7 @@ impl Engine {
                             && let Some(c) = cells.get(p.cell)
                         {
                             o.light_lines = light_lines(f, c.1.features_in(&same_place(at)));
+                            o.lighthouse = at_lighthouse(f, c.1.features_in(&same_place(at)));
                         }
                         if let Some(a) = f.area
                             && let Some(ca) = cell.cell.areas.get(usize::from(a))
