@@ -139,6 +139,7 @@
 //! * A fix with accuracy worse than 100 m, or a non-finite accuracy or
 //!   position, is not given to the route follower or the track recorder.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -151,7 +152,7 @@ use std::thread::JoinHandle;
 use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
-use dhruva_charts::quilt::too_far_out;
+use dhruva_charts::quilt::{too_far_out, too_rough};
 use dhruva_charts::{
     Band, Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, Drawn, GroupElement,
     PREPARED_CACHE_BYTES, Quilt, QuiltSettings, ScanOptions, TileRenderer,
@@ -2245,13 +2246,26 @@ fn tile_holding(at: LatLon, z: u8) -> TileId {
 /// Cells loaded for a tile, each with its chart's path.
 type LoadedCells = Vec<(PathBuf, Arc<PreparedCell>)>;
 
+/// One cell of a tile, before the cells are put in order.
+struct FoundCell {
+    /// Its folder's rank.
+    rank: u32,
+    /// Above the CM93 cells: an ENC that is not too rough for the zoom.
+    upper: bool,
+    /// Its own scale, or its CM93 level's.
+    scale: u32,
+    cell: (PathBuf, Arc<PreparedCell>),
+}
+
 /// What [`load_vector_cells`] found for a tile.
 struct Loaded {
     cells: LoadedCells,
-    /// The folder rank of each cell (parallel to `cells`) for a band's
-    /// tile, so a raster chart cuts only cells of folders below it; empty
-    /// for the whole map, where every raster chart may cut.
+    /// The folder rank of each cell (parallel to `cells`), so a raster
+    /// chart cuts only cells of folders below it.
     ranks: Vec<u32>,
+    /// The scale of each cell (parallel to `cells`): an ENC's own, a CM93
+    /// cell's its level's.
+    scales: Vec<u32>,
     clip_out: Vec<RasterClip>,
     /// ENC cells that could not be loaded, with why (the list is not
     /// cached, and the chart is left out of the quilt).
@@ -2261,10 +2275,12 @@ struct Loaded {
     cm93_bad: Cm93BadCells,
 }
 
-/// The cells the quilt draws in `tile` (coarse to fine): each ENC loaded,
+/// The cells the quilt draws in `tile` (bottom first): each ENC loaded,
 /// and each CM93 set replaced, in its place, by its cells for the tile
-/// (coarse to fine too), and where raster charts win. A cell that cannot
-/// be loaded is left out and listed, with why.
+/// (coarse to fine), and where raster charts win. In a folder rank, an ENC
+/// too rough for the zoom lies among the CM93 cells by scale (over one of
+/// its own scale); every other ENC lies above them. A cell that cannot be
+/// loaded is left out and listed, with why.
 fn load_vector_cells(
     renderer: &TileRenderer,
     tile: TileId,
@@ -2276,14 +2292,22 @@ fn load_vector_cells(
     };
     let mut failed: Vec<(PathBuf, String)> = Vec::new();
     let mut cm93_bad: Cm93BadCells = Vec::new();
-    let mut cells: LoadedCells = Vec::new();
-    let mut ranks: Vec<u32> = Vec::new();
+    let mut found: Vec<FoundCell> = Vec::new();
     for s in &sources {
         let rank = renderer.folder_rank(&s.info().path);
         if let Some(set) = s.as_cm93() {
             let got = set.cells_for(tile, renderer.detail());
-            ranks.extend(got.cells.iter().map(|_| rank));
-            cells.extend(got.cells);
+            found.extend(
+                got.scales
+                    .into_iter()
+                    .zip(got.cells)
+                    .map(|(scale, cell)| FoundCell {
+                        rank,
+                        upper: false,
+                        scale,
+                        cell,
+                    }),
+            );
             for (cell, why) in got.newly_bad {
                 eprintln!("dhruva: CM93 cell skipped: {}: {why}", cell.display());
                 cm93_bad.push((set.root().to_path_buf(), cell, why));
@@ -2300,8 +2324,13 @@ fn load_vector_cells(
         let path = s.info().path.clone();
         match enc.prepared() {
             Ok(cell) => {
-                cells.push((path, cell));
-                ranks.push(rank);
+                let scale = s.info().scale;
+                found.push(FoundCell {
+                    rank,
+                    upper: !too_rough(scale, tile.z),
+                    scale,
+                    cell: (path, cell),
+                });
             }
             Err(e) => {
                 eprintln!("dhruva: vector chart skipped: {e}");
@@ -2309,12 +2338,25 @@ fn load_vector_cells(
             }
         }
     }
-    if only.is_none() {
-        ranks.clear();
+    // Lowest folder first, as the quilt gives them; in a folder the CM93
+    // cells and too rough ENCs coarse to fine, then the other ENCs as they
+    // came. The sort is stable: an ENC comes after a CM93 cell of its scale.
+    found.sort_by_key(|f| {
+        let scale = if f.upper { 0 } else { f.scale };
+        (Reverse(f.rank), f.upper, Reverse(scale))
+    });
+    let mut ranks: Vec<u32> = Vec::with_capacity(found.len());
+    let mut scales: Vec<u32> = Vec::with_capacity(found.len());
+    let mut cells: LoadedCells = Vec::with_capacity(found.len());
+    for f in found {
+        ranks.push(f.rank);
+        scales.push(f.scale);
+        cells.push(f.cell);
     }
     Loaded {
         cells,
         ranks,
+        scales,
         clip_out,
         failed,
         cm93_bad,
@@ -3399,11 +3441,16 @@ impl Engine {
         // Built with no lock held.
         let Loaded {
             cells,
-            ranks,
+            mut ranks,
+            scales: cell_scales,
             clip_out,
             failed,
             cm93_bad,
         } = load_vector_cells(&renderer, tile, only.as_ref());
+        // For the whole map every raster chart may cut.
+        if only.is_none() {
+            ranks.clear();
+        }
         let bytes = if cells.is_empty() {
             Arc::new(Vec::new())
         } else {
@@ -3412,6 +3459,7 @@ impl Engine {
                 settings,
                 px_per_mm,
                 clip_out,
+                cell_scales,
             };
             let refs: Vec<_> = cells.iter().map(|(_, c)| c.as_ref()).collect();
             let list = catch_unwind(AssertUnwindSafe(|| {
@@ -3480,10 +3528,11 @@ impl Engine {
         // Loaded and searched with no lock held.
         let Loaded {
             cells,
+            ranks: cell_ranks,
+            scales: cell_scales,
             clip_out,
             failed,
             cm93_bad,
-            ..
         } = load_vector_cells(&renderer, tile, None);
         let found = if cells.is_empty() {
             nothing
@@ -3495,6 +3544,8 @@ impl Engine {
                 px_per_mm,
                 settings,
                 clip_out,
+                cell_scales,
+                cell_ranks,
             };
             let refs: Vec<_> = cells.iter().map(|(_, c)| c.as_ref()).collect();
             let picked = catch_unwind(AssertUnwindSafe(|| pick(&refs, &req, Library::builtin())))

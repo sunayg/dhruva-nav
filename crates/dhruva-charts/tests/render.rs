@@ -27,6 +27,7 @@ use tempfile::TempDir;
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 const WHITE: [u8; 4] = [255, 255, 255, 255];
+const GREEN: [u8; 4] = [0, 255, 0, 255];
 
 fn png(c: [u8; 4]) -> Vec<u8> {
     let img = RgbaImage::from_pixel(256, 256, Rgba(c));
@@ -886,4 +887,31 @@ fn kap_in_same_folder_as_enc_is_clipped() {
     let (img, col) = kap_vs_enc(0, 0);
     assert_eq!(at(&img, col - 4, 128)[3], 0);
     assert_eq!(at(&img, col + 4, 128), BLUE);
+}
+
+#[test]
+fn a_too_rough_kap_goes_under_a_base_pack_and_shows_in_its_hole() {
+    let d = TempDir::new().unwrap();
+    let clear = [0, 0, 0, 0];
+    // Zoom 13 tiles: one full, the one east of it empty.
+    let base = pack(&d, "base", None, &[(13, 0, 0, GREEN), (13, 1, 0, clear)]);
+    // 1:1 000 000 is more than 8 times stretched from zoom 13.
+    let mut rough = Kap {
+        info: kap(BLUE).info().clone(),
+        colour: BLUE,
+        west_half: false,
+    };
+    rough.info.scale = 1_000_000;
+    rough.info.bounds.north = 89.0;
+    let r = renderer(vec![base, Arc::new(rough)]);
+    let shown = |z: u8, x: u32| {
+        let tile = TileId { z, x, y: 0 };
+        at(
+            &decode(&r.render_png(tile, ColourMode::Day).unwrap()),
+            128,
+            128,
+        )
+    };
+    assert_eq!(shown(13, 0), GREEN, "the pack is finer");
+    assert_eq!(shown(13, 1), BLUE, "the KAP in the pack's hole");
 }

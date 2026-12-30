@@ -18,8 +18,16 @@ pub struct LatLon {
 /// more detailed there). Shared by the chart catalog and the S-52 builder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RasterClip {
-    /// The raster chart's scale, 1:N.
+    /// The raster chart's scale, 1:N, or for a tile pack the rank that cuts
+    /// CM93 only.
     pub scale: u32,
+    /// The raster chart's real scale, 1:N.
+    pub chart_scale: u32,
+    /// The raster chart is far too rough for the tile's zoom: it cuts a CM93
+    /// cell only when it is finer than the cell's level (`chart_scale` below
+    /// the cell's scale). A folder put above the cell's (a smaller `rank`)
+    /// still wins.
+    pub rough: bool,
     /// The raster chart's folder rank (0 is the top; `u32::MAX` when no
     /// order is kept). It cuts only vector cells whose own rank is not
     /// smaller: a raster chart below a cell's folder never cuts it.

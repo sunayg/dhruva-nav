@@ -12,7 +12,7 @@
 use crate::catalog::Catalog;
 use crate::error::{ChartError, catch_panic};
 use crate::palette::sea;
-use crate::quilt::{Quilt, QuiltSettings};
+use crate::quilt::{Quilt, QuiltSettings, draw_key, too_rough};
 use crate::source::{ChartKind, ChartSource};
 use dhruva_core::{
     ColourMode, LatLon, RasterClip, TileId, lonlat_to_world_px, unwrap_lons, wrap_offsets,
@@ -157,13 +157,15 @@ impl TileRenderer {
         self.chart_failures.load(Ordering::Relaxed)
     }
 
-    /// The vector charts `tile` draws (ENCs and CM93 sets), coarse to fine,
+    /// The vector charts `tile` draws (ENCs and CM93 sets), bottom first,
     /// and where raster charts win over some of them (the draw list's
     /// `clip_out`; the builder cuts only the cells coarser than each clip's
     /// scale). Both empty when no ENC and no CM93 set is selected.
     ///
     /// Layers, top to bottom: overlay packs (a tile of their own), ENCs and
-    /// KAPs, base-layer tile packs, CM93, the base map. So:
+    /// KAPs, base-layer tile packs, CM93, the base map. A chart too rough for
+    /// the zoom ([`too_rough`]) goes under finer CM93 cells: its clip says so
+    /// (`rough`), and an ENC is put among the cells by the caller. So:
     /// - each selected KAP strictly more detailed than the coarsest vector
     ///   chart cuts it (with a CM93 set that is every KAP: CM93 ranks under
     ///   all, and the builder leaves any ENC finer than the KAP alone);
@@ -224,12 +226,16 @@ impl TileRenderer {
                     // it never cuts an ENC (ruling R22); it cuts CM93 only.
                     return has_cm93.then(|| RasterClip {
                         scale: PACK_OVER_CM93_RANK,
+                        chart_scale: c.info().scale,
+                        rough: too_rough(c.info().scale, tile.z),
                         rank: self.quilt.rank_of(&c.info().path),
                         rings: c.coverage(),
                     });
                 }
                 (c.info().scale < coarsest).then(|| RasterClip {
                     scale: c.info().scale,
+                    chart_scale: c.info().scale,
+                    rough: too_rough(c.info().scale, tile.z),
                     rank: self.quilt.rank_of(&c.info().path),
                     rings: c.coverage(),
                 })
@@ -238,9 +244,10 @@ impl TileRenderer {
         (cells, clip_out)
     }
 
-    /// PNG bytes of `tile`. Sea first, then base maps, then tile packs
-    /// (never overlay packs: see [`TileRenderer::render_overlay_png`]), then
-    /// each KAP coarse to fine. Each KAP is clipped out where a selected
+    /// PNG bytes of `tile`. Sea first, then base maps, then tile packs and
+    /// KAPs (never overlay packs: see [`TileRenderer::render_overlay_png`]):
+    /// those too rough for the zoom, coarse to fine, then the other packs,
+    /// then the other KAPs ([`draw_key`]). Each KAP is clipped out where a selected
     /// ENC of equal or finer scale covers. A chart that fails (or panics)
     /// is skipped for that tile.
     pub fn render_png(&self, tile: TileId, mode: ColourMode) -> Result<Arc<Vec<u8>>, ChartError> {
@@ -271,20 +278,12 @@ impl TileRenderer {
         // Selected ENCs.
         let encs: Vec<&Arc<dyn ChartSource>> =
             charts.iter().filter(|c| c.as_vector().is_some()).collect();
-        // Order: base maps, packs, then KAPs. Each group comes in the
-        // quilt's order. Overlay packs are not in this quilt.
-        let rank = |c: &Arc<dyn ChartSource>| -> u8 {
-            if c.info().kind == ChartKind::Basemap {
-                0
-            } else if is_pack(c) {
-                1
-            } else {
-                2
-            }
-        };
+        // The tiers of `draw_key` across all folders; inside a tier the
+        // quilt's order (folder, then the rest of the key) is kept. Overlay
+        // packs are not in this quilt.
         let mut raster: Vec<&Arc<dyn ChartSource>> =
             charts.iter().filter(|c| !is_vector(c)).collect();
-        raster.sort_by_key(|c| rank(c));
+        raster.sort_by_cached_key(|c| draw_key(c.info(), false, tile.z).0);
         self.draw_charts(tile, mode, &mut canvas, &raster, &encs, &mut all_ok);
         let png = Arc::new(encode_png(&canvas)?);
         if all_ok {
@@ -401,8 +400,6 @@ impl TileRenderer {
             .collect();
         let mut seen: HashSet<&std::path::Path> = HashSet::new();
         let overlay = self.catalog.charts_for(tile, &self.overlay_quilt);
-        let overlay_paths: HashSet<&std::path::Path> =
-            overlay.iter().map(|c| c.info().path.as_path()).collect();
         let mut raster: Vec<&Arc<dyn ChartSource>> = selected
             .iter()
             .chain(overlay.iter())
@@ -415,26 +412,14 @@ impl TileRenderer {
                 }
             })
             .collect();
-        // The order of `Quilt::select`: base maps, then lowest folder first;
-        // in a folder CM93, packs, then KAPs, coarse to fine, and last the
-        // overlay packs: they draw over every other chart of their rank.
-        raster.sort_by_key(|c| {
+        // The order of `Quilt::select`, over both quilts' charts: overlay
+        // packs draw over every other chart of their rank.
+        raster.sort_by_cached_key(|c| {
             let i = c.info();
-            let base = i.kind == ChartKind::Basemap;
-            let tier = if overlay_paths.contains(i.path.as_path()) {
-                3u8
-            } else {
-                match i.kind {
-                    ChartKind::Cm93 => 0,
-                    ChartKind::MbTiles => 1,
-                    _ => 2,
-                }
-            };
             (
-                !base,
+                i.kind != ChartKind::Basemap,
                 std::cmp::Reverse(self.quilt.rank_of(&i.path)),
-                tier,
-                std::cmp::Reverse(i.scale),
+                draw_key(i, c.is_overlay_pack(), tile.z),
             )
         });
         let any_chart = raster.iter().any(|c| c.info().kind != ChartKind::Basemap);

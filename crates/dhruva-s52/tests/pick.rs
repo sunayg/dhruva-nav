@@ -37,6 +37,8 @@ fn request(at: LatLon, zoom: f64) -> PickRequest {
         px_per_mm: LOGICAL_PX_PER_MM,
         settings: S52Settings::default(),
         clip_out: Vec::new(),
+        cell_scales: Vec::new(),
+        cell_ranks: Vec::new(),
     }
 }
 
@@ -263,6 +265,8 @@ fn pick_under_finer_raster_is_empty() {
             clip_out: vec![RasterClip {
                 rank: 0,
                 scale,
+                chart_scale: scale,
+                rough: false,
                 rings: vec![square(at, 0.01)],
             }],
             ..request(at, 16.0)
@@ -278,6 +282,8 @@ fn pick_under_finer_raster_is_empty() {
         clip_out: vec![RasterClip {
             rank: 0,
             scale: 10_000,
+            chart_scale: 10_000,
+            rough: false,
             rings: vec![square(ll(40.08, -73.95), 0.01)],
         }],
         ..request(at, 16.0)
@@ -656,6 +662,8 @@ fn pick_under_kap_returns_nothing_from_cm93() {
             clip_out: vec![RasterClip {
                 rank: 0,
                 scale,
+                chart_scale: scale,
+                rough: false,
                 rings: vec![square(at, 0.01)],
             }],
             ..request(at, 16.0)
@@ -669,4 +677,57 @@ fn pick_under_kap_returns_nothing_from_cm93() {
     // No raster: the buoy answers.
     let req = request(at, 16.0);
     assert_eq!(pick(&[&cell], &req, lib()).len(), 1);
+}
+
+#[test]
+fn pick_under_a_too_rough_kap_asks_the_finer_cm93_cell() {
+    let at = ll(40.05, -73.95);
+    let cell = cm93_cell(square(at, 0.05), vec![buoy(at)]);
+    let picked_in = |scale: u32, rank: u32, cell_rank: u32| {
+        let req = PickRequest {
+            clip_out: vec![RasterClip {
+                rank,
+                scale,
+                chart_scale: scale,
+                rough: true,
+                rings: vec![square(at, 0.01)],
+            }],
+            cell_scales: vec![50_000],
+            cell_ranks: vec![cell_rank],
+            ..request(at, 16.0)
+        };
+        pick(&[&cell], &req, lib()).len()
+    };
+    let picked = |scale: u32, rank: u32| picked_in(scale, rank, u32::MAX);
+    // Coarser than the cell: the cell is drawn, so it answers.
+    assert_eq!(picked(1_000_000, u32::MAX), 1);
+    // Finer: the KAP is drawn.
+    assert_eq!(picked(20_000, u32::MAX), 0);
+    // In a saved folder order the KAP's place wins.
+    assert_eq!(picked(1_000_000, 0), 0);
+    // As in the draw: in the cell's own folder the rule holds, and a
+    // folder below the cell's never cuts it.
+    assert_eq!(picked_in(1_000_000, 1, 1), 1);
+    assert_eq!(picked_in(20_000, 1, 1), 0);
+    assert_eq!(picked_in(20_000, 2, 1), 1);
+}
+
+#[test]
+fn pick_where_a_pack_hides_cm93_asks_the_enc_under_it() {
+    let at = ll(40.05, -73.95);
+    let enc = hand_cell(3_000_000, square(at, 0.05), vec![buoy(at)]);
+    let cm93 = cm93_cell(square(at, 0.05), vec![buoy(at)]);
+    let req = PickRequest {
+        clip_out: vec![RasterClip {
+            rank: u32::MAX,
+            scale: dhruva_s57::PACK_OVER_CM93_RANK,
+            chart_scale: 8_000,
+            rough: false,
+            rings: vec![square(at, 0.01)],
+        }],
+        cell_scales: vec![3_000_000, 50_000],
+        ..request(at, 16.0)
+    };
+    let got = pick(&[&enc, &cm93], &req, lib());
+    assert_eq!(got.iter().map(|p| p.cell).collect::<Vec<_>>(), [0]);
 }

@@ -2,7 +2,9 @@
 
 //! Quilt selection: which charts a tile draws at a zoom (OpenCPN scale ranges).
 
-use dhruva_charts::quilt::{ChartGroup, GroupElement, Quilt, QuiltSettings, in_group, view_scale};
+use dhruva_charts::quilt::{
+    ChartGroup, GroupElement, Quilt, QuiltSettings, in_group, too_rough, view_scale,
+};
 use dhruva_charts::{Catalog, ChartError, ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px};
 use std::collections::HashSet;
@@ -904,4 +906,104 @@ fn first_zoom_of_a_cm93_set_is_zero() {
     let set = cm93(&d, "set");
     let q = quilt(std::slice::from_ref(&set), 0);
     assert_eq!(q.first_zoom(&set.info().path), Some(0));
+}
+
+// The order of charts of one scale, and charts too rough for the zoom.
+
+#[test]
+fn a_chart_stretched_more_than_8_times_is_too_rough() {
+    assert!(too_rough(10_000_000, 9));
+    assert!(!too_rough(10_000_000, 8));
+    assert!(too_rough(100_000, 16));
+    assert!(!too_rough(100_000, 15));
+}
+
+fn names_of(v: &[Arc<dyn ChartSource>]) -> Vec<String> {
+    v.iter().map(|c| c.info().name.clone()).collect()
+}
+
+/// The order `q` gives `all`, whatever order they come in.
+fn drawn_in_order(all: &[Arc<dyn ChartSource>], z: u8) -> Vec<String> {
+    let q = quilt(all, 0);
+    let got = names_of(&q.select(&drawable(all, z), z));
+    let mut back = all.to_vec();
+    back.reverse();
+    assert_eq!(names_of(&q.select(&drawable(&back, z), z)), got, "z{z}");
+    got
+}
+
+#[test]
+fn of_one_scale_the_smaller_area_is_drawn_last() {
+    for (big, small) in [
+        (area(0.0, 0.0, 4.0, 4.0), area(1.0, 1.0, 2.0, 2.0)),
+        // Both over 180 degrees.
+        (area(0.0, 178.0, 4.0, -178.0), area(1.0, 179.5, 2.0, -179.5)),
+    ] {
+        // By path, "a" would come first: area decides before it.
+        let all = vec![
+            chart("a_small", ChartKind::MbTiles, 8_530, small),
+            chart("b_big", ChartKind::MbTiles, 8_530, big),
+        ];
+        assert_eq!(drawn_in_order(&all, 16), ["b_big", "a_small"]);
+    }
+}
+
+#[test]
+fn equal_in_all_the_order_is_by_path() {
+    let b = area(0.0, 0.0, 1.0, 1.0);
+    let all = vec![
+        chart("b", ChartKind::Bsb, 20_000, b),
+        chart("a", ChartKind::Bsb, 20_000, b),
+    ];
+    assert_eq!(drawn_in_order(&all, 15), ["a", "b"]);
+}
+
+#[test]
+fn a_too_rough_chart_goes_under_cm93_and_finer_packs() {
+    let d = tempfile::tempdir().unwrap();
+    let b = area(0.0, 0.0, 1.0, 1.0);
+    let all = vec![
+        chart("kap", ChartKind::Bsb, 100_000, b),
+        chart("enc", ChartKind::Enc, 90_000, b),
+        chart("pack", ChartKind::MbTiles, 8_000, b),
+        cm93(&d, "set"),
+    ];
+    // Zoom 15: nothing is too rough.
+    assert_eq!(
+        drawn_in_order(&all, 15),
+        ["CM93: set", "pack", "kap", "enc"]
+    );
+    // Zoom 16: the KAP is; the ENC (1:90 000) is too.
+    assert_eq!(
+        drawn_in_order(&all, 16),
+        ["CM93: set", "kap", "enc", "pack"]
+    );
+}
+
+#[test]
+fn every_tile_of_one_zoom_has_the_same_order() {
+    for lat in [0.0, 45.0, 70.0] {
+        let b = area(lat - 1.0, 0.0, lat + 1.0, 2.0);
+        let all = vec![
+            chart("kap", ChartKind::Bsb, 100_000, b),
+            chart("pack", ChartKind::MbTiles, 8_000, b),
+        ];
+        let cat = catalog(&all);
+        let q = cat.quilt(QuiltSettings::default());
+        for (z, want) in [(15, ["pack", "kap"]), (16, ["kap", "pack"])] {
+            let (x, y) = lonlat_to_world_px(LatLon { lat, lon: 1.0 }, z);
+            let (x, y) = ((x / 256.0) as u32, (y / 256.0) as u32);
+            for dy in 0..3 {
+                for dx in 0..3 {
+                    let t = TileId {
+                        z,
+                        x: x + dx - 1,
+                        y: y + dy - 1,
+                    };
+                    let got = names_of(&cat.charts_for(t, &q));
+                    assert_eq!(got, want, "lat {lat} z{z} {dx},{dy}");
+                }
+            }
+        }
+    }
 }

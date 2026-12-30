@@ -27,6 +27,8 @@
 //! where is decided when drawing (see [`crate::TileRenderer`]).
 
 use crate::source::{ChartInfo, ChartKind, ChartSource};
+use dhruva_core::M_PER_NM;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,6 +89,57 @@ fn fixed_scale(k: ChartKind) -> bool {
 /// Charts of one quilting family: KAPs and ENCs together, else by kind.
 fn same_family(a: ChartKind, b: ChartKind) -> bool {
     a == b || (fixed_scale(a) && fixed_scale(b))
+}
+
+/// A chart stretched more than this many times past its own scale is too
+/// rough for the view: it goes under every finer chart.
+pub const TOO_ROUGH: f64 = 8.0;
+
+/// Whether a chart of 1:`scale` is too rough for tiles of zoom `z`. It asks
+/// only the zoom, never the latitude, so every tile of one zoom agrees.
+pub fn too_rough(scale: u32, z: u8) -> bool {
+    f64::from(scale) > TOO_ROUGH * view_scale(z)
+}
+
+/// The order charts are drawn in at zoom `z`, smallest first (bottom):
+/// - 0 base maps; 1 CM93 and the KAPs, ENCs and tile packs too rough for
+///   the zoom; 2 tile packs; 3 KAPs and ENCs; 4 overlay packs (`overlay`);
+/// - then coarse under fine (a CM93 set counts as the coarsest);
+/// - then the larger area under the smaller;
+/// - then by path.
+pub(crate) fn draw_key(
+    info: &ChartInfo,
+    overlay: bool,
+    z: u8,
+) -> (u8, Reverse<u32>, Reverse<u64>, PathBuf) {
+    let tier = match info.kind {
+        _ if overlay => 4,
+        ChartKind::Basemap => 0,
+        ChartKind::Cm93 => 1,
+        _ if too_rough(info.scale, z) => 1,
+        ChartKind::MbTiles => 2,
+        ChartKind::Bsb | ChartKind::Enc => 3,
+    };
+    (
+        tier,
+        Reverse(info.scale),
+        Reverse(area_m2(&info.bounds)),
+        info.path.clone(),
+    )
+}
+
+/// The size of `b` in square metres, roughly; a box whose west is past its
+/// east crosses 180 degrees. Bad numbers give 0.
+fn area_m2(b: &dhruva_core::Bounds) -> u64 {
+    const M_PER_DEG: f64 = 60.0 * M_PER_NM;
+    let east = if b.west > b.east {
+        b.east + 360.0
+    } else {
+        b.east
+    };
+    let mid = ((b.south + b.north) / 2.0).to_radians();
+    // `as` saturates, and gives 0 for a number that is none.
+    ((b.north - b.south) * M_PER_DEG * (east - b.west) * M_PER_DEG * mid.cos()) as u64
 }
 
 /// Scale (1:N) of a tile at zoom `z`.
@@ -331,9 +384,10 @@ impl Quilt {
         self.settings.rank.get(path).copied().unwrap_or(u32::MAX)
     }
 
-    /// The charts to draw at zoom `z`, coarse (largest scale) first, base
-    /// maps ahead of everything, then the rest by folder rank. `candidates` are the charts that cover the
-    /// tile and can draw at `z` (`min_draw_zoom`).
+    /// The charts to draw at zoom `z`, bottom first: base maps, then the
+    /// rest by folder rank, and within a rank by [`draw_key`]. `candidates`
+    /// are the charts that cover the tile and can draw at `z`
+    /// (`min_draw_zoom`).
     pub fn select(&self, candidates: &[Arc<dyn ChartSource>], z: u8) -> Vec<Arc<dyn ChartSource>> {
         let v = view_scale(z);
         let mut out: Vec<Arc<dyn ChartSource>> = candidates
@@ -346,37 +400,27 @@ impl Quilt {
             .collect();
         out.retain(|c| !too_far_out(c.as_ref(), z));
 
-        let mut maps: Vec<Arc<dyn ChartSource>> = candidates
-            .iter()
-            .filter(|c| c.info().kind == ChartKind::Basemap)
-            .cloned()
-            .collect();
-        maps.sort_by_key(|c| std::cmp::Reverse(c.info().scale));
-        // CM93 sets join the ranked sort (they still must be shown).
         out.extend(
             candidates
                 .iter()
-                .filter(|c| c.info().kind == ChartKind::Cm93 && self.cm93.contains(&c.info().path))
+                .filter(|c| match c.info().kind {
+                    ChartKind::Basemap => true,
+                    // CM93 sets join the sort (they still must be shown).
+                    ChartKind::Cm93 => self.cm93.contains(&c.info().path),
+                    _ => false,
+                })
                 .cloned(),
         );
-        // Draw first to last: lowest folder (highest rank number) first;
-        // in a folder CM93, then packs, then KAP/ENC, coarse to fine.
-        // Stable, so equal keys keep their order.
-        let tier = |k: ChartKind| match k {
-            ChartKind::Cm93 => 0u8,
-            ChartKind::MbTiles => 1,
-            _ => 2,
-        };
-        out.sort_by_key(|c| {
+        // Lowest folder (highest rank number) first.
+        out.sort_by_cached_key(|c| {
             let i = c.info();
             (
-                std::cmp::Reverse(self.rank_of(&i.path)),
-                tier(i.kind),
-                std::cmp::Reverse(i.scale),
+                i.kind != ChartKind::Basemap,
+                Reverse(self.rank_of(&i.path)),
+                draw_key(i, c.is_overlay_pack(), z),
             )
         });
-        maps.extend(out);
-        maps
+        out
     }
 }
 
@@ -384,6 +428,32 @@ impl Quilt {
 mod tests {
     use super::*;
     use dhruva_core::Bounds;
+
+    #[test]
+    fn an_overlay_pack_is_on_top_whatever_its_scale() {
+        let info = |kind, scale| ChartInfo {
+            path: PathBuf::from("c"),
+            name: String::new(),
+            kind,
+            bounds: Bounds {
+                south: 0.0,
+                west: 0.0,
+                north: 1.0,
+                east: 1.0,
+            },
+            scale,
+        };
+        // Zoom 16: the overlay and the KAP below are far too rough.
+        let overlay = draw_key(&info(ChartKind::MbTiles, 1_000_000), true, 16);
+        for under in [
+            info(ChartKind::Cm93, u32::MAX - 1),
+            info(ChartKind::MbTiles, 1_000),
+            info(ChartKind::Enc, 1_000),
+            info(ChartKind::Bsb, 1_000_000),
+        ] {
+            assert!(draw_key(&under, false, 16) < overlay, "{:?}", under.kind);
+        }
+    }
 
     /// The grid finds exactly the overlaps of checking every pair: small
     /// and large boxes, boxes across 180 degrees, touching edges, the

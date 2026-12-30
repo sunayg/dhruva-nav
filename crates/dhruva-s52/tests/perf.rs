@@ -158,6 +158,7 @@ fn dense_harbour_tile_builds_fast() {
                     },
                     px_per_mm: LOGICAL_PX_PER_MM,
                     clip_out: Vec::new(),
+                    cell_scales: Vec::new(),
                 };
                 let mut times = Vec::with_capacity(RUNS);
                 let mut items = 0;

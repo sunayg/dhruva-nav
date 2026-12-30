@@ -15,7 +15,7 @@ use crate::{CellContext, Library, S52Settings, view_scale};
 use dhruva_core::{
     Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, norm_lon, world_px_to_lonlat,
 };
-use dhruva_s57::{Feature, Geometry, PreparedCell};
+use dhruva_s57::{Feature, Geometry, PACK_OVER_CM93_RANK, PreparedCell};
 
 /// Most objects one pick lists.
 const MAX_PICKED: usize = 50;
@@ -51,6 +51,11 @@ pub struct PickRequest {
     /// Where raster charts win, each with its scale (as
     /// [`crate::VectorRequest::clip_out`]).
     pub clip_out: Vec<RasterClip>,
+    /// The scale of each cell (as [`crate::VectorRequest::cell_scales`]).
+    pub cell_scales: Vec<u32>,
+    /// The folder rank of each cell (as `cell_ranks` of
+    /// [`crate::build_draw_list_ranked`]; a missing one is `u32::MAX`).
+    pub cell_ranks: Vec<u32>,
 }
 
 /// One object under the point.
@@ -88,27 +93,41 @@ pub fn pick(cells: &[&PreparedCell], req: &PickRequest, lib: &Library) -> Vec<Pi
     let radius = f64::from(req.radius_px).max(0.0) * units_per_px;
 
     // The finest cell whose coverage holds the point (ruling R7a: a cell
-    // without coverage covers its bounds rectangle).
-    let Some((index, cell)) = cells
+    // without coverage covers its bounds rectangle). A raster that wins
+    // over it (each ring alone) is what is drawn there, so nothing is
+    // picked; but a tile pack hides only CM93, so an ENC under a CM93 cell
+    // it hides is still drawn, and asked.
+    let holding = cells
         .iter()
         .enumerate()
         .rev()
-        .find(|(_, c)| covers(&fr, c, at, req.at))
-    else {
+        .filter(|(_, c)| covers(&fr, c, at, req.at));
+    let mut found = None;
+    for (index, cell) in holding {
+        let scale = cell.cell.rank_scale();
+        let cell_scale = req.cell_scales.get(index).copied().unwrap_or(scale);
+        let cell_rank = req.cell_ranks.get(index).copied().unwrap_or(u32::MAX);
+        let winners: Vec<&RasterClip> = req
+            .clip_out
+            .iter()
+            .filter(|c| crate::build::wins(c, scale, cell_scale, cell_rank))
+            .filter(|c| {
+                c.rings
+                    .iter()
+                    .any(|r| inside(&fr, std::slice::from_ref(r), at))
+            })
+            .collect();
+        if winners.is_empty() {
+            found = Some((index, cell));
+            break;
+        }
+        if winners.iter().any(|c| c.scale != PACK_OVER_CM93_RANK) {
+            break;
+        }
+    }
+    let Some((index, cell)) = found else {
         return Vec::new();
     };
-    // A raster more detailed than the cell wins there (each ring alone).
-    // A CM93 cell ranks under every other chart (`CM93_RANK`).
-    let scale = cell.cell.rank_scale();
-    let raster_wins = req
-        .clip_out
-        .iter()
-        .filter(|c| c.scale < scale)
-        .flat_map(|c| &c.rings)
-        .any(|r| inside(&fr, std::slice::from_ref(r), at));
-    if raster_wins {
-        return Vec::new();
-    }
 
     let ctx = CellContext::new(cell);
     let view = view_scale(tile, px_per_mm as f32);
