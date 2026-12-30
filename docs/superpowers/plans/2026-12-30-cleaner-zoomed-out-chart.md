@@ -22,7 +22,7 @@
 | 80,000 | under about 3 nm | Notices, other buildings, signal stations, town names, and symbols in the middle of areas |
 
 - Any other sectored light above 160,000 shows a plain flare (`LIGHTS13`, 135 degrees) in place of its rings.
-- A lighthouse is one mark (issue 309, approved by the owner on 2026-12-30): a light known to reach 10 nm or more, and the tower, landmark or building at the same point, always show, with the light's sector rings. Its tower takes 0.8; a light with no tower has a full-size flare in its ring. Its text, when light descriptions are on, is dropped only for another text, never for the marks round it, and its ring keeps its line width. A tap there opens the light, not the rock it stands on.
+- A lighthouse is one mark (issue 309, approved by the owner on 2026-12-30): a light known to reach 10 nm or more, and the tower, landmark or building at the same point, always show, with the light's sector rings. Its tower takes 0.8; a light with no tower has a full-size flare in its ring. Its text, when light descriptions are on, is dropped only for a danger's symbol, a safety text or another major light's text, never for other marks or depth figures; it is placed before names, and its ring keeps its line width. A tap there opens the light, not the rock it stands on.
 - An area that always shows keeps its middle symbol: a traffic lane is drawn by its arrow alone. Built-up areas lose theirs.
 - An object of a class not known (`NEWOBJ`) always shows, as do `LOGPON`, `WATTUR`, `OILBAR` and `ICEARE`.
 - **Detail "All" (`DisplayCategory::Other`) turns the groups off.** Least and Standard keep their meaning; the groups only take away more.

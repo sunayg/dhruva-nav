@@ -4285,7 +4285,7 @@ fn cm93_light_arc_shrinks_s57_does_not() {
     assert!((s12 - r57).abs() < 1.0, "S-57 radius {s12}, want {r57}");
     assert!((c12 - r57 * x).abs() < 1.0, "CM93 radius {c12}, x {x}");
     assert!(x < 0.9, "the zoom does not test the shrink: x {x}");
-    assert!(w_c12 == w_s12 && w_c12 <= (c12 / 16.0 / 10.0) as f32 + 0.01);
+    assert!(w_c12 == w_s12 && w_c12 <= (c12 / 16.0 / 5.0) as f32 + 0.01);
     // Zoom 17: under a kilometre of ground; x is 1.
     let (c17, w_c17) = arc(17, true, None);
     assert!((c17 - s17).abs() < 0.01, "CM93 radius {c17}, S-57 {s17}");

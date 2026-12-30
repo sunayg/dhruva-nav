@@ -761,6 +761,8 @@ struct Label {
     priority: u8,
     rank: u8,
     gives_way: GivesWay,
+    /// The symbol of a wreck, rock or obstruction.
+    danger: bool,
     /// Text of an S-52 group under 20: placed before other text.
     important: bool,
     seq: u64,
@@ -1461,10 +1463,11 @@ impl Builder<'_> {
                         covered,
                     );
                     // The text of a major light is not dropped for the marks
-                    // and depths round it, only for another text.
+                    // and depths round it, only for a danger, a safety text
+                    // or another major light's. It is placed before names.
                     if f.class == "LIGHTS" && self.major(f) {
                         for l in &mut self.labels[before..] {
-                            l.gives_way = GivesWay::ToTexts;
+                            l.gives_way = GivesWay::ToDangers;
                         }
                     }
                 }
@@ -1504,7 +1507,13 @@ impl Builder<'_> {
         {
             let largest_mm = self.largest_symbol_mm(&group);
             let size = symbol_size(&f.class, largest_mm, has_depth, self.major(f), self.scale);
+            let before = self.labels.len();
             self.symbol_label(a, &group, size, group_priority, section, owner, covered);
+            if DANGER_CLASSES.contains(&f.class.as_str()) {
+                for l in &mut self.labels[before..] {
+                    l.danger = true;
+                }
+            }
         }
         if by_quapos {
             self.lines_by_quapos(
@@ -1779,6 +1788,7 @@ impl Builder<'_> {
             rank: RANK_SYMBOL,
             // Ruling R17: a symbol is never dropped by placement.
             gives_way: GivesWay::Never,
+            danger: false,
             important: false,
             seq,
             owned: self.fr.owns(w),
@@ -1844,6 +1854,7 @@ impl Builder<'_> {
             priority,
             rank: RANK_TEXT,
             gives_way: GivesWay::ToAll,
+            danger: false,
             important: group < IMPORTANT_TEXT_GROUP,
             seq,
             owned: self.fr.owns(w),
@@ -2350,7 +2361,10 @@ impl Builder<'_> {
                 }
                 // The width in pixels against the radius in pixels.
                 let radius_px = f64::from(radius_mm) * self.fr.px_per_mm;
-                width_px = width_px.min((radius_px / 10.0) as f32);
+                // A major light's lines are capped later, so that its
+                // outline stays wider than its colour.
+                let part = if keep_width { 5.0 } else { 10.0 };
+                width_px = width_px.min((radius_px / part) as f32);
             }
         }
         let r = f64::from(radius_mm) * self.fr.units_per_mm;
@@ -2405,7 +2419,7 @@ impl Builder<'_> {
         let mut placer = Placer::default();
         let mut out = Vec::new();
         for l in labels {
-            if placer.place(&l.boxes, l.owner, l.gives_way) && l.owned {
+            if placer.place(&l.boxes, l.owner, l.gives_way, l.danger) && l.owned {
                 for item in l.items {
                     out.push((l.priority, l.rank, l.seq, item));
                 }

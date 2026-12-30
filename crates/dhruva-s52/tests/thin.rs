@@ -5,8 +5,8 @@
 
 use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, world_px_to_lonlat};
 use dhruva_s52::{
-    DisplayCategory, DrawItem, DrawList, Library, PickRequest, S52Settings, VectorRequest,
-    build_draw_list, pick, view_scale,
+    DisplayCategory, DrawItem, DrawList, LOGICAL_PX_PER_MM, Library, PickRequest, S52Settings,
+    VectorRequest, build_draw_list, pick, view_scale,
 };
 use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell, Prim, S57Cell};
 use std::collections::BTreeMap;
@@ -600,7 +600,15 @@ fn a_tap_gives_the_same_hits_whatever_the_symbol_size() {
 /// A light of `range` nm with a sector, on a tower that is not said to be
 /// conspicuous, with a row of buoys where its text goes.
 fn lighthouse(source: CellSource, range: &str, s: &S52Settings, scale: f64) -> DrawList {
-    let (t, ppm) = view(scale);
+    lighthouse_in(view(scale), source, range, s)
+}
+
+fn lighthouse_in(
+    (t, ppm): (TileId, f32),
+    source: CellSource,
+    range: &str,
+    s: &S52Settings,
+) -> DrawList {
     let mut features = vec![
         backdrop(t),
         feature("TOWERS", Point, &[("CATTOW", "1")], t),
@@ -789,4 +797,28 @@ fn a_bridge_clearance_comes_before_a_major_lights_text() {
         }
     }
     assert_eq!(clearances(features), alone);
+}
+
+#[test]
+fn a_major_lights_sector_keeps_its_dark_edge() {
+    for range in ["10", "14", "20"] {
+        // Zoom 10 at an ordinary pixel size, about 1:440 000.
+        let v = (tile_at(HOME, 10), LOGICAL_PX_PER_MM);
+        let list = lighthouse_in(v, CellSource::Cm93, range, &standard());
+        let mut widths: Vec<f32> = list
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DrawItem::Line {
+                    width_px,
+                    dash: dhruva_s52::drawlist::LineKind::Solid,
+                    ..
+                } => Some(*width_px),
+                _ => None,
+            })
+            .collect();
+        widths.sort_by(f32::total_cmp);
+        let (thin, wide) = (widths[0], widths[widths.len() - 1]);
+        assert!(wide > thin * 1.5, "{range} nm: {widths:?}");
+    }
 }
