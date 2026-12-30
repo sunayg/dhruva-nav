@@ -8,7 +8,7 @@ import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/downloads/downloads_controller.dart';
 import 'package:dhruva/engine/engine_api.dart';
-import 'package:dhruva/settings/chart_settings_page.dart';
+import 'package:dhruva/settings/my_charts_page.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
@@ -78,7 +78,7 @@ void main() {
 
   Widget page(UiDensity density, ColourModeDto mode) => MaterialApp(
     theme: DhruvaTheme.of(mode, density: density),
-    home: ChartSettingsPage(
+    home: MyChartsPage(
       deps: settingsDeps(
         api: api,
         watch: watch,

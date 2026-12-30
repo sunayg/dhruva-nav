@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Settings › Charts: what the page shows and in what order, the scan on
-// opening, Reload, Add files on Linux, the download cards and the rows.
+// Settings › My charts: what the page shows and in what order, the scan on
+// opening, the credits, Add files on Linux, the download cards and the rows.
 // Both sizes, Linux and Android targets, the colour modes and large text.
 
 import 'dart:async';
@@ -9,11 +9,13 @@ import 'dart:async';
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/downloads/downloads_controller.dart';
+import 'package:dhruva/downloads/pack_credit.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_import_controller.dart';
-import 'package:dhruva/settings/chart_settings_page.dart';
+import 'package:dhruva/settings/my_charts_page.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/app_text.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -117,7 +119,7 @@ void main() {
     ColourModeDto mode = ColourModeDto.day,
   }) => MaterialApp(
     theme: DhruvaTheme.of(mode, density: density),
-    home: ChartSettingsPage(
+    home: MyChartsPage(
       deps: settingsDeps(
         api: api,
         watch: watch,
@@ -219,7 +221,6 @@ void main() {
         for (final key in [
           'getChartsButton',
           'addFilesButton',
-          'chartsMenu',
           'checkUpdatesButton',
           'card_j1',
           'problemFilesRow',
@@ -245,7 +246,6 @@ void main() {
       );
       expectOrder(tester, ['noChartsText', 'getChartsButton']);
       expect(find.text('On this device'), findsNothing);
-      expect(k('chartsMenu'), findsNothing);
       expect(k('problemFilesRow'), findsNothing);
       // No folder and no library: nothing to read.
       expect(api.setChartDirsCalls, isEmpty);
@@ -343,25 +343,75 @@ void main() {
     expect(k('readingCharts'), findsNothing);
   });
 
-  testWidgets('reload_asks_first', (tester) async {
+  testWidgets('it_is_My_charts_with_no_reload_groups_depths_or_detail', (
+    tester,
+  ) async {
     withCharts();
     await pump(tester, UiDensity.comfortable);
-    await tapKey(tester, 'chartsMenu');
-    await tapKey(tester, 'reloadItem');
-    expect(find.text('Reload charts?'), findsOneWidget);
-    expect(
-      find.text(
-        'Use this if a chart looks wrong. Every chart is read again, which '
-        'can take a few minutes. Nothing is deleted.',
-      ),
-      findsOneWidget,
-    );
-    await tapKey(tester, 'confirmCancel');
-    expect(api.rebuildChartListCalls, 0);
-    await tapKey(tester, 'chartsMenu');
-    await tapKey(tester, 'reloadItem');
-    await tapKey(tester, 'reloadOk');
-    expect(api.rebuildChartListCalls, 1);
+    expect(find.text('My charts'), findsOneWidget);
+    expect(find.byType(PopupMenuButton<void>), findsNothing);
+    for (final words in ['Reload', 'Groups', 'Depths', 'Detail']) {
+      expect(find.textContaining(words), findsNothing, reason: words);
+    }
+  });
+
+  testWidgets('a_hidden_folder_says_Hidden', (tester) async {
+    withCharts();
+    // Switched off in "Charts on screen".
+    api
+      ..hidden.clear()
+      ..anySwitched = true
+      ..chartsHereList = [
+        for (final c in api.chartList)
+          if (c.path.startsWith('/data/Charts/Rhode Island/'))
+            ChartHereDto(
+              info: c,
+              state: ChartHereStateDto.off,
+              folder: '/data/Charts/Rhode Island',
+              folderName: 'Rhode Island',
+              onTop: false,
+            ),
+      ];
+    await pump(tester, UiDensity.compact);
+    expect(within('setRow0', '2 charts · Hidden'), findsOneWidget);
+    // One of two hidden is not a hidden folder.
+    expect(within('setRow1', 'Hidden'), findsNothing);
+  });
+
+  for (final density in UiDensity.values) {
+    testWidgets('credits_at_the_foot ${density.name}', (tester) async {
+      const osm = '© OpenStreetMap contributors';
+      withCharts();
+      api.installed = [
+        for (final (folder, credit) in [
+          ('/c/Mine', osm),
+          ('/data/Charts/Rhode Island', 'Imagery © Someone'),
+        ])
+          InstalledPackDto(
+            folder: folder,
+            sourceId: 'osm-kap',
+            packId: folder,
+            attribution: credit,
+            licence: 'CC BY-SA 2.0',
+          ),
+      ];
+      await pump(tester, density);
+      expectOrder(tester, ['setRow1', 'chartCredits']);
+      for (final line in [
+        osm,
+        'Imagery © Someone',
+        osmLicenceNote,
+        notForNavigation,
+      ]) {
+        expect(within('chartCredits', line), findsOneWidget, reason: line);
+      }
+    });
+  }
+
+  testWidgets('no_credits_without_a_pack_that_needs_one', (tester) async {
+    withCharts();
+    await pump(tester, UiDensity.compact);
+    expect(k('chartCredits'), findsNothing);
   });
 
   for (final density in UiDensity.values) {
@@ -458,6 +508,15 @@ void main() {
           addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
           withCharts();
           api
+            ..installed = [
+              const InstalledPackDto(
+                folder: '/c/Mine',
+                sourceId: 'osm-kap',
+                packId: 'p',
+                attribution: '© OpenStreetMap contributors',
+                licence: 'CC BY-SA 2.0',
+              ),
+            ]
             ..chartErrorList = [problem('/c/Mine/bad.kap')]
             ..jobs = [job('j1', JobPhaseDto.downloading)]
             ..s52RestoreErrorText = 'unreadable';
@@ -471,7 +530,7 @@ void main() {
           );
           expect(tester.takeException(), isNull);
           await tester.scrollUntilVisible(
-            k('detailRow'),
+            k('chartCredits'),
             200,
             scrollable: find.byType(Scrollable).first,
           );
@@ -490,9 +549,6 @@ void main() {
           await settle(tester);
           expect(tester.takeException(), isNull);
           await tapKey(tester, 'addCancel');
-          await tapKey(tester, 'chartsMenu');
-          await tapKey(tester, 'reloadItem');
-          expect(tester.takeException(), isNull);
         });
       }
     }

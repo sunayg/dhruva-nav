@@ -7,7 +7,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/routes/routes_screen.dart';
 import 'package:dhruva/settings/about_page.dart';
-import 'package:dhruva/settings/chart_settings_page.dart';
+import 'package:dhruva/settings/my_charts_page.dart';
 import 'package:dhruva/settings/display_settings_page.dart';
 import 'package:dhruva/settings/gps_settings_page.dart';
 import 'package:dhruva/settings/settings_screen.dart';
@@ -124,7 +124,7 @@ void main() {
       size: ValueNotifier(UiSize.compact),
     );
     for (final page in [
-      ChartSettingsPage(deps: deps),
+      MyChartsPage(deps: deps),
       GpsSettingsPage(deps: deps),
       DisplaySettingsPage(deps: deps),
       AboutPage(deps: deps),

@@ -50,9 +50,19 @@ class ChartSet {
   /// Its charts, base maps left out, by name.
   final List<ChartInfoDto> charts;
 
-  /// How many of [charts] are hidden in Settings.
+  /// How many of [charts] are hidden (switched off in "Charts on screen").
   final int hidden;
 }
+
+/// The charts that are hidden. The engine has no list of what is switched
+/// off, so it is asked for the charts of the whole world, and only when
+/// anything is switched off at all.
+Set<String> hiddenPaths(EngineApi api) => {
+  for (final p in api.hiddenCharts()) normPath(p),
+  if (api.anyChartSwitched())
+    for (final c in api.chartsHere(0, 0, -85, -180, 85, 180, 0))
+      if (c.state == ChartHereStateDto.off) normPath(c.info.path),
+};
 
 /// The sets of [sets], then the listed folders, then any other folder that
 /// holds charts (files copied straight into the Charts folder), so that no
@@ -90,7 +100,7 @@ List<ChartSet> chartSetsOf(
       (loose[parent] ??= []).add(c);
     }
   }
-  final hidden = {for (final p in api.hiddenCharts()) normPath(p)};
+  final hidden = hiddenPaths(api);
   final byId = {for (final s in sources) s.id: s};
 
   ChartSet setOf(String path, LibrarySetDto? set, List<ChartInfoDto> held) {

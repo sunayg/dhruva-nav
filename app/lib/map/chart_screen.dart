@@ -33,7 +33,7 @@ import '../routes/shown_route_bar.dart';
 import '../routes/leg_text.dart';
 import '../settings/gps_settings_page.dart';
 import '../settings/chart_import_controller.dart';
-import '../settings/chart_settings_page.dart';
+import '../settings/my_charts_page.dart';
 import '../settings/chart_view.dart';
 import '../settings/colours.dart';
 import '../settings/s52_settings_store.dart' show s52StripText;
@@ -1128,7 +1128,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   Future<void> _openChartSettings(BuildContext from) =>
-      openPlace<void>(from, (page) => ChartSettingsPage(deps: _settingsDeps()));
+      openPlace<void>(from, (page) => MyChartsPage(deps: _settingsDeps()));
 
   /// The engine is asked about the card this long after the chart moves.
   static const _cardAfter = Duration(milliseconds: 300);
@@ -4776,6 +4776,21 @@ class _ChartScreenState extends State<ChartScreen> {
     if (folder != null) unawaited(_zoomToPack(folder, b));
   }
 
+  /// "Show" on a chart folder: go to its charts with "Charts on screen"
+  /// open, where it can be switched on.
+  Future<void> _showFolder(PackBoxDto b, String folder) async {
+    _showBounds(
+      BoundsDto(
+        south: b.southDeg,
+        west: b.westDeg,
+        north: b.northDeg,
+        east: b.eastDeg,
+      ),
+    );
+    await _zoomToPack(folder, b);
+    if (mounted) await _openCharts();
+  }
+
   /// A pack of detailed charts draws nothing when its whole area is on
   /// screen: go where the engine says they do, unless the map has moved.
   Future<void> _zoomToPack(String folder, PackBoxDto area) async {
@@ -4811,6 +4826,7 @@ class _ChartScreenState extends State<ChartScreen> {
     downloads: widget.downloads,
     network: widget.network,
     onShowOnChart: _showPackArea,
+    onShowFolder: _showFolder,
     chart: _chartLink,
     gpsOff: widget.gpsOff,
     onTurnOnGps: widget.onTurnOnGps,
@@ -4848,6 +4864,7 @@ class _ChartScreenState extends State<ChartScreen> {
           network: widget.network,
           mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
           onShowOnChart: _showPackArea,
+          onShowFolder: _showFolder,
           chart: _chartLink,
           gpsOff: widget.gpsOff,
           onTurnOnGps: widget.onTurnOnGps,

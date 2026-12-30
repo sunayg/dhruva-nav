@@ -5,7 +5,7 @@ import 'dart:async';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_sheet.dart';
-import 'package:dhruva/settings/chart_settings_page.dart';
+import 'package:dhruva/settings/my_charts_page.dart';
 import 'package:dhruva/settings/settings_summary.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
@@ -769,7 +769,7 @@ void main() {
     );
     await tester.tap(find.byKey(const Key('chartSettingsRow')));
     await tester.pumpAndSettle();
-    expect(find.byType(ChartSettingsPage), findsOneWidget);
+    expect(find.byType(MyChartsPage), findsOneWidget);
   });
 
   testWidgets('night: the card has no white', (tester) async {

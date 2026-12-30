@@ -34,6 +34,7 @@ class SettingsDeps {
     this.downloads,
     this.network,
     this.onShowOnChart,
+    this.onShowFolder,
     this.chart,
     this.gpsOff,
     this.onTurnOnGps,
@@ -73,6 +74,10 @@ class SettingsDeps {
 
   /// Move the chart to a pack's area (Get charts' "Show on chart").
   final void Function(PackBoxDto area, String? folder)? onShowOnChart;
+
+  /// A chart folder's "Show": move the chart to its charts, with "Charts on
+  /// screen" open.
+  final void Function(PackBoxDto area, String folder)? onShowFolder;
 
   /// Get charts beside the chart: its view, and where to draw outlines.
   /// Asked for when Get charts opens, so the view is the current one.

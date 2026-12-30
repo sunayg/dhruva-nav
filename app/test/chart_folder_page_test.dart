@@ -14,8 +14,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-import 'package:dhruva_fakes/fake_engine_api.dart';
-
 import 'helpers/charts_deps.dart';
 
 const lib = '/data/Charts';
@@ -40,15 +38,6 @@ const noaa = SourceDto(
   needsReader: false,
   packs: [],
 );
-
-class _RefusingApi extends FakeEngineApi {
-  @override
-  Future<void> setChartHidden(String path, bool hidden) async =>
-      throw const BridgeError(
-        kind: BridgeErrorKind.store,
-        message: 'disk full',
-      );
-}
 
 void main() {
   late ChartsFixture f;
@@ -196,7 +185,9 @@ void main() {
     await open(tester, view: const Size(800, 1600));
     expect(find.text('Official, NOAA · 48 MB'), findsOneWidget);
     expect(find.text('Harbour'), findsOneWidget);
-    expect(find.text('Shown on the chart'), findsOneWidget);
+    expect(find.text('5 charts'), findsOneWidget);
+    expect(find.text('Shown on the chart'), findsNothing);
+    expect(find.byType(Switch), findsNothing);
     expect(find.text('Harbour · 1:12,000'), findsOneWidget);
     expect(find.text('Approach · 1:45,000'), findsOneWidget);
     expect(find.text('Overview · 1:3,000,000'), findsOneWidget);
@@ -213,39 +204,16 @@ void main() {
     expect(find.text('/b/maps'), findsOneWidget);
   });
 
-  testWidgets('a switch hides and shows its chart', (tester) async {
+  testWidgets('no switch: the charts are only listed', (tester) async {
     harbour();
     await open(tester);
-    SwitchListTile tile() =>
-        tester.widget(key('show_$lib/Harbour/C0000')) as SwitchListTile;
-    await tapKey(tester, 'show_$lib/Harbour/C0000');
-    expect(f.api.hidden, {'$lib/Harbour/C0000'});
-    expect(tile().value, isFalse);
-    await tapKey(tester, 'show_$lib/Harbour/C0000');
-    expect(f.api.hidden, isEmpty);
-    expect(tile().value, isTrue);
-  });
-
-  testWidgets('a refused save says why and the switch goes back', (
-    tester,
-  ) async {
-    final api = _RefusingApi()
-      ..sets = [aSet('Harbour')]
-      ..chartList = [aChart('$lib/Harbour/C0000')];
-    addTearDown(api.close);
-    await pumpPushed(
-      tester,
-      ChartFolderPage(
-        deps: f.deps(engine: api),
-        path: '$lib/Harbour',
-      ),
-    );
-    await tapKey(tester, 'show_$lib/Harbour/C0000');
-    expect(find.text('disk full'), findsOneWidget);
-    expect(
-      (tester.widget(key('show_$lib/Harbour/C0000')) as SwitchListTile).value,
-      isTrue,
-    );
+    expect(find.byType(Switch), findsNothing);
+    expect(key('chart_$lib/Harbour/C0000'), findsOneWidget);
+    // Show, Rename and Remove come before the list.
+    final top = tester.getTopLeft(key('chart_$lib/Harbour/C0000')).dy;
+    for (final k in ['showSet', 'renameSet', 'removeSet']) {
+      expect(tester.getTopLeft(key(k)).dy, lessThan(top), reason: k);
+    }
   });
 
   testWidgets('13 charts get a search', (tester) async {
@@ -257,22 +225,22 @@ void main() {
     await tester.pumpAndSettle();
     await tester.enterText(key('chartSearch'), 'c0012');
     await tester.pumpAndSettle();
-    expect(find.byType(SwitchListTile), findsOneWidget);
+    expect(find.byType(ListTile), findsOneWidget);
     await tester.enterText(key('chartSearch'), 'nowhere');
     await tester.pumpAndSettle();
-    expect(find.byType(SwitchListTile), findsNothing);
+    expect(find.byType(ListTile), findsNothing);
     expect(find.text('No chart by that name.'), findsOneWidget);
   });
 
   testWidgets('5,000 charts build only what is on screen', (tester) async {
     harbour(n: 5000);
     await open(tester);
-    expect(find.byType(SwitchListTile).evaluate().length, lessThan(30));
+    expect(find.byType(ListTile).evaluate().length, lessThan(30));
     // The buttons are not under 5,000 rows.
     expect(key('removeSet'), findsOneWidget);
     await tester.enterText(key('chartSearch'), 'C4999');
     await tester.pumpAndSettle();
-    expect(find.byType(SwitchListTile), findsOneWidget);
+    expect(find.byType(ListTile), findsOneWidget);
   });
 
   testWidgets('Show moves the chart to the box of the set', (tester) async {
@@ -285,6 +253,7 @@ void main() {
     await tapKey(tester, 'showSet');
     final box = f.shownAreas.single;
     expect((box.westDeg, box.eastDeg), (10, 21));
+    expect(f.shownFolders, ['$lib/Harbour']);
   });
 
   testWidgets('no Show without a chart or a way to show', (tester) async {

@@ -22,16 +22,16 @@ import 'about_page.dart';
 import 'chart_import_controller.dart';
 import 'colours.dart';
 import 'chart_set.dart';
-import 'chart_settings_page.dart';
 import 'display_settings_page.dart';
 import 'gps_settings_page.dart';
+import 'my_charts_page.dart';
 import 'settings_deps.dart';
 import 'settings_platform.dart';
 import 'settings_summary.dart';
 import 'settings_widgets.dart';
 import 'ui_prefs.dart';
 
-/// Settings: a short list of pages (Charts, GPS, Display, Tides, Plugins
+/// Settings: a short list of pages (My charts, GPS, Display, Tides, Plugins
 /// and About), each with one grey line of what is set.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -51,6 +51,7 @@ class SettingsScreen extends StatefulWidget {
     this.downloads,
     this.network,
     this.onShowOnChart,
+    this.onShowFolder,
     this.chart,
     this.gpsOff,
     this.onTurnOnGps,
@@ -93,6 +94,9 @@ class SettingsScreen extends StatefulWidget {
   /// Move the chart to a pack's area (Get charts' "Show on chart").
   final void Function(PackBoxDto area, String? folder)? onShowOnChart;
 
+  /// A chart folder's "Show" (see [SettingsDeps.onShowFolder]).
+  final void Function(PackBoxDto area, String folder)? onShowFolder;
+
   /// Get charts beside the chart (see [SettingsDeps.chart]).
   final ChartLink Function()? chart;
 
@@ -115,7 +119,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final Future<String> _version = _platform.version();
   StreamSubscription<EngineEventDto>? _sub;
 
-  /// The rows of the Charts page: sets and folders.
+  /// The rows of My charts: sets and folders.
   int _folders = 0;
   int _plugins = 0;
 
@@ -136,6 +140,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     downloads: widget.downloads,
     network: widget.network,
     onShowOnChart: widget.onShowOnChart,
+    onShowFolder: widget.onShowFolder,
     chart: widget.chart,
     gpsOff: widget.gpsOff,
     onTurnOnGps: widget.onTurnOnGps,
@@ -255,12 +260,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
             }),
           _row(
             'charts',
-            'Charts',
+            'My charts',
             Text(
               chartsSummary(folders: _folders),
               key: const Key('settingsRowLine_charts'),
             ),
-            () => _open(ChartSettingsPage(deps: _deps)),
+            () => _open(MyChartsPage(deps: _deps)),
           ),
           _row(
             'gps',

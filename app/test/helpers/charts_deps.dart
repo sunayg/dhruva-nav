@@ -32,6 +32,7 @@ class ChartsFixture {
     hub: AlarmHub(service: FakeAlarmService(), player: FakeAlarmPlayer()),
   )..start();
   final shownAreas = <PackBoxDto>[];
+  final shownFolders = <String>[];
 
   SettingsDeps deps({
     bool android = false,
@@ -51,7 +52,12 @@ class ChartsFixture {
       platform: platform,
       tidePrefs: TidePrefsController(),
       chartImport: android ? controller : null,
-      onShowOnChart: show ? (area, _) => shownAreas.add(area) : null,
+      onShowFolder: show
+          ? (area, folder) {
+              shownAreas.add(area);
+              shownFolders.add(folder);
+            }
+          : null,
     );
   }
 

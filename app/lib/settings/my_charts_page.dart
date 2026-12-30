@@ -8,9 +8,11 @@ import '../downloads/download_screen.dart' show openJobPage;
 import '../downloads/downloads_list.dart';
 import '../downloads/get_charts_screen.dart';
 import '../downloads/network_state.dart';
+import '../downloads/pack_credit.dart';
 import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../theme.dart';
+import '../widgets/app_text.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/quiet_row.dart' show MainButton;
 import 'add_files_dialog.dart';
@@ -43,19 +45,19 @@ String? oldFolderPickerUri(String path) {
       '${Uri.encodeComponent(doc)}';
 }
 
-/// Settings › Charts: get or add charts, what is on the device and what is
-/// wrong with it. Opening it reads the chart folders
+/// Settings › My charts: get or add charts, what is on the device and what is
+/// wrong with it, and the chart credits. Opening it reads the chart folders
 /// once, so a file copied in by USB shows up.
-class ChartSettingsPage extends StatefulWidget {
-  const ChartSettingsPage({super.key, required this.deps});
+class MyChartsPage extends StatefulWidget {
+  const MyChartsPage({super.key, required this.deps});
 
   final SettingsDeps deps;
 
   @override
-  State<ChartSettingsPage> createState() => _ChartSettingsPageState();
+  State<MyChartsPage> createState() => _MyChartsPageState();
 }
 
-class _ChartSettingsPageState extends State<ChartSettingsPage> {
+class _MyChartsPageState extends State<MyChartsPage> {
   SettingsDeps get _deps => widget.deps;
   EngineApi get _api => _deps.api;
   SettingsPlatform get _platform => _deps.platform;
@@ -73,6 +75,10 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
   List<ChartSet> _sets = const [];
   List<String> _noAccess = const [];
   int _problems = 0;
+
+  /// The installed packs' credit lines. The chart only shows them for a
+  /// moment, so they are kept here to be found.
+  List<String> _credits = const [];
 
   /// The sets have been read once, so "no charts" can be said.
   bool _loaded = false;
@@ -162,7 +168,13 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     final gen = ++_gen;
     var library = _library;
     var sources = _sources;
+    var credits = _credits;
     String? failed;
+    try {
+      credits = PackCredits.listOf(await _api.installedPacks());
+    } catch (e) {
+      debugPrint('Could not read the chart credits: $e');
+    }
     try {
       library = await _api.librarySets();
       // The source list is local: only read when a download made a set.
@@ -177,6 +189,7 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     if (!mounted || gen != _gen) return;
     _library = library;
     _sources = sources;
+    _credits = credits;
     setState(() {
       _loaded = true;
       if (failed != null) _error = failed;
@@ -258,27 +271,6 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
       change,
     ),
   );
-
-  Future<void> _reload() async {
-    final go = await settingsConfirm(
-      context,
-      title: 'Reload charts?',
-      body:
-          'Use this if a chart looks wrong. Every chart is read again, which '
-          'can take a few minutes. Nothing is deleted.',
-      okLabel: 'Reload',
-      okKey: const Key('reloadOk'),
-    );
-    if (!go || !mounted) return;
-    final api = _api;
-    final platform = _android ? _deps.chartImport!.platform : null;
-    await _scan(
-      () => inChartTurn(api, () async {
-        await refreshLibraryDirs(api, platform);
-        return api.rebuildChartList();
-      }),
-    );
-  }
 
   // ---- Adding and removing ----
 
@@ -395,31 +387,9 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
     final buttonSize = Size(sizes.buttonMinWidth, sizes.button);
 
     return DhruvaPage(
-      key: const Key('chartSettingsPage'),
+      key: const Key('myChartsPage'),
       api: _api,
-      title: 'Charts',
-      actions: [
-        if (rows)
-          SizedBox(
-            width: sizes.button,
-            height: sizes.button,
-            child: PopupMenuButton<void>(
-              key: const Key('chartsMenu'),
-              tooltip: 'More',
-              padding: EdgeInsets.zero,
-              icon: const Icon(Icons.more_horiz),
-              itemBuilder: (_) => [
-                PopupMenuItem<void>(
-                  key: const Key('reloadItem'),
-                  height: sizes.button,
-                  enabled: _reading == 0,
-                  onTap: _reload,
-                  child: const Text('Reload'),
-                ),
-              ],
-            ),
-          ),
-      ],
+      title: 'My charts',
       child: SingleChildScrollView(
         padding: EdgeInsets.only(bottom: sizes.pagePad),
         child: Column(
@@ -561,13 +531,48 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
                   ],
                 ),
             ],
+            if (_credits.isNotEmpty) _creditsBlock(context),
           ],
         ),
       ),
     );
   }
 
-  /// "5 charts, 1 hidden · Official, NOAA".
+  /// The chart credits, every licence line of them.
+  Widget _creditsBlock(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      key: const Key('chartCredits'),
+      padding: EdgeInsets.fromLTRB(
+        sizes.pagePad + 8,
+        sizes.sectionGap,
+        sizes.pagePad + 8,
+        0,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            'Chart credits',
+            style: text.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+          ),
+          for (final line in [
+            ..._credits,
+            if (_credits.any((c) => c.contains('OpenStreetMap')))
+              osmLicenceNote,
+            notForNavigation,
+          ])
+            Padding(
+              padding: EdgeInsets.only(top: sizes.gapSmall),
+              child: Text(line, style: text.bodySmall),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// "5 charts, 1 hidden · Official, NOAA", or "5 charts · Hidden".
   Widget _setRow(BuildContext context, int i) {
     final set = _sets[i];
     final warning = Theme.of(context).extension<DhruvaColors>()?.warning;
@@ -581,12 +586,19 @@ class _ChartSettingsPageState extends State<ChartSettingsPage> {
         TextSpan(
           children: [
             TextSpan(text: n == 1 ? '1 chart' : '$n charts'),
-            if (set.hidden > 0)
+            if (set.hidden > 0 && set.hidden < n)
               TextSpan(
                 text: ', ${set.hidden} hidden',
                 style: TextStyle(color: warning),
               ),
-            TextSpan(text: ' · ${set.from}'),
+            if (n > 0 && set.hidden >= n) ...[
+              const TextSpan(text: ' · '),
+              TextSpan(
+                text: 'Hidden',
+                style: TextStyle(color: warning),
+              ),
+            ] else
+              TextSpan(text: ' · ${set.from}'),
             if (twin) TextSpan(text: '\n${set.path}'),
           ],
         ),
