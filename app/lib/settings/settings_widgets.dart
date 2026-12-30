@@ -108,6 +108,8 @@ Future<bool> settingsConfirm(
   final ok = await showDialog<bool>(
     context: context,
     builder: (dialog) => AlertDialog(
+      // Large text on a small phone.
+      scrollable: true,
       title: Text(title),
       content: Text(body),
       actions: [
@@ -144,6 +146,7 @@ class SettingsRow extends StatelessWidget {
     super.key,
     required this.title,
     this.line,
+    this.leading,
     required this.onTap,
   });
 
@@ -151,6 +154,9 @@ class SettingsRow extends StatelessWidget {
 
   /// The grey line under the title (any widget, so it can follow a value).
   final Widget? line;
+
+  /// A sign before the title.
+  final Widget? leading;
   final VoidCallback onTap;
 
   @override
@@ -168,6 +174,7 @@ class SettingsRow extends StatelessWidget {
           ),
           child: Row(
             children: [
+              if (leading != null) ...[leading!, SizedBox(width: sizes.gap)],
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,

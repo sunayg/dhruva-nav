@@ -50,19 +50,6 @@ String tidesSummary({required int files, required bool feet}) {
 String pluginsSummary(int installed) =>
     installed == 0 ? 'No plugins' : _count(installed, 'plugin', 'plugins');
 
-/// The grey line under Vector charts: "Safety depth 5 m · Standard".
-String vectorSummary(S52SettingsDto s) {
-  final depth = s.safetyM == s.safetyM.roundToDouble()
-      ? s.safetyM.toStringAsFixed(0)
-      : s.safetyM.toString();
-  final category = switch (s.category) {
-    DisplayCategoryDto.base => 'Base',
-    DisplayCategoryDto.standard => 'Standard',
-    DisplayCategoryDto.other => 'All',
-  };
-  return 'Safety depth $depth m · $category';
-}
-
 /// A depth in metres as the engine has it: "3", "2.75".
 String depthText(double m) {
   final t = '$m';

@@ -328,7 +328,7 @@ class _ChartGroupEditScreenState extends State<ChartGroupEditScreen> {
                   ? Padding(
                       padding: const EdgeInsets.all(24),
                       child: Text(
-                        'No charts yet. Add a chart folder in Settings.',
+                        'No charts yet. Add charts in Settings.',
                         style: theme.textTheme.titleLarge,
                       ),
                     )

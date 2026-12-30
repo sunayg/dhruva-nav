@@ -950,9 +950,7 @@ void main() {
             if (mode == ColourModeDto.night) expectNoWhite(tester, get);
             expect(find.text('Get charts'), findsOneWidget);
             // First among the ways to add charts.
-            final other = find.byKey(
-              Key(android ? 'addChartsButton' : 'addFolderButton'),
-            );
+            final other = find.byKey(const Key('addFilesButton'));
             final g = tester.getTopLeft(get);
             final o = tester.getTopLeft(other);
             expect(g.dy < o.dy || (g.dy == o.dy && g.dx < o.dx), isTrue);

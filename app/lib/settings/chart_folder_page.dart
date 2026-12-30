@@ -9,6 +9,7 @@ import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
+import 'chart_dirs.dart';
 import 'chart_group_edit_screen.dart' show normPath;
 import 'chart_import_controller.dart';
 import 'chart_import_screen.dart';
@@ -165,28 +166,17 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
       if (set.isLibrary) {
         await _api.removeLibrarySet(set.library!.path);
       } else {
-        await _refreshLibraryDirs();
-        await _api.setChartDirs([
-          for (final d in _api.chartDirs())
-            if (normPath(d) != set.path) d,
-        ]);
+        await changeChartDirs(
+          _api,
+          _deps.platform.isAndroid ? _deps.chartImport?.platform : null,
+          (dirs) => [
+            for (final d in dirs)
+              if (normPath(d) != set.path) d,
+          ],
+        );
       }
     });
     if (mounted) setState(() => _removing = false);
-  }
-
-  /// Tell the engine which Charts folders the platform has now, so an SD
-  /// card put back (or taken out) is seen by the scan. Never sent when the
-  /// platform could not say: an empty list would mark the folders as out.
-  Future<void> _refreshLibraryDirs() async {
-    final import = _deps.chartImport;
-    if (!_deps.platform.isAndroid || import == null) return;
-    try {
-      final dirs = await import.platform.libraryDirs();
-      if (dirs.isNotEmpty) await _api.setLibraryDirs(dirs);
-    } catch (e) {
-      debugPrint('Dhruva: could not refresh the Charts folders: $e');
-    }
   }
 
   Future<void> _importAgain(LibrarySetDto set) async {
