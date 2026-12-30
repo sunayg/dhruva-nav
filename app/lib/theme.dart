@@ -38,6 +38,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
     required this.tideNow,
     required this.tideMarker,
     required this.tideMarkerOutline,
+    required this.tidePast,
     required this.currentMarker,
     this.filledButtons = true,
     this.shore = ShoreColours.day,
@@ -85,6 +86,9 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
   final Color tideNow;
   final Color tideMarker;
   final Color tideMarkerOutline;
+
+  /// Events already past, in the tide sheet: greyed, still readable.
+  final Color tidePast;
   final Color currentMarker;
 
   /// Main buttons are filled. False at Night, where filled red is for
@@ -136,6 +140,7 @@ class DhruvaColors extends ThemeExtension<DhruvaColors> {
       tideFill: Color.lerp(tideFill, other.tideFill, t)!,
       tideNow: Color.lerp(tideNow, other.tideNow, t)!,
       tideMarker: Color.lerp(tideMarker, other.tideMarker, t)!,
+      tidePast: Color.lerp(tidePast, other.tidePast, t)!,
       tideMarkerOutline: Color.lerp(
         tideMarkerOutline,
         other.tideMarkerOutline,
@@ -214,9 +219,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.smallButton,
     required this.bigButton,
     required this.menuButtonMinWidth,
+    required this.menuSquareMinWidth,
     required this.shortScreen,
     required this.stripMin,
     required this.bannerMin,
+    required this.stripTextMax,
     required this.numeral,
     required this.instrumentLabel,
     required this.instrumentPadV,
@@ -231,6 +238,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
     required this.viewAreaSheetFraction,
+    required this.chartCardMaxWidth,
+    required this.chartCardRowWidth,
+    required this.chartCardMinWidth,
+    required this.chartCardRadius,
+    required this.chartCardBorder,
     required this.chartButtonWidth,
     required this.chartButtonsFloor,
     required this.offsetLabelWidth,
@@ -257,6 +269,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.tideMarker,
     required this.tideGraphHeight,
     required this.tideEventText,
+    required this.tideNowText,
+    required this.tideNowUnit,
     required this.tidePanelWidth,
     required this.pagePad,
     required this.sectionGap,
@@ -333,9 +347,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     smallButton: 48,
     bigButton: 64,
     menuButtonMinWidth: 150,
+    menuSquareMinWidth: 96,
     shortScreen: 480,
     stripMin: 56,
     bannerMin: 48,
+    stripTextMax: 220,
     numeral: 44,
     instrumentLabel: 18,
     instrumentPadV: 6,
@@ -350,6 +366,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
     viewAreaSheetFraction: 0.5,
+    chartCardMaxWidth: 440,
+    chartCardRowWidth: 360,
+    chartCardMinWidth: 160,
+    chartCardRadius: 14,
+    chartCardBorder: 2,
     chartButtonWidth: 176,
     chartButtonsFloor: 420,
     offsetLabelWidth: 72,
@@ -376,6 +397,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     tideMarker: 48,
     tideGraphHeight: 220,
     tideEventText: 22,
+    tideNowText: 46,
+    tideNowUnit: 20,
     tidePanelWidth: 420,
     pagePad: 16,
     sectionGap: 24,
@@ -452,9 +475,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     smallButton: 40,
     bigButton: 48,
     menuButtonMinWidth: 130,
+    menuSquareMinWidth: 88,
     shortScreen: 480,
     stripMin: 40,
     bannerMin: 40,
+    stripTextMax: 200,
     numeral: 40,
     instrumentLabel: 14,
     instrumentPadV: 2,
@@ -469,6 +494,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
     viewAreaSheetFraction: 0.5,
+    chartCardMaxWidth: 400,
+    chartCardRowWidth: 320,
+    chartCardMinWidth: 140,
+    chartCardRadius: 10,
+    chartCardBorder: 2,
     chartButtonWidth: 148,
     chartButtonsFloor: 360,
     offsetLabelWidth: 64,
@@ -495,6 +525,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     tideMarker: 40,
     tideGraphHeight: 160,
     tideEventText: 16,
+    tideNowText: 40,
+    tideNowUnit: 18,
     tidePanelWidth: 360,
     pagePad: 12,
     sectionGap: 16,
@@ -587,9 +619,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The main button of a bar (route editing Done).
   final double bigButton;
 
-  /// The least width of an action button in the menu. The menu puts as many
-  /// buttons in a row as fit at this width.
+  /// The least width of an action button in the menu, with the icon beside
+  /// its label: buttons that wrap keep to it.
   final double menuButtonMinWidth;
+
+  /// The least width of an action button with the icon over its label: the
+  /// menu's buttons are one row where each gets this much.
+  final double menuSquareMinWidth;
 
   /// A screen shorter than this (a phone held sideways) is short: the menu
   /// puts the place rows first, so they are in view.
@@ -598,6 +634,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// Minimum heights of the anchor strip and the GPS-off banner.
   final double stripMin;
   final double bannerMin;
+
+  /// The widest a strip's words go beside its button; the button goes under
+  /// them where both do not fit.
+  final double stripTextMax;
 
   /// Instrument strip.
   final double numeral;
@@ -637,6 +677,15 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// How much of the chart the panel that picks an area from the view
   /// covers.
   final double viewAreaSheetFraction;
+
+  /// The "No charts yet" card on the chart: its widest, the width from which
+  /// its words and buttons share a row (grows with the text size), the
+  /// narrowest it is shown at, and its corner and outline.
+  final double chartCardMaxWidth;
+  final double chartCardRowWidth;
+  final double chartCardMinWidth;
+  final double chartCardRadius;
+  final double chartCardBorder;
 
   /// A button on the chart is this wide.
   final double chartButtonWidth;
@@ -701,6 +750,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double tideMarker;
   final double tideGraphHeight;
   final double tideEventText;
+
+  /// The height or speed now, large, and its unit, in the tide sheet.
+  final double tideNowText;
+  final double tideNowUnit;
   final double tidePanelWidth;
 
   /// Settings-style pages (Tide data): the page's padding, the gap between
@@ -918,6 +971,7 @@ abstract final class DhruvaTheme {
         tideNow: Color(0xFFC00060),
         tideMarker: Color(0xFF0B6E8A),
         tideMarkerOutline: Color(0xFF000000),
+        tidePast: Color(0xFF55564F),
         currentMarker: Color(0xFF8A3B00),
       ),
     ),
@@ -950,6 +1004,7 @@ abstract final class DhruvaTheme {
         tideNow: Color(0xFFE07030),
         tideMarker: Color(0xFF7FB0A0),
         tideMarkerOutline: Color(0xFF000000),
+        tidePast: Color(0xFFAD9871),
         currentMarker: Color(0xFFE0A050),
         shore: ShoreColours.dusk,
       ),
@@ -983,6 +1038,7 @@ abstract final class DhruvaTheme {
         tideNow: nightRed,
         tideMarker: nightRed,
         tideMarkerOutline: _black,
+        tidePast: Color(0xFF900000),
         currentMarker: nightRed,
         filledButtons: false,
         shore: ShoreColours.night,

@@ -22,6 +22,7 @@ use s57_writer::{BUOY, CellSpec, write_cell};
 use tempfile::TempDir;
 
 const M_COVR: u8 = 1;
+const LIGHTS: u8 = 5;
 const BOYLAT: u8 = 6;
 const CATCOV: u8 = 12;
 const RECDAT: u8 = 6;
@@ -697,6 +698,25 @@ fn save_during_rescan_is_not_lost() {
         "{there:?}"
     );
     assert_eq!(e.cm93_adjusted_areas(&f.set), 1);
+}
+
+/// A CM93 buoy with a light object on its place that says nothing about the
+/// light, and no depth: nothing is guessed.
+#[test]
+fn cm93_pick_says_nothing_it_is_not_told() {
+    let index = home_index();
+    let mut w = cell_writer(index, false);
+    let p = w.point2d(32000, 32000);
+    w.object(BOYLAT, 1, &le(&[p]), &[]);
+    w.object(LIGHTS, 1, &le(&[p]), &[]);
+    let f = fixture(&[(rel(index, '0'), w.bytes())], false);
+    let e = open(&f);
+    let o = pick(&e, buoy_at(index), 16.0);
+    let main = &o.objects[o.main.expect("a main object")];
+    assert_eq!(main.class, "BOYLAT", "{o:?}");
+    assert_eq!(main.kind, "Buoy");
+    assert!(main.light_lines.is_empty());
+    assert_eq!(o.depth, None);
 }
 
 #[test]

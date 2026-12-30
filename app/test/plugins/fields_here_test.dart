@@ -211,7 +211,11 @@ void main() {
               child: TextButton(
                 onPressed: () => showChartObjectsSheet(
                   context,
-                  ObjectsAtDto(cell: cell, objects: objects),
+                  ObjectsAtDto(
+                    cell: cell,
+                    objects: objects,
+                    main: objects.isEmpty ? null : 0,
+                  ),
                   fields: [
                     for (final b in fieldBlocks(weather, w.units)) ('Buoys', b),
                   ],
@@ -227,7 +231,7 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    eachVariant('the values sit above the objects, under the plugin\'s name', (
+    eachVariant('the values sit under the object, under the plugin\'s name', (
       tester,
       v,
     ) async {
@@ -239,8 +243,10 @@ void main() {
       final weather = tester.getRect(
         find.byKey(const Key('fieldsHere_org.example.buoys')),
       );
-      final objects = tester.getRect(find.text('Gong 4'));
-      expect(weather.bottom, lessThanOrEqualTo(objects.top));
+      final title = tester.getRect(find.text('Gong 4'));
+      expect(title.bottom, lessThanOrEqualTo(weather.top));
+      final details = tester.getRect(find.text('Details'));
+      expect(weather.bottom, lessThanOrEqualTo(details.top));
       final footer = tester.getRect(find.byKey(const Key('fieldsFooter')));
       final lastLine = tester.getRect(find.byKey(const Key('fieldValue_Rain')));
       expect(footer.top, greaterThanOrEqualTo(lastLine.bottom));
@@ -272,7 +278,7 @@ void main() {
         weather: _sailing,
       );
       expect(find.text('Buoys'), findsOneWidget);
-      expect(find.text('Chart objects'), findsNothing);
+      expect(find.text('Details'), findsNothing);
     });
   });
 
@@ -287,7 +293,11 @@ void main() {
         ),
       );
       api.pointValues = _sailing;
-      api.objectsAtResult = const ObjectsAtDto(cell: _cell, objects: [_buoy]);
+      api.objectsAtResult = const ObjectsAtDto(
+        cell: _cell,
+        objects: [_buoy],
+        main: 0,
+      );
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -310,7 +320,11 @@ void main() {
       tester,
     ) async {
       api.fieldsError = StateError('no weather');
-      api.objectsAtResult = const ObjectsAtDto(cell: _cell, objects: [_buoy]);
+      api.objectsAtResult = const ObjectsAtDto(
+        cell: _cell,
+        objects: [_buoy],
+        main: 0,
+      );
       tester.view.physicalSize = const Size(800, 1200);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);

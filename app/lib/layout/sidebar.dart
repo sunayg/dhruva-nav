@@ -331,8 +331,14 @@ double sidebarFloor(DhruvaSizes sizes) =>
     sizes.tapFloor;
 
 /// The words and icon of the Centre button, here and over the chart. [old]:
-/// there is only a last position, not the boat's place now.
-(String, IconData) centreLook({required bool following, required bool old}) {
+/// there is only a last position, not the boat's place now. [noFix]: there
+/// has never been one, and the button is off.
+(String, IconData) centreLook({
+  required bool following,
+  required bool old,
+  bool noFix = false,
+}) {
+  if (noFix) return ('No position', Icons.location_disabled);
   if (old) return ('Last position', Icons.gps_off);
   return following
       ? ('Following boat', Icons.my_location)
@@ -346,6 +352,7 @@ class Sidebar extends StatefulWidget {
     required this.onCentre,
     required this.following,
     this.old = false,
+    this.noFix = false,
     required this.menu,
     required this.folded,
     required this.onFolded,
@@ -355,6 +362,9 @@ class Sidebar extends StatefulWidget {
 
   /// The MOB button was held long enough.
   final VoidCallback onMob;
+
+  /// There has never been a position (see [centreLook]).
+  final bool noFix;
   final VoidCallback onCentre;
 
   /// Whether the chart follows the boat.
@@ -491,6 +501,7 @@ class _SidebarState extends State<Sidebar> {
     final (centreLabel, centreIcon) = centreLook(
       following: widget.following,
       old: widget.old,
+      noFix: widget.noFix,
     );
 
     // The same widget, under a global key, whether the sidebar is open or
@@ -558,7 +569,9 @@ class _SidebarState extends State<Sidebar> {
                                   height: sizes.tapFloor,
                                 ),
                                 padding: EdgeInsets.zero,
-                                onPressed: widget.onCentre,
+                                onPressed: widget.noFix
+                                    ? null
+                                    : widget.onCentre,
                                 icon: Icon(centreIcon),
                               ),
                               IconButton(
@@ -604,7 +617,7 @@ class _SidebarState extends State<Sidebar> {
                     Expanded(
                       child: OutlinedButton.icon(
                         key: const Key('centreButton'),
-                        onPressed: widget.onCentre,
+                        onPressed: widget.noFix ? null : widget.onCentre,
                         style: OutlinedButton.styleFrom(
                           minimumSize: Size(sizes.tapFloor, sizes.bigButton),
                         ),

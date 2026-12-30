@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_gps_access.dart';
 
 Position pos({
   double speed = 3.0,
@@ -99,7 +100,7 @@ void main() {
       intervals = [];
       gps = DeviceGps(
         api,
-        permission: () async => null,
+        access: FakeGpsAccess(),
         positions: (interval) {
           intervals.add(interval);
           final c = StreamController<Position>();
@@ -136,7 +137,7 @@ void main() {
       feeds.last.onCancel = () => cancelled = true;
       feeds.last.addError(const LocationServiceDisabledException());
       await tester.pump();
-      expect(gps.off.value, contains('Location is turned off'));
+      expect(gps.off.value, GpsOff.locationOff);
       expect(cancelled, isTrue, reason: 'the old stream is let go');
 
       await tester.pump(const Duration(seconds: 1));
@@ -157,7 +158,7 @@ void main() {
     // `GpsSource.kt` does.
     DeviceGps offGps(bool Function() locationOff) => DeviceGps(
       api,
-      permission: () async => null,
+      access: FakeGpsAccess(),
       positions: (interval) {
         final c = StreamController<Position>();
         if (locationOff()) c.addError(const LocationServiceDisabledException());
@@ -177,7 +178,7 @@ void main() {
       gps = offGps(() => locationOff);
       await gps.start();
       await tester.pump(const Duration(seconds: 90));
-      expect(gps.off.value, contains('Location is turned off'));
+      expect(gps.off.value, GpsOff.locationOff);
 
       locationOff = false;
       await tester.pump(DeviceGps.maxBackOff);
@@ -202,14 +203,14 @@ void main() {
       // the reason stays on the chart: never silence, never a give-up.
       await gps.stop();
       gps = offGps(() => true);
-      final offValues = <String?>[];
+      final offValues = <GpsOff?>[];
       gps.off.addListener(() => offValues.add(gps.off.value));
       await gps.start();
       await tester.pump(const Duration(minutes: 4));
       final before = feeds.length;
       await tester.pump(const Duration(minutes: 1));
       expect(api.pushed, isEmpty);
-      expect(gps.off.value, contains('Location is turned off'));
+      expect(gps.off.value, GpsOff.locationOff);
       expect(offValues, isNot(contains(null)), reason: 'never shown as on');
       expect(
         feeds.length - before,
@@ -274,10 +275,7 @@ void main() {
       await gps.start();
       feeds.last.addError(PlatformException(code: 'precise'));
       await tester.pump();
-      expect(
-        gps.off.value,
-        'Precise location is off: turn it on for Dhruva in Android settings',
-      );
+      expect(gps.off.value, GpsOff.imprecise);
       await tester.pump(const Duration(seconds: 1));
       expect(feeds, hasLength(2), reason: 'still retries');
     });
@@ -287,23 +285,164 @@ void main() {
       await gps.start();
       expect(intervals, [const Duration(seconds: 5)]);
     });
+  });
 
-    testWidgets('permission_refused_says_so_and_does_not_retry', (
-      tester,
-    ) async {
+  // Android is asked for the permission only after "Turn on".
+  group('permission', () {
+    late FakeEngineApi api;
+    late FakeGpsAccess access;
+    late List<StreamController<Position>> feeds;
+    late DeviceGps gps;
+
+    setUp(() {
+      api = FakeEngineApi();
+      feeds = [];
+      access = FakeGpsAccess(permission: GpsPermission.denied);
       gps = DeviceGps(
         api,
-        permission: () async => 'Location permission refused',
+        access: access,
         positions: (interval) {
           final c = StreamController<Position>();
           feeds.add(c);
           return c.stream;
         },
       );
+    });
+    tearDown(() async {
+      await gps.stop();
+      await api.close();
+    });
+
+    testWidgets('never_asked_start_does_not_ask_and_says_off', (tester) async {
       await gps.start();
       await tester.pump(const Duration(minutes: 5));
-      expect(gps.off.value, 'Location permission refused');
+      expect(access.calls, isEmpty);
+      expect(gps.off.value, GpsOff.notAllowed);
       expect(feeds, isEmpty);
+    });
+
+    testWidgets('turn_on_asks_and_starts', (tester) async {
+      await gps.start();
+      await gps.turnOn();
+      expect(access.calls, ['request']);
+      expect(gps.off.value, isNull);
+      feeds.single.add(pos());
+      await tester.pump();
+      expect(api.pushed, hasLength(1));
+    });
+
+    testWidgets('refused_once_stays_off_and_can_be_asked_again', (
+      tester,
+    ) async {
+      access.answer = GpsPermission.denied;
+      await gps.start();
+      await gps.turnOn();
+      expect(gps.off.value, GpsOff.notAllowed);
+      expect(feeds, isEmpty);
+      await gps.turnOn();
+      expect(access.calls, ['request', 'request']);
+    });
+
+    testWidgets('refused_for_good_then_opens_the_app_page', (tester) async {
+      access.answer = GpsPermission.deniedForever;
+      await gps.start();
+      await gps.turnOn();
+      expect(gps.off.value, GpsOff.refused);
+      await gps.turnOn();
+      expect(access.calls, ['request', 'app']);
+      // Android's check only says "denied": the kind is not forgotten.
+      await gps.recheck();
+      expect(gps.off.value, GpsOff.refused);
+      expect(feeds, isEmpty);
+    });
+
+    testWidgets('location_off_opens_location_settings', (tester) async {
+      access.isLocationOn = false;
+      await gps.start();
+      expect(gps.off.value, GpsOff.locationOff);
+      await gps.turnOn();
+      expect(access.calls, ['location']);
+      expect(feeds, isEmpty);
+    });
+
+    testWidgets('back_from_location_settings_offers_the_permission', (
+      tester,
+    ) async {
+      access.isLocationOn = false;
+      await gps.start();
+      access.isLocationOn = true;
+      await gps.recheck();
+      expect(gps.off.value, GpsOff.notAllowed);
+      expect(access.calls, isEmpty, reason: 'never asks by itself');
+    });
+
+    testWidgets('location_on_again_is_taken_at_once_on_resume', (tester) async {
+      access.permission = GpsPermission.granted;
+      access.isLocationOn = false;
+      await gps.start();
+      feeds.last.addError(const LocationServiceDisabledException());
+      await tester.pump();
+      expect(gps.off.value, GpsOff.locationOff);
+      await gps.recheck();
+      expect(feeds, hasLength(1), reason: 'still off');
+      access.isLocationOn = true;
+      await gps.recheck();
+      expect(feeds, hasLength(2), reason: 'no wait for the retry');
+      expect(gps.off.value, isNull);
+      await tester.pump(const Duration(seconds: 10));
+      expect(feeds.where((c) => c.hasListener), hasLength(1));
+    });
+
+    testWidgets('already_allowed_starts_without_asking', (tester) async {
+      access.permission = GpsPermission.granted;
+      await gps.start();
+      expect(access.calls, isEmpty);
+      expect(gps.off.value, isNull);
+      expect(feeds, hasLength(1));
+      await gps.recheck();
+      expect(feeds, hasLength(1), reason: 'a working feed is left alone');
+    });
+
+    testWidgets('back_from_the_app_page_starts_by_itself', (tester) async {
+      access.answer = GpsPermission.deniedForever;
+      await gps.start();
+      await gps.turnOn();
+      access.permission = GpsPermission.granted;
+      await gps.recheck();
+      expect(gps.off.value, isNull);
+      expect(feeds, hasLength(1));
+      await gps.recheck();
+      expect(feeds, hasLength(1), reason: 'one stream');
+    });
+
+    test('linux_has_no_permission_to_ask', () {
+      expect(
+        DeviceGpsAccess.permissionFrom(
+          LocationPermission.unableToDetermine,
+          platform: TargetPlatform.linux,
+        ),
+        GpsPermission.granted,
+      );
+      expect(
+        DeviceGpsAccess.permissionFrom(
+          LocationPermission.unableToDetermine,
+          platform: TargetPlatform.android,
+        ),
+        GpsPermission.denied,
+      );
+    });
+
+    test('one_button_for_each_kind', () {
+      String? button(GpsOff k, {bool linux = false}) =>
+          gpsOffWords(k, linux: linux).button;
+      expect(button(GpsOff.notAllowed), 'Turn on');
+      expect(button(GpsOff.locationOff), 'Turn on');
+      expect(button(GpsOff.refused), 'Settings');
+      expect(button(GpsOff.imprecise), 'Settings');
+      expect(button(GpsOff.stopped), isNull, reason: 'it retries itself');
+      for (final k in GpsOff.values) {
+        expect(button(k, linux: true), 'Set up');
+      }
     });
   });
 }

@@ -5,6 +5,7 @@
 /// or step back): every time shown is an elapsed time the engine gave.
 library;
 
+import '../gps/gps_off.dart';
 import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 import '../widgets/bearing_text.dart';
@@ -349,27 +350,14 @@ bool mobAtMark(MobStateDto s, {bool stale = false}) {
   return !doubtful && g.distanceNm * _mPerNm <= mobAtMarkM;
 }
 
-/// The device GPS's words for location being off (DeviceGps).
-const _locationOff = 'Location is turned off on this device';
+/// Why there is no bearing to a mark that has a position: why the device
+/// GPS is off, else that it is still looking.
+String mobNoGpsText(GpsOff? gpsOff) =>
+    gpsOff == null ? mobWaitingForGpsText : gpsOffSentence(gpsOff);
 
-/// Why there is no bearing to a mark that has a position: the device GPS's
-/// reason if it gave one, else that it is still looking.
-String mobNoGpsText(String? gpsOff) => switch (gpsOff) {
-  null => mobWaitingForGpsText,
-  _locationOff => 'Location is off on this device.',
-  final why => why.endsWith('.') ? why : '$why.',
-};
-
-/// Why the mark has no position. Location is called off only when [gpsOff]
-/// (the device GPS's reason) says so.
-String mobNoPositionReason(String? gpsOff, int ageS) {
-  if (gpsOff == _locationOff) {
-    return 'No position. Location is off on this device.';
-  }
-  if (gpsOff != null) {
-    final why = gpsOff.endsWith('.') ? gpsOff : '$gpsOff.';
-    return 'No position. $why';
-  }
+/// Why the mark has no position, with the reason only when [gpsOff] says so.
+String mobNoPositionReason(GpsOff? gpsOff, int ageS) {
+  if (gpsOff != null) return 'No position. ${gpsOffSentence(gpsOff)}';
   return ageS >= mobGiveUpAfterS
       ? 'No position.'
       : 'No position yet. Looking for GPS.';

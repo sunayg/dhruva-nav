@@ -8,6 +8,7 @@
 
 import 'dart:async';
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/layout/places.dart';
@@ -96,11 +97,11 @@ void main() {
   });
 
   late FakeEngineApi api;
-  late ValueNotifier<String?> gpsOff;
+  late ValueNotifier<GpsOff?> gpsOff;
 
   setUp(() {
     api = FakeEngineApi();
-    gpsOff = ValueNotifier<String?>(null);
+    gpsOff = ValueNotifier<GpsOff?>(null);
   });
   tearDown(() => api.close());
 
@@ -203,17 +204,20 @@ void main() {
           expect(_readout, findsOneWidget);
 
           // No engine event: only the GPS-off reason changes.
-          gpsOff.value = 'Location is off';
+          gpsOff.value = GpsOff.locationOff;
           await _settle(tester);
           expectOld(tester);
-          expect(find.text('NO DEVICE GPS — Location is off'), findsOneWidget);
+          expect(
+            find.text(linux ? 'No GPS found' : 'GPS is off'),
+            findsOneWidget,
+          );
           expect(_noPosition, findsNothing);
           await mouse.moveBy(const Offset(10, 0));
           await tester.pump();
           expect(_readout, findsNothing);
 
           await openMenu(tester);
-          expect(find.text('GPS position is out of date'), findsOneWidget);
+          expect(find.byKey(const Key('menuNeedsGps')), findsOneWidget);
           await tester.tap(find.byKey(const Key('menuMarkHere')));
           await _settle(tester);
           expect(api.savedWaypoints, isEmpty);
@@ -221,7 +225,7 @@ void main() {
           gpsOff.value = null;
           await _settle(tester);
           expect(_boat, findsOneWidget);
-          expect(find.text('GPS position is out of date'), findsNothing);
+          expect(find.byKey(const Key('menuNeedsGps')), findsNothing);
         });
 
         run('quiet_gps_and_recovery', (tester) async {
@@ -229,11 +233,11 @@ void main() {
           api.emitFix(_fix());
           await _settle(tester);
           await openMenu(tester);
-          expect(find.text('GPS position is out of date'), findsNothing);
+          expect(find.byKey(const Key('menuNeedsGps')), findsNothing);
 
           api.emitPositionOld();
           await _settle(tester);
-          expect(find.text('GPS position is out of date'), findsOneWidget);
+          expect(find.byKey(const Key('menuNeedsGps')), findsOneWidget);
           if (!wide) {
             await tester.binding.handlePopRoute();
             await _settle(tester);
@@ -285,7 +289,7 @@ void main() {
             ),
           );
           api.emitFix(_fix(source: FixSourceDto.simulator));
-          gpsOff.value = 'Location is off';
+          gpsOff.value = GpsOff.locationOff;
           await _settle(tester);
           expect(_value(tester, 'sogValue'), '5.0');
           expect(_boat, findsOneWidget);
@@ -305,9 +309,9 @@ void main() {
           expect(_position, findsNothing);
           expect(_lastPos, findsNothing);
           expect(_noPosition, findsNothing);
-          expect(centre('Following boat'), findsOneWidget);
+          expect(centre('No position'), findsOneWidget);
           await openMenu(tester);
-          expect(find.text('No GPS position'), findsOneWidget);
+          expect(find.byKey(const Key('menuNeedsGps')), findsOneWidget);
         });
 
         run('following_a_route', (tester) async {

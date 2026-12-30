@@ -12,8 +12,11 @@ import '../theme.dart';
 /// A tapped spot. Each tap makes its own, so an older sheet closing cannot
 /// take a newer marker away.
 class TapSpot {
-  TapSpot(this.at);
+  TapSpot(this.at, {this.ringed = true});
   final LatLng at;
+
+  /// Whether the chart draws the ring here.
+  final bool ringed;
 
   /// The chart stopped following the boat to uncover this spot.
   bool wasFollowing = false;

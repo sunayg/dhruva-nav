@@ -13,7 +13,8 @@ use std::time::Instant;
 use common::{FakeClock, config, drain, fix_at, open, v4_folder};
 use dhruva_core::LatLon;
 use dhruva_engine::{
-    AnchorState, Engine, EngineError, EngineEvent, MobActive, MobState, OpenHooks, SplitStep,
+    AnchorState, DataStoreCause, Engine, EngineError, EngineEvent, MobActive, MobState, OpenHooks,
+    SplitStep,
 };
 use dhruva_s52::{DisplayCategory, S52Settings};
 use rusqlite::{Connection, OptionalExtension};
@@ -2315,6 +2316,61 @@ fn main_locked_at_open_watches_first() {
     assert_eq!(e.data_store_error(), None);
     assert_eq!(e.list_waypoints().unwrap().len(), 1);
     releaser.join().unwrap();
+}
+
+/// The cause the app is given while main is down.
+fn down_cause(e: &Engine) -> Option<DataStoreCause> {
+    e.data_store_error().map(|err| err.cause)
+}
+
+#[test]
+fn damaged_main_says_damaged() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    assert_eq!(down_cause(&e), Some(DataStoreCause::Damaged));
+    assert!(e.data_store_error().unwrap().can_start_new);
+}
+
+#[test]
+fn newer_main_says_another_cause() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    Connection::open(main_path(&dir))
+        .unwrap()
+        .pragma_update(None, "user_version", 999)
+        .unwrap();
+    let e = open_broken(&dir, &clock);
+    let err = e.data_store_error().expect("main is unavailable");
+    assert_eq!(err.cause, DataStoreCause::Other);
+    assert!(!err.can_start_new);
+}
+
+#[test]
+fn locked_main_says_opening_then_in_use_and_comes_back_by_itself() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    let main_lock = lock(&main_path(&dir));
+    let e = Engine::open(config(dir.path(), &clock)).unwrap();
+    // The first try still waits on the lock (5 s; `open` waits 600 ms).
+    assert_eq!(down_cause(&e), Some(DataStoreCause::Opening));
+    assert!(!e.data_store_error().unwrap().can_start_new);
+    e.set_data_retry(std::time::Duration::from_millis(100));
+    let rx = e.subscribe();
+    common::timing::wait_until("the first try to end", || {
+        down_cause(&e) != Some(DataStoreCause::Opening)
+    });
+    let err = e.data_store_error().expect("main is locked");
+    assert_eq!(err.cause, DataStoreCause::InUse);
+    assert!(!err.can_start_new);
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert_eq!(e.data_store_error(), None);
+    // The app was told both.
+    let events = common::drain(&rx);
+    assert!(events.contains(&dhruva_engine::EngineEvent::DataStore(Some(err))));
+    assert!(events.contains(&dhruva_engine::EngineEvent::DataStore(None)));
 }
 
 #[test]

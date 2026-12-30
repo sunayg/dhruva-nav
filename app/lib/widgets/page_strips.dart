@@ -45,6 +45,15 @@ class ChartStripsLink extends ChangeNotifier {
   /// it again do nothing.
   bool get anchorOnTop => top != null && _anchorPages.contains(top);
 
+  final _gpsPages = <Object>{};
+
+  /// Settings › GPS is open: the strip's "Set up" must not open it again.
+  bool get gpsPageOpen => _gpsPages.isNotEmpty;
+
+  void gpsPageIn(Object page) => _gpsPages.add(page);
+
+  void gpsPageOut(Object page) => _gpsPages.remove(page);
+
   /// Something only the chart knows changed (a chart-only strip came or
   /// went). While the tree is building the app is told after the frame.
   void changed() {

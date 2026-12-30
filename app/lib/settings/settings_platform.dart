@@ -8,6 +8,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 /// The folder picker is not available here (on Linux it needs a running
@@ -76,6 +78,9 @@ abstract class SettingsPlatform {
 
   /// App version from pubspec, e.g. "1.0.0".
   Future<String> version();
+
+  /// Open Android's battery optimisation page. False if it would not open.
+  Future<bool> openBatterySettings();
 }
 
 class DefaultSettingsPlatform implements SettingsPlatform {
@@ -251,4 +256,14 @@ class DefaultSettingsPlatform implements SettingsPlatform {
 
   @override
   Future<String> version() async => (await PackageInfo.fromPlatform()).version;
+
+  @override
+  Future<bool> openBatterySettings() async {
+    try {
+      return await FlutterForegroundTask.openIgnoreBatteryOptimizationSettings();
+    } catch (e) {
+      debugPrint('Dhruva: battery settings not opened: $e');
+      return false;
+    }
+  }
 }

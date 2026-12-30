@@ -8,6 +8,7 @@ import '../downloads/downloads_controller.dart';
 import '../downloads/get_charts_screen.dart' show ChartLink;
 import '../downloads/network_state.dart';
 import '../engine/engine_api.dart';
+import '../gps/gps_off.dart';
 import '../tides/tide_prefs.dart';
 import 'chart_import_controller.dart';
 import 'settings_platform.dart';
@@ -32,6 +33,8 @@ class SettingsDeps {
     this.network,
     this.onShowOnChart,
     this.chart,
+    this.gpsOff,
+    this.onTurnOnGps,
   });
 
   final EngineApi api;
@@ -69,4 +72,8 @@ class SettingsDeps {
   /// Get charts beside the chart: its view, and where to draw outlines.
   /// Asked for when Get charts opens, so the view is the current one.
   final ChartLink Function()? chart;
+
+  /// Why the device GPS is off, and the button that can put it right.
+  final ValueListenable<GpsOff?>? gpsOff;
+  final VoidCallback? onTurnOnGps;
 }

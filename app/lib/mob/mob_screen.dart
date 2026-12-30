@@ -11,6 +11,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../gps/gps_off.dart';
 import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
@@ -37,7 +38,7 @@ class MobOverlay extends StatefulWidget {
   final ValueListenable<BearingMode>? bearings;
 
   /// Why the device GPS is off, if it is (DeviceGps.off).
-  final ValueListenable<String?>? gpsOff;
+  final ValueListenable<GpsOff?>? gpsOff;
 
   /// Start placing mark [id] by hand: shrink the screen and pick on the chart.
   final void Function(String id)? onPlaceByHand;
@@ -331,7 +332,7 @@ class MobScreen extends StatefulWidget {
 
   final MobWatch mob;
   final ValueListenable<BearingMode>? bearings;
-  final ValueListenable<String?>? gpsOff;
+  final ValueListenable<GpsOff?>? gpsOff;
   final void Function(String id)? onPlaceByHand;
 
   /// Told the result of a clear that worked.

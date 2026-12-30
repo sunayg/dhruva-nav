@@ -172,7 +172,8 @@ use uuid::Uuid;
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
 use crate::chart_problem::{CM93_SKIPPED, OPEN_FAILED, VECTOR_FAILED};
 use crate::data_slot::{
-    Aux, DataSlot, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE, open_main,
+    Aux, DataSlot, DataStoreCause, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE,
+    open_main,
 };
 use crate::error::EngineError;
 use crate::folder_order::{FolderFacts, effective_order, merge_moved};
@@ -193,8 +194,10 @@ use crate::safety_store::{
     META_LOST, SAFETY_FILE, SafetyOpenError, SafetySlot, SafetyStore,
 };
 use crate::store::Store;
+use crate::tapped::{is_notice, kind, light_lines, main_and_depth, metres, same_place};
 use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
 use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
+use dhruva_s57::Geometry;
 
 type Result<T> = std::result::Result<T, EngineError>;
 
@@ -236,6 +239,29 @@ pub struct ChartObject {
     /// For a CM93 object: the index in [`ObjectsAt::areas`] of the data
     /// area it lies in; `None` for any other object.
     pub area: Option<usize>,
+    /// What a person calls it: `Red buoy`, or else [`Self::class_name`].
+    pub kind: String,
+    /// The lights at a point object's place, each as on a paper chart
+    /// (`Fl R 4s 4M`); empty when unlit.
+    pub light_lines: Vec<String>,
+    /// The depth range of a depth or dredged area (DRVAL1, DRVAL2), metres.
+    pub depth_min_m: Option<f64>,
+    pub depth_max_m: Option<f64>,
+    /// VALSOU, metres: a sounding's depth, or the depth over a wreck, rock
+    /// or obstruction.
+    pub sounding_m: Option<f64>,
+    /// A danger or a rule about the place (wreck, rock, obstruction,
+    /// caution or restricted area): told even when the tap was for
+    /// something else.
+    pub notice: bool,
+}
+
+/// The depth at a tapped point, metres. `max_m` equals `min_m` for one
+/// sounding and is `None` when the chart gives only the least depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthRange {
+    pub min_m: f64,
+    pub max_m: Option<f64>,
 }
 
 /// The cell the objects come from.
@@ -285,6 +311,11 @@ pub struct ObjectsAt {
     pub objects: Vec<ChartObject>,
     /// The CM93 areas the objects refer to (by [`ChartObject::area`]).
     pub areas: Vec<Cm93AreaInfo>,
+    /// The index in `objects` of the one the tap was for; `None` in open
+    /// water, where the depth says it.
+    pub main: Option<usize>,
+    /// The depth at the point; `None` when the chart does not say.
+    pub depth: Option<DepthRange>,
 }
 
 /// Shown with a cell some of whose updates could not be applied.
@@ -809,6 +840,22 @@ pub enum ViewCoverage {
     Off { folders: Vec<(PathBuf, String)> },
     /// No chart of the active group covers the point.
     Nothing,
+}
+
+/// The first zoom at which a chart is expected under the middle of the view:
+/// see [`Engine::chart_card`]. At zoom 10 the screen is about 1:575,000 at
+/// the equator (a phone shows some 20 to 35 nm across): coastal charts are
+/// about this scale or closer. Further out, an empty middle of the view is
+/// most often just open sea.
+pub const CHART_EXPECTED_ZOOM: u8 = 10;
+
+/// The card at the top of a chart with nothing to show but the base map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartCard {
+    /// No chart is loaded at all.
+    NoCharts,
+    /// Charts are loaded, but none covers the middle of the view.
+    NoChartHere,
 }
 
 /// The chart folder a chart belongs to: the deepest of `folders` (the
@@ -1747,6 +1794,7 @@ fn opening_error() -> DataStoreError {
     DataStoreError {
         message: OPENING_MESSAGE.to_string(),
         can_start_new: false,
+        cause: DataStoreCause::Opening,
     }
 }
 
@@ -2334,6 +2382,14 @@ fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> Cha
             .collect(),
         text,
         area: None,
+        kind: kind(f, object_class_name(&f.class).unwrap_or(&f.class)),
+        light_lines: Vec::new(),
+        depth_min_m: metres(f, "DRVAL1"),
+        depth_max_m: metres(f, "DRVAL2"),
+        sounding_m: depth_m
+            .filter(|d| d.is_finite())
+            .or_else(|| metres(f, "VALSOU")),
+        notice: is_notice(&f.class),
     }
 }
 
@@ -3373,6 +3429,8 @@ impl Engine {
             cell: None,
             objects: Vec::new(),
             areas: Vec::new(),
+            main: None,
+            depth: None,
         };
         if !(at.lat.is_finite() && at.lon.is_finite() && zoom.is_finite()) {
             return Ok(nothing);
@@ -3434,6 +3492,11 @@ impl Engine {
                             continue;
                         };
                         let mut o = chart_object(f, p.depth_m, folder);
+                        if let Geometry::Point(at) = f.geometry
+                            && let Some(c) = cells.get(p.cell)
+                        {
+                            o.light_lines = light_lines(f, c.1.features_in(&same_place(at)));
+                        }
                         if let Some(a) = f.area
                             && let Some(ca) = cell.cell.areas.get(usize::from(a))
                         {
@@ -3452,10 +3515,13 @@ impl Engine {
                         }
                         objects.push(o);
                     }
+                    let (main, depth) = main_and_depth(&objects);
                     ObjectsAt {
                         cell: Some(cell_summary(&cell.meta)),
                         objects,
                         areas,
+                        main,
+                        depth,
                     }
                 }
             }
@@ -4581,6 +4647,34 @@ impl Engine {
             folder,
             bounds,
         }
+    }
+
+    /// Which card, if any, the chart shows at `at`, zoom `z` (see
+    /// [`ChartCard`]). Base maps are not charts. A chart covering `at` that
+    /// is switched off, hidden or outside the active group is still loaded
+    /// there: no card (the group or switched-off message says why). `None`
+    /// until the first scan has been installed, so nothing flashes while the
+    /// charts are read.
+    pub fn chart_card(&self, at: LatLon, z: u8) -> Option<ChartCard> {
+        let c = lock(&self.inner.charts);
+        if !c.scanned {
+            return None;
+        }
+        let mut charts = c
+            .catalog
+            .charts()
+            .into_iter()
+            .filter(|i| i.kind != ChartKind::Basemap)
+            .peekable();
+        if charts.peek().is_none() {
+            return Some(ChartCard::NoCharts);
+        }
+        if z < CHART_EXPECTED_ZOOM
+            || charts.any(|i| i.bounds.contains(at) && !c.failed_cells.contains(&i.path))
+        {
+            return None;
+        }
+        Some(ChartCard::NoChartHere)
     }
 
     // CM93 offsets.
@@ -9055,6 +9149,13 @@ impl Engine {
         self.inner.tides.stations_in(bounds, at.timestamp(), max)
     }
 
+    /// The last position if it is usable and not old.
+    fn current_pos(&self) -> Option<LatLon> {
+        self.last_fix()
+            .filter(|f| usable_for_nav(f) && !self.position_is_old())
+            .map(|f| f.pos)
+    }
+
     /// The curve and events of a station, and its distance (nm) and bearing
     /// (deg true) from the last usable fix, if there is one and it is not old.
     pub fn tide_prediction(
@@ -9063,13 +9164,19 @@ impl Engine {
         from: DateTime<Utc>,
         to: DateTime<Utc>,
     ) -> Result<(dhruva_tides::Prediction, Option<(f64, f64)>)> {
-        let from_pos = self
-            .last_fix()
-            .filter(|f| usable_for_nav(f) && !self.position_is_old())
-            .map(|f| f.pos);
         self.inner
             .tides
-            .prediction(id, from.timestamp(), to.timestamp(), from_pos)
+            .prediction(id, from.timestamp(), to.timestamp(), self.current_pos())
+    }
+
+    /// A station at `at` ("now" for its sheet) with its next turn, and its
+    /// distance (nm) and bearing (deg true) as in `tide_prediction`.
+    pub fn tide_now(
+        &self,
+        id: &str,
+        at: DateTime<Utc>,
+    ) -> Result<(dhruva_tides::TideNow, Option<(f64, f64)>)> {
+        self.inner.tides.now(id, at.timestamp(), self.current_pos())
     }
 
     /// The UTC start and end of a calendar day in the station's own zone.

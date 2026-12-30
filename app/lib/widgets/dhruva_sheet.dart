@@ -10,10 +10,12 @@ import 'side_strips.dart';
 
 /// A modal bottom sheet with the MOB hold button in its header, so man
 /// overboard is never out of reach. Every sheet in the app goes through here.
+/// The [title] shares that row, and stays there while the body scrolls.
 /// A body that does not scroll gets a scroll view (see [bodyScrolls]).
 Future<T?> showDhruvaSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
+  String? title,
   bool isScrollControlled = false,
   BoxConstraints? constraints,
 
@@ -31,12 +33,14 @@ Future<T?> showDhruvaSheet<T>({
   final inSidebar = openSheetInSidebar<T>(
     context,
     builder,
+    title: title,
     bodyScrolls: bodyScrolls,
   );
   if (inSidebar != null) return inSidebar;
   return _showSheet<T>(
     context: context,
     builder: builder,
+    title: title,
     isScrollControlled: isScrollControlled,
     constraints: constraints,
     bodyScrolls: bodyScrolls,
@@ -48,6 +52,7 @@ Future<T?> showDhruvaSheet<T>({
 Future<T?> _showSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
+  required String? title,
   required bool isScrollControlled,
   required BoxConstraints? constraints,
   required bool bodyScrolls,
@@ -64,18 +69,7 @@ Future<T?> _showSheet<T>({
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (MobScope.maybeOf(sheet) != null &&
-          SidebarScope.maybeOf(sheet) == null)
-        Padding(
-          padding: EdgeInsets.only(
-            right: DhruvaSizes.of(sheet).gap,
-            bottom: DhruvaSizes.of(sheet).gapSmall,
-          ),
-          child: const Align(
-            alignment: Alignment.centerRight,
-            child: MobHeaderButton(),
-          ),
-        ),
+      _SheetHeader(title: title),
       Flexible(
         child: bodyScrolls
             ? builder(sheet)
@@ -84,6 +78,130 @@ Future<T?> _showSheet<T>({
     ],
   ),
 );
+
+/// A sheet's one header row: the title, and the MOB button where the sheet
+/// has its own. The MOB button stays at the top of the row, whatever the
+/// title's length.
+class _SheetHeader extends StatelessWidget {
+  const _SheetHeader({required this.title});
+
+  final String? title;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final mob =
+        MobScope.maybeOf(context) != null &&
+        SidebarScope.maybeOf(context) == null;
+    final title = this.title;
+    if (title == null && !mob) return const SizedBox.shrink();
+    return Padding(
+      padding: EdgeInsets.only(
+        left: sizes.gapLarge * 1.5,
+        right: mob ? sizes.gap : sizes.gapLarge * 1.5,
+        bottom: sizes.gapSmall,
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.end,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (title != null)
+            Expanded(
+              child: ConstrainedBox(
+                // One line sits level with the middle of the button.
+                constraints: BoxConstraints(
+                  minHeight: mob ? sizes.mobButton : 0,
+                ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  heightFactor: 1,
+                  child: SheetTitle(title),
+                ),
+              ),
+            ),
+          if (mob) ...[
+            if (title != null) SizedBox(width: sizes.gap),
+            const MobHeaderButton(),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// A sheet's title: two lines at most, one on a short screen (a phone held
+/// sideways). Very large text stops growing here. Both leave the sheet's
+/// content some room under the title.
+class SheetTitle extends StatelessWidget {
+  const SheetTitle(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => MediaQuery.withClampedTextScaling(
+    maxScaleFactor: 1.5,
+    child: Text(
+      text,
+      key: const Key('sheetTitle'),
+      maxLines:
+          MediaQuery.sizeOf(context).height <
+              DhruvaSizes.of(context).shortScreen
+          ? 1
+          : 2,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.headlineSmall,
+    ),
+  );
+}
+
+/// Says, once laid out and again when [child] changes size, what part of
+/// the screen the bottom sheet around it covers when it has slid in. Says nothing outside one.
+class SheetCovers extends StatefulWidget {
+  const SheetCovers({super.key, required this.onCovers, required this.child});
+
+  final void Function(Rect sheet)? onCovers;
+  final Widget child;
+
+  @override
+  State<SheetCovers> createState() => _SheetCoversState();
+}
+
+class _SheetCoversState extends State<SheetCovers> {
+  @override
+  void initState() {
+    super.initState();
+    _measure();
+  }
+
+  void _measure() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final sheet = context.findAncestorStateOfType<State<BottomSheet>>();
+      final box = sheet?.context.findRenderObject();
+      if (box is! RenderBox || !box.hasSize) return;
+      final screen = MediaQuery.sizeOf(context).height;
+      // It slides up from below, so only its height and sides are final.
+      widget.onCovers?.call(
+        Rect.fromLTWH(
+          box.localToGlobal(Offset.zero).dx,
+          screen - box.size.height,
+          box.size.width,
+          box.size.height,
+        ),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      NotificationListener<SizeChangedLayoutNotification>(
+        onNotification: (_) {
+          _measure();
+          return true;
+        },
+        child: SizeChangedLayoutNotifier(child: widget.child),
+      );
+}
 
 /// [showModalBottomSheet], but clear of the chart page's strip column when
 /// the strips are beside the chart (see [SideStripsInset]): the sheet

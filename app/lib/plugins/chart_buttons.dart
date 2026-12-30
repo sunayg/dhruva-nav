@@ -133,6 +133,7 @@ class ChartButtons extends StatelessWidget {
   void _showRest(BuildContext context, List<ChartButtonDto> rest) {
     final sizes = DhruvaSizes.of(context);
     showDhruvaSheet<void>(
+      title: 'More',
       context: context,
       builder: (sheet) => SafeArea(
         child: Padding(
