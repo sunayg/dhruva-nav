@@ -286,9 +286,27 @@ sent. The app knows these:
 | `chart` = a layer's id | a `Rows` | A tap on a feature of that layer with a row's id picks the row, and opens the panel if it is closed |
 | `look` = `row` | a `Position` or `DateTime` | Draws it as a list row; the whole row picks |
 | `look` = `time` | a `DateTime` | Asks only the time; the day stays |
+| `look` = `when` | a `DateTime` | Draws the whole choice of a time: a day, a time, any date |
+| `now` = `yes` or `no` | a `DateTime` with `look` = `when` | Adds "Now" and "Pick a time" above; `yes` picks Now |
+| `first` = `HH:MM` | a `DateTime` with `now` | "Pick a time" starts at this time tomorrow (06:00 without it) |
+| `until` = UTC milliseconds | a `DateTime` with `look` = `when` | No day button after this moment's day |
 | `look` = `chips` | a `Choice` | Shows chips that wrap, for any number of options |
 
 A `DateTime` may have both `look` = `row` and `look` = `time`.
+
+**Times are the app's job.** A plugin cannot know the user's time zone, so it
+never works out "tomorrow", a day or a clock time itself. It sends a moment
+(`utc_ms`) and gets a moment back (`SetDateTime`). The app shows and picks
+every `DateTime` in the zone of the user's times: the device's, or UTC if they
+chose that, and then it says UTC. For the same reason, write times in a panel
+as typed cells, never as text.
+
+With `look` = `when` the days are today and up to nine more. Another day keeps
+the clock time, also over a change to or from summer time; a clock time that a
+day does not have moves on. With `now`, a press on "Now" sends the present
+moment: take a moment within 60 seconds of your own clock as Now, and send
+`now` = `yes` back. "Pick a time" sends tomorrow at `first`. Without these
+hints the field is still a date and time that can be picked.
 
 **Picking a row from the chart.** Give the `Rows` the hint `chart` = the id of
 one of your layers, and give each feature of that layer the id of its row. A
