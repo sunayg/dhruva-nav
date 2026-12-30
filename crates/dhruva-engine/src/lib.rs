@@ -28,7 +28,7 @@ mod track_writer;
 pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
-pub use data_slot::DataStoreError;
+pub use data_slot::{DataStoreCause, DataStoreError};
 pub use dhruva_charts::Drawn;
 pub use dhruva_download::sources::SourceList;
 pub use dhruva_s57::Prim;

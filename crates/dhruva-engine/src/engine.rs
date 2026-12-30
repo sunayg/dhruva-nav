@@ -171,7 +171,8 @@ use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
 use crate::data_slot::{
-    Aux, DataSlot, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE, open_main,
+    Aux, DataSlot, DataStoreCause, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE,
+    open_main,
 };
 use crate::error::EngineError;
 use crate::folder_order::{FolderFacts, effective_order, merge_moved};
@@ -1576,6 +1577,7 @@ fn opening_error() -> DataStoreError {
     DataStoreError {
         message: OPENING_MESSAGE.to_string(),
         can_start_new: false,
+        cause: DataStoreCause::Opening,
     }
 }
 

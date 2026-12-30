@@ -7298,6 +7298,7 @@ mod tests {
             dhruva_engine::DataStoreError {
                 message: "broken".into(),
                 can_start_new: true,
+                cause: dhruva_engine::DataStoreCause::Damaged,
             },
         )));
         assert_eq!(d.kind, EngineEventKind::DataStore);
