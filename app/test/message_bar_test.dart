@@ -124,13 +124,15 @@ void main() {
     await settle(tester);
   }
 
-  /// A long press drops a mark: a message with Undo.
+  /// Add mark, from the menu of a place: a message with Undo.
   Future<void> dropMark(WidgetTester tester) async {
     final map = tester.widget<FlutterMap>(find.byType(FlutterMap));
     map.options.onLongPress!(
       TapPosition(Offset.zero, Offset.zero),
       const LatLng(18.92, 72.83),
     );
+    await settle(tester);
+    await tester.tap(find.byKey(const Key('placeAddMark')));
     await settle(tester);
   }
 
