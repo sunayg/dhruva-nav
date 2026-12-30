@@ -3785,3 +3785,27 @@ fn renamed_route_during_mob_keeps_its_progress() {
     e.push_fix(fix_at(at(15.55), &clock));
     assert_eq!(e.follow_status().unwrap().next_name, "B");
 }
+
+#[test]
+fn a_stored_live_mob_track_goes_on_after_a_locked_safety_file_opens() {
+    for persons in [false, true] {
+        let (dir, clock, e) = setup();
+        let mine = persons.then(|| e.start_track("mine").unwrap());
+        e.mark_mob();
+        let id = e.recording_track().expect("a track records");
+        assert!(mine.is_none_or(|m| m == id));
+        assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+        drop(e);
+        let releaser = hold_safety_lock(&dir, 6);
+        let e = Engine::open(config(dir.path(), &clock)).unwrap();
+        assert!(state_lost(&active(e.mob_state())));
+        releaser.join().unwrap();
+        e.set_safety_retry(std::time::Duration::from_millis(100));
+        assert!(e.wait_for_safety_open(std::time::Duration::from_secs(NEW_FILE_SECS)));
+        assert_eq!(e.recording_track(), Some(id), "persons: {persons}");
+        assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+        assert_eq!(main_setting(&dir, "recording_track"), Some(id.to_string()));
+        let kept = safety_value(&dir, "mob_track").expect("kept");
+        assert!(kept.contains(&id.to_string()), "{kept}");
+    }
+}

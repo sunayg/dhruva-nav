@@ -1999,3 +1999,131 @@ fn corrupt_backup_and_unreadable_database_mob_is_state_lost_with_a_copy() {
     );
     assert!(dir.path().join("data").join("mob.json.bad").exists());
 }
+
+// ---- The man overboard track over restarts (#336) ----
+
+#[test]
+fn restarts_during_a_mob_go_on_with_the_same_mob_track() {
+    let (dir, clock, e) = setup();
+    e.mark_mob();
+    let id = e.recording_track().expect("a track records");
+    e.rename_track(id, "Search").unwrap();
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(id));
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(id));
+    let tracks = e.list_tracks().unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(e.get_track(id).unwrap().name, "Search");
+}
+
+#[test]
+fn a_persons_track_from_before_the_press_records_after_a_restart() {
+    let (dir, clock, e) = setup();
+    let mine = e.start_track("Passage").unwrap();
+    e.mark_mob();
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(mine));
+    assert_eq!(e.list_tracks().unwrap().len(), 1, "no MOB track");
+}
+
+#[test]
+fn press_before_main_opens_keeps_the_persons_track_to_resume() {
+    let (dir, clock, e) = setup();
+    let mine = e.start_track("Passage").unwrap();
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    drop(e);
+    let held = lock_main(&dir);
+    let e = open(config(dir.path(), &clock));
+    e.set_data_retry(std::time::Duration::from_millis(100));
+    assert!(e.data_store_error().is_some(), "main is held");
+    e.mark_mob();
+    let ours = e.recording_track().expect("a MOB track");
+    unlock(held);
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(30)));
+    assert_eq!(e.recording_track(), Some(ours));
+    let resume = |dir: &TempDir| {
+        let j: serde_json::Value =
+            serde_json::from_str(&read_setting(dir, "mob_track").expect("saved")).unwrap();
+        j["resume"].as_str().map(String::from)
+    };
+    assert_eq!(resume(&dir), Some(mine.to_string()));
+    assert!(e.flush_tracks(std::time::Duration::from_secs(10)));
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(ours));
+    assert_eq!(resume(&dir), Some(mine.to_string()));
+}
+
+#[test]
+fn a_track_the_person_starts_during_a_mob_is_the_one_that_goes_on() {
+    let (dir, clock, e) = setup();
+    e.mark_mob();
+    let first = e.recording_track().unwrap();
+    let mine = e.start_track("Mine").unwrap();
+    let e = restart(&dir, &clock, e);
+    assert_eq!(e.recording_track(), Some(mine));
+    e.stop_track().unwrap();
+    let e = restart(&dir, &clock, e);
+    let new = e.recording_track().expect("a new MOB track");
+    assert!(new != mine && new != first);
+    assert!(e.get_track(new).unwrap().name.starts_with("MOB "));
+}
+
+#[test]
+fn deleting_the_recording_mob_track_does_not_bring_it_back() {
+    let (dir, clock, e) = setup();
+    e.mark_mob();
+    let first = e.recording_track().unwrap();
+    e.delete_track(first).unwrap();
+    assert_eq!(e.recording_track(), None);
+    let e = restart(&dir, &clock, e);
+    let new = e.recording_track().expect("a new MOB track");
+    assert_ne!(new, first);
+    assert_eq!(e.list_tracks().unwrap().len(), 1);
+}
+
+#[test]
+fn unreadable_or_missing_track_key_still_restores_the_mob_and_records() {
+    for junk in [Some("{not json"), Some("{\"id\": 3}"), None] {
+        let (dir, clock, e) = setup();
+        e.mark_mob();
+        let first = e.recording_track().unwrap();
+        drop(e);
+        match junk {
+            Some(j) => write_setting(&dir, "mob_track", j),
+            None => {
+                rusqlite::Connection::open(db_path(&dir))
+                    .unwrap()
+                    .execute("DELETE FROM state WHERE key = 'mob_track'", [])
+                    .unwrap();
+            }
+        }
+        let e = open(config(dir.path(), &clock));
+        assert!(active(e.mob_state()).sounding, "{junk:?}");
+        let new = e.recording_track().expect("a track records");
+        assert_ne!(new, first);
+        let e = restart(&dir, &clock, e);
+        assert_eq!(e.recording_track(), Some(new), "{junk:?}");
+    }
+}
+
+#[test]
+fn a_failing_track_key_write_never_fails_the_press_or_the_save() {
+    let (dir, clock, e) = setup();
+    refuse_key(&dir, "mob_track", true);
+    let a = active(e.mark_mob());
+    assert_eq!(a.marks.len(), 1);
+    assert_eq!(a.save_error, None);
+    assert!(read_setting(&dir, "mob").is_some(), "the MOB is saved");
+    assert_eq!(read_setting(&dir, "mob_track"), None);
+    assert!(e.recording_track().is_some());
+    tick_for(&e, &clock, 12);
+    assert_eq!(active(e.mob_state()).save_error, None);
+    e.stop_track().unwrap();
+    e.start_track("Mine").unwrap();
+    assert_eq!(active(e.mob_state()).save_error, None);
+    refuse_key(&dir, "mob_track", false);
+    tick_for(&e, &clock, 12);
+    let mine = e.recording_track().unwrap().to_string();
+    assert!(read_setting(&dir, "mob_track").unwrap().contains(&mine));
+}
