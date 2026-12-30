@@ -210,7 +210,8 @@ class AnchorWatch extends ChangeNotifier {
 
   /// While the engine holds GpsLost or PoorAccuracy: the distance of the
   /// latest good fix since, if it was outside the circle (see
-  /// [alarmReason]). Cleared by every anchor state change.
+  /// [alarmReason]). Cleared by every anchor state change, except a new
+  /// distance or bearing of the same held alarm.
   double? outsideM;
 
   bool get armed => state.kind != AnchorStateKind.disarmed;
@@ -441,7 +442,11 @@ class AnchorWatch extends ChangeNotifier {
   }
 
   void _apply(AnchorStateDto s) {
-    if (s != state) outsideM = null;
+    if (s.kind != state.kind ||
+        s.sinceMs != state.sinceMs ||
+        s.accuracyM != state.accuracyM) {
+      outsideM = null;
+    }
     state = s;
     if (s.kind == AnchorStateKind.disarmed) {
       hasFix = false;

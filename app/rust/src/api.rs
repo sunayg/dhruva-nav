@@ -278,9 +278,10 @@ pub enum AnchorStateKind {
 }
 
 /// Anchor watch state. Which fields are set depends on `kind`:
-/// Watching: `distance_m`, `bearing_deg`; Dragging: `distance_m`;
+/// Watching and Dragging: `distance_m`, `bearing_deg`;
 /// GpsLost: `since_ms`; PoorAccuracy: `accuracy_m` (`None` when the GPS
-/// reported no usable accuracy).
+/// reported no usable accuracy). GpsLost and PoorAccuracy also carry the
+/// last good `distance_m` and `bearing_deg`, if there was a good fix.
 #[derive(Debug, Clone)]
 pub struct AnchorStateDto {
     pub kind: AnchorStateKind,
@@ -319,17 +320,33 @@ impl From<AnchorState> for AnchorStateDto {
                 d.distance_m = Some(distance_m);
                 d.bearing_deg = Some(bearing_deg);
             }
-            AnchorState::Dragging { distance_m } => {
+            AnchorState::Dragging {
+                distance_m,
+                bearing_deg,
+            } => {
                 d.kind = AnchorStateKind::Dragging;
                 d.distance_m = Some(distance_m);
+                d.bearing_deg = Some(bearing_deg);
             }
-            AnchorState::GpsLost { since } => {
+            AnchorState::GpsLost {
+                since,
+                distance_m,
+                bearing_deg,
+            } => {
                 d.kind = AnchorStateKind::GpsLost;
                 d.since_ms = Some(since.timestamp_millis());
+                d.distance_m = distance_m;
+                d.bearing_deg = bearing_deg;
             }
-            AnchorState::PoorAccuracy { accuracy_m } => {
+            AnchorState::PoorAccuracy {
+                accuracy_m,
+                distance_m,
+                bearing_deg,
+            } => {
                 d.kind = AnchorStateKind::PoorAccuracy;
                 d.accuracy_m = known_accuracy(accuracy_m);
+                d.distance_m = distance_m;
+                d.bearing_deg = bearing_deg;
             }
             AnchorState::NotOnThisDevice => d.kind = AnchorStateKind::NotOnThisDevice,
         }
@@ -6429,7 +6446,11 @@ mod tests {
     #[test]
     fn unknown_poor_accuracy_is_none() {
         for a in [f64::MAX, f64::INFINITY, f64::NAN] {
-            let d = AnchorStateDto::from(AnchorState::PoorAccuracy { accuracy_m: a });
+            let d = AnchorStateDto::from(AnchorState::PoorAccuracy {
+                accuracy_m: a,
+                distance_m: None,
+                bearing_deg: None,
+            });
             assert_eq!(d.kind, AnchorStateKind::PoorAccuracy);
             assert!(d.is_alarm);
             assert_eq!(d.accuracy_m, None, "{a}");
@@ -6437,8 +6458,34 @@ mod tests {
         let d = AnchorStateDto::from(AnchorState::NotOnThisDevice);
         assert_eq!(d.kind, AnchorStateKind::NotOnThisDevice);
         assert!(d.is_alarm);
-        let d = AnchorStateDto::from(AnchorState::PoorAccuracy { accuracy_m: 45.0 });
+        let d = AnchorStateDto::from(AnchorState::PoorAccuracy {
+            accuracy_m: 45.0,
+            distance_m: Some(30.0),
+            bearing_deg: Some(10.0),
+        });
         assert_eq!(d.accuracy_m, Some(45.0));
+        assert_eq!((d.distance_m, d.bearing_deg), (Some(30.0), Some(10.0)));
+    }
+
+    #[test]
+    fn anchor_alarms_carry_the_distance_and_bearing_to_show() {
+        let d = AnchorStateDto::from(AnchorState::Dragging {
+            distance_m: 80.0,
+            bearing_deg: 45.0,
+        });
+        assert_eq!((d.distance_m, d.bearing_deg), (Some(80.0), Some(45.0)));
+        let d = AnchorStateDto::from(AnchorState::GpsLost {
+            since: Utc::now(),
+            distance_m: Some(20.0),
+            bearing_deg: Some(90.0),
+        });
+        assert_eq!((d.distance_m, d.bearing_deg), (Some(20.0), Some(90.0)));
+        let d = AnchorStateDto::from(AnchorState::GpsLost {
+            since: Utc::now(),
+            distance_m: None,
+            bearing_deg: None,
+        });
+        assert_eq!((d.distance_m, d.bearing_deg), (None, None));
     }
 
     #[test]
