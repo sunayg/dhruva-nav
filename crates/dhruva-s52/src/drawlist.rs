@@ -179,7 +179,8 @@
 //! rings, so a hole in its coverage is not cut) and the `ClipOut`s of
 //! raster charts more detailed than the next cell: a raster's `ClipOut`
 //! comes just before the first cell coarser than it, so it never cuts a
-//! cell as detailed as it or more. Then (if any `ClipOut` came before) a
+//! cell as detailed as it or more (where a clip made for a finer cell must
+//! not cut a coarser one, a `ClipReset` and the clips again). Then (if any `ClipOut` came before) a
 //! `ClipReset`; then every Symbol and Text. So no coarse area paints over
 //! a finer cell's label that sticks out past its coverage. Labels under a
 //! finer cell's coverage or a more detailed raster are left out by the

@@ -231,7 +231,15 @@ class OpenPlaceMenu {
     required this.found,
     required this.sheet,
     required this.alarms,
+    this.onBoat = false,
+    this.gpsOld = false,
   });
+
+  /// The boat itself was held: [at] is its fix then.
+  final bool onBoat;
+
+  /// The boat drawn there is not where it is now: nothing snaps to it.
+  final bool gpsOld;
 
   /// Where the ring is.
   final TapSpot spot;

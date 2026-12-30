@@ -320,6 +320,7 @@ fn a_route_check_does_not_depend_on_the_tile_drawn() {
             },
             px_per_mm: LOGICAL_PX_PER_MM,
             clip_out: Vec::new(),
+            cell_scales: Vec::new(),
         };
         let refs: Vec<&dhruva_s57::PreparedCell> = cells.iter().map(|c| &**c).collect();
         let list = build_draw_list(&refs, &req, Library::builtin());

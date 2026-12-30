@@ -165,6 +165,7 @@ fn list_of(
         settings: settings.clone(),
         px_per_mm: ppm,
         clip_out: Vec::new(),
+        cell_scales: Vec::new(),
     };
     build_draw_list(&[&c], &req, lib())
 }
@@ -177,6 +178,7 @@ fn empty_list(source: CellSource, settings: &S52Settings, scale: f64) -> DrawLis
         settings: settings.clone(),
         px_per_mm: ppm,
         clip_out: Vec::new(),
+        cell_scales: Vec::new(),
     };
     build_draw_list(&[&c], &req, lib())
 }
@@ -421,6 +423,8 @@ fn tap_finds_the_hidden(row: Row) {
         px_per_mm: ppm,
         settings: standard(),
         clip_out: Vec::new(),
+        cell_scales: Vec::new(),
+        cell_ranks: Vec::new(),
     };
     let got = pick(&[&c], &req, lib());
     assert!(!got.is_empty(), "a tap found no {class}");
@@ -556,6 +560,7 @@ fn depth_figures_stay_full_size() {
         },
         px_per_mm: ppm,
         clip_out: Vec::new(),
+        cell_scales: Vec::new(),
     };
     let list = build_draw_list(&[&c], &req, lib());
     let got = sizes(&list);
@@ -586,6 +591,8 @@ fn a_tap_gives_the_same_hits_whatever_the_symbol_size() {
             px_per_mm: ppm,
             settings: standard(),
             clip_out: Vec::new(),
+            cell_scales: Vec::new(),
+            cell_ranks: Vec::new(),
         };
         pick(&[&c], &req, lib())
             .iter()
@@ -639,6 +646,7 @@ fn lighthouse_in(
         settings: s.clone(),
         px_per_mm: ppm,
         clip_out: Vec::new(),
+        cell_scales: Vec::new(),
     };
     build_draw_list(&[&c], &req, lib())
 }
@@ -746,6 +754,7 @@ fn a_major_lights_text_gives_way_to_other_texts() {
             settings: s.clone(),
             px_per_mm: ppm,
             clip_out: Vec::new(),
+            cell_scales: Vec::new(),
         };
         light_texts(&build_draw_list(&[&c], &req, lib()))
     };
@@ -766,6 +775,7 @@ fn a_bridge_clearance_comes_before_a_major_lights_text() {
             settings: s.clone(),
             px_per_mm: ppm,
             clip_out: Vec::new(),
+            cell_scales: Vec::new(),
         };
         build_draw_list(&[&c], &req, lib())
             .items

@@ -8,9 +8,11 @@ import '../widgets/dhruva_page.dart';
 import '../widgets/segments.dart';
 import 'magnetic_section.dart';
 import 'settings_deps.dart';
+import 'settings_widgets.dart';
 import 'ui_prefs.dart';
 
-/// Settings › Display: the size, bearings and magnetic variation.
+/// Settings › Display: Auto colours, the size, bearings and magnetic
+/// variation.
 class DisplaySettingsPage extends StatelessWidget {
   const DisplaySettingsPage({super.key, required this.deps});
 
@@ -30,6 +32,21 @@ class DisplaySettingsPage extends StatelessWidget {
       child: ListView(
         padding: EdgeInsets.all(sizes.pagePad),
         children: [
+          if (deps.colours case final colours?) ...[
+            ListenableBuilder(
+              listenable: colours,
+              builder: (context, _) => settingsSwitchRow(
+                context,
+                theme,
+                switchKey: const Key('autoColoursSwitch'),
+                title: 'Auto colours',
+                subtitle: 'Day, Dusk and Night by the sun',
+                value: colours.auto,
+                onChanged: colours.setAuto,
+              ),
+            ),
+            SizedBox(height: sizes.sectionGap),
+          ],
           Text('Size', style: heading),
           SizedBox(height: sizes.gapSmall),
           _sizes(context),

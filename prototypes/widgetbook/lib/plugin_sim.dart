@@ -29,6 +29,7 @@ class PluginApi extends FakeEngineApi {
       manifest: PluginManifestDto(
         id: sim.id,
         name: sim.name,
+        icon: sim.icon,
         version: '0.1.0',
         api: '0.1.0',
         author: 'Prototype',
@@ -123,6 +124,9 @@ class PluginApi extends FakeEngineApi {
 abstract class SimPlugin {
   String get id;
   String get name;
+
+  /// The icon name its manifest would give.
+  String? get icon => null;
   String get panel => 'main';
   String get title => '';
   List<PermissionDto> get permissions => const [PermissionDto.network];

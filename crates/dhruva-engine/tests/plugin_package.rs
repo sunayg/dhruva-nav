@@ -681,6 +681,184 @@ fn api_too_old() {
     );
 }
 
+/// A package for `api` whose manifest has `extra` after the fixed lines.
+fn with_api(api: &str, extra: &str) -> Vec<u8> {
+    pkg_with_manifest(&manifest_with(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        api,
+        "MIT",
+        extra,
+        &[("plugin.wasm", COMPONENT)],
+    ))
+}
+
+/// Things a later Dhruva may add to `plugin.toml`.
+const FROM_LATER: &[&str] = &[
+    "later = \"x\"\n",
+    "[appearance]\ncolour = \"red\"\n",
+    "[permissions]\nteleport = \"x\"\n",
+    "[permissions]\nposition = { why = \"x\", every_s = 5 }\n",
+    "[permissions]\nnetwork = \"x\"\n[network]\nhosts = [\"a.example.org\"]\nmax_kib = 1\n",
+    "memory_mib = 4096\n",
+];
+
+/// The API version is read first: a plugin of another version is not called
+/// broken for holding what this build does not know.
+#[test]
+fn another_api_is_said_before_anything_else_is_judged() {
+    for extra in FROM_LATER {
+        assert_eq!(
+            open_package(&with_api("0.3.0", extra)).unwrap_err(),
+            PackageError::ApiTooNew("0.3.0".parse().unwrap()),
+            "{extra}"
+        );
+        assert_eq!(
+            open_package(&with_api("0.1.0", extra)).unwrap_err(),
+            PackageError::ApiTooOld,
+            "{extra}"
+        );
+    }
+}
+
+/// With no readable `api`, the strict read reports the file as before.
+#[test]
+fn an_unreadable_api_leaves_the_strict_read_to_report() {
+    let good = manifest(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.3.0",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    for (from, to) in [
+        ("api = \"0.3.0\"\n", ""),
+        ("api = \"0.3.0\"", "api = 3"),
+        ("api = \"0.3.0\"", "api = \"three\""),
+        ("api = \"0.3.0\"", "api = \"0.3.0"),
+    ] {
+        let r = open_package(&pkg_with_manifest(&good.replace(from, to)));
+        assert!(
+            matches!(r, Err(PackageError::BadManifest(_))),
+            "{to:?}: {r:?}"
+        );
+    }
+}
+
+/// A top-level key or table added later is skipped, and grants nothing.
+#[test]
+fn an_unknown_top_level_key_is_skipped_and_grants_nothing() {
+    let base = "memory_mib = 32\n[permissions]\nnetwork = \"x\"\n\
+                [network]\nhosts = [\"a.example.org\"]\n";
+    let want = open_package(&with_api("0.2.0", base)).unwrap().manifest;
+    for extra in [
+        format!("later = \"x\"\n{base}"),
+        format!("memory_mb = 1000\n{base}"),
+        format!("{base}[appearance]\ncolour = \"red\"\n"),
+        format!("{base}[more.permissions]\nposition = \"x\"\n[[more.hosts]]\nname = \"b.org\"\n"),
+    ] {
+        let got = open_package(&with_api("0.2.0", &extra))
+            .unwrap_or_else(|e| panic!("{e}: {extra}"))
+            .manifest;
+        assert_eq!(got, want, "{extra}");
+    }
+}
+
+/// The icon is a name of 1 to 32 of a-z, 0-9 and '-', a letter first.
+#[test]
+fn an_icon_name_is_read() {
+    let long = "a".repeat(32);
+    for name in ["a", "wind", "chart-line", "moon2", "no-such-icon", &long] {
+        let extra = format!("icon = \"{name}\"\n");
+        let m = open_package(&with_api("0.2.0", &extra)).unwrap().manifest;
+        assert_eq!(m.icon.as_deref(), Some(name));
+    }
+    assert_eq!(
+        open_package(&with_api("0.2.0", "")).unwrap().manifest.icon,
+        None
+    );
+}
+
+/// Anything else counts as no icon. It never refuses the package.
+#[test]
+fn a_bad_icon_counts_as_none() {
+    let long = format!("icon = \"{}\"\n", "a".repeat(33));
+    for extra in [
+        "icon = \"\"\n",
+        "icon = \"Wind\"\n",
+        "icon = \"2moons\"\n",
+        "icon = \"-wind\"\n",
+        "icon = \"wind.svg\"\n",
+        "icon = \"chart_line\"\n",
+        "icon = \"wind \"\n",
+        "icon = \"w\\u00efnd\"\n",
+        &long,
+        "icon = 3\n",
+        "icon = true\n",
+        "icon = 1979-05-27\n",
+        "icon = [\"wind\"]\n",
+        "icon = { name = \"wind\" }\n",
+        "[icon]\nname = \"wind\"\n",
+    ] {
+        let m = open_package(&with_api("0.2.0", extra))
+            .unwrap_or_else(|e| panic!("{e}: {extra}"))
+            .manifest;
+        assert_eq!(m.icon, None, "{extra}");
+    }
+}
+
+/// Inside `[permissions]` and `[network]` nothing is skipped: it could be a
+/// limit the author relies on.
+#[test]
+fn an_unknown_key_in_permissions_or_network_is_refused() {
+    for extra in [
+        "[permissions]\nteleport = \"x\"\n",
+        "[permissions]\nnetwork = \"x\"\n[network]\nhosts = [\"a.example.org\"]\nmax_kib = 1\n",
+    ] {
+        let r = open_package(&with_api("0.2.0", extra));
+        assert!(
+            matches!(r, Err(PackageError::BadManifest(_))),
+            "{extra}: {r:?}"
+        );
+    }
+}
+
+/// The signature covers the exact bytes, unknown keys included.
+#[test]
+fn a_signature_covers_an_unknown_key() {
+    let sk = key(3);
+    let m = manifest_with(
+        "org.example.a",
+        "A",
+        "1.0.0",
+        "0.2.0",
+        "MIT",
+        "later = \"one\"\n",
+        &[("plugin.wasm", COMPONENT)],
+    );
+    let (sig, pubf) = minisign(&sk, m.as_bytes(), true);
+    let pack = |m: &str| {
+        zip_of(&[
+            ("plugin.toml", m.as_bytes()),
+            ("plugin.wasm", COMPONENT),
+            ("plugin.toml.minisig", sig.as_bytes()),
+            ("plugin.toml.pub", pubf.as_bytes()),
+        ])
+    };
+    assert_eq!(
+        verify(&open_package(&pack(&m)).unwrap()),
+        Ok(Signature::Signed {
+            key: sk.verifying_key().to_bytes()
+        })
+    );
+    let changed = m.replace("later = \"one\"", "later = \"two\"");
+    assert_eq!(
+        verify(&open_package(&pack(&changed)).unwrap()),
+        Err(PackageError::BadSignature)
+    );
+}
+
 #[test]
 fn bad_manifests() {
     let ok = |extra: &str, id: &str, ver: &str, lic: &str| {
@@ -728,7 +906,13 @@ fn bad_manifests() {
         ok("memory_mib = 0\n", "org.example.a", "1.0.0", "MIT"),
         ok("memory_mib = 2000\n", "org.example.a", "1.0.0", "MIT"),
         ok("storage_mib = 5000\n", "org.example.a", "1.0.0", "MIT"),
-        ok("unknown_key = 1\n", "org.example.a", "1.0.0", "MIT"),
+        // A limit or permission this build does not know is never skipped.
+        ok(
+            "[permissions]\nnetwork = \"x\"\n[network]\nhosts = [\"a.example.org\"]\nmax_kib = 1\n",
+            "org.example.a",
+            "1.0.0",
+            "MIT",
+        ),
         "this is = not [ toml".to_string(),
         String::new(),
     ];

@@ -3,6 +3,7 @@
 pub mod anchor;
 mod chart_problem;
 mod checkpoint;
+mod colours;
 mod data_slot;
 pub mod downloads;
 pub mod drafts;
@@ -32,8 +33,10 @@ pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use chart_problem::{ChartProblem, chart_problem};
+pub use colours::{ColoursAsk, ColoursNow, HandColour, PlaceFrom};
 pub use data_slot::{DataStoreCause, DataStoreError};
 pub use dhruva_charts::Drawn;
+pub use dhruva_core::SunEvent;
 pub use dhruva_download::sources::SourceList;
 pub use dhruva_s57::Prim;
 pub use dhruva_tides::{Prediction, StationInfo, StationState, TideNow};
@@ -44,8 +47,8 @@ pub use drafts::{Draft, DraftData, DraftKind, DraftSource, DraftSummary};
 pub use engine::{
     CHART_EXPECTED_ZOOM, CellSummary, ChartBand, ChartCard, ChartHere, ChartHereState, ChartObject,
     Clock, Cm93AreaInfo, DepthRange, Engine, EngineConfig, EngineEvent, GroupNotice, ImportState,
-    MobClearReport, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,
-    ViewCoverage,
+    MobClearReport, MobClearTrack, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, S52Symbol,
+    ViewArea, ViewCoverage,
 };
 #[doc(hidden)]
 pub use engine::{InstallPause, OpenHooks, TickStage};

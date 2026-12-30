@@ -605,11 +605,11 @@ void main() {
           ),
           (
             ColourModeDto.night,
-            0xFF030413,
-            0xFF030413,
-            0xFF070707,
-            0xFF070707,
-            0xFF0D0A08,
+            0xFF0E2644,
+            0xFF0A1B2F,
+            0xFF07101A,
+            0xFF040507,
+            0xFF261D11,
           ),
         ]) {
           testWidgets('picture_uses_the_s52_colours_${mode.name}', (

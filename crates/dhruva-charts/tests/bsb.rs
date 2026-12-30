@@ -80,12 +80,13 @@ fn decodes_pixels_round_trip() {
         north: 10.5,
         east: 70.5,
     };
-    write_bsb(&path, w, h, 3, &pal, &px, &corner_refs(w, h, b), 50_000);
+    // The scale the picture says (40 pixels over half a degree).
+    write_bsb(&path, w, h, 3, &pal, &px, &corner_refs(w, h, b), 5_000_000);
     let chart = BsbChart::open(&path).unwrap();
     check_all_pixels(&chart, w, h, &pal, &px);
     let info = chart.info();
     assert_eq!(info.kind, ChartKind::Bsb);
-    assert_eq!(info.scale, 50_000);
+    assert_eq!(info.scale, 5_000_000);
     assert_eq!(info.name, "Test Chart");
 }
 
@@ -132,7 +133,7 @@ fn mercator_refs_map_corners() {
         (400.0, 300.0, 12.10, 74.50),
         (0.0, 300.0, 12.10, 74.10),
     ];
-    write_bsb(&path, w, h, 2, &pal, &px, &refs, 25_000);
+    write_bsb(&path, w, h, 2, &pal, &px, &refs, 500_000);
     let chart = BsbChart::open(&path).unwrap();
     for r in &refs {
         let (x, y) = chart
@@ -547,7 +548,7 @@ fn chart_crossing_antimeridian() {
         (200.0, 100.0, -17.0, -179.0),
         (0.0, 100.0, -17.0, 179.0),
     ];
-    write_bsb(&path, w, h, 1, &pal, &px, &refs, 100_000);
+    write_bsb(&path, w, h, 1, &pal, &px, &refs, 5_000_000);
     let chart = BsbChart::open(&path).unwrap();
     let b = chart.info().bounds;
     assert!(b.west > b.east, "{b:?}");
@@ -674,4 +675,135 @@ fn image_wider_than_limit_is_rejected() {
             Ok(_) => panic!("{w}x{h} accepted"),
         }
     }
+}
+
+/// A KAP whose picture is `m_per_dot` metres per pixel, with `scale` in its
+/// header (`None`: no `SC` at all).
+fn scale_of_kap(m_per_dot: f64, scale: Option<u32>) -> u32 {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.kap");
+    let (w, h) = (200u32, 200u32);
+    // At the equator a degree is 60 nm on both axes.
+    let span = f64::from(w) * m_per_dot / (60.0 * 1852.0);
+    let half = span / 2.0;
+    let refs = corner_refs(
+        w,
+        h,
+        dhruva_core::Bounds {
+            south: -half,
+            west: 10.0,
+            north: half,
+            east: 10.0 + span,
+        },
+    );
+    let pal = palette(2);
+    let mut spec = Spec::new(w, h, 1, &pal, &[], &refs);
+    spec.uniform = Some(1);
+    spec.scale = scale.unwrap_or(987_654);
+    let mut bytes = bsb_bytes(&spec);
+    if scale.is_none() {
+        let at = bytes
+            .windows(10)
+            .position(|w| w == b"SC=987654,")
+            .expect("SC record");
+        // `XX` is not a key the reader knows.
+        bytes[at..at + 2].copy_from_slice(b"XX");
+    }
+    std::fs::write(&path, bytes).unwrap();
+    BsbChart::open(&path).unwrap().info().scale
+}
+
+/// `got` within 1 % of `want`.
+fn about(got: u32, want: u32) -> bool {
+    u64::from(got.abs_diff(want)) * 100 <= u64::from(want)
+}
+
+#[test]
+fn a_kap_without_a_scale_takes_it_from_its_picture() {
+    for header in [Some(0), None] {
+        let s = scale_of_kap(10.0, header);
+        assert!(about(s, 50_000), "{header:?}: {s}");
+    }
+}
+
+#[test]
+fn a_kap_keeps_a_scale_that_fits_its_picture() {
+    assert_eq!(scale_of_kap(5.0, Some(25_000)), 25_000);
+    assert_eq!(scale_of_kap(2.26, Some(25_000)), 25_000);
+}
+
+#[test]
+fn a_kap_scale_far_from_its_picture_is_replaced() {
+    let s = scale_of_kap(500.0, Some(1_000));
+    assert!(about(s, 2_500_000), "{s}");
+}
+
+/// The scale of a 200 x 200 KAP of 5 m a pixel (1:25,000) with these corner
+/// places, with `scale` in its header.
+fn scale_of_placed_kap(corners: [(f64, f64); 4], scale: u32) -> u32 {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("p.kap");
+    let px = [(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)];
+    let refs: Vec<Ref> = px
+        .iter()
+        .zip(corners)
+        .map(|(&(x, y), (lat, lon))| (x, y, lat, lon))
+        .collect();
+    let pal = palette(2);
+    let mut spec = Spec::new(200, 200, 1, &pal, &[], &refs);
+    spec.uniform = Some(1);
+    spec.scale = scale;
+    std::fs::write(&path, bsb_bytes(&spec)).unwrap();
+    BsbChart::open(&path).unwrap().info().scale
+}
+
+/// A header of 1:`good` (within ten times of 1:25,000 either way) is kept,
+/// and with none the picture gives about 1:25,000.
+fn keeps_a_good_header(corners: [(f64, f64); 4]) {
+    for good in [3_000, 25_000, 240_000] {
+        assert_eq!(scale_of_placed_kap(corners, good), good);
+    }
+    let s = scale_of_placed_kap(corners, 0);
+    assert!(about(s, 25_000), "{s}");
+}
+
+/// Degrees of latitude of 200 pixels of 5 m.
+const KAP_SPAN: f64 = 1000.0 / (60.0 * 1852.0);
+
+#[test]
+fn a_kap_at_70_north_keeps_a_good_header() {
+    let lon = KAP_SPAN / 70f64.to_radians().cos();
+    let (s, n) = (70.0 - KAP_SPAN / 2.0, 70.0 + KAP_SPAN / 2.0);
+    keeps_a_good_header([(n, 20.0), (n, 20.0 + lon), (s, 20.0 + lon), (s, 20.0)]);
+}
+
+#[test]
+fn a_kap_across_180_keeps_a_good_header() {
+    let (s, n) = (-KAP_SPAN / 2.0, KAP_SPAN / 2.0);
+    let (w, e) = (180.0 - KAP_SPAN / 2.0, -180.0 + KAP_SPAN / 2.0);
+    keeps_a_good_header([(n, w), (n, e), (s, e), (s, w)]);
+}
+
+#[test]
+fn a_rotated_kap_keeps_a_good_header() {
+    // Turned 45 degrees, at 30 north.
+    let origin = lonlat_to_world_px(
+        LatLon {
+            lat: 30.0,
+            lon: 60.0,
+        },
+        0,
+    );
+    // World pixels (zoom 0) of one chart pixel of 5 m there.
+    let k = 5.0 * 256.0 / (360.0 * 60.0 * 1852.0 * 30f64.to_radians().cos());
+    let (c, s) = (45f64.to_radians().cos(), 45f64.to_radians().sin());
+    let corners = [(0.0, 0.0), (200.0, 0.0), (200.0, 200.0), (0.0, 200.0)].map(|(x, y)| {
+        let l = dhruva_core::world_px_to_lonlat(
+            origin.0 + (c * x - s * y) * k,
+            origin.1 + (s * x + c * y) * k,
+            0,
+        );
+        (l.lat, l.lon)
+    });
+    keeps_a_good_header(corners);
 }

@@ -135,6 +135,19 @@ symbol atlas is brightened the same way, in memory; the files are unchanged.
 Day is never changed. This departs from the official S-52 night table, on
 purpose. The code is `crates/dhruva-s52/src/lift.rs`.
 
+*Changed 2026-12-30.* At Night, chart areas no longer all keep their S-52
+colours. The S-52 night table makes deep and medium deep water one near
+black, medium and very shallow water another, and land nearly as dark, so
+they cannot be told apart on a dimmed screen. Dhruva has its own Night
+colours for the four depths, drying areas, land, built-up areas and land
+features: water from near black (deep) to dark blue (shallow), drying dark
+green, land dark brown. Day and Dusk keep the S-52 colours, and
+`chartsymbols.xml` is unchanged. The lighter shallows lower the contrast of
+marks, so the Night gains went up by 1.25 times, within the same limits;
+area boundaries and the depth contour stay as bright as before. Marks reach
+3:1 on the water, drying areas and land. The colours are in
+`crates/dhruva-s52/src/colours.rs`.
+
 **Display settings: one set, in the engine.** The S-52 display settings
 (safety depth, shallow and deep contours, display category, text on or off)
 are held by the engine and shared by every device and every headless image,

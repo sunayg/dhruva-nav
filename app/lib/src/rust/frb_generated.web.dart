@@ -99,6 +99,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartGroupDto dco_decode_box_autoadd_chart_group_dto(dynamic raw);
 
   @protected
+  ColoursAskDto dco_decode_box_autoadd_colours_ask_dto(dynamic raw);
+
+  @protected
   DataStoreErrorDto dco_decode_box_autoadd_data_store_error_dto(dynamic raw);
 
   @protected
@@ -139,6 +142,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupNoticeDto dco_decode_box_autoadd_group_notice_dto(dynamic raw);
+
+  @protected
+  HandColourDto dco_decode_box_autoadd_hand_colour_dto(dynamic raw);
 
   @protected
   PlatformInt64 dco_decode_box_autoadd_i_64(dynamic raw);
@@ -208,6 +214,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SimConfigDto dco_decode_box_autoadd_sim_config_dto(dynamic raw);
+
+  @protected
+  SunEventDto dco_decode_box_autoadd_sun_event_dto(dynamic raw);
 
   @protected
   TextStyleDto dco_decode_box_autoadd_text_style_dto(dynamic raw);
@@ -295,6 +304,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ColourModeDto dco_decode_colour_mode_dto(dynamic raw);
+
+  @protected
+  ColourPlaceDto dco_decode_colour_place_dto(dynamic raw);
+
+  @protected
+  ColoursAskDto dco_decode_colours_ask_dto(dynamic raw);
+
+  @protected
+  ColoursNowDto dco_decode_colours_now_dto(dynamic raw);
 
   @protected
   DataStoreCauseDto dco_decode_data_store_cause_dto(dynamic raw);
@@ -394,6 +412,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupNoticeKind dco_decode_group_notice_kind(dynamic raw);
+
+  @protected
+  HandColourDto dco_decode_hand_colour_dto(dynamic raw);
 
   @protected
   int dco_decode_i_16(dynamic raw);
@@ -654,6 +675,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobClearReportDto dco_decode_mob_clear_report_dto(dynamic raw);
 
   @protected
+  MobClearTrackDto dco_decode_mob_clear_track_dto(dynamic raw);
+
+  @protected
   MobGuidanceDto dco_decode_mob_guidance_dto(dynamic raw);
 
   @protected
@@ -740,6 +764,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   GroupNoticeDto? dco_decode_opt_box_autoadd_group_notice_dto(dynamic raw);
 
   @protected
+  HandColourDto? dco_decode_opt_box_autoadd_hand_colour_dto(dynamic raw);
+
+  @protected
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
@@ -806,6 +833,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SimConfigDto? dco_decode_opt_box_autoadd_sim_config_dto(dynamic raw);
+
+  @protected
+  SunEventDto? dco_decode_opt_box_autoadd_sun_event_dto(dynamic raw);
 
   @protected
   TextStyleDto? dco_decode_opt_box_autoadd_text_style_dto(dynamic raw);
@@ -959,6 +989,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SourceFormatDto dco_decode_source_format_dto(dynamic raw);
+
+  @protected
+  SunEventDto dco_decode_sun_event_dto(dynamic raw);
 
   @protected
   TextStyleDto dco_decode_text_style_dto(dynamic raw);
@@ -1163,6 +1196,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ColoursAskDto sse_decode_box_autoadd_colours_ask_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DataStoreErrorDto sse_decode_box_autoadd_data_store_error_dto(
     SseDeserializer deserializer,
   );
@@ -1223,6 +1261,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupNoticeDto sse_decode_box_autoadd_group_notice_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  HandColourDto sse_decode_box_autoadd_hand_colour_dto(
     SseDeserializer deserializer,
   );
 
@@ -1328,6 +1371,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SunEventDto sse_decode_box_autoadd_sun_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TextStyleDto sse_decode_box_autoadd_text_style_dto(
     SseDeserializer deserializer,
   );
@@ -1423,6 +1471,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ColourModeDto sse_decode_colour_mode_dto(SseDeserializer deserializer);
+
+  @protected
+  ColourPlaceDto sse_decode_colour_place_dto(SseDeserializer deserializer);
+
+  @protected
+  ColoursAskDto sse_decode_colours_ask_dto(SseDeserializer deserializer);
+
+  @protected
+  ColoursNowDto sse_decode_colours_now_dto(SseDeserializer deserializer);
 
   @protected
   DataStoreCauseDto sse_decode_data_store_cause_dto(
@@ -1538,6 +1595,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   GroupNoticeKind sse_decode_group_notice_kind(SseDeserializer deserializer);
+
+  @protected
+  HandColourDto sse_decode_hand_colour_dto(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_16(SseDeserializer deserializer);
@@ -1880,6 +1940,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  MobClearTrackDto sse_decode_mob_clear_track_dto(SseDeserializer deserializer);
+
+  @protected
   MobGuidanceDto sse_decode_mob_guidance_dto(SseDeserializer deserializer);
 
   @protected
@@ -1998,6 +2061,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  HandColourDto? sse_decode_opt_box_autoadd_hand_colour_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
@@ -2100,6 +2168,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SimConfigDto? sse_decode_opt_box_autoadd_sim_config_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SunEventDto? sse_decode_opt_box_autoadd_sun_event_dto(
     SseDeserializer deserializer,
   );
 
@@ -2279,6 +2352,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SourceFormatDto sse_decode_source_format_dto(SseDeserializer deserializer);
+
+  @protected
+  SunEventDto sse_decode_sun_event_dto(SseDeserializer deserializer);
 
   @protected
   TextStyleDto sse_decode_text_style_dto(SseDeserializer deserializer);
@@ -2517,6 +2593,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_colours_ask_dto(
+    ColoursAskDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_data_store_error_dto(
     DataStoreErrorDto self,
     SseSerializer serializer,
@@ -2591,6 +2673,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_group_notice_dto(
     GroupNoticeDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_hand_colour_dto(
+    HandColourDto self,
     SseSerializer serializer,
   );
 
@@ -2733,6 +2821,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_sun_event_dto(
+    SunEventDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_text_style_dto(
     TextStyleDto self,
     SseSerializer serializer,
@@ -2866,6 +2960,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_colour_mode_dto(ColourModeDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_colour_place_dto(
+    ColourPlaceDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_colours_ask_dto(ColoursAskDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_colours_now_dto(ColoursNowDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_data_store_cause_dto(
@@ -3019,6 +3125,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     GroupNoticeKind self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_hand_colour_dto(HandColourDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_16(int self, SseSerializer serializer);
@@ -3480,6 +3589,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_mob_clear_track_dto(
+    MobClearTrackDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_mob_guidance_dto(
     MobGuidanceDto self,
     SseSerializer serializer,
@@ -3618,6 +3733,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_hand_colour_dto(
+    HandColourDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_i_64(
     PlatformInt64? self,
     SseSerializer serializer,
@@ -3746,6 +3867,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_sim_config_dto(
     SimConfigDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_sun_event_dto(
+    SunEventDto? self,
     SseSerializer serializer,
   );
 
@@ -3991,6 +4118,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     SourceFormatDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_sun_event_dto(SunEventDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_text_style_dto(TextStyleDto self, SseSerializer serializer);

@@ -288,11 +288,12 @@ fn finer_chart_drawn_on_top() {
 #[test]
 fn too_detailed_chart_skipped_at_low_zoom() {
     let d = tempfile::tempdir().unwrap();
+    // Small enough for a picture of this scale to be made of it.
     let world = Bounds {
-        south: -60.0,
-        west: -80.0,
-        north: 60.0,
-        east: 80.0,
+        south: -2.0,
+        west: -2.0,
+        north: 2.0,
+        east: 2.0,
     };
     solid_kap(&d.path().join("harbour.kap"), world, [0, 0, 0], 5_000);
     let cat = scan(d.path()).catalog;

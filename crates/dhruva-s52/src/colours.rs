@@ -18,6 +18,23 @@ const NIGHT_WHITE_MIN: u8 = 180;
 /// Such a colour is scaled so its largest channel is this.
 const NIGHT_WHITE_MAX: u8 = 120;
 
+/// Dhruva's own Night colours for chart areas, used in place of the S-52
+/// ones. The S-52 table gives the depths, land and drying areas near blacks
+/// that look the same on a dimmed screen. Here the water goes from near
+/// black (deep) to dark blue (shallow), drying is dark green and land dark
+/// brown. Day and Dusk keep the S-52 colours. The tests keep any two of the
+/// first six at least 7 apart (CIE76).
+const NIGHT_AREAS: [(&str, [u8; 3]); 8] = [
+    ("DEPDW", [4, 5, 7]),    // deep water
+    ("DEPMD", [7, 16, 26]),  // medium deep
+    ("DEPMS", [10, 27, 47]), // medium shallow
+    ("DEPVS", [14, 38, 68]), // very shallow
+    ("DEPIT", [18, 38, 28]), // drying
+    ("LANDA", [38, 29, 17]), // land
+    ("CHBRN", [47, 36, 18]), // built-up areas
+    ("LANDF", [88, 68, 32]), // land features
+];
+
 /// Colour values for the three colour modes, indexed by colour id.
 #[derive(Debug, Clone)]
 pub(crate) struct ColourTables {
@@ -30,8 +47,8 @@ pub(crate) struct ColourTables {
 
 impl ColourTables {
     /// Builds the tables. `day` fixes the token order; `dusk` and `night`
-    /// must give a value for every day token. Night values get the
-    /// no-white rule.
+    /// must give a value for every day token. `NIGHT_AREAS` replaces its
+    /// Night values, and Night values get the no-white rule.
     pub(crate) fn new(
         day: Vec<(String, [u8; 3])>,
         dusk: &HashMap<String, [u8; 3]>,
@@ -52,10 +69,19 @@ impl ColourTables {
             let nt = night
                 .get(&token)
                 .ok_or_else(|| format!("colour {token} missing from NIGHT"))?;
+            let nt = NIGHT_AREAS
+                .iter()
+                .find(|(t, _)| *t == token)
+                .map_or(nt, |(_, own)| own);
             let (dk, nt) = match lift_factor(&token) {
                 Some(f) => (
                     lift(*dk, ColourMode::Dusk, Kind::Table, f),
-                    lift(*nt, ColourMode::Night, Kind::Table, f),
+                    lift(
+                        *nt,
+                        ColourMode::Night,
+                        Kind::Table,
+                        f * night_factor(&token),
+                    ),
                 ),
                 None => (*dk, *nt),
             };
@@ -91,7 +117,7 @@ impl ColourTables {
 }
 
 /// The tokens whose Dusk and Night colours are lifted (marks, lines and
-/// text; areas keep their S-52 colours), with a factor on the table gain.
+/// text; areas are not lifted), with a factor on the table gain.
 /// Area boundaries stay quieter than dangers.
 fn lift_factor(token: &str) -> Option<f32> {
     Some(match token {
@@ -104,6 +130,16 @@ fn lift_factor(token: &str) -> Option<f32> {
         | "SNDG1" | "SNDG2" | "DEPSC" | "CHCOR" | "NINFO" => 1.0,
         _ => return None,
     })
+}
+
+/// A further factor at Night only. The Night gains went up by 1.25 for the
+/// lighter areas; area boundaries and the depth contour stay as bright as
+/// they were.
+fn night_factor(token: &str) -> f32 {
+    match token {
+        "CHMGD" | "CHMGF" | "TRFCD" | "TRFCF" | "DEPCN" => 0.8,
+        _ => 1.0,
+    }
 }
 
 fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {

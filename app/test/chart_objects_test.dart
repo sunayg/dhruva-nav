@@ -22,6 +22,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'fakes/test_view.dart';
+import 'helpers/menu_pages.dart';
 
 const _cell = CellSummaryDto(
   name: 'US5NY1BE',
@@ -509,10 +510,7 @@ void main() {
         asLinux();
         api.objectsAtResult = answer([_buoy]);
         await pumpApp(tester, density);
-        await tester.tap(find.byKey(const Key('menuButton')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('New route'));
-        await tester.pumpAndSettle();
+        await newRouteFromMenu(tester);
 
         await tapChart(tester, const Offset(-100, -100));
         await tapChart(tester, const Offset(100, 100));

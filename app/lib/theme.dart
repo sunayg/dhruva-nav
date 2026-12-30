@@ -186,13 +186,15 @@ class ShoreColours {
     contour: Color(0xFF363C3D),
   );
 
+  // The areas are Dhruva's own night colours (dhruva-s52, colours.rs), not
+  // the file's, and the contour is as bright as the chart draws it.
   static const night = ShoreColours(
-    land: Color(0xFF0D0A08),
-    veryShallow: Color(0xFF030413),
-    mediumShallow: Color(0xFF030413),
-    mediumDeep: Color(0xFF070707),
-    deep: Color(0xFF070707),
-    contour: Color(0xFF252929),
+    land: Color(0xFF261D11),
+    veryShallow: Color(0xFF0E2644),
+    mediumShallow: Color(0xFF0A1B2F),
+    mediumDeep: Color(0xFF07101A),
+    deep: Color(0xFF040507),
+    contour: Color(0xFF6C7878),
   );
 
   final Color land;
@@ -218,8 +220,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.buttonMinWidth,
     required this.smallButton,
     required this.bigButton,
-    required this.menuButtonMinWidth,
-    required this.menuSquareMinWidth,
     required this.shortScreen,
     required this.stripMin,
     required this.bannerMin,
@@ -350,8 +350,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     buttonMinWidth: 96,
     smallButton: 48,
     bigButton: 64,
-    menuButtonMinWidth: 150,
-    menuSquareMinWidth: 96,
     shortScreen: 480,
     stripMin: 56,
     bannerMin: 48,
@@ -482,8 +480,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     buttonMinWidth: 64,
     smallButton: 40,
     bigButton: 48,
-    menuButtonMinWidth: 130,
-    menuSquareMinWidth: 88,
     shortScreen: 480,
     stripMin: 40,
     bannerMin: 40,
@@ -630,14 +626,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The main button of a bar (route editing Done).
   final double bigButton;
-
-  /// The least width of an action button in the menu, with the icon beside
-  /// its label: buttons that wrap keep to it.
-  final double menuButtonMinWidth;
-
-  /// The least width of an action button with the icon over its label: the
-  /// menu's buttons are one row where each gets this much.
-  final double menuSquareMinWidth;
 
   /// A screen shorter than this (a phone held sideways) is short: the menu
   /// puts the place rows first, so they are in view.
@@ -1139,6 +1127,10 @@ abstract final class DhruvaTheme {
       brightness: brightness,
     );
     final textTheme = base.textTheme.apply(bodyColor: text, displayColor: text);
+    // [textTheme] has no sizes: Flutter adds them for Theme.of(context)
+    // only. Component themes keep a style as given, so theirs come from
+    // here, or their text falls back to 14.
+    final sized = base.typography.englishLike.merge(textTheme);
     final fabShape = RoundedRectangleBorder(
       borderRadius: BorderRadius.circular(18),
       side: BorderSide(color: text, width: 2),
@@ -1204,26 +1196,32 @@ abstract final class DhruvaTheme {
                 side: BorderSide(color: accent, width: sizes.noteBorder),
               )
             : null,
-        titleTextStyle: textTheme.titleLarge,
-        contentTextStyle: textTheme.bodyLarge,
+        titleTextStyle: sized.titleLarge,
+        contentTextStyle: sized.bodyLarge,
         barrierColor: _black.withAlpha(0x99),
       ),
       snackBarTheme: SnackBarThemeData(
         backgroundColor: container,
-        contentTextStyle: textTheme.titleMedium,
+        contentTextStyle: sized.titleMedium,
         actionTextColor: text,
         behavior: SnackBarBehavior.floating,
       ),
       popupMenuTheme: PopupMenuThemeData(
         color: background,
         surfaceTintColor: const Color(0x00000000),
-        textStyle: textTheme.titleMedium,
+        textStyle: sized.titleMedium,
+        // Material 3 menus read this one, not textStyle.
+        labelTextStyle: WidgetStateProperty.resolveWith(
+          (states) => states.contains(WidgetState.disabled)
+              ? sized.titleMedium!.copyWith(color: text.withAlpha(0x60))
+              : sized.titleMedium,
+        ),
       ),
       listTileTheme: ListTileThemeData(
         iconColor: text,
         textColor: text,
         minTileHeight: sizes.tile,
-        titleTextStyle: textTheme.titleLarge,
+        titleTextStyle: sizes.rowTitle(sized),
       ),
       scrollbarTheme: ScrollbarThemeData(
         thumbColor: WidgetStatePropertyAll(text.withAlpha(0xA0)),
@@ -1240,7 +1238,7 @@ abstract final class DhruvaTheme {
           color: container,
           borderRadius: BorderRadius.circular(6),
         ),
-        textStyle: textTheme.bodyLarge,
+        textStyle: sized.bodyLarge,
       ),
     );
   }

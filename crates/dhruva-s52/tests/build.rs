@@ -55,6 +55,7 @@ fn request(tile: TileId) -> VectorRequest {
         settings: S52Settings::default(),
         px_per_mm: LOGICAL_PX_PER_MM,
         clip_out: Vec::new(),
+        cell_scales: Vec::new(),
     }
 }
 
@@ -1176,6 +1177,8 @@ fn scale_zero_cell_is_cut_by_finer_raster() {
             clip_out: vec![RasterClip {
                 rank: 0,
                 scale: 5_000_000,
+                chart_scale: 5_000_000,
+                rough: false,
                 rings: vec![ring],
             }],
             ..request(t)
@@ -1204,6 +1207,8 @@ fn raster_clip_out_cuts_only_coarser_cells() {
                 clip_out: vec![RasterClip {
                     rank: 0,
                     scale,
+                    chart_scale: scale,
+                    rough: false,
                     rings: vec![ring.clone()],
                 }],
                 ..request(t)
@@ -1267,6 +1272,8 @@ fn ranked_clip_cuts_only_cells_of_its_rank_or_lower() {
                 clip_out: vec![RasterClip {
                     rank: clip_rank,
                     scale: 10_000, // finer than the cell
+                    chart_scale: 10_000,
+                    rough: false,
                     rings: vec![square(ll(BUOY.0, BUOY.1), 0.0005)],
                 }],
                 ..request(t)
@@ -1309,6 +1316,8 @@ fn middle_kap_between_two_encs_leaves_no_hole() {
     let kap = RasterClip {
         rank: 0,
         scale: 20_000,
+        chart_scale: 20_000,
+        rough: false,
         rings: vec![square(ll(40.05, -73.95), 0.02)],
     };
     let list = build_draw_list(
@@ -4119,6 +4128,8 @@ fn kap_cuts_cm93_whatever_scale() {
         clip_out: vec![RasterClip {
             rank: 0,
             scale: 1_000_000,
+            chart_scale: 1_000_000,
+            rough: false,
             rings: vec![unit_square(t, -2000.0, -2000.0, 2048.0, 6000.0)],
         }],
         ..named(t)
@@ -4169,6 +4180,8 @@ fn pack_rank_cuts_cm93_not_enc() {
         clip_out: vec![RasterClip {
             rank: 0,
             scale: PACK_OVER_CM93_RANK,
+            chart_scale: PACK_OVER_CM93_RANK,
+            rough: false,
             rings: vec![unit_square(t, -2000.0, -2000.0, 6000.0, 6000.0)],
         }],
         ..named(t)
@@ -4927,4 +4940,90 @@ fn a_clear_hole_follows_the_size_a_danger_is_drawn_at() {
         assert!(far_size < 1.0, "{class}: not drawn smaller at z10");
         assert!(far_r < near_r, "{class}: {far_r} not under {near_r}");
     }
+}
+
+// ---- Raster charts far too rough for the zoom ----
+
+/// The clip of a KAP of 1:`scale` over `ring`, too rough or not.
+fn kap_clip(scale: u32, rank: u32, rough: bool, ring: Vec<LatLon>) -> RasterClip {
+    RasterClip {
+        scale,
+        chart_scale: scale,
+        rough,
+        rank,
+        rings: vec![ring],
+    }
+}
+
+#[test]
+fn a_too_rough_raster_cuts_only_cm93_cells_coarser_than_it() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let at = at_units(t, 2048.0, 2048.0);
+    let cell = cm93_cell(
+        unit_square(t, -4000.0, -4000.0, 8000.0, 8000.0),
+        vec![named_buoy(at, "Buoy")],
+    );
+    let all = unit_square(t, -2000.0, -2000.0, 6000.0, 6000.0);
+    // Whether the CM93 buoy shows under the KAP, with the cell of level
+    // scale 1:50 000.
+    let shows = |scale: u32, rough: bool, kap_rank: u32, cell_rank: u32| {
+        let req = VectorRequest {
+            clip_out: vec![kap_clip(scale, kap_rank, rough, all.clone())],
+            cell_scales: vec![50_000],
+            ..named(t)
+        };
+        let list = build_draw_list_ranked(&[&cell], &[cell_rank], &req, lib());
+        drawn_at(&list, at, t)
+    };
+    let max = u32::MAX;
+    assert!(!shows(1_000_000, false, max, max), "not rough: KAP wins");
+    assert!(shows(1_000_000, true, max, max), "rough and coarser: CM93");
+    assert!(shows(50_000, true, max, max), "rough and as fine: CM93");
+    assert!(!shows(20_000, true, max, max), "rough but finer: KAP");
+    // A folder put above the CM93 one still wins.
+    assert!(!shows(1_000_000, true, 0, 1), "rough in a folder above");
+    assert!(shows(1_000_000, true, 1, 1), "rough in the same folder");
+}
+
+#[test]
+fn a_pack_never_cuts_an_enc_that_lies_under_cm93() {
+    let t = tile_at(ll(40.07, -73.95), 16);
+    let left = at_units(t, 1000.0, 2048.0);
+    let right = at_units(t, 3000.0, 2048.0);
+    // A rough ENC and a finer CM93 cell, both everywhere.
+    let enc = s57_cell(
+        3_000_000,
+        unit_square(t, -4000.0, -4000.0, 8000.0, 8000.0),
+        vec![named_buoy(left, "EncL"), named_buoy(right, "EncR")],
+    );
+    let cm93 = cm93_cell(
+        unit_square(t, -4000.0, -4000.0, 8000.0, 8000.0),
+        vec![named_buoy(left, "CmL"), named_buoy(right, "CmR")],
+    );
+    let texts = |pack: Vec<LatLon>| {
+        let req = VectorRequest {
+            clip_out: vec![RasterClip {
+                rank: u32::MAX,
+                scale: PACK_OVER_CM93_RANK,
+                chart_scale: 8_000,
+                rough: false,
+                rings: vec![pack],
+            }],
+            cell_scales: vec![3_000_000, 50_000],
+            ..named(t)
+        };
+        let list = build_draw_list(&[&enc, &cm93], &req, lib());
+        let mut got = text_strings(&list);
+        got.sort();
+        got
+    };
+    // A pack everywhere: it hides CM93, never the ENC.
+    let all = unit_square(t, -2000.0, -2000.0, 6000.0, 6000.0);
+    assert_eq!(texts(all), ["EncL", "EncR"]);
+    // Over the right half: the finer CM93 hides the ENC on the left only.
+    let half = unit_square(t, 2048.0, -2000.0, 6000.0, 6000.0);
+    assert_eq!(texts(half), ["CmL", "EncR"]);
+    // A pack in one corner cuts the ENC nowhere.
+    let corner = unit_square(t, 3500.0, 3500.0, 6000.0, 6000.0);
+    assert_eq!(texts(corner), ["CmL", "CmR"]);
 }

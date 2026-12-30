@@ -519,6 +519,31 @@ void main() {
           });
         }
 
+        testWidgets('says_how_to_add_one_with_and_without_marks', (
+          tester,
+        ) async {
+          await pumpApp(tester, run, mode);
+          final how = defaultTargetPlatform == TargetPlatform.linux
+              ? 'Right click the boat or the chart to add one.'
+              : 'Hold the boat or the chart to add one.';
+          await openMarks(tester);
+          expect(find.text('No marks yet'), findsOneWidget);
+          expect(find.text(how), findsOneWidget);
+          api.waypoints.add(_anchorage);
+          api.emit(const EngineEventDto(kind: EngineEventKind.dataChanged));
+          await tester.pump(const Duration(milliseconds: 100));
+          expect(find.text('Anchorage'), findsOneWidget);
+          final line = tester.widget<Text>(find.text(how));
+          // Grey, and never white at night.
+          expect(line.style!.color!.a, lessThan(1));
+          expect(line.style!.color, isNot(const Color(0xFFFFFFFF)));
+          expect(
+            tester.getBottomLeft(find.text(how)).dy,
+            lessThan(tester.getTopLeft(find.text('Anchorage')).dy),
+          );
+          debugDefaultTargetPlatformOverride = null;
+        });
+
         testWidgets('marks_page_empty_and_error', (tester) async {
           await pumpApp(tester, run, mode);
           await openMarks(tester);

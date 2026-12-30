@@ -183,6 +183,8 @@ class WeatherSim extends SimPlugin {
   @override
   String get name => 'Weather';
   @override
+  String get icon => 'wind';
+  @override
   List<String> get hosts => const ['grib.bosun.io', 'nomads.ncep.noaa.gov'];
 
   ServerAnswer server = ServerAnswer.works;

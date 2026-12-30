@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 
-# Sizes and Day, Dusk, Night
+# Sizes and colours
 
 ## Size
 
@@ -27,17 +27,65 @@ choice is kept. On a short screen the sidebar folds by itself so the
 safety strips keep their room. A phone held sideways keeps the phone
 layout.
 
-## Day, Dusk and Night
+## Auto, Day, Dusk and Night
 
-Pick **Day**, **Dusk** or **Night** in the menu.
+Pick **Auto**, **Day**, **Dusk** or **Night** at the bottom of the menu.
+The line under them says what shows now and until when, such as
+`Night until first light, 06:40`.
 
 - **Day**: bright, for sunlight.
 - **Dusk**: darker.
 - **Night**: red on black on every screen, with no white anywhere, to
-  keep your night vision. Vector charts use the S-52 night colours.
+  keep your night vision. On vector charts the water goes from near black
+  (deep) to dark blue (shallow), drying areas are dark green and land is
+  dark brown, so you can tell them apart on a dimmed screen. Marks, lines
+  and text are brightened to stand out.
 
-The choice applies to every screen and every chart, and Dhruva remembers
-it.
+The colours apply to every screen and every chart.
+
+### Auto
+
+**Auto** follows the sun where the boat is:
+
+| Time | Colours |
+|---|---|
+| From sunrise to sunset | Day |
+| Civil twilight: after sunset and before sunrise, with the sun less than 6° below the horizon | Dusk |
+| The rest of the night | Night |
+
+It works without internet. It uses the current position, or else the last
+known one, which Dhruva keeps after a restart. A simulator position is not
+kept. If Dhruva has never had a position, the colours stay as they are and
+the line says `Auto needs GPS`.
+
+### Picking a colour yourself
+
+With Auto on, a **Day**, **Dusk** or **Night** that you pick holds until
+the next sunrise or sunset. Then Auto goes on. There are two exceptions:
+
+- **Day** or **Dusk** picked in the evening twilight ends when it gets
+  dark.
+- **Night** picked between sunset and first light ends at first light, so
+  Dusk comes before Day.
+
+Where the sun does not rise or set for 24 hours, your choice ends after
+24 hours.
+
+While an anchor alarm screen or a MOB screen is up, Auto may make the
+colours darker but never brighter. The brighter change comes when you
+close that screen.
+
+### Turning Auto off
+
+Turn off **Auto colours** under **Menu → Settings → Display**. The menu
+then shows **Day**, **Dusk** and **Night** only, and your choice stays
+until you change it.
+
+### After an update
+
+Nothing changes at once. The Day, Dusk or Night you had counts as a colour
+you picked, so the first change comes at the next sunrise or sunset. Dhruva
+says once `Colours now follow the sun`. A new installation starts on Auto.
 
 ## Bearings: true or magnetic
 

@@ -563,6 +563,7 @@ fn light_list() -> (DrawList, [f32; 2]) {
         settings: S52Settings::default(),
         px_per_mm: PPM,
         clip_out: Vec::new(),
+        cell_scales: Vec::new(),
     };
     let list = build_draw_list(&[&cell], &req, lib());
     let flare = lib().symbol("LIGHTS11").unwrap().id;
@@ -1145,6 +1146,7 @@ fn real_cells_paint_check() {
                 },
                 px_per_mm: PPM,
                 clip_out: Vec::new(),
+                cell_scales: Vec::new(),
             };
             let start = std::time::Instant::now();
             let list = build_draw_list(&[&cell], &req, lib());
@@ -1333,6 +1335,7 @@ fn hpgl_lines_and_patterns_paint_in_every_mode() {
         },
         px_per_mm: PPM,
         clip_out: Vec::new(),
+        cell_scales: Vec::new(),
     };
     let list = build_draw_list(&[&cell], &req, lib());
 
