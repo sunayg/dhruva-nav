@@ -357,6 +357,8 @@ void main() {
       await pumpApp(tester, size);
       await tester.longPressAt(tester.getCenter(find.byType(FlutterMap)));
       await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('placeAddMark')));
+      await tester.pumpAndSettle();
       final id = api.savedWaypoints.single.id;
       expect(find.text('Mark 1 dropped'), findsOneWidget);
       await tester.tap(find.byKey(const Key('messageAction')));
