@@ -13,6 +13,7 @@ mod hpgl;
 pub mod instruction;
 mod labels;
 mod library;
+mod lift;
 mod paint;
 mod pick;
 mod plugin_palette;

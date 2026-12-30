@@ -124,6 +124,17 @@ holds for vector charts is no white anywhere: any S-52 night colour close to
 white is dimmed. Screens stay red on black. `CLAUDE.md` says the same.
 (Decided 2026-12-20.)
 
+*Changed 2026-12-30.* The official Dusk and Night colours for buoys, lights,
+wrecks, dangers and warnings give only about 1.2 to 1.7 contrast with the
+water at Night, and 2 to 3 at Dusk, so they nearly vanish. Chart areas (water, land) keep their S-52
+colours. Marks, lines and text are brightened when the library loads them:
+each colour is multiplied by a gain for its hue family, so they reach about
+3:1 against water. Area boundaries get a smaller gain, so they stay quieter
+than dangers. At Night nothing becomes white (greys stop at 120). The raster
+symbol atlas is brightened the same way, in memory; the files are unchanged.
+Day is never changed. This departs from the official S-52 night table, on
+purpose. The code is `crates/dhruva-s52/src/lift.rs`.
+
 **Display settings: one set, in the engine.** The S-52 display settings
 (safety depth, shallow and deep contours, display category, text on or off)
 are held by the engine and shared by every device and every headless image,
