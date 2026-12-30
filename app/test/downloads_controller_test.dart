@@ -86,13 +86,18 @@ void main() {
   });
 
   test('who the charts are from', () {
-    SourceDto from(String publisher, {bool official = true}) => source(
+    SourceDto from(
+      String publisher, {
+      bool official = true,
+      bool plan = false,
+    }) => source(
       's',
       'S',
       SourceFormatDto.s57,
       const [],
       publisher: publisher,
       official: official,
+      planningOnly: plan,
     );
     expect(sourceLine(from('NOAA Office of Coast Survey')), 'Official, NOAA');
     expect(
@@ -100,6 +105,10 @@ void main() {
       'Official, Hydrographic Office',
     );
     expect(sourceLine(from('OpenSeaMap', official: false)), 'OpenSeaMap');
+    expect(
+      sourceLine(from('SOEST', official: false, plan: true)),
+      'SOEST · for planning only',
+    );
   });
 
   test('a job finds its region, or none', () {
