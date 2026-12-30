@@ -2712,6 +2712,7 @@ class _ChartScreenState extends State<ChartScreen> {
           api: widget.api,
           prefs: _tidePrefs,
           id: id,
+          at: _chartTime.chosen,
           onCovers: onCovers,
           openSide: (id) {
             _finishPlace(null, reopen: false);
@@ -4633,6 +4634,7 @@ class _ChartScreenState extends State<ChartScreen> {
                     prefs: _tidePrefs,
                     stationId: _tidePanelId,
                     onClose: () => setState(() => _tidePanelId = null),
+                    at: _chartTime.chosen,
                     sidePanel: _pluginSidePanel,
                     child: Stack(
                       children: [
