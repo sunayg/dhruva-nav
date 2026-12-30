@@ -279,7 +279,7 @@ void main() {
         expect(
           find.descendant(
             of: find.byKey(const Key('mobError')),
-            matching: find.textContaining('engine gone'),
+            matching: find.text('MOB could not be marked. Press again.'),
           ),
           findsOneWidget,
           reason: 'the failed press is told on the chart',

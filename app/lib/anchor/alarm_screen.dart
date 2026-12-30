@@ -440,13 +440,11 @@ class _WhereTheBoatIs extends StatelessWidget {
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final state = watch.state;
-    // Before a fix the engine's watching values are placeholders.
-    final known = state.kind != AnchorStateKind.watching || watch.hasFix;
     // Fixes back outside while the engine holds its alarm: the newer
     // distance, which has no bearing of its own.
     final outside = _finite(watch.outsideM);
-    final distance = outside ?? (known ? _finite(state.distanceM) : null);
-    final bearing = outside == null && known ? _finite(state.bearingDeg) : null;
+    final distance = outside ?? _finite(state.distanceM);
+    final bearing = outside == null ? _finite(state.bearingDeg) : null;
     final limit = switch (_finite(watch.config?.radiusM)) {
       final r? when r > 0 => r,
       _ => null,

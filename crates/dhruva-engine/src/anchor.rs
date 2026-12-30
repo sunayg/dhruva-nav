@@ -73,9 +73,11 @@ pub struct AnchorConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum AnchorState {
     Disarmed,
+    /// The distance and bearing of the latest good fix since arming; None
+    /// until there is one.
     Watching {
-        distance_m: f64,
-        bearing_deg: f64,
+        distance_m: Option<f64>,
+        bearing_deg: Option<f64>,
     },
     Dragging {
         distance_m: f64,
@@ -287,8 +289,9 @@ impl AnchorWatch {
         if self.not_here {
             return AnchorState::NotOnThisDevice;
         }
-        let (distance_m, bearing_deg) = self.last_good_pos.unwrap_or((0.0, 0.0));
         if self.latched {
+            // Latched by good fixes, so there is a last one.
+            let (distance_m, bearing_deg) = self.last_good_pos.unwrap_or((0.0, 0.0));
             return AnchorState::Dragging {
                 distance_m,
                 bearing_deg,
@@ -332,8 +335,8 @@ impl AnchorWatch {
             return held;
         }
         AnchorState::Watching {
-            distance_m,
-            bearing_deg,
+            distance_m: last_m,
+            bearing_deg: last_deg,
         }
     }
 }
@@ -449,6 +452,7 @@ mod tests {
                 distance_m,
                 bearing_deg,
             } => {
+                let (distance_m, bearing_deg) = (distance_m.unwrap(), bearing_deg.unwrap());
                 assert!((distance_m - 20.0).abs() < 0.5, "{distance_m}");
                 assert!((bearing_deg - 90.0).abs() < 1.0, "{bearing_deg}");
             }
@@ -456,6 +460,36 @@ mod tests {
         }
         assert_eq!(w.state(), w.on_tick(at(2)));
         assert!(!w.state().is_alarm());
+    }
+
+    fn watching(st: AnchorState) -> Option<f64> {
+        match st {
+            AnchorState::Watching {
+                distance_m,
+                bearing_deg,
+            } => {
+                assert_eq!(distance_m.is_some(), bearing_deg.is_some());
+                distance_m
+            }
+            s => panic!("{s:?}"),
+        }
+    }
+
+    #[test]
+    fn watching_has_no_distance_until_a_good_fix() {
+        let mut w = armed();
+        assert_eq!(watching(w.state()), None);
+        assert_eq!(watching(w.on_tick(at(1))), None);
+        // A poor fix says nothing of where the boat is.
+        assert_eq!(watching(w.on_fix(&fix(2, 10.0, Some(80.0)), at(2))), None);
+        // A good fix right at the anchor: 0 m, and known.
+        let mut at_anchor = good(3, 0.0);
+        at_anchor.pos = anchor();
+        assert_eq!(watching(w.on_fix(&at_anchor, at(3))), Some(0.0));
+        assert_eq!(watching(w.on_tick(at(4))), Some(0.0));
+        // Arming again starts over.
+        w.arm(w.config().unwrap(), at(5)).unwrap();
+        assert_eq!(watching(w.state()), None);
     }
 
     #[test]
@@ -682,8 +716,12 @@ mod tests {
         for s in [
             AnchorState::Disarmed,
             AnchorState::Watching {
-                distance_m: 1.0,
-                bearing_deg: 2.0,
+                distance_m: Some(1.0),
+                bearing_deg: Some(2.0),
+            },
+            AnchorState::Watching {
+                distance_m: None,
+                bearing_deg: None,
             },
             AnchorState::Dragging {
                 distance_m: 3.0,

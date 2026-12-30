@@ -697,7 +697,7 @@ class TrackLayer extends StatelessWidget {
 }
 
 /// The anchor and its alarm circle, drawn to scale in metres; thicker
-/// while the alarm is on. Two map layers, to put among the map's children.
+/// while the alarm is on. Two map layers, to stack over the chart.
 List<Widget> anchorLayers(
   BuildContext context,
   AnchorConfigDto config, {

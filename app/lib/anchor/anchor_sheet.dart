@@ -232,26 +232,27 @@ class _AnchorSheetState extends State<AnchorSheet> {
     final scheme = theme.colorScheme;
     final armed = _watch.armed;
     final radius = armed ? _watch.config?.radiusM : _radius;
+    final sizes = DhruvaSizes.of(context);
 
     Widget notice(String text, {Key? key}) => Container(
       key: key,
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(16),
+      margin: EdgeInsets.only(bottom: sizes.gap),
+      padding: EdgeInsets.all(sizes.noticePad),
       decoration: BoxDecoration(
-        border: Border.all(color: scheme.primary, width: 3),
-        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: scheme.primary, width: sizes.noticeBorder),
+        borderRadius: BorderRadius.circular(sizes.noticeRadius),
       ),
-      child: Text(text, style: theme.textTheme.titleLarge),
+      child: Text(text, style: theme.textTheme.bodyLarge),
     );
 
     return ListView(
-      padding: const EdgeInsets.all(24),
+      padding: EdgeInsets.all(sizes.pagePad),
       children: [
         // After "Close anyway" the alarm screen usually closes onto this
         // page: its Stop must be here too.
         if (_watch.soundMayBeOn)
           Padding(
-            padding: const EdgeInsets.only(bottom: 16),
+            padding: EdgeInsets.only(bottom: sizes.gap),
             child: SoundMayBeOnStrip(watch: _watch),
           ),
         if (_watch.restoreError != null)
@@ -266,17 +267,17 @@ class _AnchorSheetState extends State<AnchorSheet> {
             key: const Key('soundPlayerNotice'),
           ),
         if (!_watch.allowedHere) ...[
-          if (armed) ...[_status(context), const SizedBox(height: 24)],
+          if (armed) ...[_status(context), SizedBox(height: sizes.gap)],
           notice(anchorNotHereText, key: const Key('anchorNotHere')),
           if (_error != null) notice(_error!, key: const Key('anchorError')),
           if (armed) _liftButton(context),
         ] else ...[
           if (widget.limitation != null) notice(widget.limitation!),
           _status(context),
-          const SizedBox(height: 24),
+          SizedBox(height: sizes.gap),
           Text(
             radius == null ? 'Radius' : 'Radius ${radius.round()} m',
-            style: theme.textTheme.headlineSmall,
+            style: theme.textTheme.titleMedium,
           ),
           if (!armed)
             SizedBox(
@@ -295,23 +296,19 @@ class _AnchorSheetState extends State<AnchorSheet> {
                 }),
               ),
             ),
-          const SizedBox(height: 16),
+          SizedBox(height: sizes.gap),
           if (_error != null) notice(_error!, key: const Key('anchorError')),
           if (!armed)
-            SizedBox(
-              height: 72,
-              child: FilledButton.icon(
-                key: const Key('dropAnchorButton'),
-                style: FilledButton.styleFrom(
-                  textStyle: const TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                onPressed: _drop,
-                icon: const Icon(Icons.anchor),
-                label: const Text('Drop anchor here'),
+            FilledButton.icon(
+              key: const Key('dropAnchorButton'),
+              style: FilledButton.styleFrom(
+                // A least height, so large text is never cut.
+                minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+                textStyle: _buttonText(theme),
               ),
+              onPressed: _drop,
+              icon: const Icon(Icons.anchor),
+              label: const Text('Drop anchor'),
             )
           else
             _liftButton(context),
@@ -320,42 +317,53 @@ class _AnchorSheetState extends State<AnchorSheet> {
     );
   }
 
+  TextStyle? _buttonText(ThemeData theme) =>
+      theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800);
+
   Widget _status(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final sizes = DhruvaSizes.of(context);
     return Container(
       key: const Key('anchorStatus'),
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(sizes.noticePad),
       decoration: BoxDecoration(
         color: _watch.state.isAlarm ? scheme.primary : null,
-        border: Border.all(color: scheme.primary, width: 3),
-        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: scheme.primary, width: sizes.noticeBorder),
+        borderRadius: BorderRadius.circular(sizes.noticeRadius),
       ),
       child: Text(
         _watch.statusText,
-        style: theme.textTheme.headlineMedium?.copyWith(
+        style: theme.textTheme.titleLarge?.copyWith(
           color: _watch.state.isAlarm ? scheme.onPrimary : null,
-          fontWeight: FontWeight.w800,
+          fontWeight: FontWeight.bold,
         ),
       ),
     );
   }
 
-  Widget _liftButton(BuildContext context) => SizedBox(
-    height: DhruvaSizes.of(context).button,
-    child: OutlinedButton(
+  /// It stands under the status line, which says the watch is on, so its
+  /// two words are enough; a screen reader hears what it turns off.
+  Widget _liftButton(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return OutlinedButton(
       key: const Key('liftAnchorButton'),
       style: OutlinedButton.styleFrom(
+        minimumSize: Size(sizes.buttonMinWidth, sizes.button),
         side: BorderSide(
-          color: Theme.of(context).colorScheme.primary,
-          width: 2,
+          color: theme.colorScheme.primary,
+          width: sizes.noteBorder,
         ),
-        textStyle: const TextStyle(fontSize: 22),
+        textStyle: _buttonText(theme),
       ),
       onPressed: _lift,
-      child: const Text('Turn the anchor watch off'),
-    ),
-  );
+      child: const Text(
+        'Turn off',
+        semanticsLabel: 'Turn the anchor watch off',
+      ),
+    );
+  }
 }
 
 /// "Anchor alarm could not be restored — re-arm it": stays on the chart
@@ -378,16 +386,17 @@ class RestoreErrorBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final sizes = DhruvaSizes.of(context);
     final err = watch.restoreError;
     if (err == null) return const SizedBox.shrink();
     return Container(
       key: const Key('restoreErrorBanner'),
       margin: margin,
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(sizes.noticePad),
       decoration: BoxDecoration(
         color: scheme.surface,
-        border: Border.all(color: scheme.primary, width: 4),
-        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: scheme.primary, width: sizes.outlineWidth),
+        borderRadius: BorderRadius.circular(sizes.noticeRadius),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -398,12 +407,12 @@ class RestoreErrorBanner extends StatelessWidget {
               fontWeight: FontWeight.w900,
             ),
           ),
-          const SizedBox(height: 8),
+          SizedBox(height: sizes.gapSmall),
           Text(err, style: theme.textTheme.titleMedium),
-          const SizedBox(height: 8),
+          SizedBox(height: sizes.gapSmall),
           Wrap(
-            spacing: 16,
-            runSpacing: 8,
+            spacing: sizes.gapLarge,
+            runSpacing: sizes.gapSmall,
             children: [
               if (onOpen != null)
                 SizedBox(
@@ -441,28 +450,37 @@ class SoundMayBeOnStrip extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final sizes = DhruvaSizes.of(context);
     return Material(
       key: const Key('soundMayBeOnStrip'),
       color: scheme.surface,
       child: Container(
-        constraints: const BoxConstraints(minHeight: 72),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        constraints: BoxConstraints(minHeight: sizes.soundStripMin),
+        padding: EdgeInsets.symmetric(
+          horizontal: sizes.gapLarge,
+          vertical: sizes.gapSmall,
+        ),
         decoration: BoxDecoration(
-          border: Border(bottom: BorderSide(color: scheme.primary, width: 4)),
+          border: Border(
+            bottom: BorderSide(
+              color: scheme.primary,
+              width: sizes.outlineWidth,
+            ),
+          ),
         ),
         // A Wrap, not a Row: in a narrow column, or at a large text scale,
         // the Stop button goes under the text instead of off the edge.
         child: Wrap(
           alignment: WrapAlignment.spaceBetween,
           crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 12,
-          runSpacing: 8,
+          spacing: sizes.gap,
+          runSpacing: sizes.gapSmall,
           children: [
             Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(Icons.volume_up, color: scheme.primary),
-                const SizedBox(width: 12),
+                SizedBox(width: sizes.gap),
                 Flexible(
                   child: Text(
                     soundMayBeOnStripText,
@@ -476,7 +494,7 @@ class SoundMayBeOnStrip extends StatelessWidget {
             ),
             // Full size in every Size setting: it stops an alarm sound.
             SizedBox(
-              height: 56,
+              height: sizes.alarmButton,
               child: FilledButton(
                 key: const Key('soundMayBeOnStopButton'),
                 // Always enabled; a tap during a stop in flight is ignored.
@@ -484,8 +502,7 @@ class SoundMayBeOnStrip extends StatelessWidget {
                 style: FilledButton.styleFrom(
                   backgroundColor: scheme.primary,
                   foregroundColor: scheme.onPrimary,
-                  textStyle: const TextStyle(
-                    fontSize: 24,
+                  textStyle: theme.textTheme.headlineSmall?.copyWith(
                     fontWeight: FontWeight.w900,
                   ),
                 ),

@@ -479,7 +479,11 @@ void main() {
     service.failStart = StateError('boom');
     hub.setActive(AlarmKind.mob, true);
     await pumpEventQueue();
-    expect(hub.serviceError, contains('boom'));
+    expect(
+      hub.serviceError,
+      'The alarm service could not start. '
+      'Keep Dhruva open with the screen on.',
+    );
     expect(hub.serviceError!.toLowerCase(), isNot(contains('anchor')));
   });
 
