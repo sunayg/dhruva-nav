@@ -103,7 +103,7 @@ the order the files were found in.
   coarser cell, the KAP stays on top.
 - It holds for KAPs, ENCs and picture packs. Overlay packs always stay on top.
   A pack still never cuts an ENC: a pack's outline says little of where it has
-  tiles.
+  tiles. So a too rough ENC still lies over a finer pack.
 - **It cannot leave a blank patch.** A KAP is never dropped: it is still drawn
   below, so wherever CM93 or a pack has nothing it shows, as now.
 - **It cannot flicker.** The rule uses only the zoom level of the tile, so one
