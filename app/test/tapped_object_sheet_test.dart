@@ -10,6 +10,7 @@ import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/plugins/field_format.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/dhruva_sheet.dart' show SheetTitle;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -104,6 +105,14 @@ void main() {
         tester.view.physicalSize = view;
         tester.view.devicePixelRatio = 1;
         addTearDown(tester.view.reset);
+        final found = ObjectsAtDto(
+          cell: cell,
+          objects: objects ?? [_buoy(), _depare],
+          areas: areas,
+          main: main,
+          depthMinM: minM,
+          depthMaxM: maxM,
+        );
         await tester.pumpWidget(
           MaterialApp(
             theme: DhruvaTheme.of(mode, density: density),
@@ -113,15 +122,28 @@ void main() {
               child: child!,
             ),
             home: Scaffold(
-              body: ChartObjectsSheet(
-                cell: cell,
-                objects: objects ?? [_buoy(), _depare],
-                main: main,
-                depthMinM: minM,
-                depthMaxM: maxM,
-                areas: areas,
-                fields: fields,
-                onAdjust: onAdjust,
+              // The title as the sheet's header shows it.
+              body: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (chartObjectsTitle(found) case final title?)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: SheetTitle(title),
+                    ),
+                  Expanded(
+                    child: ChartObjectsSheet(
+                      cell: cell,
+                      objects: found.objects,
+                      main: main,
+                      depthMinM: minM,
+                      depthMaxM: maxM,
+                      areas: areas,
+                      fields: fields,
+                      onAdjust: onAdjust,
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -260,7 +282,40 @@ void main() {
         expect(find.text('Depth over it'), findsOneWidget);
       });
 
-      testWidgets('a cancelled cell warns above the name_$name', (
+      testWidgets('a danger beside the buoy is told while folded_$name', (
+        tester,
+      ) async {
+        ChartObjectDto near(String what, {double? soundingM}) => ChartObjectDto(
+          classAcronym: what,
+          className: what,
+          kind: what,
+          prim: 'point',
+          soundingM: soundingM,
+          notice: true,
+          attributes: const [],
+        );
+        await pump(
+          tester,
+          objects: [
+            _buoy(),
+            _depare,
+            near('Wreck', soundingM: 1.2),
+            near('Restricted area'),
+          ],
+        );
+        expect(find.text('Colour: red'), findsNothing, reason: 'folded');
+        expect(
+          find.text('Also here: Wreck, 1.2 m; Restricted area'),
+          findsOneWidget,
+        );
+        // The same in open water, and nothing when there is none.
+        await pump(tester, objects: [_depare, near('Wreck')], main: null);
+        expect(find.text('Also here: Wreck'), findsOneWidget);
+        await pump(tester);
+        expect(find.byKey(const Key('alsoHere')), findsNothing);
+      });
+
+      testWidgets('a cancelled cell warns above the light_$name', (
         tester,
       ) async {
         await pump(
@@ -273,7 +328,7 @@ void main() {
             warning: _cancelled,
           ),
         );
-        expect(y(tester, _cancelled), lessThan(y(tester, 'R 12')));
+        expect(y(tester, _cancelled), lessThan(y(tester, 'Fl R 4s 4M')));
         final warning = tester.widget<Text>(find.text(_cancelled));
         final theme = Theme.of(tester.element(find.text(_cancelled)));
         expect(warning.style?.color, theme.colorScheme.error);
@@ -295,7 +350,7 @@ void main() {
           'Position adjusted by you: 30 m E, 20 m S',
           "Chart's own WGS 84 shift: 4 m E, 5 m S",
         ]) {
-          expect(y(tester, t), lessThan(y(tester, 'R 12')), reason: t);
+          expect(y(tester, t), lessThan(y(tester, 'Fl R 4s 4M')), reason: t);
         }
         await unfold(tester);
         expect(find.text('CM93 area D 1 · 1:100000'), findsOneWidget);
@@ -335,11 +390,17 @@ void main() {
           onAdjust: (_) {},
         );
         expect(tester.takeException(), isNull);
-        await tester.scrollUntilVisible(find.text('Details'), 100);
+        final list = find.byType(Scrollable).first;
+        await tester.scrollUntilVisible(
+          find.text('Details'),
+          40,
+          scrollable: list,
+        );
         await unfold(tester);
         await tester.scrollUntilVisible(
           find.text('CM93 (not official), D 1, 2015'),
-          100,
+          40,
+          scrollable: list,
         );
         expect(tester.takeException(), isNull);
       });
