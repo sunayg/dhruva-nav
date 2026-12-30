@@ -2127,9 +2127,10 @@ pub struct PackDto {
 
 impl From<Pack> for PackDto {
     fn from(p: Pack) -> Self {
+        let name = p.shown_name().to_string();
         PackDto {
             id: p.id,
-            name: p.name,
+            name,
             bytes: p.bytes,
             unpacked_bytes: p.unpacked_bytes,
             edition: p.edition,
@@ -2913,6 +2914,12 @@ impl DhruvaEngine {
         Ok(self
             .engine
             .rename_chart_folder(std::path::Path::new(&folder), &name)?)
+    }
+
+    /// The name shown for a chart folder: the given one, or its own.
+    #[frb(sync)]
+    pub fn chart_folder_name(&self, folder: String) -> String {
+        self.engine.chart_folder_name(std::path::Path::new(&folder))
     }
 
     #[frb(sync)]
@@ -8212,6 +8219,18 @@ mod tests {
     }
 
     #[test]
+    fn a_pack_is_listed_by_its_title() {
+        let mut p: Pack = serde_json::from_str(
+            r#"{"id":"cgd-01","name":"Coast Guard District 1",
+                "url":"https://x/a.zip","bytes":1,"unpacked_bytes":1}"#,
+        )
+        .unwrap();
+        assert_eq!(PackDto::from(p.clone()).name, "Coast Guard District 1");
+        p.title = Some("New England".into());
+        assert_eq!(PackDto::from(p).name, "New England");
+    }
+
+    #[test]
     fn a_plan_says_which_picked_file_each_file_is() {
         let d = tempfile::tempdir().unwrap();
         let e = |n: &str| SourceEntry {
@@ -8744,6 +8763,7 @@ mod tests {
         let pack = Pack {
             id: "fiji-kap".into(),
             name: "Fiji".into(),
+            title: None,
             url: "https://example.org/fiji.7z".into(),
             bytes: 5,
             unpacked_bytes: 9,

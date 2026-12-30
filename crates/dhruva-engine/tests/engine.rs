@@ -2359,6 +2359,22 @@ mod groups {
     }
 
     #[test]
+    fn a_folders_shown_name_is_its_own_or_the_given_one() {
+        let f = fixture();
+        let e = open_fx(&f);
+        assert_eq!(e.chart_folder_name(&f.a), "a");
+        e.rename_chart_folder(&f.a, "Harbour").unwrap();
+        assert_eq!(e.chart_folder_name(&f.a), "Harbour");
+        // A trailing slash is the same folder.
+        let slash = PathBuf::from(format!("{}/", f.a.display()));
+        assert_eq!(e.chart_folder_name(&slash), "Harbour");
+        e.rename_chart_folder(&f.a, " ").unwrap();
+        assert_eq!(e.chart_folder_name(&slash), "a");
+        // A folder the engine does not know is its last part.
+        assert_eq!(e.chart_folder_name(Path::new("/no/such/Card/")), "Card");
+    }
+
+    #[test]
     fn folder_rename_is_saved_and_names_its_auto_group() {
         let f = fixture();
         let a_group = |e: &Engine| {

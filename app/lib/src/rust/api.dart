@@ -68,6 +68,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   List<ChartErrorDto> chartErrors();
 
+  /// The name shown for a chart folder: the given one, or its own.
+  String chartFolderName({required String folder});
+
   /// The chart folders in the order they draw, top first.
   List<String> chartFolderOrder();
 

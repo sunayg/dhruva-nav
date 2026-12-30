@@ -4193,6 +4193,17 @@ impl Engine {
         self.save_switch(&members, on, centre)
     }
 
+    /// The name shown for chart folder `folder`: the one it was given, or
+    /// its own.
+    pub fn chart_folder_name(&self, folder: &Path) -> String {
+        let folder = normalise(folder);
+        let c = lock(&self.inner.charts);
+        c.folder_names
+            .get(&folder)
+            .cloned()
+            .unwrap_or_else(|| own_folder_name(&folder))
+    }
+
     /// Give chart folder `folder` a name, saved: shown in "Charts here", in
     /// the empty-map messages and as its automatic group's name. A blank
     /// name goes back to the folder's own.
@@ -4210,14 +4221,7 @@ impl Engine {
         if !changed {
             return Ok(());
         }
-        let sorted: std::collections::BTreeMap<&PathBuf, &String> = names.iter().collect();
-        let json = serde_json::to_string(&sorted).map_err(|e| EngineError::Store(e.to_string()))?;
-        data.store()?.set_setting(KEY_FOLDER_NAMES, &json)?;
-        {
-            let mut c = lock(&self.inner.charts);
-            c.folder_names = names;
-            c.name_auto_groups();
-        }
+        self.inner.save_folder_names(&mut data, names)?;
         drop(data);
         self.inner.emit(EngineEvent::ChartsChanged);
         Ok(())
@@ -7365,6 +7369,35 @@ impl Inner {
     }
 
     /// Scan the folders again (with the library) and send `ChartsChanged`.
+    /// Name `folder`, a finished download's, unless it has a name already.
+    pub(crate) fn name_new_folder(&self, folder: &Path, name: &str) -> Result<()> {
+        let folder = normalise(folder);
+        // `data` before `charts`, as every setter.
+        let mut data = lock_data(&self.data);
+        let mut names = lock(&self.charts).folder_names.clone();
+        if names.contains_key(&folder) {
+            return Ok(());
+        }
+        names.insert(folder, name.to_string());
+        self.save_folder_names(&mut data, names)
+    }
+
+    /// Save the folders' names, then use them. Nothing changes when the
+    /// save fails.
+    fn save_folder_names(
+        &self,
+        data: &mut DataSlot,
+        names: HashMap<PathBuf, String>,
+    ) -> Result<()> {
+        let sorted: std::collections::BTreeMap<&PathBuf, &String> = names.iter().collect();
+        let json = serde_json::to_string(&sorted).map_err(|e| EngineError::Store(e.to_string()))?;
+        data.store()?.set_setting(KEY_FOLDER_NAMES, &json)?;
+        let mut c = lock(&self.charts);
+        c.folder_names = names;
+        c.name_auto_groups();
+        Ok(())
+    }
+
     pub(crate) fn rescan_library(&self) {
         let dirs = lock(&self.charts).dirs.clone();
         self.set_chart_dirs(dirs, false, false);
