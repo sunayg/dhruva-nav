@@ -1,7 +1,7 @@
 # Night mode: clear depths, land and menu text
 
-Issues: #335 (chart), #337 (menu). Planned 2026-12-30. **Not to be built
-until Sunay says so.** The two are independent and can be separate PRs.
+Issues: #335 (chart), #337 (menu). Planned 2026-12-30; Sunay
+asked for both to be built and merged the same day.
 
 ## Part 1: chart areas (#335)
 
