@@ -5457,6 +5457,17 @@ pub struct PanelPickDto {
     pub row: String,
 }
 
+/// A place of a plugin's panel that can be dragged on the chart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginPlaceDto {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    /// The node's own label.
+    pub label: String,
+    pub at: LatLonDto,
+}
+
 /// A plugin's shown data ends before the chart time, or starts after it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldGapDto {
@@ -6469,6 +6480,25 @@ impl DhruvaEngine {
                 node: p.node,
                 row: p.row,
             })
+    }
+
+    /// The places of plugin panels that can be dragged on the chart: those
+    /// of a layer that is drawn. Reads the plugin database.
+    pub fn plugin_places(&self) -> Vec<PluginPlaceDto> {
+        self.engine
+            .plugin_places()
+            .into_iter()
+            .map(|p| PluginPlaceDto {
+                plugin: p.plugin,
+                panel: p.panel,
+                node: p.node,
+                label: p.label,
+                at: LatLonDto {
+                    lat: p.at.lat,
+                    lon: p.at.lon,
+                },
+            })
+            .collect()
     }
 
     /// The value of the first of `field_ids` that has data, at the boat or

@@ -740,6 +740,10 @@ abstract class EngineApi {
     double radiusPx,
   );
 
+  /// The places of plugin panels that can be dragged on the chart (hint
+  /// `chart`): not greyed out, of a running plugin, with their layer drawn.
+  Future<List<PluginPlaceDto>> pluginPlaces();
+
   /// The value of the first of [fieldIds] with data at [boat], else at
   /// [mid], at the chart time.
   Future<FieldHereDto?> fieldHere(
@@ -1641,6 +1645,9 @@ class BridgeEngineApi extends EngineApi {
     double zoom,
     double radiusPx,
   ) => _engine.pluginPickAt(at: at, zoom: zoom, radiusPx: radiusPx);
+
+  @override
+  Future<List<PluginPlaceDto>> pluginPlaces() => _engine.pluginPlaces();
 
   @override
   Future<FieldHereDto?> fieldHere(

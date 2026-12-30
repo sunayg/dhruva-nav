@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use dhruva_core::ColourMode;
 use dhruva_core::LatLon as GeoLatLon;
 use dhruva_engine::PluginStore;
-use dhruva_engine::plugins::{PanelPick, PluginState};
+use dhruva_engine::plugins::{PanelPick, PluginPlace, PluginState};
 use dhruva_plugin_protocol::*;
 use dhruva_s52::drawlist::{DrawItem, DrawList, LineKind};
 use fake_host::FakeHost;
@@ -2056,4 +2056,130 @@ fn a_flag_by_a_tile_edge_is_drawn_in_both_tiles_and_named_once() {
     for (x, y) in [(tx, ty - 1), (tx + 1, ty), (tx - 1, ty), (tx, ty + 1)] {
         assert!(r.tile(A, RING, z, x, y).is_none(), "{x} {y}");
     }
+}
+
+// ------------------------------------------------------- places to drag
+
+fn position(id: &str, at: Option<(f64, f64)>, hint: Option<&str>) -> UiNode {
+    let mut n = UiNode::new(
+        id,
+        UiKind::Position {
+            label: id.to_uppercase(),
+            at: at.map(|(lat, lon)| pt(lat, lon)),
+            name: None,
+        },
+        vec![],
+    );
+    n.hints = hint
+        .map(|v| ("chart".into(), v.into()))
+        .into_iter()
+        .collect();
+    n
+}
+
+fn set_places(r: &Rig, h: &FakeHost, off: Option<&str>, nodes: Vec<UiNode>) {
+    let mut tree = UiNode::new("root", UiKind::Column, nodes);
+    tree.off = off.map(Into::into);
+    r.ask(
+        h,
+        A,
+        Request::SetPanel {
+            panel: "main".into(),
+            tree,
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn places_to_drag_are_those_of_a_shown_layer() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    r.set_layer(&h, A, LINES, two_tracks()).unwrap();
+    let from = PluginPlace {
+        plugin: A.into(),
+        panel: "main".into(),
+        node: "from".into(),
+        label: "FROM".into(),
+        at: GeoLatLon {
+            lat: 10.0,
+            lon: 20.0,
+        },
+    };
+    let to = PluginPlace {
+        node: "to".into(),
+        label: "TO".into(),
+        at: GeoLatLon {
+            lat: -5.0,
+            lon: 179.5,
+        },
+        ..from.clone()
+    };
+    let both = || {
+        vec![
+            position("from", Some((10.0, 20.0)), Some(LINES)),
+            position("to", Some((-5.0, 179.5)), Some(LINES)),
+        ]
+    };
+    // No panel yet.
+    assert_eq!(r.engine.plugin_places(), vec![]);
+    set_places(&r, &h, None, both());
+    assert_eq!(r.engine.plugin_places(), vec![from.clone(), to.clone()]);
+
+    // Not without a place, the hint, or a layer of that name; nor greyed out.
+    let mut off = position("off", Some((1.0, 1.0)), Some(LINES));
+    off.off = Some("Working".into());
+    let mut held = UiNode::new(
+        "held",
+        UiKind::Column,
+        vec![position("in", Some((1.0, 1.0)), Some(LINES))],
+    );
+    held.off = Some(String::new());
+    set_places(
+        &r,
+        &h,
+        None,
+        vec![
+            position("unset", None, Some(LINES)),
+            position("plain", Some((1.0, 1.0)), None),
+            position("other", Some((1.0, 1.0)), Some("nothing")),
+            off,
+            held,
+            position("from", Some((10.0, 20.0)), Some(LINES)),
+        ],
+    );
+    assert_eq!(r.engine.plugin_places(), vec![from.clone()]);
+    set_places(&r, &h, Some("Working"), both());
+    assert_eq!(r.engine.plugin_places(), vec![]);
+    set_places(&r, &h, None, both());
+
+    // The layer switched off under Layers, or the plugin's one switch.
+    r.engine.set_plugin_layer(A, LINES, false, 1.0).unwrap();
+    assert_eq!(r.engine.plugin_places(), vec![]);
+    r.engine.set_plugin_layer(A, LINES, true, 1.0).unwrap();
+    r.engine.set_plugin_shown(A, false).unwrap();
+    assert_eq!(r.engine.plugin_places(), vec![]);
+    r.engine.set_plugin_shown(A, true).unwrap();
+    assert_eq!(r.engine.plugin_places().len(), 2);
+
+    // The layer taken away: nothing shows.
+    assert_eq!(
+        r.ask(&h, A, Request::RemoveLayer(LINES.into())),
+        Ok(Reply::Done)
+    );
+    assert_eq!(r.engine.plugin_places(), vec![]);
+    r.advance_ms(1_100);
+    r.set_layer(&h, A, LINES, two_tracks()).unwrap();
+    assert_eq!(r.engine.plugin_places().len(), 2);
+
+    // A fault: the layer is still drawn, but nobody is there to hear.
+    h.send(&FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Trap,
+        text: "boom".into(),
+    });
+    wait_until("stopped", || {
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    assert_eq!(r.engine.plugin_places(), vec![]);
 }

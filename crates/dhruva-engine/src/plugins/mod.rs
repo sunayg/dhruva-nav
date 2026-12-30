@@ -85,7 +85,7 @@ pub use install::{InstallOffer, PluginInfo};
 #[cfg(feature = "in-process-host")]
 pub use launcher::InProcessLauncher;
 pub use launcher::{ExitReason, HostConn, HostLauncher, HostMemory, ProcessLauncher};
-pub use layers::{LayerStats, PanelPick, PluginLayerInfo};
+pub use layers::{LayerStats, PanelPick, PluginLayerInfo, PluginPlace};
 pub use place_buttons::{PLACE_PANEL, PlaceButton};
 pub use store::{HostKind, InstallSource, InstalledPlugin, LayerPref, PluginStore};
 #[cfg(test)]

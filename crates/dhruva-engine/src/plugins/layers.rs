@@ -147,6 +147,17 @@ pub struct PanelPick {
     pub row: String,
 }
 
+/// A place of a plugin's panel that can be dragged on the chart.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginPlace {
+    pub plugin: String,
+    pub panel: String,
+    pub node: String,
+    /// The node's own label.
+    pub label: String,
+    pub at: dhruva_core::LatLon,
+}
+
 /// What the engine holds of one layer. Test hook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LayerStats {
