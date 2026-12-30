@@ -223,15 +223,14 @@ void main() {
             tester.getSize(strip).height,
             greaterThanOrEqualTo(sizes.bannerMin),
           );
-          // A tap opens Charts > Depths, where the depths are fixed.
+          // A tap opens Chart settings, where the depths are fixed.
           await tester.tap(strip);
           await tester.pumpAndSettle();
-          expect(find.byKey(const Key('depthsPage')), findsOneWidget);
+          expect(find.byKey(const Key('chartLookPanel')), findsOneWidget);
           // Saving the depths clears it; back on the chart the strip is gone.
           api.saveS52Depths(api.s52);
           await tester.pump(const Duration(milliseconds: 100));
-          Navigator.of(tester.element(find.byKey(const Key('depthsPage'))))
-              .pop();
+          await tester.tap(find.byKey(const Key('closeButton')));
           await tester.pumpAndSettle();
           expect(find.byKey(const Key('s52RestoreStrip')), findsNothing);
         },

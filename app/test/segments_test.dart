@@ -292,7 +292,7 @@ void main() {
                 of: find.byKey(const Key('sidebar')),
                 matching: find.byType(Scrollable),
               )
-              .last,
+              .first,
         );
         await tester.ensureVisible(row);
         await tester.pumpAndSettle();

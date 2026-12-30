@@ -36,7 +36,6 @@ import '../settings/chart_import_controller.dart';
 import '../settings/chart_settings_page.dart';
 import '../settings/chart_view.dart';
 import '../settings/colours.dart';
-import '../settings/depths_page.dart';
 import '../settings/s52_settings_store.dart' show s52StripText;
 import '../settings/settings_deps.dart';
 import '../settings/settings_platform.dart';
@@ -89,6 +88,7 @@ import '../widgets/page_strips.dart';
 import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
 import 'bounds.dart';
+import 'chart_look_panel.dart';
 import 'chart_objects_sheet.dart';
 import 'chart_sheet.dart';
 import 'chart_card.dart';
@@ -4851,16 +4851,22 @@ class _ChartScreenState extends State<ChartScreen> {
           chart: _chartLink,
           gpsOff: widget.gpsOff,
           onTurnOnGps: widget.onTurnOnGps,
+          onChartSettings: _openChartLook,
         ),
       ),
     );
   }
 
-  /// The depth settings, straight from the restore strip.
-  void _openDepths() {
-    unawaited(
-      openPlace<void>(context, (page) => DepthsPage(deps: _settingsDeps())),
+  /// Chart settings over the map, from the Settings page [page] or, without
+  /// one, from the restore strip. Back from a sheet opens Settings again.
+  Future<void> _openChartLook([BuildContext? page]) async {
+    final back = await showChartLook(
+      from: page ?? context,
+      chart: context,
+      api: widget.api,
+      camera: _cameraNote,
     );
+    if (back && page != null && mounted) _openSettings();
   }
 
   void _openAnchor() {
@@ -5244,7 +5250,10 @@ class _ChartScreenState extends State<ChartScreen> {
     if (widget.watch.restoreError != null)
       RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
     if (_s52RestoreError != null)
-      S52RestoreStrip(safetyM: _s52SafetyM, onOpen: _openDepths),
+      S52RestoreStrip(
+        safetyM: _s52SafetyM,
+        onOpen: () => unawaited(_openChartLook()),
+      ),
     if (widget.watch.monitorLost) const MonitorLostStrip(),
     if (widget.watch.armed)
       AnchorStrip(watch: widget.watch, onTap: _openAnchor),
@@ -6450,8 +6459,8 @@ class MonitorLostStrip extends StatelessWidget {
 
 /// The saved depth settings (shallow, safety, deep) could not be read, so
 /// the charts use the defaults, which may be shallower than the boat
-/// needs. It can't be closed. "Depths" (or a tap on it) opens Settings >
-/// Charts > Depths; a save there clears it.
+/// needs. It can't be closed. "Depths" (or a tap on it) opens Chart
+/// settings; a depth saved there clears it.
 class S52RestoreStrip extends StatelessWidget {
   const S52RestoreStrip({
     super.key,
