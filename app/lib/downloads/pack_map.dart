@@ -2,8 +2,8 @@
 
 /// The map of Get charts and of a Download page: the built-in base map
 /// (drawn by the engine, no network tiles) with pack outlines. In Get
-/// charts the cross in the middle picks the packs listed below; a still map
-/// only shows one pack's box.
+/// charts what the map shows picks the packs listed below; a still map only
+/// shows one pack's box.
 library;
 
 import 'dart:async';
@@ -26,9 +26,8 @@ class PackMap extends StatefulWidget {
     required this.api,
     required this.mode,
     required this.regions,
-    required this.selectedKey,
-    required this.initialCentre,
-    this.onCentre,
+    this.view,
+    this.onView,
     this.onTapRegions,
     this.controller,
     this.still,
@@ -38,17 +37,98 @@ class PackMap extends StatefulWidget {
   final ValueListenable<ColourModeDto> mode;
   final List<ChartRegion> regions;
 
-  /// The region drawn thick: the smallest one under the cross.
-  final String? selectedKey;
-  final LatLng initialCentre;
-  final ValueChanged<LatLng>? onCentre;
+  /// What the map shows when it opens ([openingView]); a still map has
+  /// [still] instead.
+  final LatLngBounds? view;
+
+  /// What the map shows now, told after the frame.
+  final ValueChanged<LatLngBounds>? onView;
 
   /// A tap on the map: the regions under it, smallest first.
   final ValueChanged<List<ChartRegion>>? onTapRegions;
   final MapController? controller;
 
-  /// A box to show whole, on a map that takes no touches and has no cross.
+  /// A box to show whole, on a map that takes no touches.
   final PackBoxDto? still;
+
+  /// What a map of [size] shows when it opens on [view] (the chart's view):
+  /// all of it, zoom 9 at most. Without a usable view (none, or one across
+  /// 180°), [centre] at zoom 6.
+  static LatLngBounds openingView(
+    LatLngBounds? view,
+    LatLng centre,
+    Size size,
+  ) {
+    final usable =
+        view != null &&
+        view.north > view.south &&
+        view.longitudeWidth > 0 &&
+        view.longitudeCenter - view.longitudeWidth / 2 >= -180 &&
+        view.longitudeCenter + view.longitudeWidth / 2 <= 180;
+    final (at, zoom) = usable ? _fitView(view, size) : (centre, 6.0);
+    return MapCamera(
+      crs: const Epsg3857(),
+      center: at,
+      zoom: zoom,
+      rotation: 0,
+      nonRotatedSize: size,
+    ).visibleBounds;
+  }
+
+  static double _mercator(double lat) =>
+      math.log(math.tan(math.pi / 4 + lat.clamp(-85, 85) * math.pi / 360));
+
+  /// The centre and zoom that show a box whole in [size], filling [fill] of
+  /// it at most. Worked out here because a box across 180° cannot be given
+  /// to the map as bounds.
+  static (LatLng, double) _fit({
+    required double lonDeg,
+    required double widthDeg,
+    required double southDeg,
+    required double northDeg,
+    required Size size,
+    required double minZoom,
+    double fill = 1,
+  }) {
+    final south = _mercator(southDeg);
+    final north = _mercator(northDeg);
+    final lat =
+        (2 * math.atan(math.exp((south + north) / 2)) - math.pi / 2) *
+        180 /
+        math.pi;
+    // The world is 256 px wide at zoom 0.
+    final across = size.width * 360 / (256 * math.max(widthDeg, 1e-6));
+    final up =
+        size.height * 2 * math.pi / (256 * math.max(north - south, 1e-8));
+    final zoom = math.log(math.min(across, up) * fill) / math.ln2;
+    return (LatLng(lat, lonDeg), zoom.clamp(minZoom, 9).toDouble());
+  }
+
+  static (LatLng, double) _fitView(LatLngBounds view, Size size) => _fit(
+    lonDeg: view.longitudeCenter,
+    widthDeg: view.longitudeWidth,
+    southDeg: view.south,
+    northDeg: view.north,
+    size: size,
+    minZoom: 1,
+  );
+
+  /// The same for a pack's box, with a little left round it.
+  static (LatLng, double) _fitBox(PackBoxDto box, Size size) {
+    var width = box.eastDeg - box.westDeg;
+    if (width < 0) width += 360;
+    var lon = box.westDeg + width / 2;
+    if (lon > 180) lon -= 360;
+    return _fit(
+      lonDeg: lon,
+      widthDeg: math.max(width, 0.01),
+      southDeg: box.southDeg,
+      northDeg: box.northDeg,
+      size: size,
+      minZoom: 0,
+      fill: 0.8,
+    );
+  }
 
   @override
   State<PackMap> createState() => _PackMapState();
@@ -66,6 +146,29 @@ class _PackMapState extends State<PackMap> {
   /// downloaded); part of each tile's key, so old tiles are not reused.
   int _generation = 0;
   StreamSubscription<EngineEventDto>? _sub;
+
+  /// The camera to tell after this frame, and what was last told.
+  MapCamera? _camera;
+  Object? _told;
+
+  /// The map moves while it builds, and many times a frame: tell once,
+  /// after it.
+  void _report(MapCamera camera) {
+    if (widget.onView == null) return;
+    final waiting = _camera != null;
+    _camera = camera;
+    if (waiting) return;
+    WidgetsBinding.instance
+      ..addPostFrameCallback((_) {
+        final now = _camera!.visibleBounds;
+        _camera = null;
+        final key = (now, now.longitudeCenter, now.longitudeWidth);
+        if (!mounted || key == _told) return;
+        _told = key;
+        widget.onView?.call(now);
+      })
+      ..ensureVisualUpdate();
+  }
 
   @override
   void initState() {
@@ -90,24 +193,15 @@ class _PackMapState extends State<PackMap> {
   (List<Polygon>, List<Polyline>) _outlines(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
-    final colours = theme.extension<DhruvaColors>();
-    final plain = theme.colorScheme.primary;
-    final chosen = colours?.boat ?? plain;
+    final colour = theme.colorScheme.primary;
+    final width = sizes.packOutline;
     const clear = Color(0x00000000);
     final text = theme.textTheme.bodyMedium ?? const TextStyle();
     final polygons = <Polygon>[];
     final lines = <Polyline>[];
-    // The selected one last, so it is drawn on top.
-    final regions = [
-      ...widget.regions.where((r) => r.key != widget.selectedKey),
-      ...widget.regions.where((r) => r.key == widget.selectedKey),
-    ];
-    for (final r in regions) {
+    for (final r in widget.regions) {
       final box = r.bbox;
-      if (box == null) continue;
-      final selected = r.key == widget.selectedKey;
-      final colour = selected ? chosen : plain;
-      final width = selected ? sizes.packOutlineSelected : sizes.packOutline;
+      if (box == null || r.isWorld) continue;
       if (box.westDeg > box.eastDeg) {
         final parts = crossingParts(box);
         for (final part in parts) {
@@ -138,36 +232,17 @@ class _PackMapState extends State<PackMap> {
     return (polygons, lines);
   }
 
-  /// The centre and zoom that show [box] whole in [size]. Worked out here
-  /// because a box across 180° cannot be given to the map as bounds.
-  static (LatLng, double) _fit(PackBoxDto box, Size size) {
-    var width = box.eastDeg - box.westDeg;
-    if (width < 0) width += 360;
-    var lon = box.westDeg + width / 2;
-    if (lon > 180) lon -= 360;
-    double y(double lat) =>
-        math.log(math.tan(math.pi / 4 + lat.clamp(-85, 85) * math.pi / 360));
-    final south = y(box.southDeg);
-    final north = y(box.northDeg);
-    final lat =
-        (2 * math.atan(math.exp((south + north) / 2)) - math.pi / 2) *
-        180 /
-        math.pi;
-    // The world is 256 px wide at zoom 0; a little is left round the box.
-    final across = size.width * 360 / (256 * math.max(width, 0.01));
-    final up =
-        size.height * 2 * math.pi / (256 * math.max(north - south, 0.001));
-    final zoom = math.log(math.min(across, up) * 0.8) / math.ln2;
-    return (LatLng(lat, lon), zoom.clamp(0, 9).toDouble());
-  }
-
   @override
   Widget build(BuildContext context) {
     final box = widget.still;
-    if (box == null) return _build(context, widget.initialCentre, 3);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final (centre, zoom) = _fit(box, constraints.biggest);
+        final size = constraints.biggest;
+        if (box == null) {
+          final (centre, zoom) = PackMap._fitView(widget.view!, size);
+          return _build(context, centre, zoom);
+        }
+        final (centre, zoom) = PackMap._fitBox(box, size);
         return IgnorePointer(child: _build(context, centre, zoom));
       },
     );
@@ -179,55 +254,40 @@ class _PackMapState extends State<PackMap> {
     final outlines = _outlines(context);
     return ValueListenableBuilder<ColourModeDto>(
       valueListenable: widget.mode,
-      builder: (context, mode, _) => Stack(
-        children: [
-          FlutterMap(
-            mapController: _map,
-            options: MapOptions(
-              initialCenter: centre,
-              initialZoom: zoom,
-              minZoom: still ? 0 : 1,
-              maxZoom: 9,
-              backgroundColor: theme.scaffoldBackgroundColor,
-              interactionOptions: InteractionOptions(
-                flags: still
-                    ? InteractiveFlag.none
-                    : InteractiveFlag.all & ~InteractiveFlag.rotate,
-              ),
-              onPositionChanged: (camera, _) =>
-                  widget.onCentre?.call(camera.center),
-              onTap: (_, at) =>
-                  widget.onTapRegions?.call(regionsAt(widget.regions, at)),
-            ),
-            children: [
-              TileLayer(
-                key: ValueKey((mode, _generation)),
-                tileProvider: _tiles,
-                maxNativeZoom: 9,
-                tileDisplay: const TileDisplay.instantaneous(),
-                tileUpdateTransformer: afterFrameTileUpdates,
-              ),
-              PolygonLayer(
-                key: const Key('packOutlines'),
-                polygons: outlines.$1,
-              ),
-              PolylineLayer(
-                key: const Key('packCrossingOutlines'),
-                polylines: outlines.$2,
-              ),
-            ],
+      builder: (context, mode, _) => FlutterMap(
+        mapController: _map,
+        options: MapOptions(
+          initialCenter: centre,
+          initialZoom: zoom,
+          minZoom: still ? 0 : 1,
+          maxZoom: 9,
+          backgroundColor: theme.scaffoldBackgroundColor,
+          interactionOptions: InteractionOptions(
+            flags: still
+                ? InteractiveFlag.none
+                : InteractiveFlag.all & ~InteractiveFlag.rotate,
           ),
-          if (!still)
-            IgnorePointer(
-              child: Center(
-                child: Icon(
-                  Icons.add,
-                  key: const Key('packCross'),
-                  size: DhruvaSizes.of(context).icon,
-                  color: theme.colorScheme.primary,
-                ),
-              ),
-            ),
+          onMapReady: () => _report(_map.camera),
+          // Moves and size changes (a turned phone).
+          onMapEvent: (e) => _report(e.camera),
+          onTap: (_, at) => widget.onTapRegions?.call([
+            for (final r in regionsAt(widget.regions, at))
+              if (!r.isWorld) r,
+          ]),
+        ),
+        children: [
+          TileLayer(
+            key: ValueKey((mode, _generation)),
+            tileProvider: _tiles,
+            maxNativeZoom: 9,
+            tileDisplay: const TileDisplay.instantaneous(),
+            tileUpdateTransformer: afterFrameTileUpdates,
+          ),
+          PolygonLayer(key: const Key('packOutlines'), polygons: outlines.$1),
+          PolylineLayer(
+            key: const Key('packCrossingOutlines'),
+            polylines: outlines.$2,
+          ),
         ],
       ),
     );

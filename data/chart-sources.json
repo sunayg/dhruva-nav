@@ -1585,7 +1585,8 @@
      "url": "https://www.soest.hawaii.edu/pwessel/gshhg/gshhg-shp-2.3.7.zip",
      "bytes": 149157845,
      "unpacked_bytes": 298315690,
-     "edition": "2.3.7"
+     "edition": "2.3.7",
+     "bbox_deg": [-180, -90, 180, 90]
     }
    ]
   },

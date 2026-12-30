@@ -289,7 +289,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.draftStripMin,
     required this.noticeMin,
     required this.packOutline,
-    required this.packOutlineSelected,
     required this.mapPreviewHeight,
     required this.dashOn,
     required this.dashOff,
@@ -400,7 +399,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     draftStripMin: 56,
     noticeMin: 48,
     packOutline: 2,
-    packOutlineSelected: 4,
     mapPreviewHeight: 280,
     dashOn: 12,
     dashOff: 8,
@@ -511,7 +509,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     draftStripMin: 40,
     noticeMin: 40,
     packOutline: 1.5,
-    packOutlineSelected: 3,
     mapPreviewHeight: 220,
     dashOn: 9,
     dashOff: 6,
@@ -760,7 +757,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// selected one; the map's height above the list (it never takes more
   /// than about half the screen).
   final double packOutline;
-  final double packOutlineSelected;
   final double mapPreviewHeight;
 
   /// Dashed lines drawn on the chart (the anchor radius preview, the outline

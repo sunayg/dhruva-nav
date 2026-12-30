@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Get charts: the search, the map with its cross, the rows by area, the
-// outlines on the chart beside it and the entry point in Settings.
+// Get charts: the list of what covers the area in view, "All areas", the
+// search, the map, the outlines on the chart and the entry point in Settings.
 // Compact and Comfortable, Day, Dusk and Night, and as Linux.
 
 import 'package:dhruva/alarm/alarm_hub.dart';
@@ -110,7 +110,7 @@ void main() {
     await api.close();
   });
 
-  // The Baltic is under the cross; the map's smaller packs sort first.
+  // The Baltic is at the middle of the opening view.
   const baltic = LatLng(60, 20);
 
   Future<void> pump(
@@ -120,6 +120,7 @@ void main() {
     bool linux = false,
     LatLng centre = baltic,
     Size size = const Size(500, 1000),
+    ValueListenable<LatLngBounds>? view,
   }) async {
     mode ??= theme;
     linuxIf(linux);
@@ -135,6 +136,7 @@ void main() {
           network: network,
           mode: ValueNotifier(mode),
           centre: centre,
+          view: view,
         ),
       ),
     );
@@ -152,14 +154,71 @@ void main() {
     await tester.pump();
   }
 
-  /// A fixture pack with no box, for "Whole world".
-  SourceDto world() => source(
-    'gshhg',
-    'GSHHG world coastline',
-    SourceFormatDto.shapefile,
-    [pack('gshhg-all', 'World coastline', size: 150)],
-    publisher: 'SOEST, University of Hawaii',
+  /// The world coastline, whose box is the whole world.
+  SourceDto world() =>
+      source('gshhg', 'GSHHG world coastline', SourceFormatDto.shapefile, [
+        pack(
+          'gshhg-all',
+          'World coastline',
+          size: 150,
+          bbox: box(-180, -90, 180, 90),
+        ),
+      ], publisher: 'SOEST, University of Hawaii');
+
+  /// Seen from Mumbai: a large sea, the world and an official pack far off.
+  List<SourceDto> mumbaiSources() => [
+    source('osm-kap', 'OpenSeaMap', SourceFormatDto.kap, [
+      pack(
+        'arabian-kap',
+        'Arabian Sea',
+        size: 396,
+        bbox: box(22.5, -41, 90, 41),
+      ),
+    ]),
+    world(),
+    source(
+      'noaa-enc',
+      'NOAA ENC',
+      SourceFormatDto.s57,
+      [pack('ri', 'Rhode Island', size: 9, bbox: box(-72, 41, -71, 42))],
+      publisher: 'NOAA',
+      official: true,
+      planningOnly: false,
+    ),
+  ];
+
+  /// About 1° of chart off Mumbai.
+  final mumbai = LatLngBounds.unsafe(
+    north: 19.45,
+    south: 18.45,
+    east: 73.33,
+    west: 72.33,
   );
+
+  /// [n] small packs east of the Baltic, the last one nearest to 20° E.
+  SourceDto many(int n) => source('many', 'Many', SourceFormatDto.kap, [
+    for (var i = 0; i < n; i++)
+      pack(
+        'p$i',
+        'P$i',
+        size: 1,
+        // Smaller the further off, so area order differs from distance.
+        bbox: box(
+          20 + (n - 1 - i) * 0.3,
+          59.9,
+          20 + (n - 1 - i) * 0.3 + 0.1 + i * 0.01,
+          60.1,
+        ),
+      ),
+  ]);
+
+  String textOf(WidgetTester tester, String key) =>
+      tester.widget<Text>(find.byKey(Key(key))).data!;
+
+  double topOf(WidgetTester tester, Finder f) => tester.getTopLeft(f).dy;
+
+  MapCamera camera(WidgetTester tester) =>
+      tester.widget<FlutterMap>(find.byType(FlutterMap)).mapController!.camera;
 
   List<Polygon> polygons(WidgetTester tester) => tester
       .widget<PolygonLayer>(find.byKey(const Key('packOutlines')))
@@ -247,8 +306,9 @@ void main() {
           // No map of its own: the chart is the map.
           expect(find.byType(PackMap), findsNothing);
           expect(find.byKey(const Key('packMapBox')), findsNothing);
-          // The packs at the middle of the chart, smallest first.
-          expect(find.text('At the middle of the chart'), findsNothing);
+          // What covers the chart's view.
+          expect(find.text('In this area'), findsOneWidget);
+          expect(textOf(tester, 'areaLine'), 'Around 60°00′ N, 020°00′ E');
           expect(find.text('Bigger areas'), findsOneWidget);
           expect(
             find.byKey(const Key('region_OpenSeaMap|baltic')),
@@ -279,6 +339,7 @@ void main() {
           view.value = around(const LatLng(-15, 175));
           await tester.pump();
           await tester.pump();
+          expect(textOf(tester, 'areaLine'), 'Around 15°00′ S, 175°00′ E');
           expect(
             find.byKey(const Key('region_OpenSeaMap|baltic')),
             findsNothing,
@@ -296,6 +357,90 @@ void main() {
           await tester.pumpAndSettle();
           expect(fits.single.westDeg, 170.0);
           expect(find.byType(DownloadScreen), findsOneWidget);
+        });
+
+        testWidgets('wide_view_across_180_$where', (tester) async {
+          // As the map gives it: the edges cut at 180°, the width kept.
+          final view = ValueNotifier(
+            LatLngBounds.worldSafe(
+              north: -10,
+              south: -20,
+              longitudeCenter: -178,
+              longitudeWidth: 14,
+            ),
+          );
+          addTearDown(view.dispose);
+          await pumpSide(
+            tester,
+            view: view,
+            onOutlines: (_) {},
+            density: density,
+            linux: linux,
+          );
+          expect(rowOf('fiji'), findsOneWidget);
+          expect(textOf(tester, 'areaLine'), 'Around 15°00′ S, 178°00′ W');
+          view.value = LatLngBounds.worldSafe(
+            north: -10,
+            south: -20,
+            longitudeCenter: 165,
+            longitudeWidth: 14,
+          );
+          await tester.pump();
+          expect(rowOf('fiji'), findsOneWidget, reason: 'east edge past 170');
+        });
+
+        testWidgets('wide_world_pack_stays_off_the_chart_$where', (
+          tester,
+        ) async {
+          api.sources = [...fixtureSources(), world()];
+          final view = ValueNotifier(around(baltic));
+          addTearDown(view.dispose);
+          final seen = <List<PackOutline>>[];
+          final fits = <PackBoxDto>[];
+          await pumpSide(
+            tester,
+            view: view,
+            onOutlines: seen.add,
+            onFit: fits.add,
+            density: density,
+            linux: linux,
+            size: const Size(1280, 2000),
+          );
+          expect(find.text('Whole world'), findsOneWidget);
+          expect(seen.last.map((o) => o.box.westDeg).toSet(), {10.0, -30.0});
+          await search(tester, 'coastline');
+          await tester.pump();
+          expect(seen.last, isEmpty);
+          await tester.tap(find.byKey(const Key('rowName_gshhg|gshhg-all')));
+          await tester.pumpAndSettle();
+          expect(fits, isEmpty, reason: 'the chart stays where it is');
+          expect(find.byType(DownloadScreen), findsOneWidget);
+          expect(find.byKey(const Key('showOnChartButton')), findsNothing);
+        });
+
+        testWidgets('wide_all_areas_stays_as_the_chart_moves_$where', (
+          tester,
+        ) async {
+          final view = ValueNotifier(around(baltic));
+          addTearDown(view.dispose);
+          final seen = <List<PackOutline>>[];
+          await pumpSide(
+            tester,
+            view: view,
+            onOutlines: seen.add,
+            density: density,
+            linux: linux,
+            size: const Size(1280, 2000),
+          );
+          await tester.tap(find.byKey(const Key('allAreasButton')));
+          await tester.pump();
+          view.value = around(const LatLng(-15, 175));
+          await tester.pump();
+          await tester.pump();
+          expect(find.byKey(const Key('thisAreaButton')), findsOneWidget);
+          expect(rowOf('baltic'), findsOneWidget);
+          // The chart still shows the packs over its view.
+          expect(seen.last.single.box.westDeg, 170.0);
         });
 
         testWidgets('outlines_cleared_on_close_$where', (tester) async {
@@ -511,10 +656,10 @@ void main() {
               size: const Size(500, 2400),
             );
             expect(rowOf('baltic'), findsOneWidget);
-            // Only what is under the cross.
+            // Only what is in view.
             expect(find.text('Adria'), findsNothing);
             // All these are large areas, the smaller first; then the world.
-            expect(find.text('At the cross'), findsNothing);
+            expect(find.text('In this area'), findsOneWidget);
             double top(Finder f) => tester.getTopLeft(f).dy;
             expect(
               top(find.text('Bigger areas')),
@@ -542,7 +687,7 @@ void main() {
             expect(find.text('PMTiles · CC BY 4.0 / ODbL'), findsOne);
           });
 
-          testWidgets('a_small_area_is_at_the_cross_$where', (tester) async {
+          testWidgets('a_small_area_is_first_$where', (tester) async {
             api.sources = [
               source(
                 'noaa-enc',
@@ -568,7 +713,8 @@ void main() {
               linux: linux,
               centre: const LatLng(41.45, -71.36),
             );
-            expect(find.text('At the cross'), findsOneWidget);
+            expect(find.text('Bigger areas'), findsNothing);
+            expect(find.byKey(const Key('noOfficialHere')), findsNothing);
             expect(find.text('Rhode Island'), findsWidgets);
             expect(find.text('Official, NOAA'), findsOneWidget);
             expect(find.byKey(const Key('region_noaa-enc|nv')), findsNothing);
@@ -715,7 +861,8 @@ void main() {
             await tester.tap(find.byKey(const Key('refreshListButton')));
             await tester.pump();
             await tester.pump();
-            // No box on the new pack: it is under Whole world.
+            // No box on the new pack: it is never dropped.
+            expect(find.text('Area not known'), findsOneWidget);
             expect(find.text('Brand New'), findsOneWidget);
             expect(find.text('Baltic'), findsNothing);
             expect(find.text('List from 23 Dec 2026'), findsOneWidget);
@@ -794,7 +941,7 @@ void main() {
             final widths = {
               for (final p in polygons(tester)) p.label: p.borderStrokeWidth,
             };
-            expect(widths['Baltic'], sizes.packOutlineSelected);
+            expect(widths['Baltic'], sizes.packOutline);
             expect(widths['Europa1'], sizes.packOutline);
           });
 
@@ -806,12 +953,292 @@ void main() {
               centre: const LatLng(-40, 100),
             );
             expect(
-              find.text(
-                'No downloads for this spot. Drag the map, or use Add files '
-                'for charts you have.',
-              ),
-              findsOneWidget,
+              textOf(tester, 'noPacksHere'),
+              'No charts to download for this area. Move the map, or use Add '
+              'files for charts you have.',
             );
+            expect(find.byKey(const Key('noOfficialHere')), findsNothing);
+          });
+
+          testWidgets('phone_opens_on_the_chart_view_$where', (tester) async {
+            final view = ValueNotifier(around(baltic));
+            addTearDown(view.dispose);
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              // Not used: there is a view.
+              centre: const LatLng(-40, -150),
+              view: view,
+              size: const Size(500, 2000),
+            );
+            expect(rowOf('baltic'), findsOneWidget);
+            expect(rowOf('europa1'), findsOneWidget);
+            expect(rowOf('fiji'), findsNothing);
+            // The page's map shows the whole of the chart's view.
+            final seen = camera(tester).visibleBounds;
+            expect(seen.west, lessThanOrEqualTo(15.1));
+            expect(seen.east, greaterThanOrEqualTo(24.9));
+            expect(seen.south, lessThanOrEqualTo(55.1));
+            expect(seen.north, greaterThanOrEqualTo(64.9));
+            expect(camera(tester).center.longitude, closeTo(20, 0.1));
+            // It opens there; the map is then its own.
+            view.value = around(const LatLng(-15, 175));
+            await tester.pump();
+            await tester.pump();
+            expect(rowOf('baltic'), findsOneWidget);
+            expect(rowOf('fiji'), findsNothing);
+          });
+
+          testWidgets('the_first_frame_lists_the_opening_view_$where', (
+            tester,
+          ) async {
+            api.sources = mumbaiSources();
+            final view = ValueNotifier(mumbai);
+            addTearDown(view.dispose);
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              view: view,
+              size: const Size(500, 2000),
+            );
+            final first = textOf(tester, 'areaLine');
+            final sea = find.byKey(const Key('region_osm-kap|arabian-kap'));
+            expect(sea, findsOneWidget);
+            await tester.pump(const Duration(seconds: 1));
+            await tester.pump(const Duration(seconds: 1));
+            expect(textOf(tester, 'areaLine'), first);
+            expect(sea, findsOneWidget);
+          });
+
+          testWidgets('a_tiny_view_opens_at_zoom_9_$where', (tester) async {
+            final view = ValueNotifier(
+              LatLngBounds.unsafe(
+                north: 60.001,
+                south: 60,
+                east: 20.001,
+                west: 20,
+              ),
+            );
+            addTearDown(view.dispose);
+            await pump(tester, density: density, linux: linux, view: view);
+            expect(camera(tester).zoom, closeTo(9, 1e-6));
+          });
+
+          testWidgets('a_view_across_180_opens_at_the_centre_$where', (
+            tester,
+          ) async {
+            final view = ValueNotifier(
+              LatLngBounds.worldSafe(
+                north: -10,
+                south: -20,
+                longitudeCenter: 178,
+                longitudeWidth: 20,
+              ),
+            );
+            addTearDown(view.dispose);
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              centre: const LatLng(-15, 179),
+              view: view,
+            );
+            expect(camera(tester).zoom, closeTo(6, 0.001));
+            expect(camera(tester).center.longitude, closeTo(179, 0.05));
+            expect(rowOf('fiji'), findsOneWidget);
+          });
+
+          testWidgets('mumbai_lists_what_covers_it_$where', (tester) async {
+            api.sources = mumbaiSources();
+            final view = ValueNotifier(mumbai);
+            addTearDown(view.dispose);
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              view: view,
+              size: const Size(500, 2000),
+            );
+            expect(find.text('In this area'), findsOneWidget);
+            expect(textOf(tester, 'areaLine'), 'Around 18°57′ N, 072°50′ E');
+            expect(
+              textOf(tester, 'noOfficialHere'),
+              'No official charts to download for this area.',
+            );
+            expect(find.byKey(const Key('noPacksHere')), findsNothing);
+            expect(find.text('Rhode Island'), findsNothing);
+            final sea = find.byKey(const Key('region_osm-kap|arabian-kap'));
+            final all = find.byKey(const Key('region_gshhg|gshhg-all'));
+            expect(
+              topOf(tester, find.text('Bigger areas')),
+              lessThan(topOf(tester, sea)),
+            );
+            expect(
+              topOf(tester, sea),
+              lessThan(topOf(tester, find.text('Whole world'))),
+            );
+            expect(
+              topOf(tester, find.text('Whole world')),
+              lessThan(topOf(tester, all)),
+            );
+            // The world's box is not drawn, and a tap does not find it.
+            expect(
+              polygons(tester).where((p) => p.label == 'World coastline'),
+              isEmpty,
+            );
+            final map = tester.widget<FlutterMap>(find.byType(FlutterMap));
+            map.options.onTap!(
+              const TapPosition(Offset.zero, Offset.zero),
+              const LatLng(0, -40),
+            );
+            await tester.pumpAndSettle();
+            expect(find.byType(DownloadScreen), findsNothing);
+          });
+
+          testWidgets('dragging_the_map_changes_the_list_$where', (
+            tester,
+          ) async {
+            await pump(tester, density: density, linux: linux);
+            expect(rowOf('baltic'), findsOneWidget);
+            final before = textOf(tester, 'areaLine');
+            for (var i = 0; i < 6; i++) {
+              await tester.drag(
+                find.byKey(const Key('packMapBox')),
+                const Offset(-400, 0),
+              );
+              await tester.pump(const Duration(seconds: 1));
+            }
+            await tester.pump();
+            expect(rowOf('baltic'), findsNothing);
+            expect(textOf(tester, 'areaLine'), isNot(before));
+            // The search leaves the map where it was.
+            final at = camera(tester).center;
+            await search(tester, 'a');
+            await search(tester, '');
+            await tester.pump();
+            expect(camera(tester).center.longitude, closeTo(at.longitude, 0.1));
+          });
+
+          testWidgets('a_pack_with_no_box_is_area_not_known_$where', (
+            tester,
+          ) async {
+            api.sources = [
+              source('x', 'Extra', SourceFormatDto.kap, [
+                pack('nobox', 'Somewhere', size: 1),
+              ]),
+            ];
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              centre: const LatLng(-40, 100),
+              size: const Size(500, 2000),
+            );
+            expect(find.byKey(const Key('noPacksHere')), findsOneWidget);
+            expect(
+              topOf(tester, find.text('Area not known')),
+              lessThan(topOf(tester, find.byKey(const Key('region_x|nobox')))),
+            );
+          });
+
+          testWidgets('many_areas_are_nearest_first_$where', (tester) async {
+            api.sources = [many(13)];
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              size: const Size(500, 3000),
+            );
+            expect(
+              textOf(tester, 'manyHere'),
+              '13 areas. Zoom in to see fewer.',
+            );
+            double at(int i) =>
+                topOf(tester, find.byKey(Key('region_many|p$i')));
+            // All still listed; the nearest (the largest) first.
+            for (var i = 1; i < 13; i++) {
+              expect(at(i), lessThan(at(i - 1)));
+            }
+          });
+
+          testWidgets('twelve_areas_are_smallest_first_$where', (tester) async {
+            api.sources = [many(12)];
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              size: const Size(500, 3000),
+            );
+            expect(find.byKey(const Key('manyHere')), findsNothing);
+            expect(
+              topOf(tester, find.byKey(const Key('region_many|p0'))),
+              lessThan(topOf(tester, find.byKey(const Key('region_many|p11')))),
+            );
+          });
+
+          testWidgets('all_areas_and_back_$where', (tester) async {
+            api.sources = [...mumbaiSources(), many(2)];
+            final view = ValueNotifier(mumbai);
+            addTearDown(view.dispose);
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              view: view,
+              size: const Size(500, 2400),
+            );
+            expect(find.text('Rhode Island'), findsNothing);
+            await tester.tap(find.byKey(const Key('allAreasButton')));
+            await tester.pump();
+            expect(find.text('All areas'), findsOneWidget);
+            expect(find.text('5 areas'), findsOneWidget);
+            expect(find.byKey(const Key('areaLine')), findsNothing);
+            expect(find.byKey(const Key('noOfficialHere')), findsNothing);
+            expect(find.byType(PackMap), findsOneWidget);
+            // By source, by name within it.
+            final names = ['NOAA ENC', 'Rhode Island', 'Many', 'P0', 'P1'];
+            expect(
+              topOf(tester, find.text('OpenSeaMap').first),
+              lessThan(topOf(tester, find.text('Arabian Sea'))),
+            );
+            for (var i = 1; i < names.length; i++) {
+              expect(
+                topOf(tester, find.text(names[i - 1])),
+                lessThan(topOf(tester, find.text(names[i]))),
+                reason: names[i],
+              );
+            }
+            await tester.tap(find.byKey(const Key('thisAreaButton')));
+            await tester.pump();
+            expect(find.text('In this area'), findsOneWidget);
+            expect(find.text('Rhode Island'), findsNothing);
+          });
+
+          testWidgets('search_is_the_whole_world_in_both_modes_$where', (
+            tester,
+          ) async {
+            api.sources = mumbaiSources();
+            final view = ValueNotifier(mumbai);
+            addTearDown(view.dispose);
+            await pump(
+              tester,
+              density: density,
+              linux: linux,
+              view: view,
+              size: const Size(500, 2000),
+            );
+            await search(tester, 'rhode');
+            expect(find.text('Rhode Island'), findsOneWidget);
+            await search(tester, '');
+            await tester.tap(find.byKey(const Key('allAreasButton')));
+            await tester.pump();
+            await search(tester, 'rhode');
+            expect(find.text('Rhode Island'), findsOneWidget);
+            expect(find.text('1 area'), findsOneWidget);
+            await search(tester, '');
+            expect(find.byKey(const Key('thisAreaButton')), findsOneWidget);
           });
 
           testWidgets('tap_targets_min_size_$where', (tester) async {

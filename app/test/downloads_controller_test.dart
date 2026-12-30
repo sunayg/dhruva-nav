@@ -5,6 +5,7 @@
 
 import 'package:dhruva/downloads/downloads_controller.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:flutter_map/flutter_map.dart' show LatLngBounds;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 
@@ -54,6 +55,44 @@ void main() {
       'near',
       'wide',
     ]);
+  });
+
+  test('what is in view, smallest first, across 180 too', () {
+    final all = [
+      region('wide', box(150, -30, -150, 0)),
+      region('fiji', box(170, -20, -170, -10)),
+      region('east', box(-179, -16, -178, -15)),
+      region('west', box(172, -16, 174, -15)),
+      region('far', box(0, 0, 1, 1)),
+      region('none', null),
+    ];
+    // As the map gives a view over the date line: edges cut at 180°.
+    final over = LatLngBounds.worldSafe(
+      north: -10,
+      south: -20,
+      longitudeCenter: 178,
+      longitudeWidth: 14,
+    );
+    expect(regionsIn(all, over).map((r) => r.title), [
+      'east',
+      'west',
+      'fiji',
+      'wide',
+    ]);
+    final near = LatLngBounds.unsafe(
+      north: -10,
+      south: -20,
+      east: -171,
+      west: -180,
+    );
+    expect(regionsIn(all, near).map((r) => r.title), ['east', 'fiji', 'wide']);
+  });
+
+  test('only a box as wide as the world is the whole world', () {
+    expect(region('w', box(-180, -90, 180, 90)).isWorld, isTrue);
+    expect(region('sea', box(22.5, -41, 90, 41)).isWorld, isFalse);
+    expect(region('fiji', box(170, -20, -170, -10)).isWorld, isFalse);
+    expect(region('none', null).isWorld, isFalse);
   });
 
   test('a box across 180 holds both sides of it', () {

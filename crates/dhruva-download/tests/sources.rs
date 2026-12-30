@@ -144,12 +144,16 @@ fn broken_newer_list_ignored() {
 }
 
 #[test]
-fn every_pack_but_the_world_has_a_box() {
+fn every_pack_has_a_box() {
     for s in &bundled().sources {
         for p in &s.packs {
-            assert_eq!(p.bbox_deg.is_none(), s.id == "gshhg", "{}", p.id);
+            assert!(p.bbox_deg.is_some(), "{}", p.id);
         }
     }
+    let l = bundled();
+    let g = l.sources.iter().find(|s| s.id == "gshhg").unwrap();
+    assert_eq!(g.packs[0].bbox_deg, Some([-180.0, -90.0, 180.0, 90.0]));
+    assert!(!g.packs[0].bbox_approx);
 }
 
 /// Is this place in the pack's box (over 180° too)?

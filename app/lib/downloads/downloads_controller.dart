@@ -7,6 +7,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart' show LatLngBounds;
@@ -287,6 +288,12 @@ class ChartRegion {
 
   bool get approx => forms.any((f) => f.pack.bboxApprox);
 
+  /// The box spans the world: listed apart, and never drawn or fitted.
+  bool get isWorld {
+    final b = bbox;
+    return b != null && b.eastDeg - b.westDeg >= 359;
+  }
+
   /// The box in square degrees, so lists can put the closest fit first; a
   /// region with no box counts as endless.
   double get areaSqDeg {
@@ -393,17 +400,19 @@ bool boxContains(PackBoxDto box, LatLng p) {
 }
 
 /// Whether [box] and the [view] share any ground. A box across 180° is two
-/// boxes; a view may reach past ±180° (a zoomed-out chart), so it is tried
-/// one turn each way too.
+/// boxes. The view's middle and width are used, not its edges (a map cuts
+/// those at ±180°), so it is tried one turn each way too.
 bool boxIntersects(PackBoxDto box, LatLngBounds view) {
   if (box.northDeg < view.south || box.southDeg > view.north) return false;
-  if (view.east - view.west >= 360) return true;
+  if (view.longitudeWidth >= 360) return true;
+  final west = view.longitudeCenter - view.longitudeWidth / 2;
+  final east = view.longitudeCenter + view.longitudeWidth / 2;
   final parts = box.westDeg <= box.eastDeg
       ? [(box.westDeg, box.eastDeg)]
       : [(box.westDeg, 180.0), (-180.0, box.eastDeg)];
   for (final (w, e) in parts) {
     for (final turn in const [-360.0, 0.0, 360.0]) {
-      if (view.west + turn <= e && view.east + turn >= w) return true;
+      if (west + turn <= e && east + turn >= w) return true;
     }
   }
   return false;
@@ -416,6 +425,33 @@ List<ChartRegion> regionsAt(List<ChartRegion> all, LatLng p) {
       if (r.bbox != null && boxContains(r.bbox!, p)) r,
   ]..sort(_byArea);
   return here;
+}
+
+/// The regions whose box shares ground with [view], smallest area first.
+List<ChartRegion> regionsIn(List<ChartRegion> all, LatLngBounds view) => [
+  for (final r in all)
+    if (r.bbox != null && boxIntersects(r.bbox!, view)) r,
+]..sort(_byArea);
+
+/// [list] (all with a box) by how far the middle of its box is from the
+/// middle of [view], nearest first. For ordering only: flat, not geodesy.
+List<ChartRegion> nearestFirst(List<ChartRegion> list, LatLngBounds view) {
+  final lat = (view.north + view.south) / 2;
+  final squash = math.cos(lat * math.pi / 180);
+  double away(ChartRegion r) {
+    final b = r.bbox!;
+    var width = b.eastDeg - b.westDeg;
+    if (width < 0) width += 360;
+    final turned = (b.westDeg + width / 2 - view.longitudeCenter + 180) % 360;
+    final dx = (turned - 180) * squash;
+    final dy = (b.southDeg + b.northDeg) / 2 - lat;
+    return dx * dx + dy * dy;
+  }
+
+  return [...list]..sort((a, b) {
+    final byDistance = away(a).compareTo(away(b));
+    return byDistance != 0 ? byDistance : _byArea(a, b);
+  });
 }
 
 /// The corners of [box] as a closed ring (south-west first). For a box

@@ -11,7 +11,6 @@ library;
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
-import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -524,7 +523,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
       _ when _offers => _offerView(context),
       _ => (_waitingView(context), const <Widget>[]),
     };
-    final box = region?.bbox;
+    // The whole world has no box worth a map.
+    final box = region == null || region.isWorld ? null : region.bbox;
     // Beside the chart, the chart is the map.
     final side = SidebarScope.maybeOf(context) != null;
     final pad = EdgeInsets.symmetric(horizontal: sizes.pagePad);
@@ -550,8 +550,6 @@ class _DownloadScreenState extends State<DownloadScreen> {
                       api: widget.api,
                       mode: _mode(context),
                       regions: [region!],
-                      selectedKey: region.key,
-                      initialCentre: const LatLng(0, 0),
                       still: box,
                     ),
                   ),
@@ -953,8 +951,10 @@ class _DownloadScreenState extends State<DownloadScreen> {
       ],
     ];
     final show = widget.onShowOnChart;
+    // For the whole world, what was installed says more than its box.
+    final listed = widget.region;
     final area =
-        widget.region?.bbox ??
+        (listed == null || listed.isWorld ? null : listed.bbox) ??
         (installed == null
             ? null
             : chartsBox(widget.api.charts(), installed.folder));
