@@ -35,8 +35,15 @@ round badge with the count. Tap it to zoom in.
 On a laptop the same is in the sidebar, with the list of points and their
 legs. After **Done** the saved route is shown on the chart.
 
-A new route is named "Route" with the date. Route points are copies of
-positions: moving or deleting a mark never changes a route.
+A new route is named after the marks at its ends: "Mark 1 to Fuel dock",
+"From Mark 1", "To Fuel dock", or "Mark 1 round trip". A mark counts when
+it is within 0.25 nm of that end; MOB marks never do. With no mark it is
+named with the date and time, such as "Route 30 Dec 14:32". A name that
+another route has already gets " (2)", " (3)" and so on. A route keeps
+its name when you edit it.
+
+Route points are copies of positions: moving or deleting a mark never
+changes a route.
 
 ### The Routes page
 
@@ -47,6 +54,9 @@ points. Tap a route to see its legs, each with distance and bearing, and:
 - **Show** (on a phone): draw it on the chart, dashed, with **Close** and
   **Follow** under it. On a laptop the route you tap is drawn at once;
 - **Edit**: change it on the chart;
+- **Rename** (under ⋯): type the new name and tap **Save**. A blank name
+  changes nothing. Renaming the route you are following keeps following
+  it, at the same point;
 - **Export**: save it as a GPX file;
 - **Delete**.
 
@@ -54,17 +64,28 @@ points. Tap a route to see its legs, each with distance and bearing, and:
 
 A track records where the boat went.
 
-- **Menu → Start track** starts a track named "Track" with the date.
+- **Menu → Start track** starts a track named with the date and time,
+  such as "Track 30 Dec 14:32".
   A point is kept each time the boat has moved 10 m or 10 seconds have
   passed, whichever comes first, and only from positions better than
   100 m accuracy.
 - While it records, the chart shows **Recording** at the top left and the
   path behind the boat as a dotted line. Tap **Recording** to open Tracks.
+- When nothing is being recorded it says **Recording paused, no GPS**
+  (there is no current position) or **Recording paused, poor GPS**
+  (positions come, but are worse than 100 m), and the red dot becomes a
+  ring. The Tracks page says the same under the track's name. On a chart
+  too small for the words only the ring shows.
+- Where more than 30 seconds were not recorded (GPS lost, or the app
+  closed), the track has a gap. The gap is drawn as a gap, is not counted
+  in the length, and stays a gap in an exported GPX file. Tracks recorded
+  by an earlier version keep their straight lines.
 - **Menu → Stop track** ends it.
 - A MOB press starts a track if none is recording.
 
 **Menu → Tracks** lists the tracks. For each: **Show on chart** (or
-**Hide on chart**), **Export** and **Delete**.
+**Hide on chart**), **Export**, and under ⋯ **Rename** and **Delete**.
+Renaming the track being recorded does not stop the recording.
 
 ## GPX: import and export
 
