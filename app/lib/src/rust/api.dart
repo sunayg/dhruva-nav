@@ -4171,6 +4171,9 @@ enum PluginHostDto {
 class PluginInfoDto {
   final String id;
   final String name;
+
+  /// The icon name the plugin asks for; the app may not know it.
+  final String? icon;
   final String version;
   final String author;
   final String licence;
@@ -4191,6 +4194,7 @@ class PluginInfoDto {
   const PluginInfoDto({
     required this.id,
     required this.name,
+    this.icon,
     required this.version,
     required this.author,
     required this.licence,
@@ -4211,6 +4215,7 @@ class PluginInfoDto {
   int get hashCode =>
       id.hashCode ^
       name.hashCode ^
+      icon.hashCode ^
       version.hashCode ^
       author.hashCode ^
       licence.hashCode ^
@@ -4233,6 +4238,7 @@ class PluginInfoDto {
           runtimeType == other.runtimeType &&
           id == other.id &&
           name == other.name &&
+          icon == other.icon &&
           version == other.version &&
           author == other.author &&
           licence == other.licence &&
@@ -4375,6 +4381,9 @@ enum PluginLevelDto { info, warning }
 class PluginManifestDto {
   final String id;
   final String name;
+
+  /// The icon name the plugin asks for; the app may not know it.
+  final String? icon;
   final String version;
 
   /// The plugin API it was written for.
@@ -4396,6 +4405,7 @@ class PluginManifestDto {
   const PluginManifestDto({
     required this.id,
     required this.name,
+    this.icon,
     required this.version,
     required this.api,
     required this.author,
@@ -4412,6 +4422,7 @@ class PluginManifestDto {
   int get hashCode =>
       id.hashCode ^
       name.hashCode ^
+      icon.hashCode ^
       version.hashCode ^
       api.hashCode ^
       author.hashCode ^
@@ -4430,6 +4441,7 @@ class PluginManifestDto {
           runtimeType == other.runtimeType &&
           id == other.id &&
           name == other.name &&
+          icon == other.icon &&
           version == other.version &&
           api == other.api &&
           author == other.author &&
