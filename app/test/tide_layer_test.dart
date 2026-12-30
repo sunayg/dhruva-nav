@@ -24,6 +24,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
+import 'plugins/weather_support.dart' as w;
+
 TideStationStateDto station(
   String id,
   double lat,
@@ -312,6 +314,181 @@ void main() {
       await tester.pump();
       expect(c.stations.single.info.id, 'b');
       c.dispose();
+    });
+  });
+
+  group('the chosen time', () {
+    const t1 = 1800000000000, t2 = 1800003600000, t3 = 1800007200000;
+    late SlowApi api;
+    late TidePrefsController prefs;
+    late ValueNotifier<int?> at;
+    late DateTime clock;
+
+    setUp(() {
+      api = SlowApi();
+      prefs = TidePrefsController();
+      at = ValueNotifier(null);
+      clock = DateTime.utc(2026, 12, 21, 12);
+    });
+    tearDown(() => api.close());
+
+    List<int> asked() => [for (final q in api.tideStationQueries) q.$5];
+    String? shown(TideStationsController c) =>
+        c.stations.isEmpty ? null : c.stations.single.info.id;
+
+    /// Markers read and shown for the time [at] has now.
+    Future<TideStationsController> started(WidgetTester tester) async {
+      final c = TideStationsController(
+        api: api,
+        prefs: prefs,
+        now: () => clock,
+        at: at,
+      );
+      addTearDown(c.dispose);
+      c.viewChanged(_view);
+      await tester.pump(const Duration(milliseconds: 300));
+      api.pending.last.complete([station('first', 15, 75)]);
+      await tester.pump();
+      expect(shown(c), 'first');
+      return c;
+    }
+
+    Future<void> reply(WidgetTester tester, int i, String id) async {
+      api.pending[i].complete([station(id, 15, 75)]);
+      await tester.pump();
+    }
+
+    Future<void> fail(WidgetTester tester, int i) async {
+      api.pending[i].completeError(StateError('boom'));
+      await tester.pump();
+    }
+
+    testWidgets('is asked for at once, and now again after', (tester) async {
+      final c = await started(tester);
+      expect(asked(), [clock.millisecondsSinceEpoch]);
+      at.value = t1;
+      expect(asked().last, t1);
+      await reply(tester, 1, 'later');
+      expect(shown(c), 'later');
+      at.value = null;
+      expect(asked().last, clock.millisecondsSinceEpoch);
+    });
+
+    testWidgets('play: a slow reply is still shown, then the newest is read', (
+      tester,
+    ) async {
+      final c = await started(tester);
+      at.value = t1;
+      at.value = t2;
+      expect(api.pending, hasLength(2), reason: 'one fetch at a time');
+      await reply(tester, 1, 'one');
+      expect(shown(c), 'one', reason: 'a slow device must still update');
+      expect(asked().last, t2);
+      at.value = t3;
+      await reply(tester, 2, 'two');
+      expect(shown(c), 'two');
+      expect(asked().last, t3);
+    });
+
+    testWidgets('a reply for an older view is still dropped', (tester) async {
+      final c = await started(tester);
+      at.value = t1;
+      c.viewChanged(
+        const TideView(south: 30, west: 0, north: 40, east: 10, zoom: 9),
+      );
+      await reply(tester, 1, 'old view');
+      expect(shown(c), 'first');
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    // Another time's current arrow must never stay.
+    for (final (name, from, to) in [
+      ('now to a chosen time', null, t1),
+      ('one chosen time to another', t1, t2),
+      ('a chosen time back to now', t1, null),
+    ]) {
+      testWidgets('a failed read clears the markers: $name', (tester) async {
+        at.value = from;
+        final c = await started(tester);
+        at.value = to;
+        await fail(tester, 1);
+        expect(c.stations, isEmpty);
+      });
+    }
+
+    testWidgets('a slow reply, then a failure: the older markers go', (
+      tester,
+    ) async {
+      final c = await started(tester);
+      at.value = t1;
+      at.value = t2;
+      await reply(tester, 1, 'one');
+      await fail(tester, 2);
+      expect(c.stations, isEmpty);
+    });
+
+    testWidgets('a failure for an older view clears another time too', (
+      tester,
+    ) async {
+      final c = await started(tester);
+      at.value = t1;
+      c.viewChanged(_view);
+      await fail(tester, 1);
+      expect(c.stations, isEmpty);
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('a failure for the same chosen time keeps them 5 minutes', (
+      tester,
+    ) async {
+      at.value = t1;
+      final c = await started(tester);
+      clock = clock.add(const Duration(minutes: 4));
+      c.refreshNow();
+      await fail(tester, 1);
+      expect(shown(c), 'first');
+      clock = clock.add(const Duration(minutes: 2));
+      c.refreshNow();
+      await fail(tester, 2);
+      expect(c.stations, isEmpty);
+    });
+
+    testWidgets('a reply for a chosen time is not shown at now', (
+      tester,
+    ) async {
+      final c = await started(tester);
+      at.value = t1;
+      at.value = null;
+      await reply(tester, 1, 'later');
+      expect(shown(c), 'first');
+      await reply(tester, 2, 'now');
+      expect(shown(c), 'now');
+    });
+
+    testWidgets('zoomed out, the markers of another time are forgotten', (
+      tester,
+    ) async {
+      final c = await started(tester);
+      c.viewChanged(
+        const TideView(south: 10, west: 70, north: 20, east: 80, zoom: 5),
+      );
+      at.value = t1;
+      expect(c.stations, isEmpty);
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('a disposed controller stops listening', (tester) async {
+      final c = TideStationsController(
+        api: api,
+        prefs: prefs,
+        now: () => clock,
+        at: at,
+      );
+      c.viewChanged(_view);
+      c.dispose();
+      at.value = t1;
+      await tester.pump(const Duration(seconds: 1));
+      expect(api.tideStationQueries, isEmpty);
     });
   });
 
@@ -663,6 +840,27 @@ void main() {
       await tester.tapAt(const Offset(5, 100)); // close the sheet
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('tide_t1')), findsNothing);
+    });
+
+    testWidgets('the_time_bar_moves_the_markers', (tester) async {
+      final start = DateTime.now().millisecondsSinceEpoch;
+      api.pluginNowMs = start;
+      api.fieldLayerList = [w.windLayer(run: start - w.hourMs)];
+      await pumpApp(tester);
+      expect(api.tideStationQueries.last.$5, greaterThanOrEqualTo(start));
+      await tester.tap(find.byKey(const Key('timeBarNext')));
+      await tester.pump();
+      expect(api.chartTimeMs, isNotNull);
+      expect(api.tideStationQueries.last.$5, api.chartTimeMs);
+      await tester.tap(find.byKey(const Key('timeBarNow')));
+      await tester.pump();
+      expect(api.chartTimeMs, isNull);
+      expect(api.tideStationQueries.last.$5, greaterThanOrEqualTo(start));
+      expect(
+        api.tideStationQueries.last.$5,
+        lessThanOrEqualTo(DateTime.now().millisecondsSinceEpoch),
+      );
+      expect(find.byKey(const Key('tide_t1')), findsOneWidget);
     });
 
     testWidgets('tides_changed_refreshes', (tester) async {

@@ -243,7 +243,8 @@ class _ChartScreenState extends State<ChartScreen> {
   final _timeBarKey = GlobalKey();
 
   /// The chart time and the field layers: the time bar, the field
-  /// layers on the chart and the plugin layers follow it.
+  /// layers on the chart, the plugin layers, the tides and a tapped place
+  /// follow it.
   late final ChartTimeController _chartTime = ChartTimeController(
     api: widget.api,
     place: () {
@@ -314,6 +315,7 @@ class _ChartScreenState extends State<ChartScreen> {
   late final TideStationsController _tides = TideStationsController(
     api: widget.api,
     prefs: _tidePrefs,
+    at: _chartTime.chosen,
   );
 
   /// Bumped when the chart set or the S-52 settings change (the engine
@@ -1751,7 +1753,8 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// Whether the time bar may go while an area is chosen: the fields go
-  /// then, and nothing else on the chart may follow a time that is not now.
+  /// then, and nothing else on the chart may follow a time that is not now
+  /// (the tide markers go too where they would).
   bool get _timeBarAside => _chartTime.time.isNow || !_chartTime.timedPlugin;
 
   /// Something else has the chart: its buttons make way.
@@ -4783,16 +4786,31 @@ class _ChartScreenState extends State<ChartScreen> {
                                   ),
                                   // While a place is picked, a tap on a station
                                   // or a mark is a pick, not a way to open it.
-                                  IgnorePointer(
-                                    ignoring:
-                                        _placing ||
-                                        _placePick != null ||
-                                        _viewArea != null,
-                                    child: TideStationsLayer(
-                                      controller: _tides,
-                                      onTap: _openStation,
+                                  // Tide markers show the chart time: with an
+                                  // area chosen, they go too where the bar
+                                  // steps aside from a time that is not now.
+                                  if (_viewArea == null)
+                                    IgnorePointer(
+                                      ignoring: _placing || _placePick != null,
+                                      child: TideStationsLayer(
+                                        controller: _tides,
+                                        onTap: _openStation,
+                                      ),
+                                    )
+                                  else
+                                    ListenableBuilder(
+                                      listenable: _chartTime,
+                                      builder: (context, _) =>
+                                          _timeBarAside &&
+                                              !_chartTime.time.isNow
+                                          ? const SizedBox.shrink()
+                                          : IgnorePointer(
+                                              child: TideStationsLayer(
+                                                controller: _tides,
+                                                onTap: _openStation,
+                                              ),
+                                            ),
                                     ),
-                                  ),
                                   IgnorePointer(
                                     ignoring:
                                         _placing ||
