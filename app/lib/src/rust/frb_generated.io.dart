@@ -88,6 +88,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CellSummaryDto dco_decode_box_autoadd_cell_summary_dto(dynamic raw);
 
   @protected
+  ChartCardKind dco_decode_box_autoadd_chart_card_kind(dynamic raw);
+
+  @protected
   ChartFolderDto dco_decode_box_autoadd_chart_folder_dto(dynamic raw);
 
   @protected
@@ -202,6 +205,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   TextStyleDto dco_decode_box_autoadd_text_style_dto(dynamic raw);
 
   @protected
+  TideEventDto dco_decode_box_autoadd_tide_event_dto(dynamic raw);
+
+  @protected
   TileDto dco_decode_box_autoadd_tile_dto(dynamic raw);
 
   @protected
@@ -244,6 +250,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartButtonDto dco_decode_chart_button_dto(dynamic raw);
 
   @protected
+  ChartCardKind dco_decode_chart_card_kind(dynamic raw);
+
+  @protected
   ChartErrorDto dco_decode_chart_error_dto(dynamic raw);
 
   @protected
@@ -278,6 +287,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ColourModeDto dco_decode_colour_mode_dto(dynamic raw);
+
+  @protected
+  DataStoreCauseDto dco_decode_data_store_cause_dto(dynamic raw);
 
   @protected
   DataStoreErrorDto dco_decode_data_store_error_dto(dynamic raw);
@@ -667,6 +679,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CellSummaryDto? dco_decode_opt_box_autoadd_cell_summary_dto(dynamic raw);
 
   @protected
+  ChartCardKind? dco_decode_opt_box_autoadd_chart_card_kind(dynamic raw);
+
+  @protected
   ChartFolderDto? dco_decode_opt_box_autoadd_chart_folder_dto(dynamic raw);
 
   @protected
@@ -768,6 +783,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TextStyleDto? dco_decode_opt_box_autoadd_text_style_dto(dynamic raw);
+
+  @protected
+  TideEventDto? dco_decode_opt_box_autoadd_tide_event_dto(dynamic raw);
 
   @protected
   TileDto? dco_decode_opt_box_autoadd_tile_dto(dynamic raw);
@@ -912,6 +930,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TideEventKindDto dco_decode_tide_event_kind_dto(dynamic raw);
+
+  @protected
+  TideNowDto dco_decode_tide_now_dto(dynamic raw);
 
   @protected
   TidePredictionDto dco_decode_tide_prediction_dto(dynamic raw);
@@ -1086,6 +1107,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChartCardKind sse_decode_box_autoadd_chart_card_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ChartFolderDto sse_decode_box_autoadd_chart_folder_dto(
     SseDeserializer deserializer,
   );
@@ -1256,6 +1282,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  TideEventDto sse_decode_box_autoadd_tide_event_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   TileDto sse_decode_box_autoadd_tile_dto(SseDeserializer deserializer);
 
   @protected
@@ -1302,6 +1333,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ChartButtonDto sse_decode_chart_button_dto(SseDeserializer deserializer);
 
   @protected
+  ChartCardKind sse_decode_chart_card_kind(SseDeserializer deserializer);
+
+  @protected
   ChartErrorDto sse_decode_chart_error_dto(SseDeserializer deserializer);
 
   @protected
@@ -1338,6 +1372,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ColourModeDto sse_decode_colour_mode_dto(SseDeserializer deserializer);
+
+  @protected
+  DataStoreCauseDto sse_decode_data_store_cause_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   DataStoreErrorDto sse_decode_data_store_error_dto(
@@ -1831,6 +1870,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChartCardKind? sse_decode_opt_box_autoadd_chart_card_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ChartFolderDto? sse_decode_opt_box_autoadd_chart_folder_dto(
     SseDeserializer deserializer,
   );
@@ -1984,6 +2028,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TextStyleDto? sse_decode_opt_box_autoadd_text_style_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  TideEventDto? sse_decode_opt_box_autoadd_tide_event_dto(
     SseDeserializer deserializer,
   );
 
@@ -2150,6 +2199,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TideEventKindDto sse_decode_tide_event_kind_dto(SseDeserializer deserializer);
+
+  @protected
+  TideNowDto sse_decode_tide_now_dto(SseDeserializer deserializer);
 
   @protected
   TidePredictionDto sse_decode_tide_prediction_dto(
@@ -2351,6 +2403,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_cell_summary_dto(
     CellSummaryDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_chart_card_kind(
+    ChartCardKind self,
     SseSerializer serializer,
   );
 
@@ -2577,6 +2635,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_tide_event_dto(
+    TideEventDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_tile_dto(TileDto self, SseSerializer serializer);
 
   @protected
@@ -2649,6 +2713,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_chart_card_kind(ChartCardKind self, SseSerializer serializer);
+
+  @protected
   void sse_encode_chart_error_dto(ChartErrorDto self, SseSerializer serializer);
 
   @protected
@@ -2695,6 +2762,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_colour_mode_dto(ColourModeDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_data_store_cause_dto(
+    DataStoreCauseDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_data_store_error_dto(
@@ -3348,6 +3421,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_chart_card_kind(
+    ChartCardKind? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_chart_folder_dto(
     ChartFolderDto? self,
     SseSerializer serializer,
@@ -3536,6 +3615,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_text_style_dto(
     TextStyleDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_tide_event_dto(
+    TideEventDto? self,
     SseSerializer serializer,
   );
 
@@ -3763,6 +3848,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     TideEventKindDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_tide_now_dto(TideNowDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_tide_prediction_dto(

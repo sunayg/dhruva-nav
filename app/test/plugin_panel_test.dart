@@ -6,6 +6,7 @@
 import 'dart:async';
 import 'dart:ui' show GestureSettings, Tristate;
 
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/off_frame.dart';
@@ -1214,7 +1215,7 @@ void main() {
           // Short and wide: the strips go in a column beside the chart.
           // The screen alone is wide enough for two panels (915 >= 840),
           // the chart page is not.
-          final gps = ValueNotifier<String?>('Location is turned off');
+          final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
           addTearDown(gps.dispose);
           api.simulating.value = true;
           api.s52RestoreErrorText = 'Saved depths could not be read.';

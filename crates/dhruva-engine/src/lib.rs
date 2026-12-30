@@ -24,25 +24,27 @@ mod safety_split;
 mod safety_store;
 pub(crate) mod signal;
 pub mod store;
+mod tapped;
 pub mod tides;
 mod track_writer;
 pub mod variation;
 
 pub use anchor::{AnchorConfig, AnchorState, AnchorWatch};
 pub use chart_problem::{ChartProblem, chart_problem};
-pub use data_slot::DataStoreError;
+pub use data_slot::{DataStoreCause, DataStoreError};
 pub use dhruva_charts::Drawn;
 pub use dhruva_download::sources::SourceList;
 pub use dhruva_s57::Prim;
-pub use dhruva_tides::{Prediction, StationInfo, StationState};
+pub use dhruva_tides::{Prediction, StationInfo, StationState, TideNow};
 pub use downloads::{
     DoneCounts, DownloadJob, InstalledPack, JobPhase, NoRoom, PackCheck, PauseWhy,
 };
 pub use drafts::{Draft, DraftData, DraftKind, DraftSource, DraftSummary};
 pub use engine::{
-    CellSummary, ChartBand, ChartHere, ChartHereState, ChartObject, Clock, Cm93AreaInfo, Engine,
-    EngineConfig, EngineEvent, GroupNotice, ImportState, MobClearReport, NO_ACCESS_PREFIX,
-    ObjectAttribute, ObjectsAt, S52Symbol, ViewArea, ViewCoverage,
+    CHART_EXPECTED_ZOOM, CellSummary, ChartBand, ChartCard, ChartHere, ChartHereState, ChartObject,
+    Clock, Cm93AreaInfo, DepthRange, Engine, EngineConfig, EngineEvent, GroupNotice, ImportState,
+    MobClearReport, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, S52Symbol, ViewArea,
+    ViewCoverage,
 };
 #[doc(hidden)]
 pub use engine::{InstallPause, OpenHooks, TickStage};

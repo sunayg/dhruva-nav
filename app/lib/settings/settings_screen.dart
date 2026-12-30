@@ -11,6 +11,7 @@ import '../downloads/downloads_controller.dart';
 import '../downloads/get_charts_screen.dart' show ChartLink;
 import '../downloads/network_state.dart';
 import '../engine/engine_api.dart';
+import '../gps/gps_off.dart';
 import '../layout/places.dart';
 import '../plugins/plugins_screen.dart';
 import '../tides/tide_prefs.dart';
@@ -48,6 +49,8 @@ class SettingsScreen extends StatefulWidget {
     this.network,
     this.onShowOnChart,
     this.chart,
+    this.gpsOff,
+    this.onTurnOnGps,
   });
 
   final EngineApi api;
@@ -86,6 +89,10 @@ class SettingsScreen extends StatefulWidget {
   /// Get charts beside the chart (see [SettingsDeps.chart]).
   final ChartLink Function()? chart;
 
+  /// For Settings › GPS (see [SettingsDeps.gpsOff]).
+  final ValueListenable<GpsOff?>? gpsOff;
+  final VoidCallback? onTurnOnGps;
+
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
@@ -120,6 +127,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     network: widget.network,
     onShowOnChart: widget.onShowOnChart,
     chart: widget.chart,
+    gpsOff: widget.gpsOff,
+    onTurnOnGps: widget.onTurnOnGps,
   );
 
   @override

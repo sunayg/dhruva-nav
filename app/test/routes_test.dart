@@ -8,6 +8,7 @@ import 'package:dhruva/layout/wide.dart';
 import 'package:dhruva/map/bounds.dart';
 import 'package:dhruva/routes/routes_screen.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/map/overlays.dart';
 import 'package:dhruva/routes/route_edit_mode.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
@@ -888,6 +889,14 @@ void main() {
 
   testWidgets('start_recording_calls_engine', (tester) async {
     await pumpApp(tester);
+    api.emitFix(
+      const PositionFixDto(
+        pos: LatLonDto(lat: 18.92, lon: 72.83),
+        timeMs: 0,
+        source: FixSourceDto.device,
+      ),
+    );
+    await tester.pumpAndSettle();
     await openMenuItem(tester, 'Start track');
 
     expect(api.startedTracks, hasLength(1));
@@ -1909,7 +1918,7 @@ void main() {
         WidgetTester tester,
         Size size, {
         ColourModeDto mode = ColourModeDto.day,
-        ValueNotifier<String?>? gpsOff,
+        ValueNotifier<GpsOff?>? gpsOff,
       }) async {
         if (run == 'linux') {
           debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -2434,11 +2443,11 @@ void main() {
           tester,
         ) async {
           api.routes['r1'] = harbour();
-          final gps = ValueNotifier<String?>(null);
+          final gps = ValueNotifier<GpsOff?>(null);
           addTearDown(gps.dispose);
           await start(tester, const Size(400, 800), gpsOff: gps);
           await narrowShow(tester, 'r1');
-          gps.value = 'Location is off.';
+          gps.value = GpsOff.locationOff;
           api.simulating.value = true;
           api.s52RestoreErrorText = 'Saved depths could not be read.';
           api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));

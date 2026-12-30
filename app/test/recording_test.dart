@@ -7,6 +7,7 @@ import 'dart:async';
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/map/chart_screen.dart' show ChartScreen;
 import 'package:dhruva/map/overlays.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
@@ -219,7 +220,7 @@ void main() {
     Size size = const Size(360, 640),
     UiSize ui = UiSize.comfortable,
     ColourModeDto mode = ColourModeDto.day,
-    ValueNotifier<String?>? gpsOff,
+    ValueNotifier<GpsOff?>? gpsOff,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
@@ -271,6 +272,8 @@ void main() {
     await pumpApp(tester);
     expect(find.byKey(_chip), findsNothing);
     expect(find.byKey(_line), findsNothing);
+    api.emitFix(_fix(0)); // Start track needs a position
+    await settle(tester);
     await fromMenu(tester, 'menuTrack');
     expect(find.byKey(_chip), findsOneWidget);
     expect(
@@ -418,7 +421,7 @@ void main() {
           }
           try {
             recordingAlready();
-            final gpsOff = ValueNotifier<String?>('GPS is off');
+            final gpsOff = ValueNotifier<GpsOff?>(GpsOff.locationOff);
             addTearDown(gpsOff.dispose);
             await pumpApp(
               tester,
@@ -433,7 +436,7 @@ void main() {
             final chip = tester.getRect(find.byKey(_chip));
             final job = tester.getRect(find.byKey(const Key('jobChip_p')));
             expect(chip.bottom, lessThanOrEqualTo(job.top));
-            final strip = tester.getRect(find.textContaining('GPS is off'));
+            final strip = tester.getRect(find.byKey(const Key('gpsOffBanner')));
             expect(chip.top, greaterThanOrEqualTo(strip.bottom));
             expect(
               chip.height,

@@ -7,9 +7,10 @@ import '../plugins/field_format.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
 
-/// The sheet of what a tap on a vector chart found: the cell, a warning if
-/// the cell may be out of date, and one expandable row per object. It is
-/// never taller than [DhruvaSizes.sheetMaxScreenFraction] of the screen,
+/// The sheet of what a tap on a vector chart found: warnings about the chart
+/// itself, the object the tap was for (its name, its light and the depth
+/// there; in open water the depth is the title) and everything else under a
+/// folded Details. It is never taller than [DhruvaSizes.sheetMaxScreenFraction] of the screen,
 /// so the strips and the SIMULATOR banner stay in view; a long list
 /// scrolls inside it.
 ///
@@ -38,17 +39,21 @@ Future<void> showChartObjectsSheet(
       MediaQuery.sizeOf(context).height *
       DhruvaSizes.of(context).sheetMaxScreenFraction;
   return showDhruvaSheet<void>(
+    title: chartObjectsTitle(found),
     bodyScrolls: true,
     // The chart stays as it is behind: the tapped spot is marked on it.
     barrierColor: const Color(0x00000000),
     context: context,
     isScrollControlled: true,
     constraints: BoxConstraints(maxHeight: maxHeight),
-    builder: (sheet) => _Covers(
+    builder: (sheet) => SheetCovers(
       onCovers: onCovers,
       child: ChartObjectsSheet(
         cell: cell,
         objects: found.objects,
+        main: found.main,
+        depthMinM: found.depthMinM,
+        depthMaxM: found.depthMaxM,
         areas: found.areas,
         onAdjust: onAdjust,
         fields: fields,
@@ -65,49 +70,28 @@ bool hasChartObjectsSheet(
   required bool offers,
 }) => found.cell != null || fields.isNotEmpty || offers;
 
-/// Says, once laid out, what part of the screen the bottom sheet around
-/// [child] will cover when it has slid in. Says nothing outside one.
-class _Covers extends StatefulWidget {
-  const _Covers({required this.onCovers, required this.child});
+/// The object the tap was for; null in open water.
+ChartObjectDto? _mainOf(List<ChartObjectDto> objects, int? i) =>
+    i != null && i >= 0 && i < objects.length ? objects[i] : null;
 
-  final void Function(Rect sheet)? onCovers;
-  final Widget child;
-
-  @override
-  State<_Covers> createState() => _CoversState();
+/// The sheet's title: the name (or what it is) of the object the tap was
+/// for; in open water the depth.
+String? chartObjectsTitle(ObjectsAtDto found) {
+  if (found.cell == null) return null;
+  final main = _mainOf(found.objects, found.main);
+  if (main != null) return main.name ?? main.kind ?? main.className;
+  final minM = found.depthMinM;
+  return minM == null ? null : depthText(minM, found.depthMaxM);
 }
 
-class _CoversState extends State<_Covers> {
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final sheet = context.findAncestorStateOfType<State<BottomSheet>>();
-      final box = sheet?.context.findRenderObject();
-      if (box is! RenderBox || !box.hasSize) return;
-      final screen = MediaQuery.sizeOf(context).height;
-      // It slides up from below, so only its height and sides are final.
-      widget.onCovers?.call(
-        Rect.fromLTWH(
-          box.localToGlobal(Offset.zero).dx,
-          screen - box.size.height,
-          box.size.width,
-          box.size.height,
-        ),
-      );
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) => widget.child;
-}
-
-class ChartObjectsSheet extends StatelessWidget {
+class ChartObjectsSheet extends StatefulWidget {
   const ChartObjectsSheet({
     super.key,
     required this.cell,
     required this.objects,
+    this.main,
+    this.depthMinM,
+    this.depthMaxM,
     this.areas = const [],
     this.onAdjust,
     this.fields = const [],
@@ -120,103 +104,227 @@ class ChartObjectsSheet extends StatelessWidget {
   /// something to say.
   final CellSummaryDto? cell;
 
-  /// The plugin's name and what its fields say, above the objects.
+  /// The plugin's name and what its fields say.
   final List<(String, FieldBlock)> fields;
   final List<ChartObjectDto> objects;
+
+  /// The index in [objects] of the one the tap was for; null in open water.
+  final int? main;
+
+  /// The depth at the point, as the engine gives it.
+  final double? depthMinM;
+  final double? depthMaxM;
   final List<Cm93AreaDto> areas;
   final void Function(Cm93AreaDto)? onAdjust;
 
   @override
+  State<ChartObjectsSheet> createState() => _ChartObjectsSheetState();
+}
+
+class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
+  bool _details = false;
+
+  ChartObjectDto? get _main => _mainOf(widget.objects, widget.main);
+
+  @override
   Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final cell = widget.cell;
+    return SafeArea(
+      // One list: it scrolls together on a short screen or with large text.
+      child: ListView(
+        shrinkWrap: true,
+        children: [
+          if (cell != null) ...[
+            // Under the title, which is in the sheet's header.
+            ..._warnings(context, cell),
+            ..._summary(context),
+          ],
+          if (widget.offers case final offers?)
+            Padding(
+              padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
+              child: LayoutBuilder(
+                builder: (context, box) => Align(
+                  alignment: Alignment.centerLeft,
+                  child: offers(context, box.maxWidth),
+                ),
+              ),
+            ),
+          for (final (name, block) in widget.fields)
+            _FieldsHere(name: name, block: block),
+          if (cell != null) ...[
+            ListTile(
+              key: const Key('chartDetails'),
+              minTileHeight: sizes.sheetRow,
+              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+              title: const Text('Details'),
+              trailing: Icon(_details ? Icons.expand_less : Icons.expand_more),
+              onTap: () => setState(() => _details = !_details),
+            ),
+            if (_details) ..._detailRows(context, cell),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// What is wrong or particular about the chart itself.
+  List<Widget> _warnings(BuildContext context, CellSummaryDto cell) {
+    final theme = Theme.of(context);
+    final warning = cell.warning;
+    final areas = [
+      for (var i = 0; i < widget.areas.length; i++)
+        if (widget.objects.any((o) => o.areaIndex == i)) widget.areas[i],
+    ];
+    Widget line(String text, {Color? colour}) => Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+      child: Text(
+        text,
+        style: theme.textTheme.bodyMedium?.copyWith(color: colour),
+      ),
+    );
+    return [
+      if (warning != null) line(warning, colour: theme.colorScheme.error),
+      if (cell.sourceLabel != null) line('CM93 chart, not official.'),
+      for (final a in areas) ...[
+        if (offsetText(a.eastM, a.northM) case final adjusted?)
+          line(
+            'Position adjusted by you: $adjusted'
+            '${areas.length > 1 ? ' (area ${a.label})' : ''}',
+          ),
+        if ((a.wgsEastM, a.wgsNorthM) case (final e?, final n?))
+          if (offsetText(e, n) case final shift?)
+            line(
+              "Chart's own WGS 84 shift: $shift"
+              '${areas.length > 1 ? ' (area ${a.label})' : ''}',
+            ),
+      ],
+    ];
+  }
+
+  /// The light, the depth and any hazard: what the tap was for.
+  List<Widget> _summary(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    final cell = this.cell;
-    final warning = cell?.warning;
-    final scale = cell?.scale;
-    final sourceLabel = cell?.sourceLabel;
-    // Objects with no area first (as today), then one group per area.
+    final main = _main;
+    final minM = widget.depthMinM;
+    final depth = minM == null ? null : depthText(minM, widget.depthMaxM);
+    Widget padded(Widget child) => Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 24),
+      child: child,
+    );
+    Widget small(String text) =>
+        padded(Text(text, style: theme.textTheme.bodyMedium));
+    List<Widget> value(List<String> lines, String caption) => [
+      SizedBox(height: sizes.gap),
+      for (final l in lines) padded(Text(l, style: theme.textTheme.titleLarge)),
+      small(caption),
+    ];
+    // What a boat must not miss is never only under Details.
+    final notices = {
+      for (final o in widget.objects)
+        if (o.notice && !identical(o, main))
+          (o.name ?? o.kind ?? o.className) +
+              (o.soundingM == null
+                  ? ''
+                  : ', ${depthText(o.soundingM!, o.soundingM)}'),
+    };
+    final alsoHere = notices.isEmpty
+        ? null
+        : Padding(
+            key: const Key('alsoHere'),
+            padding: EdgeInsets.fromLTRB(24, sizes.gap, 24, 0),
+            child: Text(
+              'Also here: ${notices.join('; ')}',
+              style: theme.textTheme.titleMedium,
+            ),
+          );
+    if (main == null) {
+      return [
+        if (depth != null) small('Depth here'),
+        ?alsoHere,
+        SizedBox(height: sizes.gapSmall),
+      ];
+    }
+    final name = main.name;
+    final kind = main.kind ?? main.className;
+    final over = main.soundingM;
+    return [
+      if (name != null) small(kind),
+      if (main.lightLines.isNotEmpty) ...value(main.lightLines, 'Light'),
+      if (over != null) ...value([depthText(over, over)], 'Depth over it'),
+      if (depth != null) ...value([depth], 'Depth here'),
+      ?alsoHere,
+      SizedBox(height: sizes.gapSmall),
+    ];
+  }
+
+  /// The rest: all about the main object, the other objects, and the chart.
+  List<Widget> _detailRows(BuildContext context, CellSummaryDto cell) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final main = _main;
+    final areas = widget.areas;
+    final others = [
+      for (final o in widget.objects)
+        if (!identical(o, main)) o,
+    ];
+    // Objects with no area first, then one group per area.
     bool inArea(ChartObjectDto o) {
       final i = o.areaIndex;
       return i != null && i >= 0 && i < areas.length;
     }
 
-    final ungrouped = [
-      for (final o in objects)
-        if (!inArea(o)) o,
-    ];
-    final heading = <Widget>[
-      if (cell != null) ...[
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Text('Chart objects', style: theme.textTheme.headlineSmall),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(24, 4, 24, 8),
-          child: Text(
-            sourceLabel ??
-                '${cell.name} · edition ${cell.edition}'
-                    ' · update ${cell.update}'
-                    ' · ${scale == null ? 'scale unknown' : '1:$scale'}',
-            style: theme.textTheme.bodyMedium,
-          ),
-        ),
-      ],
-      if (warning != null)
+    final scale = cell.scale;
+    return [
+      if (main != null)
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-          child: Text(
-            warning,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.error,
-            ),
-          ),
+          child: _Facts(object: main, type: true),
         ),
-    ];
-    final rows = <Widget>[
-      for (final o in ungrouped)
-        _ObjectRow(object: o, rowHeight: sizes.sheetRow),
-      for (var i = 0; i < areas.length; i++) ...[
-        if (objects.any((o) => o.areaIndex == i)) ...[
-          _AreaHeader(area: areas[i], onAdjust: onAdjust),
-          for (final o in objects)
+      for (final o in others)
+        if (!inArea(o)) _ObjectRow(object: o, rowHeight: sizes.sheetRow),
+      for (var i = 0; i < areas.length; i++)
+        if (widget.objects.any((o) => o.areaIndex == i)) ...[
+          _AreaHeader(area: areas[i], onAdjust: widget.onAdjust),
+          for (final o in others)
             if (o.areaIndex == i)
               _ObjectRow(object: o, rowHeight: sizes.sheetRow),
         ],
-      ],
+      Padding(
+        padding: EdgeInsets.fromLTRB(24, sizes.gapSmall, 24, sizes.gap),
+        child: Text(
+          cell.sourceLabel ??
+              '${cell.name} · edition ${cell.edition}'
+                  ' · update ${cell.update}'
+                  ' · ${scale == null ? 'scale unknown' : '1:$scale'}',
+          style: theme.textTheme.bodyMedium,
+        ),
+      ),
     ];
-    return SafeArea(
-      child: fields.isEmpty && offers == null
-          ? Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                ...heading,
-                Flexible(child: ListView(shrinkWrap: true, children: rows)),
-              ],
-            )
-          // With field values the whole sheet is one list: it scrolls
-          // together, so a short sheet never squeezes the objects out.
-          : ListView(
-              shrinkWrap: true,
-              children: [
-                if (offers case final offers?)
-                  Padding(
-                    padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
-                    child: LayoutBuilder(
-                      builder: (context, box) => Align(
-                        alignment: Alignment.centerLeft,
-                        child: offers(context, box.maxWidth),
-                      ),
-                    ),
-                  ),
-                for (final (name, block) in fields)
-                  _FieldsHere(name: name, block: block),
-                ...heading,
-                ...rows,
-              ],
-            ),
-    );
   }
+}
+
+/// A depth from [minM] to [maxM] metres, [maxM] null when only the least
+/// depth is known. Below zero is what dries.
+String depthText(double minM, double? maxM) {
+  String n(double m) {
+    final s = m.abs().toStringAsFixed(1);
+    return s.endsWith('.0') ? s.substring(0, s.length - 2) : s;
+  }
+
+  if (maxM == null) {
+    return minM < 0 ? 'Dries up to ${n(minM)} m' : 'At least ${n(minM)} m';
+  }
+  if (minM == maxM) {
+    return minM < 0 ? 'Dries ${n(minM)} m' : '${n(minM)} m';
+  }
+  if (minM < 0) {
+    return maxM <= 0
+        ? 'Dries up to ${n(minM)} m'
+        : 'Dries ${n(minM)} m to ${n(maxM)} m deep';
+  }
+  return '${n(minM)} to ${n(maxM)} m';
 }
 
 /// Under the plugin's name, one line for each thing, "what · value", then
@@ -283,7 +391,6 @@ class _ObjectRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final name = object.name;
-    final text = object.text;
     return ListTileTheme(
       data: ListTileTheme.of(context).copyWith(minTileHeight: rowHeight),
       child: ExpansionTile(
@@ -300,24 +407,41 @@ class _ObjectRow extends StatelessWidget {
               ),
           ],
         ),
+        tilePadding: const EdgeInsets.symmetric(horizontal: 24),
         shape: const Border(),
         collapsedShape: const Border(),
-        childrenPadding: const EdgeInsets.symmetric(horizontal: 16),
+        childrenPadding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
         expandedAlignment: Alignment.centerLeft,
-        children: [
-          for (final a in object.attributes)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Text('${a.name}: ${a.value}'),
-            ),
-          if (text != null)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Text(text),
-            ),
-          const SizedBox(height: 8),
-        ],
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        children: [_Facts(object: object)],
       ),
+    );
+  }
+}
+
+/// All the chart says about one object, one line each, left aligned.
+class _Facts extends StatelessWidget {
+  const _Facts({required this.object, this.type = false});
+
+  final ChartObjectDto object;
+
+  /// Says the class first.
+  final bool type;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = object.text;
+    Widget line(String s) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Text(s),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (type) line('Type: ${object.className}'),
+        for (final a in object.attributes) line('${a.name}: ${a.value}'),
+        if (text != null) line(text),
+      ],
     );
   }
 }
@@ -334,8 +458,7 @@ String? offsetText(double eastM, double northM) {
   return parts.isEmpty ? null : parts.join(', ');
 }
 
-/// The header of one CM93 area: its name and scale, the chart's own WGS 84
-/// shift and the user's offset when there are any, and Adjust position.
+/// The header of one CM93 area: its name and scale, and Adjust position.
 class _AreaHeader extends StatelessWidget {
   const _AreaHeader({required this.area, required this.onAdjust});
 
@@ -346,41 +469,19 @@ class _AreaHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    final adjusted = offsetText(area.eastM, area.northM);
-    final we = area.wgsEastM;
-    final wn = area.wgsNorthM;
-    final wgs = (we == null || wn == null) ? null : offsetText(we, wn);
     final onAdjust = this.onAdjust;
     return Padding(
-      padding: EdgeInsets.symmetric(
-        horizontal: sizes.pagePad,
-        vertical: sizes.gapSmall,
-      ),
-      child: Row(
+      padding: EdgeInsets.symmetric(horizontal: 24, vertical: sizes.gapSmall),
+      // The button is under the name: beside it, large text has no room.
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'CM93 area ${area.label} · 1:${area.scale}',
-                  style: theme.textTheme.titleMedium,
-                ),
-                if (adjusted != null)
-                  Text(
-                    'Position adjusted by you: $adjusted',
-                    style: theme.textTheme.bodyMedium,
-                  ),
-                if (wgs != null)
-                  Text(
-                    "Chart's own WGS 84 shift: $wgs",
-                    style: theme.textTheme.bodyMedium,
-                  ),
-              ],
-            ),
+          Text(
+            'CM93 area ${area.label} · 1:${area.scale}',
+            style: theme.textTheme.titleMedium,
           ),
           if (onAdjust != null) ...[
-            SizedBox(width: sizes.gapSmall),
+            SizedBox(height: sizes.gapSmall),
             OutlinedButton(
               style: OutlinedButton.styleFrom(
                 // Desktop density must not shrink the tap target.

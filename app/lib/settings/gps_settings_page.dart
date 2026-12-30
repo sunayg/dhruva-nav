@@ -7,23 +7,23 @@ import 'package:material_ui/material_ui.dart';
 
 import '../anchor/anchor_sheet.dart' show anchorNotHereText, boatGpsQuestion;
 import '../engine/engine_api.dart';
+import '../gps/gps_off.dart';
 import '../theme.dart';
 import '../widgets/auto_save_field.dart';
 import '../widgets/dhruva_page.dart';
+import '../widgets/page_strips.dart';
 import 'settings_deps.dart';
 import 'settings_widgets.dart';
 
 const boatGpsOffWhileArmed =
     'The anchor alarm is on. Turning this off will set off the GPS lost '
     'alarm. Turn off?';
-const batteryOptimisationLine =
-    'To keep tracks going with the screen off, turn off battery '
-    'optimisation for Dhruva in Android settings.';
+const batteryRowLine = 'Lets a track go on with the screen off';
 const simulatorWhileArmed =
     'The anchor alarm is on. It will keep using the real GPS once it has '
     'a fix.';
 
-/// Settings › GPS: the Boat GPS switch (or why it is not here) and the
+/// Settings › GPS: the GPS's state, the Boat GPS switch (or why it is not here) and the
 /// simulator.
 class GpsSettingsPage extends StatefulWidget {
   const GpsSettingsPage({super.key, required this.deps});
@@ -68,7 +68,9 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
     }
     _readInterval();
     _events = _api.events().listen((e) {
-      if (e.kind == EngineEventKind.fix && mounted) {
+      if ((e.kind == EngineEventKind.fix ||
+              e.kind == EngineEventKind.positionOld) &&
+          mounted) {
         setState(_readInterval);
       }
     });
@@ -82,8 +84,11 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
     }
   }
 
+  ChartStripsLink? _strips;
+
   @override
   void dispose() {
+    _strips?.gpsPageOut(this);
     unawaited(_events?.cancel());
     super.dispose();
   }
@@ -92,6 +97,7 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     _messenger = ScaffoldMessenger.maybeOf(context);
+    _strips = ChartStripsLink.maybeOf(context)?..gpsPageIn(this);
   }
 
   void _leftInvalid(String message) {
@@ -215,6 +221,8 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
       child: ListView(
         padding: EdgeInsets.all(sizes.pagePad),
         children: [
+          _state(theme, sizes),
+          SizedBox(height: sizes.sectionGap),
           if (_deps.watch.allowedHere)
             _switchRow(
               theme,
@@ -241,10 +249,14 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
           ),
           if (defaultTargetPlatform == TargetPlatform.android) ...[
             SizedBox(height: sizes.gapSmall),
-            Text(
-              batteryOptimisationLine,
-              key: const Key('batteryLine'),
-              style: theme.textTheme.bodyLarge,
+            ListTile(
+              key: const Key('batteryRow'),
+              contentPadding: EdgeInsets.zero,
+              minTileHeight: sizes.button,
+              title: Text('Battery', style: theme.textTheme.titleLarge),
+              subtitle: Text(batteryRowLine, style: theme.textTheme.bodyLarge),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: _openBattery,
             ),
           ],
           SizedBox(height: sizes.sectionGap),
@@ -252,6 +264,82 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
         ],
       ),
     );
+  }
+
+  Future<void> _openBattery() async {
+    if (await _deps.platform.openBatterySettings() || !mounted) return;
+    _messenger?.showSnackBar(
+      const SnackBar(content: Text('Open battery in Android settings.')),
+    );
+  }
+
+  /// "GPS is working", "Looking for GPS" or off, with the strip's button.
+  Widget _state(ThemeData theme, DhruvaSizes sizes) => ListenableBuilder(
+    listenable: Listenable.merge([_deps.gpsOff, _api.simulating]),
+    builder: (context, _) {
+      final linux = defaultTargetPlatform == TargetPlatform.linux;
+      final off = _deps.gpsOff?.value;
+      final String title;
+      final String? line;
+      String? button;
+      if (off != null) {
+        final words = gpsOffWords(off, linux: linux);
+        title = words.title;
+        if (linux) {
+          line =
+              "Turn on location in this computer's settings. "
+              'Dhruva keeps looking.';
+        } else {
+          line = words.detail ?? 'Dhruva needs it to show your boat.';
+          button = words.button;
+        }
+      } else if (_deviceFix() case final fix?) {
+        title = 'GPS is working';
+        final acc = fix.accuracyM;
+        line = acc == null ? null : 'Position is good to ${acc.round()} m.';
+      } else {
+        title = 'Looking for GPS';
+        line =
+            'The first position can take a minute. '
+            'A clear view of the sky helps.';
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            key: const Key('gpsState'),
+            style: theme.textTheme.titleLarge,
+          ),
+          if (line != null) Text(line, style: theme.textTheme.bodyLarge),
+          if (button != null && _deps.onTurnOnGps != null) ...[
+            SizedBox(height: sizes.gapSmall),
+            FilledButton(
+              key: const Key('gpsStateButton'),
+              onPressed: _deps.onTurnOnGps,
+              style: FilledButton.styleFrom(
+                minimumSize: Size(sizes.tapFloor, sizes.button),
+              ),
+              child: Text(button),
+            ),
+          ],
+        ],
+      );
+    },
+  );
+
+  /// The device's position, if it is current.
+  PositionFixDto? _deviceFix() {
+    try {
+      final fix = _api.lastFix();
+      return fix != null &&
+              fix.source == FixSourceDto.device &&
+              !_api.positionIsOld()
+          ? fix
+          : null;
+    } on BridgeError {
+      return null;
+    }
   }
 
   Widget _notice(ThemeData theme, String text, {Key? key}) =>

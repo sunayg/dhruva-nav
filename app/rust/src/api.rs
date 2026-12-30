@@ -16,13 +16,13 @@ use dhruva_engine::downloads::PackUpdate;
 use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::import_job::{self, JobEnd};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, CellSummary, ChartHere, ChartHereState, ChartObject, ChartProblem,
-    Cm93AreaInfo, DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError,
-    EngineEvent, FixSource, FollowStatus, GroupNotice, ImportState, InstalledPack, JobPhase,
-    MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState, ModelInfo, ModelSource,
-    NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PositionFix, Prim, Route,
-    RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea,
-    ViewCoverage, Waypoint, chart_problem,
+    AnchorConfig, AnchorState, CellSummary, ChartCard, ChartHere, ChartHereState, ChartObject,
+    ChartProblem, Cm93AreaInfo, DataStoreCause, DataStoreError, DoneCounts, DownloadJob, Engine,
+    EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus, GroupNotice, ImportState,
+    InstalledPack, JobPhase, MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState,
+    ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy,
+    PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation,
+    VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -665,6 +665,7 @@ impl From<ObjectAttribute> for ObjectAttributeDto {
 /// One chart object under a point. `class_acronym` is the object class
 /// (`BOYLAT`; `class` is a Dart keyword); `prim` is "point", "line" or
 /// "area"; `name` is OBJNAM; `text` the TXTDSC/NTXTDS file's text.
+#[frb]
 #[derive(Debug, Clone)]
 pub struct ChartObjectDto {
     pub class_acronym: String,
@@ -675,6 +676,16 @@ pub struct ChartObjectDto {
     pub text: Option<String>,
     /// For a CM93 object: its index in [`ObjectsAtDto::areas`].
     pub area_index: Option<u32>,
+    /// What a person calls it: "Red buoy", or else the class name.
+    pub kind: Option<String>,
+    /// The lights at its place, each as on a paper chart.
+    #[frb(default = "const []")]
+    pub light_lines: Vec<String>,
+    /// VALSOU, metres: the depth over a wreck, rock or obstruction.
+    pub sounding_m: Option<f64>,
+    /// A danger or a rule about the place: told whatever the tap was for.
+    #[frb(default = false)]
+    pub notice: bool,
 }
 
 impl From<ChartObject> for ChartObjectDto {
@@ -692,6 +703,10 @@ impl From<ChartObject> for ChartObjectDto {
             attributes: o.attributes.into_iter().map(Into::into).collect(),
             text: o.text,
             area_index: o.area.and_then(|i| u32::try_from(i).ok()),
+            kind: Some(o.kind),
+            light_lines: o.light_lines,
+            sounding_m: o.sounding_m,
+            notice: o.notice,
         }
     }
 }
@@ -764,6 +779,13 @@ pub struct ObjectsAtDto {
     /// The CM93 areas the objects refer to (by `area_index`).
     #[frb(default = "const []")]
     pub areas: Vec<Cm93AreaDto>,
+    /// The index in `objects` of the one the tap was for; null in open
+    /// water.
+    pub main: Option<u32>,
+    /// The depth at the point, metres; null when the chart does not say.
+    /// `depth_max_m` alone is null when only the least depth is known.
+    pub depth_min_m: Option<f64>,
+    pub depth_max_m: Option<f64>,
 }
 
 impl From<ObjectsAt> for ObjectsAtDto {
@@ -772,6 +794,9 @@ impl From<ObjectsAt> for ObjectsAtDto {
             cell: o.cell.map(Into::into),
             objects: o.objects.into_iter().map(Into::into).collect(),
             areas: o.areas.into_iter().map(Into::into).collect(),
+            main: o.main.and_then(|i| u32::try_from(i).ok()),
+            depth_min_m: o.depth.map(|d| d.min_m),
+            depth_max_m: o.depth.and_then(|d| d.max_m),
         }
     }
 }
@@ -1447,13 +1472,36 @@ impl From<dhruva_engine::GpsRequest> for GpsRequestDto {
     }
 }
 
+/// Which kind of thing keeps the main data file closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataStoreCauseDto {
+    /// The first try at opening it has not ended.
+    Opening,
+    Damaged,
+    InUse,
+    Other,
+}
+
+impl From<DataStoreCause> for DataStoreCauseDto {
+    fn from(c: DataStoreCause) -> Self {
+        match c {
+            DataStoreCause::Opening => DataStoreCauseDto::Opening,
+            DataStoreCause::Damaged => DataStoreCauseDto::Damaged,
+            DataStoreCause::InUse => DataStoreCauseDto::InUse,
+            DataStoreCause::Other => DataStoreCauseDto::Other,
+        }
+    }
+}
+
 /// Why the main data file (marks, routes, tracks) cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataStoreErrorDto {
-    /// Shown as it is.
+    /// The technical reason, for Details. The app picks its words by
+    /// `cause` and never reads this text.
     pub message: String,
-    /// Whether "Start a new data file" may be offered.
+    /// Whether "Start new" may be offered.
     pub can_start_new: bool,
+    pub cause: DataStoreCauseDto,
 }
 
 impl From<DataStoreError> for DataStoreErrorDto {
@@ -1461,6 +1509,7 @@ impl From<DataStoreError> for DataStoreErrorDto {
         DataStoreErrorDto {
             message: e.message,
             can_start_new: e.can_start_new,
+            cause: e.cause.into(),
         }
     }
 }
@@ -1784,6 +1833,15 @@ pub enum ViewCoverageKind {
     Off,
     /// No chart of the active group covers the point.
     Nothing,
+}
+
+/// The card at the top of a chart with nothing to show but the base map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartCardKind {
+    /// No chart is loaded at all.
+    NoCharts,
+    /// Charts are loaded, but none covers the middle of the view.
+    NoChartHere,
 }
 
 /// A drawn chart tile.
@@ -3013,6 +3071,16 @@ impl DhruvaEngine {
         self.engine.view_coverage(LatLon { lat, lon }, z).into()
     }
 
+    /// See [`Engine::chart_card`].
+    pub fn chart_card(&self, lat: f64, lon: f64, z: u8) -> Option<ChartCardKind> {
+        self.engine
+            .chart_card(LatLon { lat, lon }, z)
+            .map(|c| match c {
+                ChartCard::NoCharts => ChartCardKind::NoCharts,
+                ChartCard::NoChartHere => ChartCardKind::NoChartHere,
+            })
+    }
+
     // Position.
 
     /// A fix from the device GPS (the source is always Device). Accepted
@@ -3937,6 +4005,45 @@ impl TidePredictionDto {
     }
 }
 
+/// A station at one moment, for its sheet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TideNowDto {
+    pub info: TideStationInfoDto,
+    pub at_ms: i64,
+    /// Metres for a tide, knots (+ flood) for a current.
+    pub value: f64,
+    pub rising: bool,
+    /// Currents: the way the water goes, degrees true.
+    pub direction_deg: Option<f64>,
+    pub slack: bool,
+    /// The next high or low water (tide) or slack (current), within 26 h.
+    pub next: Option<TideEventDto>,
+    /// From the last fix, if there is one and it is not old.
+    pub distance_nm: Option<f64>,
+    pub bearing_deg: Option<f64>,
+}
+
+impl TideNowDto {
+    fn from_engine(n: dhruva_tides::TideNow, away: Option<(f64, f64)>) -> Self {
+        TideNowDto {
+            at_ms: n.at_s.saturating_mul(1000),
+            value: n.value,
+            rising: n.rising,
+            direction_deg: n.direction_deg,
+            slack: n.slack,
+            next: n.next.map(|e| TideEventDto {
+                t_ms: e.t_s.saturating_mul(1000),
+                kind: e.kind.into(),
+                value: e.value,
+                station_offset_s: n.next_offset_s,
+            }),
+            distance_nm: away.map(|a| a.0),
+            bearing_deg: away.map(|a| a.1),
+            info: n.info.into(),
+        }
+    }
+}
+
 /// A calendar day of a station, as UTC times.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TideDayDto {
@@ -4015,6 +4122,13 @@ impl DhruvaEngine {
             self.engine
                 .tide_prediction(&id, from_ms(from_ms_utc)?, from_ms(to_ms_utc)?)?;
         Ok(TidePredictionDto::from_engine(p, away))
+    }
+
+    /// A station at `at_ms_utc` with its next turn. Async, like
+    /// `tide_prediction`; a station with no prediction is an error.
+    pub fn tide_now(&self, id: String, at_ms_utc: i64) -> Result<TideNowDto, BridgeError> {
+        let (n, away) = self.engine.tide_now(&id, from_ms(at_ms_utc)?)?;
+        Ok(TideNowDto::from_engine(n, away))
     }
 
     /// The UTC start and end of a calendar day in the station's zone.
@@ -7440,6 +7554,7 @@ mod tests {
             dhruva_engine::DataStoreError {
                 message: "broken".into(),
                 can_start_new: true,
+                cause: DataStoreCause::Damaged,
             },
         )));
         assert_eq!(d.kind, EngineEventKind::DataStore);

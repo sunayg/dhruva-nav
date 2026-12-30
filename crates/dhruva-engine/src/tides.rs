@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use dhruva_core::{LatLon, bearing_deg, distance_nm};
 use dhruva_tides::{
-    Prediction, SourceSpec, StationId, StationInfo, StationState, TideError, TideLibrary,
+    Prediction, SourceSpec, StationId, StationInfo, StationState, TideError, TideLibrary, TideNow,
     builtin_files,
 };
 
@@ -285,6 +285,11 @@ fn tide_err(e: TideError) -> EngineError {
     }
 }
 
+/// Distance (nm) and bearing (deg true) from `from` to the station.
+fn away(from: Option<LatLon>, s: &StationInfo) -> Option<(f64, f64)> {
+    from.map(|f| (distance_nm(f, s.pos), bearing_deg(f, s.pos)))
+}
+
 fn is_idx(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("idx"))
 }
@@ -470,11 +475,22 @@ impl Tides {
         let p = lib
             .predict(&StationId(id.to_string()), from_s, to_s)
             .map_err(tide_err)?;
-        let away = from_pos.map(|f| {
-            let s: &StationInfo = &p.info;
-            (distance_nm(f, s.pos), bearing_deg(f, s.pos))
-        });
+        let away = away(from_pos, &p.info);
         Ok((p, away))
+    }
+
+    pub(crate) fn now(
+        &self,
+        id: &str,
+        at_s: i64,
+        from_pos: Option<LatLon>,
+    ) -> Result<(TideNow, Option<(f64, f64)>)> {
+        let now = self
+            .library()
+            .now(&StationId(id.to_string()), at_s)
+            .map_err(tide_err)?;
+        let away = away(from_pos, &now.info);
+        Ok((now, away))
     }
 
     pub(crate) fn station_day(&self, id: &str, y: i32, m: u32, d: u32) -> Result<(i64, i64)> {

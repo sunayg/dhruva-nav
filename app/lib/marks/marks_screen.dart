@@ -56,6 +56,9 @@ class _MarksScreenState extends State<MarksScreen> {
   List<WaypointDto> _marks = [];
   int _total = 0;
   String? _error;
+
+  /// The data file is down: no list, only that it is not available.
+  bool _down = false;
   String _query = '';
   bool _loading = false;
 
@@ -75,8 +78,14 @@ class _MarksScreenState extends State<MarksScreen> {
     _scroll.addListener(_onScroll);
     // Subscribe first, then read: a change in between arrives as an event.
     _sub = widget.api.events().listen((e) {
-      if (e.kind == EngineEventKind.dataChanged && mounted) _reload();
+      if (!mounted) return;
+      if (e.kind == EngineEventKind.dataStore) {
+        setState(() => _down = e.dataStore != null);
+        _reload();
+      }
+      if (e.kind == EngineEventKind.dataChanged) _reload();
     });
+    _down = isDataFileDown(widget.api);
     _reload();
   }
 
@@ -211,36 +220,37 @@ class _MarksScreenState extends State<MarksScreen> {
     final top = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (_error != null)
+        if (_error != null && !_down)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
             child: Text(_error!, style: text.titleMedium),
           ),
-        Padding(
-          padding: EdgeInsets.all(sizes.pagePad),
-          child: Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const Key('marksSearch'),
-                  onChanged: _onSearch,
-                  decoration: const InputDecoration(
-                    hintText: 'Search by name',
-                    prefixIcon: Icon(Icons.search),
+        if (!_down)
+          Padding(
+            padding: EdgeInsets.all(sizes.pagePad),
+            child: Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('marksSearch'),
+                    onChanged: _onSearch,
+                    decoration: const InputDecoration(
+                      hintText: 'Search by name',
+                      prefixIcon: Icon(Icons.search),
+                    ),
                   ),
                 ),
-              ),
-              SizedBox(width: sizes.gap),
-              Text(
-                _query.isEmpty
-                    ? '${groupThousands(_total)} marks'
-                    : '${groupThousands(_total)} found',
-                key: const Key('marksTotal'),
-                style: text.titleMedium,
-              ),
-            ],
+                SizedBox(width: sizes.gap),
+                Text(
+                  _query.isEmpty
+                      ? '${groupThousands(_total)} marks'
+                      : '${groupThousands(_total)} found',
+                  key: const Key('marksTotal'),
+                  style: text.titleMedium,
+                ),
+              ],
+            ),
           ),
-        ),
       ],
     );
     return DhruvaPage(
@@ -261,13 +271,30 @@ class _MarksScreenState extends State<MarksScreen> {
       ],
       child: TopThenList(
         top: top,
-        empty: Text(
-          _query.isEmpty ? 'No marks yet' : 'No marks found',
-          style: text.titleLarge,
-        ),
+        empty: _down || _query.isNotEmpty
+            ? Text(
+                _down ? notAvailable : 'No marks found',
+                style: text.titleLarge,
+              )
+            // Scrolls, for large text on a short screen.
+            : SingleChildScrollView(
+                padding: EdgeInsets.all(sizes.pagePad),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('No marks yet', style: text.titleLarge),
+                    SizedBox(height: sizes.gapSmall),
+                    Text(
+                      'Press and hold the chart to add one.',
+                      textAlign: TextAlign.center,
+                      style: text.bodyLarge,
+                    ),
+                  ],
+                ),
+              ),
         controller: _scroll,
         padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-        itemCount: _marks.length,
+        itemCount: _down ? 0 : _marks.length,
         separatorBuilder: (_, _) => const Divider(),
         itemBuilder: (context, i) {
           final m = _marks[i];

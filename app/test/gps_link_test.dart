@@ -11,6 +11,7 @@ import 'package:geolocator/geolocator.dart';
 
 import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva_fakes/fake_gps_access.dart';
 
 void main() {
   late FakeEngineApi api;
@@ -31,7 +32,7 @@ void main() {
         intervals.add(interval);
         return StreamController<Position>.broadcast().stream;
       },
-      permission: () async => null,
+      access: FakeGpsAccess(),
     );
     link = GpsLink(api, gps, hub);
   });

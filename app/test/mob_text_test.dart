@@ -2,11 +2,10 @@
 
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/engine/engine_api.dart';
-import 'package:dhruva/gps/device_gps.dart';
+import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/mob/mob_text.dart';
 import 'package:dhruva/mob/mob_watch.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:geolocator/geolocator.dart';
 
 import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
@@ -374,16 +373,16 @@ void main() {
 
   group('why there is no position', () {
     test('table', () {
-      const off = 'Location is turned off on this device';
-      const table = <(String?, int), String>{
+      const off = GpsOff.locationOff;
+      const table = <(GpsOff?, int), String>{
         (null, 0): 'No position yet. Looking for GPS.',
         (null, 599): 'No position yet. Looking for GPS.',
         (null, 600): 'No position.',
         (off, 0): 'No position. Location is off on this device.',
         (off, 900): 'No position. Location is off on this device.',
-        ('Location permission refused', 0):
-            'No position. Location permission refused.',
-        ('Device GPS error: x.', 0): 'No position. Device GPS error: x.',
+        (GpsOff.notAllowed, 0): 'No position. GPS is off.',
+        (GpsOff.stopped, 0):
+            'No position. GPS gives no positions. Dhruva keeps trying.',
       };
       table.forEach((k, words) {
         expect(mobNoPositionReason(k.$1, k.$2), words, reason: '$k');
@@ -391,30 +390,12 @@ void main() {
     });
 
     test('no_bearing_to_a_placed_mark', () {
-      const table = <String?, String>{
+      const table = <GpsOff?, String>{
         null: mobWaitingForGpsText,
-        'Location is turned off on this device':
-            'Location is off on this device.',
-        'Location permission refused': 'Location permission refused.',
-        'Device GPS error: x.': 'Device GPS error: x.',
+        GpsOff.locationOff: 'Location is off on this device.',
+        GpsOff.notAllowed: 'GPS is off.',
       };
       table.forEach((k, words) => expect(mobNoGpsText(k), words));
-    });
-
-    test('the_location_off_words_match_what_the_device_gps_says', () async {
-      final gps = DeviceGps(
-        api,
-        permission: () async => null,
-        positions: (_) =>
-            Stream.error(const LocationServiceDisabledException()),
-      );
-      await gps.start();
-      await Future<void>.delayed(Duration.zero);
-      expect(
-        mobNoPositionReason(gps.off.value, 0),
-        'No position. Location is off on this device.',
-      );
-      await gps.stop();
     });
   });
 

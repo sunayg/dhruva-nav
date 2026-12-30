@@ -30,7 +30,7 @@ pub use cache::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DRAW_LIST_CACHE_ENTRIES, DrawListCache, settings_hash,
 };
 pub use colours::UNKNOWN_COLOUR;
-pub use csp::{conditional, sounding};
+pub use csp::{conditional, light_description, sounding};
 pub use dhruva_core::RasterClip;
 pub use drawlist::{DrawItem, DrawList};
 pub use hpgl::{HpglDrawing, HpglFill, HpglStroke, parse_colour_ref};

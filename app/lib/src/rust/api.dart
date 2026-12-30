@@ -7,9 +7,9 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `plugin_state_dto`, `quantity_dto`, `source_entries`, `sources_dto`, `start_field_tile`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
+// These functions are ignored because they are not marked as `pub`: `adjusted_areas_of`, `bytes_i64`, `cell_dto`, `chart_dto`, `chart_errors`, `draft_points_of`, `export_check`, `forward_events`, `from_engine`, `from_engine`, `from_ms`, `from_state`, `geo_box_dto`, `hash_of_draft`, `host_rule_text`, `invalid`, `known_accuracy`, `latlon_dto`, `new`, `new`, `new`, `parse_id`, `plugin_launcher`, `plugin_state_dto`, `quantity_dto`, `source_entries`, `sources_dto`, `start_field_tile`, `start_plugin_tile`, `submit`, `sweep_staging`, `tile_dto`, `ui_leaf`, `ui_node_at`, `ui_node_dto`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `PluginTilePool`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `from`, `try_from`, `try_from`, `try_from`, `try_from`, `try_from`
 
 /// A fresh id (UUID v4 string) for a new chart group. Ids are made here
 /// because the Dart side has no uuid dependency.
@@ -64,6 +64,13 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The bands of the chart stack, top first. Band `n` is the `band`
   /// argument of the two tile calls below.
   List<ChartBandDto> chartBands();
+
+  /// See [`Engine::chart_card`].
+  Future<ChartCardKind?> chartCard({
+    required double lat,
+    required double lon,
+    required int z,
+  });
 
   int chartDetail();
 
@@ -894,6 +901,13 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Why the active automatic group was dropped, once.
   GroupNoticeDto? takeGroupNotice();
 
+  /// A station at `at_ms_utc` with its next turn. Async, like
+  /// `tide_prediction`; a station with no prediction is an error.
+  Future<TideNowDto> tideNow({
+    required String id,
+    required PlatformInt64 atMsUtc,
+  });
+
   /// The curve and events of a station. Async (ruling 9). A failure
   /// carries the engine's text (ruling 14).
   Future<TidePredictionDto> tidePrediction({
@@ -1256,6 +1270,15 @@ class ChartButtonDto {
           outsideOnly == other.outsideOnly;
 }
 
+/// The card at the top of a chart with nothing to show but the base map.
+enum ChartCardKind {
+  /// No chart is loaded at all.
+  noCharts,
+
+  /// Charts are loaded, but none covers the middle of the view.
+  noChartHere,
+}
+
 /// A chart file or folder that could not be read.
 class ChartErrorDto {
   final String path;
@@ -1473,6 +1496,18 @@ class ChartObjectDto {
   /// For a CM93 object: its index in [`ObjectsAtDto::areas`].
   final int? areaIndex;
 
+  /// What a person calls it: "Red buoy", or else the class name.
+  final String? kind;
+
+  /// The lights at its place, each as on a paper chart.
+  final List<String> lightLines;
+
+  /// VALSOU, metres: the depth over a wreck, rock or obstruction.
+  final double? soundingM;
+
+  /// A danger or a rule about the place: told whatever the tap was for.
+  final bool notice;
+
   const ChartObjectDto({
     required this.classAcronym,
     required this.className,
@@ -1481,6 +1516,10 @@ class ChartObjectDto {
     required this.attributes,
     this.text,
     this.areaIndex,
+    this.kind,
+    this.lightLines = const [],
+    this.soundingM,
+    this.notice = false,
   });
 
   @override
@@ -1491,7 +1530,11 @@ class ChartObjectDto {
       prim.hashCode ^
       attributes.hashCode ^
       text.hashCode ^
-      areaIndex.hashCode;
+      areaIndex.hashCode ^
+      kind.hashCode ^
+      lightLines.hashCode ^
+      soundingM.hashCode ^
+      notice.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1504,7 +1547,11 @@ class ChartObjectDto {
           prim == other.prim &&
           attributes == other.attributes &&
           text == other.text &&
-          areaIndex == other.areaIndex;
+          areaIndex == other.areaIndex &&
+          kind == other.kind &&
+          lightLines == other.lightLines &&
+          soundingM == other.soundingM &&
+          notice == other.notice;
 }
 
 /// The kind of a chart error (the engine's `ChartProblem`).
@@ -1592,18 +1639,33 @@ class Cm93AreaDto {
 
 enum ColourModeDto { day, dusk, night }
 
+/// Which kind of thing keeps the main data file closed.
+enum DataStoreCauseDto {
+  /// The first try at opening it has not ended.
+  opening,
+  damaged,
+  inUse,
+  other,
+}
+
 /// Why the main data file (marks, routes, tracks) cannot be used.
 class DataStoreErrorDto {
-  /// Shown as it is.
+  /// The technical reason, for Details. The app picks its words by
+  /// `cause` and never reads this text.
   final String message;
 
-  /// Whether "Start a new data file" may be offered.
+  /// Whether "Start new" may be offered.
   final bool canStartNew;
+  final DataStoreCauseDto cause;
 
-  const DataStoreErrorDto({required this.message, required this.canStartNew});
+  const DataStoreErrorDto({
+    required this.message,
+    required this.canStartNew,
+    required this.cause,
+  });
 
   @override
-  int get hashCode => message.hashCode ^ canStartNew.hashCode;
+  int get hashCode => message.hashCode ^ canStartNew.hashCode ^ cause.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1611,7 +1673,8 @@ class DataStoreErrorDto {
       other is DataStoreErrorDto &&
           runtimeType == other.runtimeType &&
           message == other.message &&
-          canStartNew == other.canStartNew;
+          canStartNew == other.canStartNew &&
+          cause == other.cause;
 }
 
 /// S-52 display category: the most detailed category drawn.
@@ -3507,10 +3570,32 @@ class ObjectsAtDto {
   /// The CM93 areas the objects refer to (by `area_index`).
   final List<Cm93AreaDto> areas;
 
-  const ObjectsAtDto({this.cell, required this.objects, this.areas = const []});
+  /// The index in `objects` of the one the tap was for; null in open
+  /// water.
+  final int? main;
+
+  /// The depth at the point, metres; null when the chart does not say.
+  /// `depth_max_m` alone is null when only the least depth is known.
+  final double? depthMinM;
+  final double? depthMaxM;
+
+  const ObjectsAtDto({
+    this.cell,
+    required this.objects,
+    this.areas = const [],
+    this.main,
+    this.depthMinM,
+    this.depthMaxM,
+  });
 
   @override
-  int get hashCode => cell.hashCode ^ objects.hashCode ^ areas.hashCode;
+  int get hashCode =>
+      cell.hashCode ^
+      objects.hashCode ^
+      areas.hashCode ^
+      main.hashCode ^
+      depthMinM.hashCode ^
+      depthMaxM.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -3519,7 +3604,10 @@ class ObjectsAtDto {
           runtimeType == other.runtimeType &&
           cell == other.cell &&
           objects == other.objects &&
-          areas == other.areas;
+          areas == other.areas &&
+          main == other.main &&
+          depthMinM == other.depthMinM &&
+          depthMaxM == other.depthMaxM;
 }
 
 /// A pack's area in degrees. `west_deg > east_deg` means it crosses 180°.
@@ -4832,6 +4920,66 @@ class TideEventDto {
 }
 
 enum TideEventKindDto { high, low, slack, maxFlood, maxEbb }
+
+/// A station at one moment, for its sheet.
+class TideNowDto {
+  final TideStationInfoDto info;
+  final PlatformInt64 atMs;
+
+  /// Metres for a tide, knots (+ flood) for a current.
+  final double value;
+  final bool rising;
+
+  /// Currents: the way the water goes, degrees true.
+  final double? directionDeg;
+  final bool slack;
+
+  /// The next high or low water (tide) or slack (current), within 26 h.
+  final TideEventDto? next;
+
+  /// From the last fix, if there is one and it is not old.
+  final double? distanceNm;
+  final double? bearingDeg;
+
+  const TideNowDto({
+    required this.info,
+    required this.atMs,
+    required this.value,
+    required this.rising,
+    this.directionDeg,
+    required this.slack,
+    this.next,
+    this.distanceNm,
+    this.bearingDeg,
+  });
+
+  @override
+  int get hashCode =>
+      info.hashCode ^
+      atMs.hashCode ^
+      value.hashCode ^
+      rising.hashCode ^
+      directionDeg.hashCode ^
+      slack.hashCode ^
+      next.hashCode ^
+      distanceNm.hashCode ^
+      bearingDeg.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TideNowDto &&
+          runtimeType == other.runtimeType &&
+          info == other.info &&
+          atMs == other.atMs &&
+          value == other.value &&
+          rising == other.rising &&
+          directionDeg == other.directionDeg &&
+          slack == other.slack &&
+          next == other.next &&
+          distanceNm == other.distanceNm &&
+          bearingDeg == other.bearingDeg;
+}
 
 /// The curve (a point every 10 minutes) and events of a station.
 class TidePredictionDto {

@@ -7,8 +7,9 @@
 A mark is a single point you save, such as a mooring or a waypoint.
 
 - **Drop a mark**: press and hold on the chart. A mark named `Mark 1`,
-  `Mark 2`, … is placed there.
-- **Tap a mark** on the chart to see its position and variation, and:
+  `Mark 2`, … is placed there. **Undo** on the message takes it away again.
+- **Tap a mark** on the chart to see its distance and bearing from the boat
+  (`Distance needs GPS` without a current position), and:
   - **Go to**: follow a one-point route from the boat to the mark (see
     [Following a route](following.md));
   - **Rename**;

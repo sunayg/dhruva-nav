@@ -27,6 +27,9 @@ String formatHeight(double m, HeightUnit u) => switch (u) {
   HeightUnit.feet => '${(m * _ftPerM).toStringAsFixed(1)} ft',
 };
 
+/// What a height in metres is multiplied by for [u] (the height scale).
+double heightFactor(HeightUnit u) => u == HeightUnit.feet ? _ftPerM : 1;
+
 /// Drops every station closer than [minPx] (on screen) to one already kept;
 /// the earlier station in the list wins.
 List<TideStationStateDto> thinStations(
