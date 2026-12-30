@@ -291,6 +291,114 @@ void main() {
         expect(tester.takeException(), isNull);
       });
 
+      // A danger says its own depth first, then the depth around it.
+      for (final (what, danger, above) in const [
+        (
+          'known',
+          ChartObjectDto(
+            classAcronym: 'UWTROC',
+            className: 'Underwater rock',
+            prim: 'point',
+            attributes: [],
+            soundingM: 2,
+            waterLevel: 'Always under water',
+          ),
+          ['2 m', 'Depth over it', 'Always under water'],
+        ),
+        (
+          'not_known',
+          ChartObjectDto(
+            classAcronym: 'WRECKS',
+            className: 'Wreck',
+            prim: 'point',
+            attributes: [],
+            depthUnknown: true,
+          ),
+          ['Not known', 'Depth over it'],
+        ),
+        (
+          'level_only',
+          ChartObjectDto(
+            classAcronym: 'OBSTRN',
+            className: 'Obstruction',
+            prim: 'point',
+            attributes: [],
+            waterLevel: 'Covers and uncovers',
+          ),
+          ['Covers and uncovers'],
+        ),
+      ]) {
+        testWidgets('danger_depth_${what}_$name', (tester) async {
+          asLinux();
+          api.objectsAtResult = answer([danger, _depth]);
+          await pumpApp(tester, density);
+          await tapChart(tester);
+          await tester.pumpAndSettle();
+          final order = [...above, '5 to 10 m', 'Depth around it'];
+          var last = double.negativeInfinity;
+          for (final words in order) {
+            expect(find.text(words), findsOneWidget, reason: words);
+            final y = tester.getTopLeft(find.text(words)).dy;
+            expect(y, greaterThan(last), reason: words);
+            last = y;
+          }
+          expect(find.text('Depth here'), findsNothing);
+          if (what == 'level_only') {
+            expect(find.text('Depth over it'), findsNothing);
+          }
+          // In the same large style as a depth, with no caption of its own.
+          if (danger.waterLevel case final level?) {
+            expect(
+              tester.widget<Text>(find.text(level)).style,
+              tester.widget<Text>(find.text('5 to 10 m')).style,
+            );
+          }
+        });
+      }
+
+      testWidgets('other_objects_keep_depth_here_$name', (tester) async {
+        asLinux();
+        api.objectsAtResult = answer([_buoy, _depth]);
+        await pumpApp(tester, density);
+        await tapChart(tester);
+        expect(find.text('Depth here'), findsOneWidget);
+        expect(find.text('Depth around it'), findsNothing);
+        expect(find.text('Not known'), findsNothing);
+      });
+
+      testWidgets('also_here_says_what_a_danger_lacks_$name', (tester) async {
+        asLinux();
+        api.objectsAtResult = answer([
+          _buoy,
+          const ChartObjectDto(
+            classAcronym: 'UWTROC',
+            className: 'Underwater rock',
+            prim: 'point',
+            attributes: [],
+            notice: true,
+            depthUnknown: true,
+          ),
+          const ChartObjectDto(
+            classAcronym: 'WRECKS',
+            className: 'Wreck',
+            prim: 'point',
+            attributes: [],
+            notice: true,
+            soundingM: 3,
+            waterLevel: 'Covers and uncovers',
+          ),
+        ]);
+        await pumpApp(tester, density);
+        await tapChart(tester);
+        expect(
+          find.text(
+            'Also here: Underwater rock, depth not known; '
+            'Wreck, 3 m, covers and uncovers',
+          ),
+          findsOneWidget,
+        );
+      });
+
       testWidgets('unknown_scale_shown_as_unknown_$name', (tester) async {
         asLinux();
         api.objectsAtResult = answer([_depth], scale: null);

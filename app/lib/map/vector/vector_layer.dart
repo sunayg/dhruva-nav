@@ -2,7 +2,8 @@
 
 /// The vector chart layer: asks the engine for the draw list of each
 /// visible tile and paints them on the GPU with [VectorPainter]. It sits
-/// above the raster tiles and below routes, tracks, marks and the boat.
+/// above the raster tiles and below routes, tracks, marks and the boat. It
+/// tells [DangerMarks] where it shows dangers and shallow water.
 library;
 
 import 'dart:async';
@@ -61,7 +62,8 @@ class VectorChartLayer extends StatefulWidget {
     this.keepClear,
   });
 
-  /// Told where this layer marks a danger.
+  /// Told where this layer marks a danger, and where it shows shallow
+  /// water.
   final DangerMarks? dangerMarks;
 
   /// This layer's filled areas are cut out there: a plugin's layer lies
@@ -177,6 +179,9 @@ class VectorChartLayerState extends State<VectorChartLayer> {
 
   VectorStyle? _style;
   int _styleToken = 0;
+
+  /// The colour ids of water shallower than the safety depth.
+  Set<int> _shallow = const {};
   List<S52SymbolDto>? _symbols;
 
   @visibleForTesting
@@ -191,6 +196,18 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     super.initState();
     if (widget.keepStale) _rank[widget.generation] = _nextRank++;
     _loadStyle(widget.mode);
+    _loadShallow();
+  }
+
+  /// Asked again with every generation: the safety depth is a setting.
+  void _loadShallow() {
+    _shallow = const {};
+    if (widget.dangerMarks == null) return;
+    try {
+      _shallow = widget.api.s52ShallowColours().toSet();
+    } catch (e) {
+      debugPrint('Vector shallow colours failed: $e');
+    }
   }
 
   @override
@@ -202,6 +219,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
       _loadStyle(widget.mode);
     }
     final genChanged = oldWidget.generation != widget.generation;
+    if (genChanged || !identical(oldWidget.api, widget.api)) _loadShallow();
     // Only a layer that keeps old tiles needs the order of generations.
     if (genChanged && widget.keepStale) _rank[widget.generation] = _nextRank++;
     if (widget.keepStale &&
@@ -259,6 +277,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
   @override
   void dispose() {
     widget.dangerMarks?.set(this, const [], () => const []);
+    widget.dangerMarks?.setShallow(this, const [], 0, (_, _) {});
     _styleToken++;
     _busyTimer?.cancel();
     _settleTimer?.cancel();
@@ -377,6 +396,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
     }
     // Stand-ins draw their lines, so theirs count too.
     _publishDangers([...views, for (final s in standIns) s.view]);
+    _publishShallow(views, standIns);
     // Stand-ins in use are not pushed out of the cache.
     for (final key in borrowed) {
       final tile = _cache.remove(key);
@@ -436,6 +456,29 @@ class VectorChartLayerState extends State<VectorChartLayer> {
               radius,
             ),
       ],
+    );
+  }
+
+  /// How to paint where [views] and [standIns] show shallow water.
+  void _publishShallow(
+    List<VectorTileView> views,
+    List<VectorStandIn> standIns,
+  ) {
+    final shallow = _shallow;
+    final style = _style!;
+    final tiles = [...views], others = [...standIns];
+    widget.dangerMarks?.setShallow(
+      this,
+      shallow.isEmpty || (tiles.isEmpty && others.isEmpty)
+          ? const []
+          : [...tiles, ...others, ...shallow],
+      widget.band ?? 0,
+      (canvas, camera) => VectorPainter(
+        camera: camera,
+        tiles: tiles,
+        standIns: others,
+        style: style,
+      ).paintShallowMask(canvas, shallow),
     );
   }
 

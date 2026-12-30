@@ -3291,6 +3291,7 @@ mod vectors {
             text: false,
             show_names: true,
             show_light_descriptions: true,
+            show_soundings: true,
         };
         {
             let e = open(config(dir.path(), &clock));
@@ -3359,6 +3360,7 @@ mod vectors {
         assert_eq!((s.shallow_m, s.safety_m, s.deep_m), (1.0, 4.0, 9.0));
         assert!(s.text);
         assert!(!s.show_names && !s.show_light_descriptions);
+        assert!(!s.show_soundings);
         assert_eq!(e.s52_restore_error(), None);
         // Turned on, they are kept across a restart.
         e.set_s52_settings(S52Settings {

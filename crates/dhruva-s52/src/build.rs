@@ -1121,19 +1121,30 @@ impl Builder<'_> {
             let owner = cell_key | (index & 0xffff_ffff);
             let drawn_from = (self.sections[section].items.len(), self.labels.len());
             self.feature(f, shown, &ctx, section, owner, covered, &near);
-            let islet = f.class == "LNDARE" && matches!(f.geometry, Geometry::Point(_));
-            if islet || DANGER_CLASSES.contains(&f.class.as_str()) {
-                self.keep_clear(section, drawn_from);
+            let point = matches!(f.geometry, Geometry::Point(_));
+            if (f.class == "LNDARE" && point) || DANGER_CLASSES.contains(&f.class.as_str()) {
+                let line_px = (CLEAR_LINE_MM * self.fr.px_per_mm) as f32;
+                self.keep_clear(section, drawn_from, |_| line_px);
+            } else if aton(f, self.source).is_some()
+                || (point && matches!(f.class.as_str(), "TOPMAR" | "DAYMAR"))
+            {
+                // A band no wider than the line: a light's arcs and legs.
+                self.keep_clear(section, drawn_from, |width_px| width_px / 2.0 + 0.5);
             }
         }
     }
 
-    /// Marks what a danger just drew (its items and labels from
-    /// `drawn_from` on) as not to be tinted or covered: a disc round each
-    /// symbol's sprite, a band along each line.
-    fn keep_clear(&mut self, section: usize, (item, label): (usize, usize)) {
+    /// Marks what a danger or an aid to navigation just drew (its items and
+    /// labels from `drawn_from` on) as not to be tinted or covered: a disc
+    /// round each symbol's sprite, a band along each line, `band_px` of its
+    /// width to each side.
+    fn keep_clear(
+        &mut self,
+        section: usize,
+        (item, label): (usize, usize),
+        band_px: impl Fn(f32) -> f32,
+    ) {
         let units_per_px = self.fr.units_per_mm / self.fr.px_per_mm;
-        let line_px = (CLEAR_LINE_MM * self.fr.px_per_mm) as f32;
         let clears: Vec<DrawItem> = self.sections[section].items[item..]
             .iter()
             .map(|(_, _, _, i)| i)
@@ -1154,8 +1165,10 @@ impl Builder<'_> {
                     })
                 }
                 None => match i {
-                    DrawItem::Line { points, .. } => Some(DrawItem::Clear {
-                        radius_px: line_px,
+                    DrawItem::Line {
+                        width_px, points, ..
+                    } => Some(DrawItem::Clear {
+                        radius_px: band_px(*width_px),
                         points: points.clone(),
                     }),
                     _ => None,

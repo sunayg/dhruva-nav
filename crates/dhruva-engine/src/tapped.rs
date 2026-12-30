@@ -55,6 +55,17 @@ pub(crate) fn kind(f: &Feature, class_name: &str) -> String {
         Some("BCN") => "beacon",
         _ => return class_name.to_string(),
     };
+    // A cardinal mark is told by its quarter, not its two colours.
+    if f.class.ends_with("CAR") {
+        let quarter = match f.attrs.get("CATCAM").map(|c| c.trim()) {
+            Some("1") => "North cardinal",
+            Some("2") => "East cardinal",
+            Some("3") => "South cardinal",
+            Some("4") => "West cardinal",
+            _ => "Cardinal",
+        };
+        return format!("{quarter} {noun}");
+    }
     // One colour only: a banded or striped mark is not named by one.
     let colour = match f.attrs.get("COLOUR").map(|c| c.trim()) {
         Some("1") => "White",
@@ -80,6 +91,41 @@ pub(crate) fn metres(f: &Feature, attr: &str) -> Option<f64> {
         .parse::<f64>()
         .ok()
         .filter(|v| v.is_finite())
+}
+
+/// Whether the class is a rock, wreck or obstruction.
+fn is_hazard(class: &str) -> bool {
+    matches!(class, "WRECKS" | "UWTROC" | "OBSTRN")
+}
+
+/// Whether `f` is a rock, wreck or obstruction whose depth the chart does
+/// not give, though one could lie over it.
+pub(crate) fn depth_unknown(f: &Feature) -> bool {
+    // WATLEV 1, 2 and 7 stand above the water or float on it.
+    let above = matches!(
+        f.attrs.get("WATLEV").map(|w| w.trim()),
+        Some("1" | "2" | "7")
+    );
+    is_hazard(&f.class) && !above && metres(f, "VALSOU").is_none()
+}
+
+/// How a rock, wreck or obstruction sits to the water, in words; `None`
+/// when the chart does not say or it adds nothing to a known depth.
+pub(crate) fn water_level(f: &Feature) -> Option<String> {
+    if !is_hazard(&f.class) {
+        return None;
+    }
+    let words = match f.attrs.get("WATLEV")?.trim() {
+        "1" => "Partly under water at high water",
+        "2" => "Always dry",
+        "3" if metres(f, "VALSOU").is_none() => "Always under water",
+        "4" => "Covers and uncovers",
+        "5" => "Awash",
+        "6" => "Under water in floods",
+        "7" => "Floating",
+        _ => return None,
+    };
+    Some(words.to_string())
 }
 
 /// Whether an object of this class is told whatever the tap was for.
@@ -148,6 +194,7 @@ pub(crate) fn main_and_depth(objects: &[ChartObject]) -> (Option<usize>, Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::chart_object;
     fn feature(class: &str, at: (f64, f64), attrs: &[(&str, &str)]) -> Feature {
         let p = LatLon {
             lat: at.0,
@@ -190,6 +237,8 @@ mod tests {
             depth_max_m: None,
             sounding_m: None,
             notice: false,
+            depth_unknown: false,
+            water_level: None,
         }
     }
 
@@ -260,9 +309,79 @@ mod tests {
         assert_eq!(k("BOYSPP", "6"), "Yellow buoy");
         assert_eq!(k("BCNLAT", "4"), "Green beacon");
         // Two colours, none or bad data: not guessed.
-        assert_eq!(k("BOYCAR", "2,6"), "Buoy");
+        assert_eq!(k("BOYSPP", "2,6"), "Buoy");
         assert_eq!(k("BOYLAT", "x"), "Buoy");
         assert_eq!(k("WRECKS", "3"), "Class");
+    }
+
+    #[test]
+    fn cardinal_marks_are_named_by_their_quarter() {
+        let k = |class, attrs: &[(&str, &str)]| kind(&feature(class, AT, attrs), "Class");
+        let cam = |v| [("CATCAM", v), ("COLOUR", "2,6")];
+        assert_eq!(k("BOYCAR", &cam("1")), "North cardinal buoy");
+        assert_eq!(k("BOYCAR", &cam("2")), "East cardinal buoy");
+        assert_eq!(k("BCNCAR", &cam("3")), "South cardinal beacon");
+        assert_eq!(k("BCNCAR", &cam(" 4 ")), "West cardinal beacon");
+        // Missing or bad: the quarter is not guessed.
+        for bad in ["", "0", "5", "x", "1,2"] {
+            assert_eq!(k("BOYCAR", &cam(bad)), "Cardinal buoy", "{bad:?}");
+        }
+        assert_eq!(k("BCNCAR", &[]), "Cardinal beacon");
+    }
+
+    /// What the sheet is told of the depth over a feature of `class`.
+    fn danger(class: &str, attrs: &[(&str, &str)]) -> (bool, Option<String>) {
+        let o = chart_object(&feature(class, AT, attrs), None, None);
+        (o.depth_unknown, o.water_level)
+    }
+
+    #[test]
+    fn a_danger_without_a_depth_says_so() {
+        for class in ["WRECKS", "UWTROC", "OBSTRN"] {
+            assert!(danger(class, &[]).0, "{class}");
+            for bad in ["", " ", "x", "NaN", "inf"] {
+                assert!(danger(class, &[("VALSOU", bad)]).0, "{class} {bad:?}");
+            }
+            assert!(!danger(class, &[("VALSOU", " 4 ")]).0, "{class}");
+            assert!(!danger(class, &[("VALSOU", "-0.5")]).0, "{class}");
+            // Above water or floating: no depth over it applies.
+            for dry in ["1", "2", " 7 "] {
+                assert!(!danger(class, &[("WATLEV", dry)]).0, "{class} {dry:?}");
+            }
+            for wet in ["3", "4", "5", "6", "x", ""] {
+                assert!(danger(class, &[("WATLEV", wet)]).0, "{class} {wet:?}");
+            }
+        }
+        for class in ["BOYLAT", "DEPARE", "SOUNDG", "LNDARE"] {
+            assert_eq!(danger(class, &[("WATLEV", "4")]), (false, None), "{class}");
+        }
+    }
+
+    #[test]
+    fn a_dangers_water_level_is_put_in_words() {
+        let level = |attrs: &[(&str, &str)]| danger("UWTROC", attrs).1;
+        for (code, words) in [
+            ("1", "Partly under water at high water"),
+            ("2", "Always dry"),
+            ("3", "Always under water"),
+            (" 4 ", "Covers and uncovers"),
+            ("5", "Awash"),
+            ("6", "Under water in floods"),
+            ("7", "Floating"),
+        ] {
+            assert_eq!(level(&[("WATLEV", code)]).as_deref(), Some(words), "{code}");
+        }
+        for bad in ["x", "", "0", "8", "3,4"] {
+            assert_eq!(level(&[("WATLEV", bad)]), None, "{bad:?}");
+        }
+        assert_eq!(level(&[]), None);
+        // With its depth known, "always under water" adds nothing.
+        assert_eq!(level(&[("WATLEV", "3"), ("VALSOU", "4")]), None);
+        assert_eq!(
+            level(&[("WATLEV", "4"), ("VALSOU", "4")]).as_deref(),
+            Some("Covers and uncovers")
+        );
+        assert!(level(&[("WATLEV", "3"), ("VALSOU", "x")]).is_some());
     }
 
     #[test]

@@ -195,7 +195,9 @@ use crate::safety_store::{
     META_LOST, SAFETY_FILE, SafetyOpenError, SafetySlot, SafetyStore,
 };
 use crate::store::Store;
-use crate::tapped::{is_notice, kind, light_lines, main_and_depth, metres, same_place};
+use crate::tapped::{
+    depth_unknown, is_notice, kind, light_lines, main_and_depth, metres, same_place, water_level,
+};
 use crate::track_writer::{TrackOp, TrackQueue, spawn_writer};
 use crate::variation::{self, ModelInfo, ModelSource, Variation, VariationSource};
 use dhruva_s57::Geometry;
@@ -255,6 +257,12 @@ pub struct ChartObject {
     /// caution or restricted area): told even when the tap was for
     /// something else.
     pub notice: bool,
+    /// A wreck, rock or obstruction under or at the water whose depth the
+    /// chart does not give.
+    pub depth_unknown: bool,
+    /// How a wreck, rock or obstruction sits to the water (WATLEV), in
+    /// words; `None` when the chart does not say or it adds nothing.
+    pub water_level: Option<String>,
 }
 
 /// The depth at a tapped point, metres. `max_m` equals `min_m` for one
@@ -2353,7 +2361,11 @@ fn cell_warning(issues: &[UpdateIssue]) -> Option<&'static str> {
 
 /// Feature `f` as listed to a person. `depth_m`: a sounding's depth;
 /// `folder`: the cell's folder, where TXTDSC/NTXTDS files are.
-fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> ChartObject {
+pub(crate) fn chart_object(
+    f: &Feature,
+    depth_m: Option<f64>,
+    folder: Option<&Path>,
+) -> ChartObject {
     let mut attrs: BTreeMap<&str, String> = f
         .attrs
         .iter()
@@ -2391,6 +2403,8 @@ fn chart_object(f: &Feature, depth_m: Option<f64>, folder: Option<&Path>) -> Cha
             .filter(|d| d.is_finite())
             .or_else(|| metres(f, "VALSOU")),
         notice: is_notice(&f.class),
+        depth_unknown: depth_unknown(f),
+        water_level: water_level(f),
     }
 }
 

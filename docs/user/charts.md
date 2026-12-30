@@ -248,6 +248,8 @@ and what is still in force.
 
 - **Show**: **Least**, **Standard** or **All**. **Least** hides buoys,
   beacons and lights.
+- **Depth numbers**: show the depths written on the chart. At **All** they
+  always show.
 - **Text**, **Buoy names** and **Light details** switches. The last two are
   off while **Text** is off.
 - **Closer charts appear**: a slider from **Later** to **Sooner**. It picks
