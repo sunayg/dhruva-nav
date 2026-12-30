@@ -93,7 +93,7 @@ fn same_family(a: ChartKind, b: ChartKind) -> bool {
 
 /// A chart stretched more than this many times past its own scale is too
 /// rough for the view: it goes under every finer chart.
-pub const TOO_ROUGH: f64 = 8.0;
+pub const TOO_ROUGH: f64 = 4.0;
 
 /// Whether a chart of 1:`scale` is too rough for tiles of zoom `z`. It asks
 /// only the zoom, never the latitude, so every tile of one zoom agrees.

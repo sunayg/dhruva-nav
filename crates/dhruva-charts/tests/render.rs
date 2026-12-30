@@ -895,7 +895,7 @@ fn a_too_rough_kap_goes_under_a_base_pack_and_shows_in_its_hole() {
     let clear = [0, 0, 0, 0];
     // Zoom 13 tiles: one full, the one east of it empty.
     let base = pack(&d, "base", None, &[(13, 0, 0, GREEN), (13, 1, 0, clear)]);
-    // 1:1 000 000 is more than 8 times stretched from zoom 13.
+    // 1:1 000 000 is more than 4 times stretched from zoom 12.
     let mut rough = Kap {
         info: kap(BLUE).info().clone(),
         colour: BLUE,

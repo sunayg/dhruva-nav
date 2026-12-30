@@ -90,7 +90,7 @@ callers that build a request). Test each crate's `quilt.rs`, `render.rs`,
 `cm93.rs`, `build.rs`, `pick.rs`, and `crates/dhruva-engine/tests/cm93.rs`.
 
 **Produces:**
-- `pub const TOO_ROUGH: f64 = 8.0;` and
+- `pub const TOO_ROUGH: f64 = 4.0;` and
   `pub fn too_rough(scale: u32, z: u8) -> bool` in `quilt.rs`
   (`f64::from(scale) > TOO_ROUGH * view_scale(z)`).
 - `pub(crate) fn draw_key(info: &ChartInfo, overlay: bool, z: u8) -> (u8, Reverse<u32>, Reverse<u64>, PathBuf)`,
@@ -108,8 +108,8 @@ cell only when `chart_scale < cell_scale`. A raster without it cuts as today.
 In `load_vector_cells` a too rough ENC takes its place among the CM93 cells by
 scale; every other ENC stays above them.
 
-- [ ] Quilt tests: at zoom 9 a 1:10,000,000 chart is too rough and at zoom 8
-  it is not; the same for 1:100,000 at 16 and 15; two packs of one scale give
+- [ ] Quilt tests: at zoom 8 a 1:10,000,000 chart is too rough and at zoom 7
+  it is not; the same for 1:100,000 at 15 and 14; two packs of one scale give
   the smaller last whatever order they come in, also over 180°; equal in all,
   the order is by path.
 - [ ] Render tests on a hand-made KAP over a hand-made CM93 set: below the
