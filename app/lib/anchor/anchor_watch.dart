@@ -12,6 +12,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../engine/engine_api.dart';
 import '../alarm/alarm_hub.dart';
+import '../widgets/wrong_text.dart';
 
 export '../alarm/alarm_hub.dart'
     show playerCallTimeout, serviceCallTimeout, serviceStartTimeoutText;
@@ -143,9 +144,9 @@ String armErrorText(BridgeError e) => switch (e.kind) {
 /// flutter_rust_bridge's PanicException): any other exception goes to the
 /// log, never on screen.
 String? _errorText(Object e) {
-  debugPrint('Anchor watch: $e');
+  debugPrint('Anchor watch: ${e is BridgeError ? '${e.kind.name}: ' : ''}$e');
   return switch (e) {
-    BridgeError(message: '') => 'engine error: ${e.kind.name}',
+    BridgeError(message: '') => null,
     BridgeError() => e.message,
     _ => null,
   };
@@ -156,6 +157,11 @@ String _why(Object e) => switch (_errorText(e)) {
   null => '',
   final why => ': $why',
 };
+
+/// The whole line when the anchor watch could not be read.
+String _unread(Object e) =>
+    'Could not read the anchor watch${_why(e)}'
+    '${isWordlessError(e) ? '.' : ''}${wrongTail(e)}';
 
 class AnchorWatch extends ChangeNotifier {
   AnchorWatch({required this.api, required this.hub});
@@ -371,13 +377,13 @@ class AnchorWatch extends ChangeNotifier {
     try {
       restoreError = _engineRestoreError = api.anchorRestoreError();
     } catch (e) {
-      restoreError = _errorText(e) ?? 'Could not read the anchor watch';
+      restoreError = _errorText(e) ?? _unread(e);
     }
     try {
       _apply(api.anchorState());
       stateRead = true;
     } catch (e) {
-      final why = 'Could not read the anchor watch${_why(e)}';
+      final why = _unread(e);
       hub.serviceError = why;
       // Shown on the chart until dismissed: the watch may be armed.
       restoreError ??= why;
@@ -610,7 +616,7 @@ class AnchorWatch extends ChangeNotifier {
       return null;
     } catch (e) {
       return 'Could not turn the anchor watch off${_why(e)}. '
-          'It is still on.';
+          'It is still on.${wrongTail(e)}';
     }
   }
 
@@ -671,7 +677,7 @@ class AnchorWatch extends ChangeNotifier {
       _resound = Timer(resoundAfter, _resoundIfStillAlarm);
       alarmScreenError =
           'Could not turn the anchor watch off${_why(e)}. '
-          'It is still on.';
+          'It is still on.${wrongTail(e)}';
     }
     notifyListeners();
   }

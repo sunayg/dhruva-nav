@@ -5,6 +5,7 @@ import 'package:dhruva/map/main_menu.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -143,10 +144,38 @@ void main() {
       onAnchor: () => n++,
     );
     expect(find.text('Drop anchor'), findsOneWidget);
-    expect(find.text('Needs a boat GPS (Settings › GPS)'), findsOneWidget);
+    expect(
+      find.text('Needs a fixed boat GPS. Set in Settings, GPS.'),
+      findsOneWidget,
+    );
     await tester.tap(find.byKey(const Key('menuAnchor')));
     expect(n, 0);
   });
+
+  for (final density in UiDensity.values) {
+    for (final size in const [Size(320, 568), Size(360, 740), Size(900, 800)]) {
+      testWidgets('needs_boat_gps_fits_${density.name}_${size.width.toInt()}', (
+        tester,
+      ) async {
+        await pumpMenu(
+          tester,
+          density: density,
+          size: size,
+          onMarkHere: () {},
+          anchor: AnchorButton.needsBoatGps,
+        );
+        expect(tester.takeException(), isNull);
+        final note = find.text(needsBoatGpsText);
+        final rect = tester.getRect(note);
+        expect(rect.left, greaterThanOrEqualTo(0));
+        expect(rect.right, lessThanOrEqualTo(size.width));
+        expect(
+          tester.renderObject<RenderParagraph>(note).didExceedMaxLines,
+          isFalse,
+        );
+      });
+    }
+  }
 
   testWidgets('anchor_ready_and_armed', (tester) async {
     var n = 0;

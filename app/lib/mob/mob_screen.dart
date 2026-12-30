@@ -504,7 +504,7 @@ class _MobScreenState extends State<MobScreen> {
     final gpsOff = mob.api.simulating.value && !s.simulatorNote
         ? null
         : widget.gpsOff?.value;
-    final repeated = mobCauseNotice(cause);
+    final repeated = mobCauseNotice(cause, s);
     Widget note(String text, {Key? key}) => Padding(
       padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
       child: Text(text, key: key, style: look.notice),
@@ -539,7 +539,10 @@ class _MobScreenState extends State<MobScreen> {
         SizedBox(height: look.sizes.gap),
       ],
       if (toPlace != null) ...[
-        note(mobNoPositionReason(gpsOff, mobMarkAgeS(s, toPlace))),
+        // With GPS lost and no old position, the notice (or the block) has
+        // said it. Why the GPS is off is still told.
+        if (gpsOff != null || !mobGpsLostWithNoPosition(s))
+          note(mobNoPositionReason(gpsOff, mobMarkAgeS(s, toPlace))),
         Padding(
           padding: EdgeInsets.only(bottom: look.sizes.gapSmall),
           child: Text(

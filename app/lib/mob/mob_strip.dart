@@ -91,7 +91,7 @@ class MobStrip extends StatelessWidget {
     final notice =
         (squeezed ? theme.textTheme.bodySmall! : theme.textTheme.titleSmall!)
             .copyWith(color: fg, fontWeight: FontWeight.w900);
-    final repeated = mobCauseNotice(cause);
+    final repeated = mobCauseNotice(cause, s);
     final urgent = [
       for (final l in mobUrgentNotices(mob))
         if (l != repeated) l,
