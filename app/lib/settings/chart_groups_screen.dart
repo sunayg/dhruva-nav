@@ -68,7 +68,7 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
       await _api.saveChartGroup(make(name));
       return null;
     } catch (e) {
-      return errorText(e);
+      return actionErrorText(_api, e);
     }
   }
 
@@ -136,7 +136,7 @@ class _ChartGroupsScreenState extends State<ChartGroupsScreen> {
       final copy = await _api.copyAutoChartGroup(g.id);
       message = 'Copied to my groups as ${copy.name}';
     } catch (e) {
-      message = errorText(e);
+      message = actionErrorText(_api, e);
     }
     if (!mounted) return;
     unawaited(_reload());

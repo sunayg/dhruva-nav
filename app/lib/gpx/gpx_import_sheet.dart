@@ -6,7 +6,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
-import '../widgets/dhruva_page.dart' show errorText;
+import '../widgets/dhruva_page.dart'
+    show errorText, isDataFileError, notAvailable;
 import 'gpx_actions.dart';
 
 /// One row of the preview list: a heading, a problem or an item.
@@ -74,6 +75,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
   /// An error in words. A bad file's message names the file already;
   /// anything else gets the name in front.
   String _told(Object e, {String? what}) {
+    if (isDataFileError(widget.api, e)) return notAvailable;
     if (e is BridgeError && e.kind == BridgeErrorKind.badFile) {
       return errorText(e);
     }
