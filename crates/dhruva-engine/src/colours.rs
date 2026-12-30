@@ -67,7 +67,7 @@ pub(crate) struct Sight {
     pub device: Option<(PositionFix, DateTime<Utc>)>,
 }
 
-/// A GPS date this far from the engine's clock puts it right.
+/// A GPS date this far ahead of the engine's clock puts it right.
 const CLOCK_SLIP: TimeDelta = TimeDelta::minutes(5);
 /// A hand choice ends at most 24 hours after it was made: an end further
 /// ahead than this means the clock was put back since.
@@ -77,14 +77,16 @@ const END_NEAR: TimeDelta = TimeDelta::minutes(30);
 const ASK_AT_MOST: TimeDelta = TimeDelta::seconds(60);
 const ASK_AT_LEAST: TimeDelta = TimeDelta::seconds(1);
 
-/// `now`, put right by the last device fix's own time when the two differed
-/// by more than [`CLOCK_SLIP`] as it was received.
+/// `now`, put right by the last device fix's own time when that was more than
+/// [`CLOCK_SLIP`] ahead of the clock as it was received (a clock that was
+/// never set). A fix time behind it says nothing: it may be a cached, hours
+/// old location, and the clock is right.
 pub(crate) fn corrected(now: DateTime<Utc>, sight: &Sight) -> DateTime<Utc> {
     sight
         .device
         .as_ref()
         .map(|(fix, received_at)| fix.time - *received_at)
-        .filter(|slip| slip.abs() > CLOCK_SLIP)
+        .filter(|slip| *slip > CLOCK_SLIP)
         .and_then(|slip| now.checked_add_signed(slip))
         .unwrap_or(now)
 }
@@ -460,6 +462,16 @@ mod tests {
         let got = decide(&ask(Night), &s, midnight());
         assert_eq!(got.mode, Day);
         assert_eq!(got.next_at, next_event(LONDON, noon()).map(|e| e.0));
+        // A fix far behind the clock is a cached one (Android gives an
+        // hours-old location at start): the clock is right.
+        let s = Sight {
+            device: Some((
+                fix(LONDON, noon() - TimeDelta::hours(12), FixSource::Device),
+                noon(),
+            )),
+            ..Sight::default()
+        };
+        assert_eq!(corrected(noon(), &s), noon());
         // Five minutes or less is left alone.
         let s = Sight {
             device: Some((

@@ -86,7 +86,8 @@ the hand choice and when it ends; the mode shown; the saved place; alarm up.
 Out: mode, the hand choice to keep, next event and time, what the place came
 from (now, last, none), whether a brighter change waits, the place to save, and
 when to ask again. Time: the engine's clock, put right by the last device
-fix's own time when they differ by more than 5 minutes. A hand choice whose
+fix's own time when that is more than 5 minutes ahead (a clock never set; a
+fix time behind may be a cached location). A hand choice whose
 end is more than 25 hours ahead (the clock was put back) has ended. One made
 without a place gets its end once there is a place. Through `api.rs`, codegen,
 `EngineApi`, the fake.
