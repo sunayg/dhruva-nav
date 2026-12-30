@@ -609,20 +609,23 @@ void main() {
       }
     }
 
-    testWidgets('sheet_is_titled_on_the_chart', (tester) async {
-      await pumpApp(tester, UiSize.comfortable, size: const Size(400, 900));
-      await openSheet(tester);
-      final title = find.descendant(
-        of: find.byType(BottomSheet),
-        matching: find.text('On the chart'),
-      );
-      expect(title, findsOneWidget);
-      final mob = find.descendant(
-        of: find.byType(BottomSheet),
-        matching: find.byKey(const Key('mobButton')),
-      );
-      expect(tester.getRect(title).overlaps(tester.getRect(mob)), isFalse);
-    });
+    for (final ui in sizes) {
+      for (final linux in [false, true]) {
+        final at = '${ui.name}${linux ? '_linux' : ''}';
+        testWidgets('phone_sheet_has_one_title_$at', (tester) async {
+          await pumpApp(tester, ui, linux: linux, size: const Size(400, 900));
+          await openSheet(tester);
+          Finder inSheet(Finder f) =>
+              find.descendant(of: find.byType(BottomSheet), matching: f);
+          final title = inSheet(find.text('Charts'));
+          expect(title, findsOneWidget);
+          expect(inSheet(find.text('On the chart')), findsNothing);
+          final mob = inSheet(find.byKey(const Key('mobButton')));
+          expect(tester.getRect(title).overlaps(tester.getRect(mob)), isFalse);
+          debugDefaultTargetPlatformOverride = null;
+        });
+      }
+    }
 
     testWidgets('chart_settings_opens_from_the_sheet', (tester) async {
       await pumpApp(tester, UiSize.comfortable, size: const Size(400, 900));

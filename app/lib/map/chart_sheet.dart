@@ -21,7 +21,7 @@ import '../widgets/dhruva_sheet.dart';
 import 'group_button.dart';
 
 /// The one sheet for what the chart shows, opened from the group button
-/// (a [ChartsPanel] titled "On the chart"). Pops with the chosen group's
+/// (a [ChartsPanel] in a sheet titled "Charts"). Pops with the chosen group's
 /// id, [allChartsChoice], [chartSettingsChoice], [getChartsChoice] (offered
 /// only with [getCharts]) or null. [centre], [bounds] and [zoom] are the map
 /// view when it opened; "Charts here" is read for that view only.
@@ -63,7 +63,6 @@ Future<String?> showChartSheet(
       tidePrefs: tidePrefs,
       chartTime: chartTime,
       mode: mode,
-      showTitle: true,
       onGroup: (id) => Navigator.of(sheet).pop(id ?? allChartsChoice),
       onChartSettings: () async => Navigator.of(sheet).pop(chartSettingsChoice),
       onGetCharts: getCharts
@@ -91,7 +90,6 @@ class ChartsPanel extends StatefulWidget {
     required this.tidePrefs,
     required this.onGroup,
     required this.onChartSettings,
-    this.showTitle = false,
     this.onGetCharts,
     this.chartTime,
     this.mode = ColourModeDto.day,
@@ -122,9 +120,6 @@ class ChartsPanel extends StatefulWidget {
 
   /// Opens Chart settings; done when the panel can be read again.
   final Future<void> Function() onChartSettings;
-
-  /// Says "On the chart" at the top: for a sheet, which has no page header.
-  final bool showTitle;
 
   /// How long the camera must be still before "Charts here" is read again.
   static const settle = Duration(milliseconds: 300);
@@ -727,14 +722,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
       rows = _choiceRows();
     } else {
       rows = [
-        if (widget.showTitle)
-          (_) => Padding(
-            padding: EdgeInsets.symmetric(horizontal: sizes.gapLarge),
-            child: Text(
-              'On the chart',
-              style: sizes.pageTitle(theme.textTheme),
-            ),
-          ),
         if (none) _noCharts,
         if (!none || _active != null) (_) => _showingRow(),
       ];
