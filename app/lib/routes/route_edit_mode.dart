@@ -289,7 +289,7 @@ class _RouteEditBarState extends State<RouteEditBar> {
   }
 
   /// Cancel, Undo and Done in one row; where they do not fit (large
-  /// text) they go one under the other, Done still at the right.
+  /// text) Done goes under the other two, or all one under the other.
   Widget _buttons(BuildContext context) => LayoutBuilder(
     builder: (context, box) {
       final sizes = DhruvaSizes.of(context);
@@ -310,16 +310,16 @@ class _RouteEditBarState extends State<RouteEditBar> {
       // than two tap targets.
       final padding = 2 * sizes.gap;
       final icon = IconTheme.of(context).size ?? 24;
-      final oneRow =
+      final outlined =
           wide('Cancel') +
-              padding +
-              wide('Undo') +
-              padding +
-              icon +
-              sizes.gapSmall +
-              2 * sizes.tapFloor +
-              2 * sizes.gapSmall <=
-          box.maxWidth;
+          padding +
+          sizes.gapSmall +
+          wide('Undo') +
+          padding +
+          icon +
+          sizes.gapSmall;
+      final oneRow =
+          outlined + sizes.gapSmall + 2 * sizes.tapFloor <= box.maxWidth;
       final style = OutlinedButton.styleFrom(
         minimumSize: Size(sizes.tapFloor, sizes.button),
         padding: EdgeInsets.symmetric(horizontal: sizes.gap),
@@ -358,6 +358,22 @@ class _RouteEditBarState extends State<RouteEditBar> {
             undo,
             SizedBox(width: sizes.gapSmall),
             Expanded(child: done),
+          ],
+        );
+      }
+      // Done under the other two: a row less than one under the other, so
+      // more of the chart stays.
+      if (outlined <= box.maxWidth) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [cancel, undo],
+            ),
+            SizedBox(height: sizes.gapSmall),
+            done,
           ],
         );
       }
