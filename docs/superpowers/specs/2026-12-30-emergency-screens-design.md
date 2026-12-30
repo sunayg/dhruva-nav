@@ -85,6 +85,9 @@ shows.
 While the alarm sounds, or may, the strip also has its cause and a full-size
 **Silence**; the note that only repeats the cause is left out. It never scrolls.
 On a short screen the numbers then keep their size at large text.
+To keep it low: on a computer it says only "Keep Dhruva open and the computer
+awake.", and it leaves out "SIMULATED" while the SIMULATOR banner is up right
+under it.
 
 ## Placing by hand
 

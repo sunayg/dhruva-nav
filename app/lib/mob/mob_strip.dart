@@ -15,7 +15,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../gps/gps_off.dart';
 import '../layout/wide.dart';
-import '../anchor/alarm_service.dart' show alarmLimitation;
+import '../anchor/alarm_service.dart' show alarmLimitationShort;
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import 'mob_screen.dart' show mobNumberText;
@@ -56,7 +56,7 @@ class MobStrip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: Listenable.merge([mob, ?bearings]),
+    listenable: Listenable.merge([mob, mob.api.simulating, ?bearings]),
     builder: (context, _) {
       if (!mob.stripShown) return const SizedBox.shrink();
       return _build(context);
@@ -96,7 +96,13 @@ class MobStrip extends StatelessWidget {
       for (final l in mobUrgentNotices(mob))
         if (l != repeated) l,
     ];
-    final lines = [?alarmLimitation, ...mobOtherNotices(mob)];
+    final lines = [
+      ?alarmLimitationShort,
+      // While simulating, the SIMULATOR banner right under the strip says
+      // so: the mark's own word would only make the strip taller.
+      for (final l in mobOtherNotices(mob))
+        if (!(l == mobSimulatedText && mob.api.simulating.value)) l,
+    ];
     // Beside the pages the numbers are pinned in a short column, so they
     // keep their size (40-64 px, already large) whatever the text scale;
     // everything else follows the text scale. So too on a short screen while

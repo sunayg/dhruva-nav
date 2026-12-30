@@ -141,6 +141,11 @@ String? get alarmLimitation =>
     ? alarmLimitationFor(web: true, android: false)
     : alarmLimitationFor(web: false, android: Platform.isAndroid);
 
+/// [alarmLimitation] in one line, for the MOB strip, which must stay low.
+/// Null in the same cases.
+String? get alarmLimitationShort =>
+    alarmLimitation == null ? null : 'Keep Dhruva open and the computer awake.';
+
 /// [alarmLimitation] for a platform: none on Android (the alarm service runs
 /// with the screen off); elsewhere, and on the web, keep Dhruva open.
 @visibleForTesting

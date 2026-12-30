@@ -5,7 +5,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:dhruva/gps/gps_off.dart';
-import 'package:dhruva/anchor/alarm_service.dart' show alarmLimitation;
+import 'package:dhruva/anchor/alarm_service.dart' show alarmLimitationShort;
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
@@ -986,8 +986,8 @@ void main() {
           await toChart(tester);
           await tester.pump(const Duration(milliseconds: 100));
           // The test host is not Android, so the text applies.
-          expect(alarmLimitation, isNotNull);
-          expect(inStrip(find.text(alarmLimitation!)), findsOneWidget);
+          expect(alarmLimitationShort, isNotNull);
+          expect(inStrip(find.text(alarmLimitationShort!)), findsOneWidget);
         });
 
         testWidgets('press_error_sits_with_the_strip', (tester) async {
