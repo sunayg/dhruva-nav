@@ -451,11 +451,31 @@ void main() {
       expect(prefs.value.zone, TideTimeZone.device);
     });
 
-    testWidgets('layer_switch_is_not_here', (tester) async {
-      await pumpScreen(tester);
-      expect(find.byKey(const Key('tidesLayerSwitch')), findsNothing);
-      expect(prefs.value.layerOn, isTrue);
-    });
+    for (final density in UiDensity.values) {
+      testWidgets('tides_on_the_chart_is_first_${density.name}', (
+        tester,
+      ) async {
+        await pumpScreen(tester, density: density);
+        final sw = find.byKey(const Key('tidesLayerSwitch'));
+        final title = find.text('Tides on the chart');
+        expect(title, findsOneWidget);
+        expect(
+          tester.getTopLeft(title).dy,
+          lessThan(tester.getTopLeft(find.text('Tide files')).dy),
+        );
+        expect(tester.widget<Switch>(sw).value, isTrue);
+        expect(
+          tester
+              .getSize(find.ancestor(of: sw, matching: find.byType(InkWell)))
+              .height,
+          greaterThanOrEqualTo(DhruvaSizes.forDensity(density).tapFloor),
+        );
+        await tester.tap(sw);
+        await tester.pump();
+        expect(prefs.value.layerOn, isFalse);
+        expect(tester.widget<Switch>(sw).value, isFalse);
+      });
+    }
   });
 
   group('credits', () {

@@ -5,7 +5,7 @@ import 'ui_prefs.dart';
 
 String _count(int n, String one, String many) => n == 1 ? '1 $one' : '$n $many';
 
-/// The grey line under Charts: "3 folders".
+/// The grey line under My charts: "3 folders".
 String chartsSummary({required int folders}) =>
     folders == 0 ? 'No folders' : _count(folders, 'folder', 'folders');
 
@@ -34,14 +34,8 @@ String displaySummary({
   return '$size · $b';
 }
 
-/// The grey line under Tides: "2 tide files · metres". The built-in set
-/// counts as a file when it is on.
-String tidesSummary({required int files, required bool feet}) {
-  final f = files == 0
-      ? 'No tide files'
-      : _count(files, 'tide file', 'tide files');
-  return '$f · ${feet ? 'feet' : 'metres'}';
-}
+/// The grey line under Tides: whether they show on the chart.
+String tidesSummary({required bool on}) => on ? 'On' : 'Off';
 
 /// The grey line under Plugins: "2 plugins".
 String pluginsSummary(int installed) =>

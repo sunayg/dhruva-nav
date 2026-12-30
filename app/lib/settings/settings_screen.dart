@@ -152,7 +152,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _sub = widget.api.events().listen((e) {
       if (!mounted) return;
       if (e.kind == EngineEventKind.chartsChanged ||
-          e.kind == EngineEventKind.tidesChanged ||
           e.kind == EngineEventKind.plugins ||
           // The depths are in the data file: it may be lost, or open later.
           e.kind == EngineEventKind.dataStore) {
@@ -201,17 +200,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return widget.api.boatGps() ?? false;
     } catch (_) {
       return false;
-    }
-  }
-
-  int _tideFiles() {
-    try {
-      return [
-        for (final s in widget.api.tideSources())
-          if (!s.builtin || s.enabled) s,
-      ].length;
-    } catch (_) {
-      return 0;
     }
   }
 
@@ -303,10 +291,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ListenableBuilder(
               listenable: tidePrefs,
               builder: (context, _) => Text(
-                tidesSummary(
-                  files: _tideFiles(),
-                  feet: tidePrefs.value.unit == HeightUnit.feet,
-                ),
+                tidesSummary(on: tidePrefs.value.layerOn),
                 key: const Key('settingsRowLine_tides'),
               ),
             ),

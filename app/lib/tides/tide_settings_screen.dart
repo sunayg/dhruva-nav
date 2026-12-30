@@ -12,10 +12,10 @@ import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart';
 import 'tide_credits_screen.dart';
 import 'tide_prefs.dart';
+import 'tides_layer_switch.dart';
 
-/// Settings → Tide data: the sources (built-in sets and the user's
-/// files), the height unit and the time zone. The Tides on/off switch is
-/// in the chart group sheet, under Layers, not here.
+/// Settings → Tides: tides on the chart, the sources (built-in sets and the
+/// user's files), the height unit and the time zone.
 class TideSettingsScreen extends StatefulWidget {
   const TideSettingsScreen({
     super.key,
@@ -169,6 +169,8 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
       child: ListView(
         padding: EdgeInsets.all(sizes.pagePad),
         children: [
+          TidesLayerSwitch(prefs: widget.prefs),
+          SizedBox(height: sizes.sectionGap),
           Text('Tide files', style: heading),
           SizedBox(height: sizes.gap),
           if (!anyOn)

@@ -248,7 +248,17 @@ void main() {
         ];
         await up(tester, view, linux: linux);
         await openSettingsRow(tester, 'tides');
-        expect(find.byKey(const Key('tideMenu_/t/b.tcd')), findsOneWidget);
+        // Below "Tides on the chart" the files may start under the fold.
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('tideMenu_/t/b.tcd')),
+          100,
+          scrollable: find
+              .descendant(
+                of: find.byType(Scaffold).last,
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
         await check(tester, view, 'tides with files');
       });
 
