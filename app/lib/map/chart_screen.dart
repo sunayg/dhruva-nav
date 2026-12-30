@@ -3205,10 +3205,43 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
+  /// The edit Done is saving: Done pressed again saves it once.
+  RouteEdit? _saving;
+
   Future<void> _finishEdit() async {
     final edit = _edit;
-    if (edit == null) return;
-    final route = edit.toRoute(DateTime.now());
+    if (edit == null || identical(_saving, edit)) return;
+    _saving = edit;
+    try {
+      await _saveEdit(edit);
+    } finally {
+      if (identical(_saving, edit)) _saving = null;
+    }
+  }
+
+  /// A new route under the engine's name for it, after the marks at its
+  /// ends. It keeps its own if the engine cannot say.
+  Future<RouteDto> _named(RouteDto route) async {
+    try {
+      final name = await widget.api.suggestRouteName(
+        route.points.first.pos,
+        route.points.last.pos,
+        route.name,
+      );
+      return RouteDto(id: route.id, name: name, points: route.points);
+    } catch (e) {
+      debugPrint('Could not suggest a route name: $e');
+      return route;
+    }
+  }
+
+  Future<void> _saveEdit(RouteEdit edit) async {
+    var route = edit.toRoute(DateTime.now());
+    if (edit.isNew && route.points.isNotEmpty) {
+      route = await _named(route);
+      // Cancelled, or the screen went, while the engine was asked.
+      if (!mounted || !identical(_edit, edit)) return;
+    }
     if (!await _tryAsync(() => widget.api.saveRoute(route))) return;
     // The engine follows its own copy of the route: after editing the
     // active route, hand it the new points.
@@ -3220,13 +3253,15 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     if (!mounted) return;
     if (stillActive) _routeRead++;
+    // Cancelled while it was being saved: that has closed the edit already.
+    final open = identical(_edit, edit);
     setState(() {
-      _edit = null;
+      if (open) _edit = null;
       if (stillActive) _activeRoute = route;
     });
     // Refused: the engine may still follow its copy of the old points.
     if (wasActive && !stillActive) _showFollowed();
-    edit.dispose();
+    if (open) edit.dispose();
     // The saved route is shown, unless it is the one being followed (which
     // is drawn already).
     if (wasActive) {
@@ -3462,7 +3497,7 @@ class _ChartScreenState extends State<ChartScreen> {
       // The button is off; the GPS dropped since it was drawn.
       _say('Start track needs GPS.');
     } else {
-      final name = 'Track ${dateStamp(DateTime.now())}';
+      final name = 'Track ${stampText(DateTime.now())}';
       if (await _tryAsync(() => widget.api.startTrack(name))) {
         _say('Recording $name');
       }

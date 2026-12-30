@@ -156,7 +156,10 @@ void main() {
     // West to east, in the order tapped.
     expect(pts[0].pos.lon, lessThan(pts[1].pos.lon));
     expect(pts[1].pos.lon, lessThan(pts[2].pos.lon));
-    expect(api.savedRoutes.single.name, startsWith('Route 20'));
+    expect(
+      api.savedRoutes.single.name,
+      matches(r'^Route \d{1,2} [A-Z][a-z]{2} \d\d:\d\d$'),
+    );
   });
 
   testWidgets('sidebar_edit_list_stays_put_unless_a_point_is_added', (
@@ -900,7 +903,10 @@ void main() {
     await openMenuItem(tester, 'Start track');
 
     expect(api.startedTracks, hasLength(1));
-    expect(api.startedTracks.single, startsWith('Track 20'));
+    expect(
+      api.startedTracks.single,
+      matches(r'^Track \d{1,2} [A-Z][a-z]{2} \d\d:\d\d$'),
+    );
   });
 
   testWidgets('delete_track_asks_first', (tester) async {
