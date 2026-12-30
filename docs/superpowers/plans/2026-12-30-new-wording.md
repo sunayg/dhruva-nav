@@ -173,3 +173,12 @@ included:
 "Improve routes, tracks and message bars" (dhruva-nav PR 325): the rename
 fields' button is "Save", not "OK", and chart messages say "Zoom" and "Switch
 on". PR 324 also changes route names and messages. Keep the text of both.
+
+"Fix anchor and man overboard faults" (PR 319, and a second PR for items 5, 6,
+10, 17, 18 and 31):
+
+- Theirs: the Anchor page buttons "Drop anchor" and "Turn off", "NO ALARM
+  SOUND. Stay on watch.", and the short computer line in the MOB strip. The
+  guide still has to name the new buttons.
+- Ours: the GPS LOST and "No position yet" lines in `mob_text.dart`. PR 319
+  also shows them in the red strip, so check the new words fit there.
