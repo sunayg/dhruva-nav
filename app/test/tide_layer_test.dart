@@ -351,6 +351,7 @@ void main() {
         tideNow: Color(0xFFB00000),
         tideMarker: Color(0xFFB00000),
         tideMarkerOutline: Color(0xFF000000),
+        tidePast: Color(0xFF000000),
         currentMarker: Color(0xFFB00000),
       );
       TideMarkerPainter p(TideStationStateDto s) =>

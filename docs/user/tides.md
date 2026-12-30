@@ -17,22 +17,32 @@ Stations appear on the chart:
   A dot means slack water, or no direction known. Zoom in to see the
   speed under the arrow.
 
-Tap a station to open its panel.
+Tap a station to open its sheet.
 
-## The station panel
+## The station sheet
 
-The panel shows the station's name and distance, the day's curve with a
-line at now, and the day's events:
+From the top:
 
-- tides: **High** and **Low**, with times and heights;
-- currents: **Max flood**, **Max ebb** and **Slack**, with times and
-  speeds, and the flood direction.
+- the station's name, with its distance and bearing from the boat. These
+  stay in view, with **MOB** and **Close**, while the rest scrolls;
+- what it does **now**: the height, **Rising** or **Falling**. For a
+  current: the speed, **Flood** or **Ebb** with its direction, or
+  **Slack**. Under it the next **High** or **Low** (**Slack** for a
+  current), its time and how long until then. This is always now, also
+  when another day is shown, and is updated every minute;
+- the day, with arrows to go to other days. **Today** shows when you are
+  on another day;
+- the day's curve with a height (or speed) scale, and a dot at **Now**;
+- the day's events: **High** and **Low** with heights, or **Max flood**,
+  **Max ebb** and **Slack** with speeds. Past ones are greyed;
+- **Time and units** (**Time** for a current), folded. It says the present
+  choice; open it to change the time zone or metres and feet;
+- the source file, for a secondary station its reference station, and the
+  warning that these are predictions.
 
-**Previous day**, **Today** and **Next day** move between days. The
-panel also says which time zone the times are in, the source file, and
-for a secondary station its reference station. **Close** closes it.
-
-If a station can't be predicted, the panel says `No prediction` and why.
+If a station can't be predicted, the sheet says `No prediction` and shows
+no number. If a station's time zone is unknown, times are shown in UTC and
+the sheet says so.
 
 ## Tide data settings
 
@@ -48,8 +58,8 @@ If a station can't be predicted, the panel says `No prediction` and why.
   used. To remove a file again, tap **⋯**, then **Remove**.
 - **Height**: **Metres** or **Feet**.
 - **Time zone**: **Station**, **Device** or **UTC**. If a
-  station's time zone is unknown, its times are shown in UTC and the panel
-  says so.
+  station's time zone is unknown, its times are shown in UTC and the
+  station sheet says so.
 - **Credits**: where the built-in data comes from, and its licences.
 
 If every set is off and no file is added, the page says there is no tide
