@@ -18,12 +18,13 @@ use dhruva_engine::import_job::{self, JobEnd};
 use dhruva_engine::places::{self, Place};
 use dhruva_engine::{
     AnchorConfig, AnchorState, CellSummary, ChartCard, ChartHere, ChartHereState, ChartObject,
-    ChartProblem, Cm93AreaInfo, DataStoreCause, DataStoreError, DoneCounts, DownloadJob, Engine,
-    EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus, GroupNotice, ImportState,
-    InstalledPack, JobPhase, MarkItem, MarkView, MobCause, MobClearReport, MobMark, MobState,
-    ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy,
-    PositionFix, Prim, Route, RouteSummary, SimConfig, Track, TrackPoint, TrackSummary, Variation,
-    VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
+    ChartProblem, Cm93AreaInfo, ColoursAsk, ColoursNow, DataStoreCause, DataStoreError, DoneCounts,
+    DownloadJob, Engine, EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus,
+    GroupNotice, HandColour, ImportState, InstalledPack, JobPhase, MarkItem, MarkView, MobCause,
+    MobClearReport, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute,
+    ObjectsAt, PackCheck, PauseWhy, PlaceFrom, PositionFix, Prim, Route, RouteSummary, SimConfig,
+    SunEvent, Track, TrackPoint, TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage,
+    Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -187,6 +188,126 @@ impl From<ColourModeDto> for ColourMode {
             ColourModeDto::Day => ColourMode::Day,
             ColourModeDto::Dusk => ColourMode::Dusk,
             ColourModeDto::Night => ColourMode::Night,
+        }
+    }
+}
+
+impl From<ColourMode> for ColourModeDto {
+    fn from(m: ColourMode) -> Self {
+        match m {
+            ColourMode::Day => ColourModeDto::Day,
+            ColourMode::Dusk => ColourModeDto::Dusk,
+            ColourMode::Night => ColourModeDto::Night,
+        }
+    }
+}
+
+// Auto colours. See `Engine::colours`.
+
+/// A colour picked by hand, and when it gives way to Auto again (`None`
+/// until there is a place to work that out from).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandColourDto {
+    pub mode: ColourModeDto,
+    pub ends_ms: Option<i64>,
+}
+
+impl From<HandColourDto> for HandColour {
+    fn from(h: HandColourDto) -> Self {
+        HandColour {
+            mode: h.mode.into(),
+            // A saved time that is no time has passed.
+            ends: h
+                .ends_ms
+                .map(|ms| from_ms(ms).unwrap_or(DateTime::<Utc>::MIN_UTC)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SunEventDto {
+    FirstLight,
+    Sunrise,
+    Sunset,
+    Dark,
+}
+
+/// Where the sun was worked out for: the boat now, the last known place, or
+/// nowhere yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColourPlaceDto {
+    Current,
+    Last,
+    None,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColoursAskDto {
+    /// Auto colours is on.
+    pub auto: bool,
+    pub hand: Option<HandColourDto>,
+    /// The colours on screen now.
+    pub shown: ColourModeDto,
+    /// The `save_place` of an earlier answer.
+    pub saved_place: Option<LatLonDto>,
+    /// An anchor alarm or MOB alarm screen is up.
+    pub alarm_up: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColoursNowDto {
+    /// The colours to show.
+    pub mode: ColourModeDto,
+    /// The hand choice to keep; `None` when there is none any more.
+    pub hand: Option<HandColourDto>,
+    /// When the colours next change or the hand choice ends.
+    pub next_ms: Option<i64>,
+    /// What happens then; `None` also for the 24 hour end.
+    pub next: Option<SunEventDto>,
+    pub place: ColourPlaceDto,
+    /// A brighter change waits for the alarm screen to close.
+    pub waiting: bool,
+    /// The place to keep, when there is a new one (else keep the old).
+    pub save_place: Option<LatLonDto>,
+    /// Ask again after this long (1 s to 60 s).
+    pub check_in_ms: u32,
+}
+
+impl From<ColoursAskDto> for ColoursAsk {
+    fn from(a: ColoursAskDto) -> Self {
+        ColoursAsk {
+            auto: a.auto,
+            hand: a.hand.map(Into::into),
+            shown: a.shown.into(),
+            saved_place: a.saved_place.map(Into::into),
+            alarm_up: a.alarm_up,
+        }
+    }
+}
+
+impl From<ColoursNow> for ColoursNowDto {
+    fn from(n: ColoursNow) -> Self {
+        ColoursNowDto {
+            mode: n.mode.into(),
+            hand: n.hand.map(|h| HandColourDto {
+                mode: h.mode.into(),
+                ends_ms: h.ends.map(|t| t.timestamp_millis()),
+            }),
+            next_ms: n.next_at.map(|t| t.timestamp_millis()),
+            next: n.next_event.map(|e| match e {
+                SunEvent::FirstLight => SunEventDto::FirstLight,
+                SunEvent::Sunrise => SunEventDto::Sunrise,
+                SunEvent::Sunset => SunEventDto::Sunset,
+                SunEvent::Dark => SunEventDto::Dark,
+            }),
+            place: match n.place {
+                PlaceFrom::Current => ColourPlaceDto::Current,
+                PlaceFrom::Last => ColourPlaceDto::Last,
+                PlaceFrom::None => ColourPlaceDto::None,
+            },
+            waiting: n.waiting,
+            save_place: n.save_place.map(Into::into),
+            check_in_ms: u32::try_from(n.check_in.num_milliseconds()).unwrap_or(1_000),
         }
     }
 }
@@ -3209,6 +3330,13 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn position_is_old(&self) -> bool {
         self.engine.position_is_old()
+    }
+
+    /// Which colours to show now. Keeps no state: the app keeps the hand
+    /// choice and the saved place from the answer.
+    #[frb(sync)]
+    pub fn colours_now(&self, ask: ColoursAskDto) -> ColoursNowDto {
+        self.engine.colours(&ask.into()).into()
     }
 
     /// The smoothed speed and course shown with the last fix.
@@ -6814,6 +6942,20 @@ impl DhruvaEngine {
 mod tests {
     use super::*;
     use dhruva_engine::{CauseState, MobActive};
+
+    #[test]
+    fn a_saved_hand_time_that_is_no_time_has_passed() {
+        let hand = |ends_ms| {
+            HandColour::from(HandColourDto {
+                mode: ColourModeDto::Night,
+                ends_ms,
+            })
+            .ends
+        };
+        assert_eq!(hand(Some(i64::MAX)), Some(DateTime::<Utc>::MIN_UTC));
+        assert_eq!(hand(None), None);
+        assert_eq!(hand(Some(0)), DateTime::from_timestamp_millis(0));
+    }
 
     fn waypoint(name: &str, lat: f64) -> dhruva_engine::model::Waypoint {
         dhruva_engine::model::Waypoint {
