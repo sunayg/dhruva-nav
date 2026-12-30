@@ -4,11 +4,12 @@ import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart';
+import '../widgets/page_strips.dart';
 import 'alarm_service.dart' show alarmLimitation;
 import 'anchor_watch.dart';
-import '../theme.dart';
-import '../widgets/page_strips.dart';
 
 const boatGpsQuestion =
     'Is this device fixed on the boat? The anchor alarm only uses a device '
@@ -174,10 +175,11 @@ class _AnchorSheetState extends State<AnchorSheet> {
   }
 
   Future<bool> _askBoatGps() async {
-    final yes = await showDialog<bool>(
+    final yes = await showClearDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (dialog) => AlertDialog(
+        scrollable: true,
         title: const Text('Boat GPS'),
         content: const Text(boatGpsQuestion),
         actions: [

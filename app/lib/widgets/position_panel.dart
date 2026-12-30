@@ -15,7 +15,11 @@ class PositionPanel extends StatelessWidget {
     required this.fix,
     required this.var_,
     this.model,
+    this.old = false,
   });
+
+  /// The position is no longer current: say when it was.
+  final bool old;
 
   final PositionFixDto fix;
 
@@ -44,6 +48,11 @@ class PositionPanel extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (old)
+            Text(
+              'Last position, ${formatFixTime(fix.timeMs)}',
+              style: big?.copyWith(color: warning),
+            ),
           Text(formatLat(fix.pos.lat), style: big),
           Text(formatLon(fix.pos.lon), style: big),
           SizedBox(height: sizes.gap),

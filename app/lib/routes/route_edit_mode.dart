@@ -248,6 +248,15 @@ class _RouteEditBarState extends State<RouteEditBar> {
 
   RouteEdit get edit => widget.edit;
 
+  /// What point [i] is called: its own name, if it has one that is more
+  /// than the "WP2" the app gives.
+  String _pointName(int i) {
+    final name = edit.points[i].name;
+    return name.isEmpty || RegExp(r'^WP\d+$').hasMatch(name)
+        ? 'Point ${i + 1}'
+        : name;
+  }
+
   static String _count(int n) => n == 1 ? '1 point' : '$n points';
 
   /// The length of the route, or null with fewer than 2 points or no
@@ -507,10 +516,7 @@ class _RouteEditBarState extends State<RouteEditBar> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          'Point ${i + 1}',
-                          style: theme.textTheme.titleMedium,
-                        ),
+                        Text(_pointName(i), style: theme.textTheme.titleMedium),
                         if (i > 0)
                           Text(
                             _leg(i) ?? 'No reading',

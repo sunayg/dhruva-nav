@@ -8,6 +8,7 @@ import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../settings/settings_platform.dart';
 import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart';
 import 'tide_credits_screen.dart';
 import 'tide_prefs.dart';
@@ -85,7 +86,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
 
   /// "+ Add tide files": a small choice, then the picker or a typed path.
   Future<void> _addFiles() async {
-    final how = await showDialog<String>(
+    final how = await showClearDialog<String>(
       context: context,
       builder: (dialog) => SimpleDialog(
         children: [
@@ -131,7 +132,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
   }
 
   Future<String?> _typePath({required bool pickerMissing}) =>
-      showDialog<String>(
+      showClearDialog<String>(
         context: context,
         builder: (_) => _TypePathDialog(pickerMissing: pickerMissing),
       );
@@ -458,33 +459,32 @@ class _TypePathDialogState extends State<_TypePathDialog> {
     final sizes = DhruvaSizes.of(context);
     final button = sizes.dialogButton;
     return AlertDialog(
+      scrollable: true,
       title: const Text('Add a tide file'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (widget.pickerMissing) ...[
-              Text(
-                "The file picker isn't available here. Type the file path "
-                'instead.',
-                style: theme.textTheme.bodyLarge,
-              ),
-              SizedBox(height: sizes.gap),
-            ],
-            TextField(
-              key: const Key('tidePathField'),
-              controller: _controller,
-              autofocus: true,
-              style: theme.textTheme.titleLarge,
-              decoration: const InputDecoration(
-                labelText: 'File path',
-                border: OutlineInputBorder(),
-              ),
-              onSubmitted: (_) => _done(),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (widget.pickerMissing) ...[
+            Text(
+              "The file picker isn't available here. Type the file path "
+              'instead.',
+              style: theme.textTheme.bodyLarge,
             ),
+            SizedBox(height: sizes.gap),
           ],
-        ),
+          TextField(
+            key: const Key('tidePathField'),
+            controller: _controller,
+            autofocus: true,
+            style: theme.textTheme.titleLarge,
+            decoration: const InputDecoration(
+              labelText: 'File path',
+              border: OutlineInputBorder(),
+            ),
+            onSubmitted: (_) => _done(),
+          ),
+        ],
       ),
       actions: [
         TextButton(

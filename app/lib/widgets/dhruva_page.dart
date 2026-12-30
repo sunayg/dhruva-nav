@@ -5,8 +5,9 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../layout/sidebar.dart';
 import '../mob/mob_scope.dart';
-import 'simulator_banner.dart';
 import '../theme.dart';
+import 'clear_dialog.dart';
+import 'simulator_banner.dart';
 
 /// A full screen other than the chart: the SIMULATOR banner on top while
 /// simulating, then a big Back button with the [title], then [child].
@@ -150,9 +151,10 @@ Future<bool> confirmDelete(
   String confirmLabel = 'Delete',
   String cancelLabel = 'Cancel',
 }) async {
-  final ok = await showDialog<bool>(
+  final ok = await showClearDialog<bool>(
     context: context,
     builder: (dialog) => AlertDialog(
+      scrollable: true,
       title: Text(title),
       content: Text(body),
       actions: [
@@ -183,7 +185,7 @@ Future<String?> askText(
   BuildContext context, {
   required String title,
   required String initial,
-}) => showDialog<String>(
+}) => showClearDialog<String>(
   context: context,
   builder: (dialog) => _AskTextDialog(title: title, initial: initial),
 );
@@ -211,6 +213,7 @@ class _AskTextDialogState extends State<_AskTextDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
+    scrollable: true,
     title: Text(widget.title),
     content: TextField(
       key: const Key('nameField'),

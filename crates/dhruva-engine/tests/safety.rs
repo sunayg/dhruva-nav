@@ -15,6 +15,7 @@ use dhruva_core::LatLon;
 use dhruva_engine::{
     AnchorState, Engine, EngineError, EngineEvent, MobActive, MobState, OpenHooks, SplitStep,
 };
+use dhruva_s52::{DisplayCategory, S52Settings};
 use rusqlite::{Connection, OptionalExtension};
 use tempfile::TempDir;
 
@@ -1566,7 +1567,7 @@ fn skip_with_no_fix_keeps_following_without_a_status() {
     assert_eq!(e.follow_status().unwrap().next_index, 2);
 
     // A fix too old, or too poor, does not count: the old status goes.
-    clock.advance(31);
+    clock.advance(15);
     e.go_to_route_point(r.id, 2, 1).unwrap();
     assert_eq!(e.follow_status(), None);
     assert_eq!(e.active_route_id(), Some(r.id));
@@ -2143,6 +2144,104 @@ fn main_missing_after_pairing_makes_new_with_notice() {
         })
         .unwrap();
     assert_eq!(main_setting(&dir, "safety_store_id"), Some(id));
+}
+
+/// Save a 5 m safety depth, deeper than the default.
+fn save_5m(e: &Engine) -> S52Settings {
+    let s = S52Settings {
+        safety_m: 5.0,
+        ..S52Settings::default()
+    };
+    e.save_s52_depths(s.clone()).unwrap();
+    s
+}
+
+/// The defaults are in use and the app is told the saved depths are lost.
+fn assert_depths_lost(e: &Engine) {
+    assert_eq!(e.s52_settings(), S52Settings::default());
+    assert!(e.s52_restore_error().is_some(), "no depth warning");
+}
+
+/// Save the depths, which ends the warning, also after a restart.
+fn confirm_depths(dir: &TempDir, clock: &FakeClock, e: Engine) {
+    e.save_s52_depths(S52Settings::default()).unwrap();
+    assert_eq!(e.s52_restore_error(), None);
+    drop(e);
+    let e = open(config(dir.path(), clock));
+    assert_eq!(e.s52_restore_error(), None);
+}
+
+#[test]
+fn first_install_has_no_depth_warning() {
+    let (dir, clock, e) = setup();
+    assert_eq!(e.s52_restore_error(), None);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_eq!(e.s52_restore_error(), None);
+}
+
+#[test]
+fn damaged_main_warns_about_depths_until_they_are_saved() {
+    let (dir, clock, e) = setup();
+    save_5m(&e);
+    drop(e);
+    corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    assert_depths_lost(&e);
+    e.start_new_data_file().unwrap();
+    assert_depths_lost(&e);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_depths_lost(&e);
+    confirm_depths(&dir, &clock, e);
+}
+
+#[test]
+fn missing_main_warns_about_depths_until_they_are_saved() {
+    let (dir, clock, e) = setup();
+    save_5m(&e);
+    drop(e);
+    let main = main_path(&dir);
+    for ext in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{ext}", main.display()));
+    }
+    let e = open(config(dir.path(), &clock));
+    assert_depths_lost(&e);
+    drop(e);
+    let e = open(config(dir.path(), &clock));
+    assert_depths_lost(&e);
+    confirm_depths(&dir, &clock, e);
+}
+
+#[test]
+fn locked_main_warns_about_depths_until_it_opens() {
+    let (dir, clock, e) = setup();
+    let mine = save_5m(&e);
+    drop(e);
+    let main_lock = lock(&main_path(&dir));
+    let e = open_broken(&dir, &clock);
+    assert_depths_lost(&e);
+    main_lock.execute_batch("ROLLBACK").unwrap();
+    assert!(e.wait_for_data_open(std::time::Duration::from_secs(20)));
+    assert_eq!(e.s52_settings(), mine);
+    assert_eq!(e.s52_restore_error(), None);
+}
+
+#[test]
+fn settings_save_with_main_damaged_is_refused() {
+    let (dir, clock, e) = setup();
+    drop(e);
+    corrupt_main(&dir);
+    let e = open_broken(&dir, &clock);
+    let other = S52Settings {
+        category: DisplayCategory::Other,
+        ..S52Settings::default()
+    };
+    assert!(matches!(
+        e.set_s52_settings(other),
+        Err(dhruva_engine::EngineError::DataUnavailable(_))
+    ));
+    assert_depths_lost(&e);
 }
 
 #[test]

@@ -417,6 +417,8 @@ class AnchorWatch extends ChangeNotifier {
       case EngineEventKind.download:
       // The GPS source applies the request, not the anchor watch.
       case EngineEventKind.gpsRequest:
+      // The engine's own GpsLost alarm covers a quiet GPS.
+      case EngineEventKind.positionOld:
         break;
     }
   }

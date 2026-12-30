@@ -543,145 +543,176 @@ class _TidePanelState extends State<TidePanel> {
     final bearing = p?.bearingDeg;
     final dir = direction();
 
-    return ListView(
-      controller: widget.scrollController,
-      padding: const EdgeInsets.all(16),
-      children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                info?.name ?? 'Tide or current station',
-                style: theme.textTheme.titleLarge,
-              ),
+    // Big text: one line of the name, so the pinned header leaves the sheet
+    // some room even at its least size.
+    final big = MediaQuery.textScalerOf(context).scale(10) > 13;
+    Widget header = Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              info?.name ?? 'Tide or current station',
+              maxLines: widget.mobInHeader ? (big ? 1 : 2) : null,
+              overflow: widget.mobInHeader ? TextOverflow.ellipsis : null,
+              style: theme.textTheme.titleLarge,
             ),
-            if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
-              SizedBox(width: sizes.gapSmall),
-              const MobHeaderButton(),
-              SizedBox(width: sizes.gapSmall),
-            ],
-            if (widget.onClose != null)
-              iconBtn(
-                const Key('tidePanelClose'),
-                Icons.close,
-                'Close',
-                widget.onClose!,
-              ),
-          ],
-        ),
-        if (info != null)
-          Text(
-            '${isCurrent ? 'Current' : 'Tide'} station'
-            '${info.isReference ? '' : ' (subordinate)'}',
-            style: body,
           ),
-        if (dist != null &&
-            bearing != null &&
-            dist.isFinite &&
-            bearing.isFinite)
-          Text(
-            '${dist.toStringAsFixed(1)} nm, ${_deg(bearing)} from the boat',
-            style: body,
-          ),
-        if (dir != null) Text(dir, style: body),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            choice(
-              const Key('tideZoneDevice'),
-              'Device',
-              prefs.zone == TideTimeZone.device,
-              () => widget.prefs.value = prefs.copyWith(
-                zone: TideTimeZone.device,
-              ),
-            ),
-            choice(
-              const Key('tideZoneStation'),
-              'Station',
-              prefs.zone == TideTimeZone.station,
-              () => widget.prefs.value = prefs.copyWith(
-                zone: TideTimeZone.station,
-              ),
-            ),
-            choice(
-              const Key('tideZoneUtc'),
-              'UTC',
-              prefs.zone == TideTimeZone.utc,
-              () => widget.prefs.value = prefs.copyWith(zone: TideTimeZone.utc),
-            ),
-            if (!isCurrent) ...[
-              choice(
-                const Key('tideUnitMetres'),
-                'm',
-                prefs.unit == HeightUnit.metres,
-                () => widget.prefs.value = prefs.copyWith(
-                  unit: HeightUnit.metres,
-                ),
-              ),
-              choice(
-                const Key('tideUnitFeet'),
-                'ft',
-                prefs.unit == HeightUnit.feet,
-                () =>
-                    widget.prefs.value = prefs.copyWith(unit: HeightUnit.feet),
-              ),
-            ],
+          if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
+            SizedBox(width: sizes.gapSmall),
+            const MobHeaderButton(),
+            SizedBox(width: sizes.gapSmall),
           ],
-        ),
-        const SizedBox(height: 4),
-        Text(_zoneText(p), style: theme.textTheme.bodyMedium),
-        const SizedBox(height: 8),
-        Row(
-          children: [
+          if (widget.onClose != null)
             iconBtn(
-              const Key('tidePrevDay'),
-              Icons.chevron_left,
-              'Previous day',
-              () => _moveDay(-1),
-            ),
-            Expanded(
-              child: Text(
-                _dateText(DateTime.utc(_y, _m, _d)),
-                textAlign: TextAlign.center,
-                style: theme.textTheme.titleMedium,
-              ),
-            ),
-            iconBtn(
-              const Key('tideNextDay'),
-              Icons.chevron_right,
-              'Next day',
-              () => _moveDay(1),
-            ),
-            const SizedBox(width: 8),
-            choice(const Key('tideToday'), 'Today', false, () {
-              _setToday();
-              _load();
-            }),
-          ],
-        ),
-        graphOrMessage(),
-        ...events,
-        const SizedBox(height: 12),
-        if (info != null) ...[
-          Text(
-            'Source file: ${info.sourceName}',
-            style: theme.textTheme.bodyMedium,
-          ),
-          Text('Data: ${info.dataSource}', style: theme.textTheme.bodyMedium),
-          if (info.referenceName != null)
-            Text(
-              'Reference station: ${info.referenceName}',
-              style: theme.textTheme.bodyMedium,
+              const Key('tidePanelClose'),
+              Icons.close,
+              'Close',
+              widget.onClose!,
             ),
         ],
-        const SizedBox(height: 8),
-        Text(
-          'Predictions, not for primary navigation',
-          style: theme.textTheme.bodyMedium?.copyWith(
-            fontWeight: FontWeight.w700,
+      ),
+    );
+    // In the sheet the header stays while the rest scrolls, so MOB never
+    // scrolls away. It is part of the scroll view: the sheet drags by it.
+    if (widget.mobInHeader) {
+      final sheet = theme.bottomSheetTheme;
+      header = PinnedHeaderSliver(
+        child: Material(
+          key: const Key('tideHeader'),
+          color:
+              sheet.modalBackgroundColor ??
+              sheet.backgroundColor ??
+              theme.colorScheme.surfaceContainerLow,
+          // The sheet's own top corners.
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+          child: Padding(
+            padding: EdgeInsets.only(bottom: sizes.gapSmall),
+            child: header,
           ),
+        ),
+      );
+    } else {
+      header = SliverToBoxAdapter(child: header);
+    }
+
+    final rest = <Widget>[
+      if (info != null)
+        Text(
+          '${isCurrent ? 'Current' : 'Tide'} station'
+          '${info.isReference ? '' : ' (subordinate)'}',
+          style: body,
+        ),
+      if (dist != null && bearing != null && dist.isFinite && bearing.isFinite)
+        Text(
+          '${dist.toStringAsFixed(1)} nm, ${_deg(bearing)} from the boat',
+          style: body,
+        ),
+      if (dir != null) Text(dir, style: body),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 8,
+        runSpacing: 8,
+        children: [
+          choice(
+            const Key('tideZoneDevice'),
+            'Device',
+            prefs.zone == TideTimeZone.device,
+            () =>
+                widget.prefs.value = prefs.copyWith(zone: TideTimeZone.device),
+          ),
+          choice(
+            const Key('tideZoneStation'),
+            'Station',
+            prefs.zone == TideTimeZone.station,
+            () =>
+                widget.prefs.value = prefs.copyWith(zone: TideTimeZone.station),
+          ),
+          choice(
+            const Key('tideZoneUtc'),
+            'UTC',
+            prefs.zone == TideTimeZone.utc,
+            () => widget.prefs.value = prefs.copyWith(zone: TideTimeZone.utc),
+          ),
+          if (!isCurrent) ...[
+            choice(
+              const Key('tideUnitMetres'),
+              'm',
+              prefs.unit == HeightUnit.metres,
+              () =>
+                  widget.prefs.value = prefs.copyWith(unit: HeightUnit.metres),
+            ),
+            choice(
+              const Key('tideUnitFeet'),
+              'ft',
+              prefs.unit == HeightUnit.feet,
+              () => widget.prefs.value = prefs.copyWith(unit: HeightUnit.feet),
+            ),
+          ],
+        ],
+      ),
+      const SizedBox(height: 4),
+      Text(_zoneText(p), style: theme.textTheme.bodyMedium),
+      const SizedBox(height: 8),
+      Row(
+        children: [
+          iconBtn(
+            const Key('tidePrevDay'),
+            Icons.chevron_left,
+            'Previous day',
+            () => _moveDay(-1),
+          ),
+          Expanded(
+            child: Text(
+              _dateText(DateTime.utc(_y, _m, _d)),
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleMedium,
+            ),
+          ),
+          iconBtn(
+            const Key('tideNextDay'),
+            Icons.chevron_right,
+            'Next day',
+            () => _moveDay(1),
+          ),
+          const SizedBox(width: 8),
+          choice(const Key('tideToday'), 'Today', false, () {
+            _setToday();
+            _load();
+          }),
+        ],
+      ),
+      graphOrMessage(),
+      ...events,
+      const SizedBox(height: 12),
+      if (info != null) ...[
+        Text(
+          'Source file: ${info.sourceName}',
+          style: theme.textTheme.bodyMedium,
+        ),
+        Text('Data: ${info.dataSource}', style: theme.textTheme.bodyMedium),
+        if (info.referenceName != null)
+          Text(
+            'Reference station: ${info.referenceName}',
+            style: theme.textTheme.bodyMedium,
+          ),
+      ],
+      const SizedBox(height: 8),
+      Text(
+        'Predictions, not for primary navigation',
+        style: theme.textTheme.bodyMedium?.copyWith(
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    ];
+
+    return CustomScrollView(
+      controller: widget.scrollController,
+      slivers: [
+        header,
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          sliver: SliverList.list(children: rest),
         ),
       ],
     );
