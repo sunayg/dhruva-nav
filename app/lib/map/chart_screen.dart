@@ -349,7 +349,22 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The GPS went off or came back, or the simulator started or stopped,
   /// maybe with no engine event: what is drawn from [_old] is built again.
   void _onGpsChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    _readRecordingState();
+  }
+
+  /// What the recording is doing, for its chip and the Tracks page. It
+  /// notifies only when that changes.
+  final _recordingState = ValueNotifier(RecordingState.recording);
+
+  void _readRecordingState() {
+    _recordingState.value = _isRecording()
+        ? recordingState(
+            noPosition: _noPosition,
+            paused: widget.api.recordingPaused(),
+          )
+        : RecordingState.recording;
   }
 
   /// The smoothed speed and course the engine shows. Null until the engine
@@ -1511,6 +1526,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _credit.dispose();
     unawaited(_userMoved.close());
     _menuTick.dispose();
+    _recordingState.dispose();
     _activeNote.dispose();
     _cameraNote.dispose();
     _ownSidebarFolded.dispose();
@@ -3491,7 +3507,9 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// Ask which track records; a new one has its path read once.
+  /// Ask which track records, and whether it is paused; a new one has its
+  /// path read once. Told on each fix and old position (the menu's tick), on
+  /// a MOB and when recording starts or stops.
   void _syncRecording() {
     String? id;
     try {
@@ -3500,6 +3518,7 @@ class _ChartScreenState extends State<ChartScreen> {
       id = null;
     }
     unawaited(_liveTrack.sync(id));
+    _readRecordingState();
   }
 
   Future<void> _toggleRecording() async {
@@ -4380,6 +4399,7 @@ class _ChartScreenState extends State<ChartScreen> {
           shownId: _shownTrack?.id,
           onToggleTrack: _toggleRecording,
           noPosition: () => _noPosition,
+          recordingState: _recordingState,
           changes: Listenable.merge([
             _menuTick,
             widget.gpsOff,
@@ -4493,7 +4513,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// Away while a MOB point is placed, and on a chart too low for it.
   Widget _recordingChip(double height) => ListenableBuilder(
-    listenable: Listenable.merge([_liveTrack, widget.mob]),
+    listenable: Listenable.merge([_liveTrack, widget.mob, _recordingState]),
     builder: (context, _) {
       final sizes = DhruvaSizes.of(context);
       if (_liveTrack.recordingId == null ||
@@ -4505,6 +4525,8 @@ class _ChartScreenState extends State<ChartScreen> {
         padding: EdgeInsets.only(bottom: sizes.gapSmall),
         child: RecordingChip(
           key: const Key('recordingChip'),
+          state: _recordingState.value,
+          maxHeight: height - sizes.gap,
           onTap: _openTracks,
         ),
       );

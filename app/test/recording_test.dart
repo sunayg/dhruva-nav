@@ -13,8 +13,10 @@ import 'package:dhruva/map/overlays.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/tracks/live_track.dart';
+import 'package:dhruva/tracks/recording_chip.dart';
 import 'package:dhruva/tracks/tracks_screen.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -22,6 +24,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'fakes/test_view.dart';
+import 'strips_small_window_test.dart' show loadRoboto;
 
 const _chip = Key('recordingChip');
 const _line = Key('liveTrack');
@@ -61,6 +64,16 @@ LatLonDto _at(double m) => LatLonDto(lat: 18.9 + m / 111195, lon: 72.83);
 List<TrackPointDto> _path(List<LatLonDto> at) => [
   for (final p in at) TrackPointDto(pos: p),
 ];
+
+const _t0 = 1766000000000;
+
+/// A fix [s] seconds after [_t0].
+PositionFixDto _fixAt(double m, num s, {double? accuracyM}) => PositionFixDto(
+  pos: _at(m),
+  accuracyM: accuracyM,
+  timeMs: _t0 + (s * 1000).round(),
+  source: FixSourceDto.device,
+);
 
 PositionFixDto _fix(double m) => PositionFixDto(
   pos: _at(m),
@@ -393,6 +406,240 @@ void main() {
     expect(drawn(tester), [_at(20).lat, _at(50).lat]);
   });
 
+  group('paused', () {
+    const noGps = 'Recording paused, no GPS';
+    const poorGps = 'Recording paused, poor GPS';
+    final ring = find.byKey(const Key('recordingRing'));
+    final dot = find.byKey(const Key('recordingChipDot'));
+
+    Finder says(String text) =>
+        find.descendant(of: find.byKey(_chip), matching: find.text(text));
+
+    test('the one rule', () {
+      expect(
+        recordingState(noPosition: false, paused: false),
+        RecordingState.recording,
+      );
+      expect(
+        recordingState(noPosition: false, paused: true),
+        RecordingState.poorGps,
+      );
+      expect(
+        recordingState(noPosition: true, paused: true),
+        RecordingState.noGps,
+      );
+      expect(
+        recordingState(noPosition: true, paused: false),
+        RecordingState.noGps,
+      );
+    });
+
+    testWidgets('before the first fix: no GPS, then recording', (tester) async {
+      api.recording = 'rec0';
+      api.recordingPausedNow = true;
+      await pumpApp(tester);
+      expect(says(noGps), findsOneWidget);
+      expect(ring, findsOneWidget);
+      expect(dot, findsNothing);
+      api.recordingPausedNow = false;
+      api.emitFix(_fix(0));
+      await settle(tester);
+      expect(says('Recording'), findsOneWidget);
+      expect(dot, findsOneWidget);
+      expect(ring, findsNothing);
+    });
+
+    testWidgets('poor fixes, old position, GPS off, simulator', (tester) async {
+      recordingAlready();
+      final gpsOff = ValueNotifier<GpsOff?>(null);
+      addTearDown(gpsOff.dispose);
+      await pumpApp(tester, gpsOff: gpsOff);
+      expect(says('Recording'), findsOneWidget);
+      api.recordingPausedNow = true;
+      api.emitFix(_fixAt(20, 20, accuracyM: 500));
+      await settle(tester);
+      expect(says(poorGps), findsOneWidget);
+      api.emitPositionOld();
+      await settle(tester);
+      expect(says(noGps), findsOneWidget);
+      api.recordingPausedNow = false;
+      api.emitFix(_fix(40));
+      await settle(tester);
+      expect(says('Recording'), findsOneWidget);
+      gpsOff.value = GpsOff.locationOff;
+      await settle(tester);
+      expect(says(noGps), findsOneWidget);
+      // The simulator's fixes count, whatever the device GPS does.
+      api.setSimulator(SimConfigDto(start: _at(0), sogKn: 4, cogDeg: 0));
+      await settle(tester);
+      expect(says('Recording'), findsOneWidget);
+      api.setSimulator(null);
+      await settle(tester);
+      expect(says(noGps), findsOneWidget);
+      gpsOff.value = null;
+      await settle(tester);
+      expect(says('Recording'), findsOneWidget);
+    });
+
+    testWidgets('a track a MOB starts says it too', (tester) async {
+      await pumpApp(tester);
+      api.recording = 'mobTrack';
+      api.emitMob(_mob);
+      await settle(tester);
+      expect(says(noGps), findsOneWidget);
+    });
+
+    testWidgets('the Tracks page says the same while open', (tester) async {
+      recordingAlready();
+      api.tracks['rec0'] = const TrackDto(id: 'rec0', name: 'Now', points: []);
+      await pumpApp(tester);
+      await tester.tap(find.byKey(_chip));
+      await tester.pumpAndSettle();
+      Finder row(String lead) => find.descendant(
+        of: find.byKey(const Key('trackRow_rec0')),
+        matching: find.textContaining('$lead ·'),
+      );
+      expect(row('Recording'), findsOneWidget);
+      api.recordingPausedNow = true;
+      api.emitFix(_fixAt(20, 20, accuracyM: 500));
+      await settle(tester);
+      expect(row(poorGps), findsOneWidget);
+      api.emitPositionOld();
+      await settle(tester);
+      expect(row(noGps), findsOneWidget);
+      api.recordingPausedNow = false;
+      api.emitFix(_fix(40));
+      await settle(tester);
+      expect(row('Recording'), findsOneWidget);
+    });
+
+    // 320 wide at text scale 2, on a phone and as Linux. The instrument
+    // strip does not fit there as it is (not this chip's): only overflows of
+    // the chart's own column and the chip count.
+    Future<void> narrow(
+      WidgetTester tester, {
+      required UiSize ui,
+      required ColourModeDto mode,
+      required String paused,
+      required Size size,
+    }) async {
+      if (ui == UiSize.compact) {
+        debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      }
+      final errors = <String>[];
+      final old = FlutterError.onError;
+      FlutterError.onError = (d) => errors.add('$d');
+      try {
+        await tester.runAsync(loadRoboto);
+        recordingAlready();
+        api.recordingPausedNow = true;
+        if (paused == noGps) api.fix = null;
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await pumpApp(tester, size: size, ui: ui, mode: mode);
+        FlutterError.onError = old;
+        expect(
+          errors.where((e) => !e.contains('instrument_strip.dart')),
+          isEmpty,
+        );
+        expect(says(paused), findsOneWidget);
+        final text = tester.renderObject<RenderParagraph>(says(paused));
+        // No word is cut in two.
+        for (final word in RegExp(r'[^ ]+').allMatches(paused)) {
+          final boxes = text.getBoxesForSelection(
+            TextSelection(baseOffset: word.start, extentOffset: word.end),
+          );
+          expect(
+            {for (final b in boxes) b.top.round()},
+            hasLength(1),
+            reason: word[0],
+          );
+        }
+        final chip = tester.getRect(find.byKey(_chip));
+        expect(chip.right, lessThanOrEqualTo(size.width));
+        expect(
+          chip.height,
+          greaterThanOrEqualTo(ui == UiSize.comfortable ? 48 : 40),
+        );
+        for (final key in ['mobButton', 'menuButton', 'centreButton']) {
+          for (final e in find.byKey(Key(key)).evaluate()) {
+            final box = e.renderObject! as RenderBox;
+            final rect = box.localToGlobal(Offset.zero) & box.size;
+            expect(chip.overlaps(rect), isFalse, reason: key);
+          }
+        }
+        if (mode == ColourModeDto.night) {
+          final border =
+              (tester.widget<Container>(ring).decoration! as BoxDecoration)
+                      .border!
+                  as Border;
+          expect(border.top.color.g, lessThan(0.3));
+          expect(border.top.color.b, lessThan(0.3));
+        }
+      } finally {
+        FlutterError.onError = old;
+        debugDefaultTargetPlatformOverride = null;
+      }
+    }
+
+    for (final ui in [UiSize.comfortable, UiSize.compact]) {
+      for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
+        for (final paused in [noGps, poorGps]) {
+          testWidgets('narrow, big text: ${ui.name} ${mode.name} $paused', (
+            tester,
+          ) async {
+            await narrow(
+              tester,
+              ui: ui,
+              mode: mode,
+              paused: paused,
+              // With a position the instruments are taller.
+              size: Size(320, paused == noGps ? 800 : 1000),
+            );
+          });
+        }
+      }
+    }
+
+    // A chart with no room for the words (very big text on a small phone).
+    for (final (name, width, height) in [
+      ('narrow', 48.0, 400.0),
+      ('low', 216.0, 60.0),
+    ]) {
+      testWidgets('too $name for the words: the ring alone', (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        var taps = 0;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DhruvaTheme.of(ColourModeDto.day),
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: width,
+                  child: RecordingChip(
+                    state: RecordingState.poorGps,
+                    maxHeight: height,
+                    onTap: () => taps++,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        expect(find.text(poorGps), findsNothing);
+        expect(ring, findsOneWidget);
+        expect(find.bySemanticsLabel(poorGps), findsOneWidget);
+        final size = tester.getSize(find.byType(Material).last);
+        expect(size.height, inInclusiveRange(48, 72));
+        await tester.tap(find.byType(InkWell));
+        expect(taps, 1);
+      });
+    }
+  });
+
   testWidgets('hidden while a MOB point is placed', (tester) async {
     recordingAlready();
     await pumpApp(tester);
@@ -472,7 +719,8 @@ void main() {
                   matching: find.byType(RichText),
                 ),
               );
-              final side = (material.shape! as StadiumBorder).side.color;
+              final side =
+                  (material.shape! as RoundedRectangleBorder).side.color;
               for (final c in [
                 material.color!,
                 side,

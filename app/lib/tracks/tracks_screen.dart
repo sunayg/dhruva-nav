@@ -2,6 +2,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -12,6 +13,7 @@ import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../theme.dart';
 import '../widgets/quiet_row.dart';
+import 'recording_chip.dart';
 
 /// "42 min", "4 h 10 min"; under a minute is "0 min".
 String durationText(int ms) {
@@ -39,7 +41,11 @@ class TracksScreen extends StatefulWidget {
     this.onShowBounds,
     this.onPreview,
     this.onRenamed,
+    this.recordingState,
   });
+
+  /// What the recording is doing, as the chart's chip says it.
+  final ValueListenable<RecordingState>? recordingState;
 
   /// A track has a new name: what the chart shows of it takes it.
   final void Function(String id, String name)? onRenamed;
@@ -114,7 +120,12 @@ class _TracksScreenState extends State<TracksScreen> {
     });
     _down = isDataFileDown(widget.api);
     widget.changes?.addListener(_recordingMayHaveChanged);
+    widget.recordingState?.addListener(_stateChanged);
     _read();
+  }
+
+  void _stateChanged() {
+    if (mounted) setState(() {});
   }
 
   /// Recording started or stopped elsewhere: follow it. The list is read
@@ -135,6 +146,7 @@ class _TracksScreenState extends State<TracksScreen> {
   @override
   void dispose() {
     widget.changes?.removeListener(_recordingMayHaveChanged);
+    widget.recordingState?.removeListener(_stateChanged);
     _sub?.cancel();
     super.dispose();
   }
@@ -381,7 +393,11 @@ class _TracksScreenState extends State<TracksScreen> {
           return QuietRow(
             key: Key('trackRow_${t.id}'),
             title: t.name,
-            detailLead: t.id == _recording ? 'Recording' : null,
+            detailLead: t.id == _recording
+                ? recordingText(
+                    widget.recordingState?.value ?? RecordingState.recording,
+                  )
+                : null,
             detail: detail,
             open: _open == t.id,
             onTap: () => _tap(t),
