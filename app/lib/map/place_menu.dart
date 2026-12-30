@@ -65,14 +65,18 @@ bool alarmStarted(PlaceAlarms before, PlaceAlarms now) =>
 class PlaceAction {
   const PlaceAction({
     required this.key,
-    required this.label,
     required this.onPressed,
+    this.label = '',
     this.icon,
+    this.child,
   });
 
   final Key key;
   final String label;
   final IconData? icon;
+
+  /// Written in place of [label]: a plugin's live values.
+  final Widget? child;
   final VoidCallback onPressed;
 }
 
@@ -108,11 +112,65 @@ class PlaceActionRows extends StatelessWidget {
                       SizedBox(width: sizes.gap),
                     ],
                     Expanded(
-                      child: Text(a.label, style: theme.textTheme.titleMedium),
+                      child: DefaultTextStyle.merge(
+                        style: theme.textTheme.titleMedium,
+                        child: a.child ?? Text(a.label),
+                      ),
                     ),
                   ],
                 ),
               ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// The actions two by two, as the sheet has them.
+class PlaceActionGrid extends StatelessWidget {
+  const PlaceActionGrid({super.key, required this.actions});
+
+  final List<PlaceAction> actions;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    Widget button(PlaceAction a) => Expanded(
+      child: OutlinedButton(
+        key: a.key,
+        style: OutlinedButton.styleFrom(
+          // Desktop density must not shrink the tap target.
+          visualDensity: VisualDensity.standard,
+          minimumSize: Size(sizes.button, sizes.bigButton),
+          padding: EdgeInsets.all(sizes.gapSmall),
+        ),
+        onPressed: a.onPressed,
+        // The words wrap under the icon where they do not fit beside it.
+        child: Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: sizes.gapSmall,
+          children: [
+            if (a.icon case final icon?) Icon(icon),
+            Text(a.label, textAlign: TextAlign.center),
+          ],
+        ),
+      ),
+    );
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      spacing: sizes.gap,
+      children: [
+        for (var i = 0; i < actions.length; i += 2)
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: sizes.gap,
+              children: [
+                button(actions[i]),
+                if (i + 1 < actions.length) button(actions[i + 1]),
+              ],
             ),
           ),
       ],
@@ -126,6 +184,7 @@ class OpenPlaceMenu {
     required this.spot,
     required this.title,
     required this.at,
+    required this.found,
     required this.sheet,
     required this.alarms,
   });
@@ -134,6 +193,12 @@ class OpenPlaceMenu {
   final TapSpot spot;
   final String title;
   final LatLonDto at;
+
+  /// What the chart says there, for Info.
+  final ObjectsAtDto found;
+
+  /// The name of the object held; none elsewhere.
+  String? get objectName => found.onObject ? chartObjectsTitle(found) : null;
 
   /// A sheet at the bottom, not a menu at the pointer.
   final bool sheet;
@@ -260,11 +325,16 @@ class _AtPointer extends SingleChildLayoutDelegate {
   @override
   BoxConstraints getConstraintsForChild(BoxConstraints constraints) {
     final room = _room(constraints.biggest);
-    // Wider with large text, as far as there is room.
-    final wide = math.min(
+    // Wider with large text, as far as there is room: beside the map
+    // buttons where that leaves enough to read.
+    var wide = math.min(
       width * textScale.clamp(1.0, 1.5),
       math.max(0.0, room.width),
     );
+    if (keepClear case final clear?) {
+      final beside = clear.left - margin - room.left;
+      if (beside >= width * 0.75) wide = math.min(wide, beside);
+    }
     return BoxConstraints(
       minWidth: wide,
       maxWidth: wide,
