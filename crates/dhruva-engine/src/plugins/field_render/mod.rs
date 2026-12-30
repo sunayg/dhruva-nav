@@ -344,7 +344,7 @@ pub struct FieldLayerInfo {
     pub generation: u64,
 }
 
-/// A field tile: a `DDL2` draw list (plugin palette) or an RGBA PNG.
+/// A field tile: a `DDL3` draw list (plugin palette) or an RGBA PNG.
 #[derive(Debug, Clone)]
 pub enum FieldTile {
     DrawList(Arc<Vec<u8>>),
