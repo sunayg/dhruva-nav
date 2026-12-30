@@ -143,3 +143,8 @@ words.
 It fits a laptop: smaller words and gaps, and the buttons **Drop anchor** and
 **Turn off** (under the line that says the watch is on; a screen reader says
 "Turn the anchor watch off").
+
+## Dialogs at Dusk and Night
+
+A dialog has the same ground as the page under it, so it has a thin border in
+the theme's colour (red at Night). Day is unchanged.
