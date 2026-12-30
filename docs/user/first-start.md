@@ -16,7 +16,18 @@ menu bar:
   for the position panel.
 
 With no charts yet you see the built-in world base map: land outlines,
-enough to find your way round the globe but not for navigation.
+enough to find your way round the globe but not for navigation. A card at
+the top of the chart says `No charts yet`. **Get charts** opens the chart
+downloads (see [Charts](charts.md)).
+
+Later the card may say `No chart here`: you have charts, but none covers
+the middle of the screen. It shows only when you are zoomed in far enough
+to expect one (zoom level 10, where a phone shows some 20 to 35 nautical miles
+across, or closer).
+
+Close the card with **×** and it stays away until you start Dhruva again.
+It also gets out of the way while you draw a route, pick an area or a
+place, have a man overboard up, or an alarm shows.
 
 **On Android** Dhruva does not ask for your location at launch. A strip
 says `GPS is off`: tap **Turn on** and allow it, or the boat position and

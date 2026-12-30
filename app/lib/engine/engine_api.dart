@@ -321,6 +321,11 @@ abstract class EngineApi {
   /// active group.
   Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z);
 
+  /// The card the chart shows at this view, if any: no charts loaded, or
+  /// none here (the engine says from which zoom one is expected). Null while
+  /// the charts are being read.
+  Future<ChartCardKind?> chartCard(double lat, double lon, int z);
+
   /// A fresh id for a new chart group (made in Rust: no uuid package).
   String newChartGroupId();
 
@@ -1137,6 +1142,9 @@ class BridgeEngineApi extends EngineApi {
   @override
   Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) =>
       _engine.viewCoverage(lat: lat, lon: lon, z: z);
+  @override
+  Future<ChartCardKind?> chartCard(double lat, double lon, int z) =>
+      _engine.chartCard(lat: lat, lon: lon, z: z);
   @override
   String newChartGroupId() => rust.newChartGroupId();
 

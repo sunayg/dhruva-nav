@@ -809,6 +809,22 @@ pub enum ViewCoverage {
     Nothing,
 }
 
+/// The first zoom at which a chart is expected under the middle of the view:
+/// see [`Engine::chart_card`]. At zoom 10 the screen is about 1:575,000 at
+/// the equator (a phone shows some 20 to 35 nm across): coastal charts are
+/// about this scale or closer. Further out, an empty middle of the view is
+/// most often just open sea.
+pub const CHART_EXPECTED_ZOOM: u8 = 10;
+
+/// The card at the top of a chart with nothing to show but the base map.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChartCard {
+    /// No chart is loaded at all.
+    NoCharts,
+    /// Charts are loaded, but none covers the middle of the view.
+    NoChartHere,
+}
+
 /// The chart folder a chart belongs to: the deepest of `folders` (the
 /// automatic groups' folders) that holds it, so the charts of a set with a
 /// folder per cell share one; else its file's parent.
@@ -4425,6 +4441,34 @@ impl Engine {
             folder,
             bounds,
         }
+    }
+
+    /// Which card, if any, the chart shows at `at`, zoom `z` (see
+    /// [`ChartCard`]). Base maps are not charts. A chart covering `at` that
+    /// is switched off, hidden or outside the active group is still loaded
+    /// there: no card (the group or switched-off message says why). `None`
+    /// until the first scan has been installed, so nothing flashes while the
+    /// charts are read.
+    pub fn chart_card(&self, at: LatLon, z: u8) -> Option<ChartCard> {
+        let c = lock(&self.inner.charts);
+        if !c.scanned {
+            return None;
+        }
+        let mut charts = c
+            .catalog
+            .charts()
+            .into_iter()
+            .filter(|i| i.kind != ChartKind::Basemap)
+            .peekable();
+        if charts.peek().is_none() {
+            return Some(ChartCard::NoCharts);
+        }
+        if z < CHART_EXPECTED_ZOOM
+            || charts.any(|i| i.bounds.contains(at) && !c.failed_cells.contains(&i.path))
+        {
+            return None;
+        }
+        Some(ChartCard::NoChartHere)
     }
 
     // CM93 offsets.

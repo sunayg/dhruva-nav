@@ -88,6 +88,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   CellSummaryDto dco_decode_box_autoadd_cell_summary_dto(dynamic raw);
 
   @protected
+  ChartCardKind dco_decode_box_autoadd_chart_card_kind(dynamic raw);
+
+  @protected
   ChartFolderDto dco_decode_box_autoadd_chart_folder_dto(dynamic raw);
 
   @protected
@@ -245,6 +248,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartButtonDto dco_decode_chart_button_dto(dynamic raw);
+
+  @protected
+  ChartCardKind dco_decode_chart_card_kind(dynamic raw);
 
   @protected
   ChartErrorDto dco_decode_chart_error_dto(dynamic raw);
@@ -668,6 +674,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CellSummaryDto? dco_decode_opt_box_autoadd_cell_summary_dto(dynamic raw);
+
+  @protected
+  ChartCardKind? dco_decode_opt_box_autoadd_chart_card_kind(dynamic raw);
 
   @protected
   ChartFolderDto? dco_decode_opt_box_autoadd_chart_folder_dto(dynamic raw);
@@ -1095,6 +1104,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ChartCardKind sse_decode_box_autoadd_chart_card_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ChartFolderDto sse_decode_box_autoadd_chart_folder_dto(
     SseDeserializer deserializer,
   );
@@ -1314,6 +1328,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ChartButtonDto sse_decode_chart_button_dto(SseDeserializer deserializer);
+
+  @protected
+  ChartCardKind sse_decode_chart_card_kind(SseDeserializer deserializer);
 
   @protected
   ChartErrorDto sse_decode_chart_error_dto(SseDeserializer deserializer);
@@ -1843,6 +1860,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   CellSummaryDto? sse_decode_opt_box_autoadd_cell_summary_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  ChartCardKind? sse_decode_opt_box_autoadd_chart_card_kind(
     SseDeserializer deserializer,
   );
 
@@ -2379,6 +2401,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_chart_card_kind(
+    ChartCardKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_chart_folder_dto(
     ChartFolderDto self,
     SseSerializer serializer,
@@ -2677,6 +2705,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     ChartButtonDto self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_chart_card_kind(ChartCardKind self, SseSerializer serializer);
 
   @protected
   void sse_encode_chart_error_dto(ChartErrorDto self, SseSerializer serializer);
@@ -3374,6 +3405,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_cell_summary_dto(
     CellSummaryDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_chart_card_kind(
+    ChartCardKind? self,
     SseSerializer serializer,
   );
 

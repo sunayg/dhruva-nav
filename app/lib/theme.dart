@@ -182,6 +182,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
     required this.viewAreaSheetFraction,
+    required this.chartCardMaxWidth,
+    required this.chartCardRowWidth,
+    required this.chartCardMinWidth,
+    required this.chartCardRadius,
+    required this.chartCardBorder,
     required this.chartButtonWidth,
     required this.chartButtonsFloor,
     required this.offsetLabelWidth,
@@ -300,6 +305,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
     viewAreaSheetFraction: 0.5,
+    chartCardMaxWidth: 440,
+    chartCardRowWidth: 360,
+    chartCardMinWidth: 160,
+    chartCardRadius: 14,
+    chartCardBorder: 2,
     chartButtonWidth: 176,
     chartButtonsFloor: 420,
     offsetLabelWidth: 72,
@@ -418,6 +428,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
     viewAreaSheetFraction: 0.5,
+    chartCardMaxWidth: 400,
+    chartCardRowWidth: 320,
+    chartCardMinWidth: 140,
+    chartCardRadius: 10,
+    chartCardBorder: 2,
     chartButtonWidth: 148,
     chartButtonsFloor: 360,
     offsetLabelWidth: 64,
@@ -588,6 +603,15 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// How much of the chart the panel that picks an area from the view
   /// covers.
   final double viewAreaSheetFraction;
+
+  /// The "No charts yet" card on the chart: its widest, the width from which
+  /// its words and buttons share a row (grows with the text size), the
+  /// narrowest it is shown at, and its corner and outline.
+  final double chartCardMaxWidth;
+  final double chartCardRowWidth;
+  final double chartCardMinWidth;
+  final double chartCardRadius;
+  final double chartCardBorder;
 
   /// A button on the chart is this wide.
   final double chartButtonWidth;
