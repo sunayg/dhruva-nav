@@ -2737,25 +2737,13 @@ class _ChartScreenState extends State<ChartScreen> {
     ),
   );
 
-  /// "Mark here": a mark at the boat's last fix, named from the local time,
+  /// A mark at [pos], where the boat was held, named from the local time,
   /// with an Undo that deletes exactly that mark.
-  Future<void> _markHere() async {
-    final fix = widget.api.lastFix();
-    // The menu read this when it opened: the GPS may have dropped since.
-    final blocked = markHereBlockedReason(
-      fix: fix,
-      gpsOff: widget.gpsOff?.value,
-      simulating: widget.api.simulating.value,
-      old: widget.api.positionIsOld(),
-    );
-    if (blocked != null || fix == null) {
-      _say(blocked ?? 'No GPS position');
-      return;
-    }
+  Future<void> _addBoatMark(LatLonDto pos) async {
     final mark = WaypointDto(
       id: newId(),
       name: markHereName(DateTime.now()),
-      pos: fix.pos,
+      pos: pos,
     );
     if (!await _tryAsync(() => widget.api.saveWaypoint(mark))) return;
     if (!mounted) return;
@@ -3139,8 +3127,27 @@ class _ChartScreenState extends State<ChartScreen> {
     if (holdOpensMenu(_downKind)) unawaited(_placeMenuAt(at, touch: true));
   }
 
-  /// A hold or right click at [at]: a saved mark's sheet, else the menu of
-  /// the place.
+  /// The boat drawn under [at], if any: its fix, and whether that is where
+  /// the boat is now. Compared on the screen.
+  ({PositionFixDto fix, bool current})? _boatAt(LatLng at) {
+    final fix = _fix;
+    if (fix == null) return null;
+    // The copy of the boat nearest the pointer, across the 180th meridian.
+    final drawn = LatLng(fix.pos.lat, lonNear(fix.pos.lon, at.longitude));
+    final away =
+        (_map.camera.latLngToScreenOffset(drawn) -
+                _map.camera.latLngToScreenOffset(at))
+            .distance;
+    final reach = math.max(
+      DhruvaSizes.of(context).pickRadius,
+      BoatLayer.size / 2,
+    );
+    if (away > reach) return null;
+    return (fix: fix, current: !_noPosition && !_old);
+  }
+
+  /// A hold or right click at [at]: the boat's menu on the boat, else a
+  /// saved mark's sheet, else the menu of the place.
   Future<void> _placeMenuAt(LatLng at, {required bool touch}) async {
     if (_modeHasChart) return;
     _closePlaceMenu();
@@ -3154,23 +3161,30 @@ class _ChartScreenState extends State<ChartScreen> {
         !alarmStarted(alarms, placeAlarms(widget.watch, widget.mob));
     final sizes = DhruvaSizes.of(context);
     final zoom = _map.camera.zoom;
-    final mark = await markAtTap(
-      widget.api,
-      _map.camera,
-      at,
-      radius: sizes.pickRadius,
-      cellPx: sizes.clusterCellPx,
-    );
-    if (!wanted()) return;
-    if (mark != null) {
-      _openMark(mark);
-      return;
+    // Read before any wait: the boat moves on.
+    final boat = _boatAt(at);
+    final onBoat = boat != null && boat.current ? boat.fix.pos : null;
+    if (onBoat != null) {
+      at = LatLng(onBoat.lat, lonNear(onBoat.lon, at.longitude));
+    } else {
+      final mark = await markAtTap(
+        widget.api,
+        _map.camera,
+        at,
+        radius: sizes.pickRadius,
+        cellPx: sizes.clusterCellPx,
+      );
+      if (!wanted()) return;
+      if (mark != null) {
+        _openMark(mark);
+        return;
+      }
     }
     var found = const ObjectsAtDto(objects: []);
     try {
       found = await widget.api.objectsAt(
         at.latitude,
-        at.longitude,
+        onBoat?.lon ?? at.longitude,
         zoom,
         sizes.pickRadius,
         logicalPxPerMm(),
@@ -3180,21 +3194,38 @@ class _ChartScreenState extends State<ChartScreen> {
       debugPrint('objectsAt failed: $e');
     }
     if (!wanted()) return;
-    _openPlaceMenu(at, found, touch: touch);
+    _openPlaceMenu(
+      at,
+      found,
+      touch: touch,
+      boat: onBoat,
+      gpsOld: boat != null && !boat.current,
+    );
   }
 
-  void _openPlaceMenu(LatLng at, ObjectsAtDto found, {required bool touch}) {
-    final pos = LatLonDto(
-      lat: at.latitude.clamp(-90.0, 90.0),
-      lon: wrapLon(at.longitude),
-    );
+  /// [boat] is the fix held, when the boat itself was.
+  void _openPlaceMenu(
+    LatLng at,
+    ObjectsAtDto found, {
+    required bool touch,
+    LatLonDto? boat,
+    bool gpsOld = false,
+  }) {
+    final pos =
+        boat ??
+        LatLonDto(
+          lat: at.latitude.clamp(-90.0, 90.0),
+          lon: wrapLon(at.longitude),
+        );
     // Following pauses while the menu is open, so the place stays put.
     final spot = TapSpot(at)..wasFollowing = _following;
     final menu = OpenPlaceMenu(
       spot: spot,
-      title: placeTitle(found, pos),
+      title: boat != null ? 'Your boat' : placeTitle(found, pos),
       at: pos,
       found: found,
+      onBoat: boat != null,
+      gpsOld: gpsOld,
       sheet: touch && !isWide(context),
       alarms: placeAlarms(widget.watch, widget.mob),
     );
@@ -3246,6 +3277,7 @@ class _ChartScreenState extends State<ChartScreen> {
               spacing: DhruvaSizes.of(sheet).gap,
               children: [
                 _placeAway(menu),
+                if (menu.gpsOld) _gpsOldLine(sheet),
                 if (PlaceCautions.any(menu.found))
                   PlaceCautions(found: menu.found),
                 PlaceActionGrid(actions: _placeActions(menu)),
@@ -3270,32 +3302,37 @@ class _ChartScreenState extends State<ChartScreen> {
       act();
     }
 
-    final at = menu.spot.at;
+    // The boat's exact fix, not the ring drawn there.
+    final at = menu.onBoat ? toLatLng(menu.at) : menu.spot.at;
     final name = menu.objectName;
     return [
       PlaceAction(
         key: const Key('placeAddMark'),
         icon: Icons.add_location_alt,
         label: 'Add mark',
-        onPressed: () => then(() => unawaited(_dropMark(at))),
-      ),
-      PlaceAction(
-        key: const Key('placeGoTo'),
-        icon: Icons.navigation,
-        label: 'Go to',
         onPressed: () => then(
-          () => unawaited(
-            _goTo(
-              WaypointDto(
-                id: newId(),
-                name: name ?? 'Chart point',
-                pos: menu.at,
+          () => unawaited(menu.onBoat ? _addBoatMark(menu.at) : _dropMark(at)),
+        ),
+      ),
+      // There is nowhere to go to on the boat.
+      if (!menu.onBoat)
+        PlaceAction(
+          key: const Key('placeGoTo'),
+          icon: Icons.navigation,
+          label: 'Go to',
+          onPressed: () => then(
+            () => unawaited(
+              _goTo(
+                WaypointDto(
+                  id: newId(),
+                  name: name ?? 'Chart point',
+                  pos: menu.at,
+                ),
+                to: name ?? 'chart point',
               ),
-              to: name ?? 'chart point',
             ),
           ),
         ),
-      ),
       PlaceAction(
         key: const Key('placeNewRoute'),
         icon: Icons.route,
@@ -3358,9 +3395,23 @@ class _ChartScreenState extends State<ChartScreen> {
     ];
   }
 
-  /// How far the place is, as a mark's sheet says it.
-  Widget _placeAway(OpenPlaceMenu menu) =>
-      _fromTheBoat(WaypointDto(id: '', name: '', pos: menu.at));
+  /// How far the place is, as a mark's sheet says it; for the boat itself,
+  /// where it was held.
+  Widget _placeAway(OpenPlaceMenu menu) => menu.onBoat
+      ? Builder(
+          builder: (context) => Text(
+            placePositionText(menu.at),
+            key: const Key('boatPosition'),
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+        )
+      : _fromTheBoat(WaypointDto(id: '', name: '', pos: menu.at));
+
+  Widget _gpsOldLine(BuildContext context) => Text(
+    'GPS is old: a mark goes where you held.',
+    key: const Key('placeGpsOld'),
+    style: Theme.of(context).textTheme.titleMedium,
+  );
 
   Widget _placePopup(OpenPlaceMenu menu) => Positioned.fill(
     child: LayoutBuilder(
@@ -3369,7 +3420,12 @@ class _ChartScreenState extends State<ChartScreen> {
         return PlaceMenuPopup(
           anchor: _map.camera.latLngToScreenOffset(menu.spot.at),
           title: menu.title,
-          away: _placeAway(menu),
+          away: menu.gpsOld
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [_placeAway(menu), _gpsOldLine(context)],
+                )
+              : _placeAway(menu),
           cautions: PlaceCautions.any(menu.found)
               ? PlaceCautions(found: menu.found)
               : null,
@@ -4170,46 +4226,22 @@ class _ChartScreenState extends State<ChartScreen> {
     listenable: Listenable.merge([
       widget.modeListenable,
       widget.watch,
-      widget.gpsOff,
-      widget.api.simulating,
       _menuTick,
     ]),
     builder: (context, _) {
-      bool? boatGps;
-      try {
-        boatGps = widget.api.boatGps();
-      } on BridgeError {
-        boatGps = null;
-      }
-      final anchor = anchorButtonFor(
-        allowedHere: widget.watch.allowedHere,
-        boatGps: boatGps,
-        armed: widget.watch.armed,
-      );
-      final noPosition =
-          markHereBlockedReason(
-            fix: widget.api.lastFix(),
-            gpsOff: widget.gpsOff?.value,
-            simulating: widget.api.simulating.value,
-            old: _positionOld,
-          ) !=
-          null;
       return MainMenu(
         mode: widget.modeListenable.value,
         onSetMode: (m) => choose(() => widget.onSetMode(m)),
         recording: _isRecording(),
-        onMarkHere: () => choose(_markHere),
-        noPosition: noPosition,
-        onToggleTrack: () => choose(_toggleRecording),
-        onNewRoute: () => choose(_startEdit),
-        anchor: anchor,
-        onAnchor: () => choose(_openAnchor),
+        showAnchor: widget.watch.allowedHere,
+        anchorArmed: widget.watch.armed,
         showCharts: showCharts,
         onPlace: (p) => choose(switch (p) {
           MenuPlace.charts => _openGroups,
           MenuPlace.marks => _openMarks,
           MenuPlace.routes => _openRoutes,
           MenuPlace.tracks => _openTracks,
+          MenuPlace.anchor => _openAnchor,
           MenuPlace.settings => _openSettings,
         }),
         // One row for each panel a plugin offers, by plugin name.

@@ -100,7 +100,7 @@ void main() {
     api.boat = true;
     await tester.tap(find.byKey(const Key('menuButton')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('menuAnchor')));
+    await tester.tap(find.byKey(const Key('menuPlace_anchor')));
     await tester.pumpAndSettle();
   }
 
@@ -116,6 +116,35 @@ void main() {
     await pumpApp(tester);
     await openAnchor(tester);
     await dropAnchor(tester);
+  }
+
+  // The row is never off: the page itself asks for the Boat GPS.
+  for (final boatGps in [null, false]) {
+    testWidgets('without_a_boat_gps_the_page_opens_and_arms_$boatGps', (
+      tester,
+    ) async {
+      api.fix = fixAt(15, 73.8);
+      api.boat = boatGps;
+      await pumpApp(tester);
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      expect(find.text('Watch on'), findsNothing);
+      await tester.tap(find.byKey(const Key('menuPlace_anchor')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('radiusSlider')), findsOneWidget);
+      await dropAnchor(tester);
+      expect(api.arms, isEmpty);
+      await tester.tap(find.byKey(const Key('boatGpsYes')));
+      await tester.pumpAndSettle();
+      expect(api.boatGpsSet, [true]);
+      expect(api.arms, hasLength(1));
+      // The menu says the watch is on.
+      await tester.tap(find.byKey(const Key('backButton')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menuButton')));
+      await tester.pumpAndSettle();
+      expect(find.text('Watch on'), findsOneWidget);
+    });
   }
 
   testWidgets('asks_boat_gps_question_before_first_arm', (tester) async {
@@ -168,7 +197,7 @@ void main() {
     await pumpApp(tester);
     await tester.tap(find.byKey(const Key('menuButton')));
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('menuAnchor')), findsNothing);
+    expect(find.byKey(const Key('menuPlace_anchor')), findsNothing);
     expect(api.arms, isEmpty);
     expect(api.boatGpsSet, isEmpty);
   });
@@ -1580,7 +1609,7 @@ void main() {
     }
 
     Future<void> open(WidgetTester tester) async {
-      final row = find.byKey(const Key('menuAnchor'));
+      final row = find.byKey(const Key('menuPlace_anchor'));
       if (tester.any(row)) {
         // A short menu scrolls.
         final pos = Scrollable.of(tester.element(row)).position;
@@ -1589,7 +1618,7 @@ void main() {
         await tester.tap(find.byKey(const Key('menuButton')));
       }
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('menuAnchor')));
+      await tester.tap(find.byKey(const Key('menuPlace_anchor')));
       await tester.pumpAndSettle();
     }
 

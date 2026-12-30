@@ -26,6 +26,7 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'fakes/night_buttons.dart';
 import 'fakes/test_view.dart';
 import 'plugin_ui_support.dart' show installInto, manifestOf, offerOf;
+import 'helpers/menu_pages.dart';
 
 WaypointDto wp(String id, String name, double lat, double lon) => WaypointDto(
   id: id,
@@ -134,7 +135,7 @@ void main() {
     await tester.tap(find.byKey(const Key('placeAddMark')));
     await tester.pump(const Duration(milliseconds: 500));
     // While the mark number is being read, a route edit starts.
-    await openMenuItem(tester, 'New route');
+    await newRouteFromMenu(tester);
     expect(find.byKey(const Key('doneButton')), findsOneWidget);
     api.listMarksPageGate!.complete();
     await tester.pump(const Duration(milliseconds: 100));
@@ -143,7 +144,7 @@ void main() {
 
   testWidgets('tapping_chart_in_edit_mode_adds_points', (tester) async {
     await pumpApp(tester);
-    await openMenuItem(tester, 'New route');
+    await newRouteFromMenu(tester);
 
     final c = tester.getCenter(find.byType(FlutterMap));
     await tapChart(tester, c + const Offset(-150, -100));
@@ -229,8 +230,7 @@ void main() {
           DhruvaApp(initialChartView: testView, api: api, initialSize: ui),
         );
         await tester.pump(const Duration(milliseconds: 100));
-        await tester.tap(find.byKey(const Key('menuNewRoute')));
-        await tester.pumpAndSettle();
+        await newRouteFromMenu(tester);
 
         final side = find.byKey(const Key('sidebar'));
         Finder inSide(String key) =>
@@ -286,12 +286,11 @@ void main() {
         await tester.tap(find.byKey(const Key('confirmDeleteButton')));
         await tester.pumpAndSettle();
         expect(find.byKey(const Key('doneButton')), findsNothing);
-        expect(find.byKey(const Key('menuNewRoute')), findsOneWidget);
+        expect(find.byKey(const Key('menuPlace_routes')), findsOneWidget);
         expect(api.savedRoutes, isEmpty);
 
         // Done saves it.
-        await tester.tap(find.byKey(const Key('menuNewRoute')));
-        await tester.pumpAndSettle();
+        await newRouteFromMenu(tester);
         await tapChart(tester, c);
         await tester.tap(inSide('doneButton'));
         await tester.pump(const Duration(milliseconds: 100));
@@ -301,7 +300,7 @@ void main() {
         expect(find.byType(RoutesScreen), findsOneWidget);
         await tester.tap(find.byKey(const Key('backButton')));
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('menuNewRoute')), findsOneWidget);
+        expect(find.byKey(const Key('menuPlace_routes')), findsOneWidget);
       });
     }
   }
@@ -312,8 +311,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
     await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.byKey(const Key('menuNewRoute')));
-    await tester.pumpAndSettle();
+    await newRouteFromMenu(tester);
     expect(find.byKey(const Key('sidebarFold')), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
@@ -329,8 +327,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
     await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.byKey(const Key('menuNewRoute')));
-    await tester.pumpAndSettle();
+    await newRouteFromMenu(tester);
     await tapChart(tester, tester.getCenter(find.byType(FlutterMap)));
     // Narrow: today's bar under the chart, with MOB in its own place.
     tester.view.physicalSize = const Size(600, 900);
@@ -361,8 +358,7 @@ void main() {
     addTearDown(tester.view.reset);
     await tester.pumpWidget(DhruvaApp(initialChartView: testView, api: api));
     await tester.pump(const Duration(milliseconds: 100));
-    await tester.tap(find.byKey(const Key('menuNewRoute')));
-    await tester.pumpAndSettle();
+    await newRouteFromMenu(tester);
     final c = tester.getCenter(find.byType(FlutterMap));
     for (var i = 0; i < 5; i++) {
       await tapChart(tester, c + Offset(-100.0 + i * 40, 0));
@@ -374,7 +370,7 @@ void main() {
 
   testWidgets('narrow_edit_bar_stays_under_the_chart', (tester) async {
     await pumpApp(tester);
-    await openMenuItem(tester, 'New route');
+    await newRouteFromMenu(tester);
     expect(find.byKey(const Key('sidebar')), findsNothing);
     expect(find.byKey(const Key('mobEdit')), findsOneWidget);
     expect(find.byKey(const Key('doneButton')), findsOneWidget);
@@ -382,7 +378,7 @@ void main() {
 
   testWidgets('done_button_is_at_least_56dp_high', (tester) async {
     await pumpApp(tester);
-    await openMenuItem(tester, 'New route');
+    await newRouteFromMenu(tester);
     expect(
       tester.getSize(find.byKey(const Key('doneButton'))).height,
       greaterThanOrEqualTo(56),
@@ -391,7 +387,7 @@ void main() {
 
   testWidgets('dragging_a_point_moves_it', (tester) async {
     await pumpApp(tester);
-    await openMenuItem(tester, 'New route');
+    await newRouteFromMenu(tester);
     final c = tester.getCenter(find.byType(FlutterMap));
     await tapChart(tester, c);
     await tester.drag(
@@ -413,7 +409,7 @@ void main() {
     tester.view.gestureSettings = const GestureSettings(physicalTouchSlop: 8);
     addTearDown(tester.view.resetGestureSettings);
     await pumpApp(tester);
-    await openMenuItem(tester, 'New route');
+    await newRouteFromMenu(tester);
     final c = tester.getCenter(find.byType(FlutterMap));
     await tapChart(tester, c);
     final point = find.byKey(const Key('editPoint0'));
@@ -596,7 +592,7 @@ void main() {
 
           if (!wide) await tapOn(find.byKey(const Key('menuButton')));
           if (saved == null) {
-            await tapOn(find.byKey(const Key('menuNewRoute')));
+            await newRouteFromMenu(tester);
           } else {
             await tapOn(find.text('Routes'));
             await tapRoute(tester, saved.id);
@@ -889,7 +885,7 @@ void main() {
   testWidgets('stop_recording_calls_engine', (tester) async {
     api.recording = 'rec0';
     await pumpApp(tester);
-    await openMenuItem(tester, 'Stop track');
+    await toggleTrackFromMenu(tester);
 
     expect(api.stops, 1);
   });
@@ -904,7 +900,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await openMenuItem(tester, 'Start track');
+    await toggleTrackFromMenu(tester);
 
     expect(api.startedTracks, hasLength(1));
     expect(
@@ -972,7 +968,7 @@ void main() {
 
   testWidgets('diagonal_drag_moves_point_on_both_axes', (tester) async {
     await pumpApp(tester);
-    await openMenuItem(tester, 'New route');
+    await newRouteFromMenu(tester);
     final c = tester.getCenter(find.byType(FlutterMap));
     await tapChart(tester, c);
     await tester.drag(
@@ -1057,7 +1053,7 @@ void main() {
       message: 'disk full',
     );
     await pumpApp(tester);
-    await openMenuItem(tester, 'Stop track');
+    await toggleTrackFromMenu(tester);
     await tester.pump();
 
     expect(find.text('disk full'), findsOneWidget);
@@ -1091,7 +1087,7 @@ void main() {
 
   testWidgets('back_in_edit_mode_cancels_edit_not_app', (tester) async {
     await pumpApp(tester);
-    await openMenuItem(tester, 'New route');
+    await newRouteFromMenu(tester);
     final c = tester.getCenter(find.byType(FlutterMap));
 
     // Nothing changed: leaves edit mode without asking.
@@ -1101,7 +1097,7 @@ void main() {
     expect(api.savedRoutes, isEmpty);
 
     // Something to lose: asks first.
-    await openMenuItem(tester, 'New route');
+    await newRouteFromMenu(tester);
     await tapChart(tester, c + const Offset(-100, 0));
     await tapChart(tester, c + const Offset(100, 0));
     expect(await tester.binding.handlePopRoute(), isTrue);
@@ -1600,7 +1596,7 @@ void main() {
         // A different variation at each place: the leg's start must be asked.
         api.magVarAt = (lat, lon) => lon < 72.83 ? 10 : -20;
         await pumpLegs(tester, BearingMode.both);
-        await openMenuItem(tester, 'New route');
+        await newRouteFromMenu(tester);
         final c = tester.getCenter(find.byType(FlutterMap));
         await tapChart(tester, c + const Offset(-150, 0)); // west of 72.83
         await tapChart(tester, c + const Offset(150, 0));
@@ -1619,7 +1615,7 @@ void main() {
       testWidgets('leg_bearing_is_dash_in_blackout_$where', (tester) async {
         api.magZone = MagZoneDto.blackout;
         await pumpLegs(tester, BearingMode.magnetic);
-        await openMenuItem(tester, 'New route');
+        await newRouteFromMenu(tester);
         final c = tester.getCenter(find.byType(FlutterMap));
         await tapChart(tester, c + const Offset(-150, 0));
         await tapChart(tester, c + const Offset(150, 0));
@@ -2206,9 +2202,9 @@ void main() {
         ) async {
           final map = await start(tester, wide ? wideSize : narrowSize);
           if (wide) {
-            await press(tester, find.byKey(const Key('menuNewRoute')));
+            await newRouteFromMenu(tester);
           } else {
-            await openMenuItem(tester, 'New route');
+            await newRouteFromMenu(tester);
           }
           final c = tester.getCenter(find.byType(FlutterMap));
           await tapChart(tester, c + const Offset(-60, -40));
@@ -2244,7 +2240,7 @@ void main() {
 
       testWidgets('done_shows_the_saved_route_narrow_$run', (tester) async {
         await start(tester, narrowSize);
-        await openMenuItem(tester, 'New route');
+        await newRouteFromMenu(tester);
         await drawTwo(tester);
         final saved = api.savedRoutes.single;
         expect(shownId(tester), saved.id);
@@ -2277,7 +2273,7 @@ void main() {
           );
         }
         await start(tester, wideSize);
-        await press(tester, find.byKey(const Key('menuNewRoute')));
+        await newRouteFromMenu(tester);
         await drawTwo(tester);
         final saved = api.savedRoutes.single;
         expect(find.byType(RoutesScreen), findsOneWidget);

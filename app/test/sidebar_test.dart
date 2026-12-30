@@ -30,6 +30,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
+import 'helpers/menu_pages.dart';
+
 const _boat = LatLonDto(lat: 18.9, lon: 72.8);
 const _watching = AnchorStateDto(
   kind: AnchorStateKind.watching,
@@ -254,8 +256,7 @@ void main() {
           final context = tester.element(find.byType(Scaffold).first);
           if (place == 'newRoute') {
             // Editing a route: its bar is in the sidebar.
-            await tester.tap(find.byKey(const Key('menuNewRoute')));
-            await settleSome(tester);
+            await newRouteFromMenu(tester);
             expect(
               find.descendant(
                 of: _sidebar,
@@ -467,24 +468,19 @@ void main() {
           ),
         );
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.byKey(const Key('trackDot')), findsNothing);
-        await tester.tap(find.byKey(const Key('menuTrack')));
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(find.text('Stop track'), findsOneWidget);
-        expect(find.byKey(const Key('trackDot')), findsOneWidget);
+        expect(find.byKey(const Key('tracksDot')), findsNothing);
+        await toggleTrackFromMenu(tester);
         expect(find.byKey(const Key('tracksDot')), findsOneWidget);
-        await tester.tap(find.byKey(const Key('menuTrack')));
-        await tester.pump(const Duration(milliseconds: 100));
-        expect(find.text('Start track'), findsOneWidget);
-        expect(find.byKey(const Key('trackDot')), findsNothing);
+        await toggleTrackFromMenu(tester);
+        expect(find.byKey(const Key('tracksDot')), findsNothing);
 
-        // Anchor: armed from elsewhere, the button follows.
-        expect(find.text('Drop anchor'), findsOneWidget);
+        // Anchor: armed from elsewhere, the row follows.
+        expect(find.byKey(const Key('menuPlace_anchor')), findsOneWidget);
+        expect(find.text('Watch on'), findsNothing);
         api.config = const AnchorConfigDto(anchor: _boat, radiusM: 40);
         api.emitAnchor(_watching);
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.text('Anchor watch on'), findsOneWidget);
-        expect(find.text('Drop anchor'), findsNothing);
+        expect(find.text('Watch on'), findsOneWidget);
       });
     }
   }
@@ -1014,7 +1010,7 @@ void main() {
             source: FixSourceDto.device,
           );
           await pump(tester, size: size, ui: ui, linux: linux);
-          await openFromMenu(tester, const Key('menuAnchor'));
+          await openFromMenu(tester, const Key('menuPlace_anchor'));
           expect(find.text('Anchor'), findsWidgets);
           await dragTo(tester, find.byKey(const Key('dropAnchorButton')));
           clearOfFooter(tester, find.byKey(const Key('dropAnchorButton')));
@@ -1107,7 +1103,7 @@ void main() {
             view: const ChartView(18.92, 72.83, 9),
           );
           expect(find.byKey(const Key('creditLine')), findsOneWidget);
-          await openFromMenu(tester, const Key('menuAnchor'));
+          await openFromMenu(tester, const Key('menuPlace_anchor'));
           await dragTo(tester, find.byKey(const Key('dropAnchorButton')));
           clearOfFooter(tester, find.byKey(const Key('dropAnchorButton')));
           await tester.tap(find.byKey(const Key('dropAnchorButton')));

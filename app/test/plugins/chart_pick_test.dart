@@ -20,6 +20,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../fakes/test_view.dart';
 import '../plugin_ui_support.dart';
+import '../helpers/menu_pages.dart';
 
 const _panel = 'main';
 const _title = 'Rings panel';
@@ -234,7 +235,7 @@ void main() {
         both('during a route edit', (tester) async {
           api.panelPick = _hit;
           await start(tester, v);
-          await menu(tester, const Key('menuNewRoute'));
+          await newRouteFromMenu(tester);
           await tapChart(tester);
           nothing();
         });

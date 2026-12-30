@@ -21,6 +21,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../fakes/test_view.dart';
 import '../plugin_ui_support.dart';
+import '../helpers/menu_pages.dart';
 
 const _panel = 'main';
 const _layer = 'line';
@@ -471,7 +472,7 @@ void main() {
 
         both('a route edit', (tester) async {
           await start(tester, v);
-          await menu(tester, const Key('menuNewRoute'));
+          await newRouteFromMenu(tester);
           expect(find.byKey(_handle), findsNothing);
         });
 

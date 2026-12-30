@@ -17,6 +17,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
+import 'helpers/menu_pages.dart';
+
 const _sizes = [
   Size(360, 640),
   Size(412, 800),
@@ -272,13 +274,7 @@ void main() {
         'pick_bar_while_editing_a_route_${ui.name}_${size.width.toInt()}',
         (tester) async {
           await pump(tester, size: size, ui: ui, linux: false);
-          await tester.tap(find.byKey(const Key('menuButton')));
-          await _settle(tester);
-          final newRoute = find.byKey(const Key('menuNewRoute'));
-          await tester.ensureVisible(newRoute);
-          await _settle(tester);
-          await tester.tap(newRoute);
-          await _settle(tester);
+          await newRouteFromMenu(tester);
           expect(find.byType(RouteEditBar), findsOneWidget);
           final mob = tester.getRect(_mob);
           await pick(tester);

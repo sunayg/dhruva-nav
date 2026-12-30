@@ -19,6 +19,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../plugin_ui_support.dart';
+import '../helpers/menu_pages.dart';
 
 const _panel = 'main';
 const _size = Size(500, 900);
@@ -292,10 +293,7 @@ void main() {
 
         both('a route edit', (tester) async {
           await start(tester, v);
-          await tester.tap(find.byKey(const Key('menuButton')));
-          await tester.pumpAndSettle();
-          await tester.tap(find.byKey(const Key('menuNewRoute')));
-          await tester.pumpAndSettle();
+          await newRouteFromMenu(tester);
           await waits(tester);
           await tester.tap(find.byKey(const Key('cancelEditButton')));
           await still(tester);

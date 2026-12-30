@@ -17,6 +17,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
+import 'helpers/menu_pages.dart';
+
 /// The ways the app runs: both sizes, and Linux with Auto (Compact).
 enum _Run { comfortable, compact, linux }
 
@@ -161,10 +163,7 @@ void main() {
 
       testWidgets('mob_button_works_in_route_edit_mode', (tester) async {
         await pumpApp(tester, run);
-        await tester.tap(find.byKey(const Key('menuButton')));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('New route'));
-        await tester.pumpAndSettle();
+        await newRouteFromMenu(tester);
         expect(find.byKey(const Key('doneButton')), findsOneWidget);
         expect(mobButton, findsOneWidget);
         final g = await tester.startGesture(tester.getCenter(mobButton));

@@ -14,21 +14,21 @@ void main() {
     ColourModeDto mode = ColourModeDto.day,
     ValueChanged<ColourModeDto>? onSetMode,
     bool recording = false,
-    VoidCallback? onMarkHere,
-    bool noPosition = false,
-    AnchorButton anchor = AnchorButton.ready,
-    VoidCallback? onAnchor,
+    bool showAnchor = true,
+    bool anchorArmed = false,
     bool showCharts = false,
     ValueChanged<MenuPlace>? onPlace,
-    VoidCallback? onToggleTrack,
-    VoidCallback? onNewRoute,
+    List<MenuExtra> extras = const [],
     UiDensity density = UiDensity.comfortable,
     ColourModeDto theme = ColourModeDto.day,
     Size size = const Size(400, 1000),
+    double textScale = 1,
   }) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = textScale;
     addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await tester.pumpWidget(
       MaterialApp(
         theme: DhruvaTheme.of(theme, density: density),
@@ -38,14 +38,11 @@ void main() {
               mode: mode,
               onSetMode: onSetMode ?? (_) {},
               recording: recording,
-              onMarkHere: onMarkHere,
-              noPosition: noPosition,
-              onToggleTrack: onToggleTrack ?? () {},
-              onNewRoute: onNewRoute ?? () {},
-              anchor: anchor,
-              onAnchor: onAnchor ?? () {},
+              showAnchor: showAnchor,
+              anchorArmed: anchorArmed,
               showCharts: showCharts,
               onPlace: onPlace ?? (_) {},
+              extras: extras,
             ),
           ),
         ),
@@ -53,17 +50,8 @@ void main() {
     );
   }
 
-  test('anchor_button_for_table', () {
-    AnchorButton f(bool allowed, bool? gps, bool armed) =>
-        anchorButtonFor(allowedHere: allowed, boatGps: gps, armed: armed);
-    expect(f(false, true, false), AnchorButton.hidden);
-    expect(f(false, true, true), AnchorButton.hidden);
-    expect(f(true, true, true), AnchorButton.armed);
-    expect(f(true, null, true), AnchorButton.armed);
-    expect(f(true, null, false), AnchorButton.needsBoatGps);
-    expect(f(true, false, false), AnchorButton.needsBoatGps);
-    expect(f(true, true, false), AnchorButton.ready);
-  });
+  double top(WidgetTester tester, String key) =>
+      tester.getTopLeft(find.byKey(Key(key))).dy;
 
   testWidgets('colour_choice_sets_mode_in_one_tap', (tester) async {
     final set = <ColourModeDto>[];
@@ -73,109 +61,89 @@ void main() {
     expect(set, [ColourModeDto.night]);
   });
 
-  testWidgets('track_button_shows_recording', (tester) async {
-    await pumpMenu(tester);
-    expect(find.text('Start track'), findsOneWidget);
-    expect(find.text('Stop track'), findsNothing);
-    await pumpMenu(tester, recording: true);
-    expect(find.text('Stop track'), findsOneWidget);
-    expect(find.text('Start track'), findsNothing);
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('menuTrack')),
-        matching: find.byType(FilledButton),
-      ),
-      findsNothing,
-    );
-  });
-
-  testWidgets('track_new_route_call_back', (tester) async {
-    var track = 0, route = 0;
-    await pumpMenu(
+  for (final wide in [false, true]) {
+    testWidgets('rows_in_order_colours_last_${wide ? 'wide' : 'phone'}', (
       tester,
-      onToggleTrack: () => track++,
-      onNewRoute: () => route++,
-    );
-    await tester.tap(find.byKey(const Key('menuTrack')));
-    await tester.tap(find.byKey(const Key('menuNewRoute')));
-    expect((track, route), (1, 1));
-    expect(find.text('New route'), findsOneWidget);
-  });
+    ) async {
+      await pumpMenu(
+        tester,
+        showCharts: wide,
+        extras: [(id: 'a/b', label: 'Weather', onTap: () {})],
+      );
+      final keys = [
+        if (wide) 'menuPlace_charts',
+        'menuPlace_routes',
+        'menuPlace_tracks',
+        'menuPlace_marks',
+        'menuPlace_anchor',
+        'menuExtra_a/b',
+        'menuPlace_settings',
+        'colourChoice_day',
+      ];
+      for (var i = 1; i < keys.length; i++) {
+        expect(
+          top(tester, keys[i]),
+          greaterThan(top(tester, keys[i - 1])),
+          reason: keys[i],
+        );
+      }
+      if (!wide) {
+        expect(find.byKey(const Key('menuPlace_charts')), findsNothing);
+      }
+    });
+  }
 
-  testWidgets('mark_here_null_hides_the_button', (tester) async {
-    await pumpMenu(tester);
-    expect(find.byKey(const Key('menuMarkHere')), findsNothing);
-  });
-
-  testWidgets('mark_here_shows_and_calls_back', (tester) async {
-    var n = 0;
-    await pumpMenu(tester, onMarkHere: () => n++);
-    expect(find.text('Mark here'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('menuMarkHere')));
-    expect(n, 1);
-  });
-
-  testWidgets('mark_here_blocked_is_disabled_with_reason', (tester) async {
-    var n = 0;
-    await pumpMenu(
-      tester,
-      onMarkHere: () => n++,
-      noPosition: true,
-      onToggleTrack: () => n++,
-    );
-    expect(find.text('Mark here and Start track need GPS.'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('menuMarkHere')));
-    await tester.tap(find.byKey(const Key('menuTrack')));
-    expect(n, 0);
-  });
-
-  testWidgets('anchor_hidden_when_not_allowed', (tester) async {
-    await pumpMenu(tester, anchor: AnchorButton.hidden);
+  testWidgets('no_action_buttons', (tester) async {
+    await pumpMenu(tester, showCharts: true);
+    for (final k in ['menuMarkHere', 'menuTrack', 'menuNewRoute']) {
+      expect(find.byKey(Key(k)), findsNothing);
+    }
     expect(find.byKey(const Key('menuAnchor')), findsNothing);
-    expect(find.text('Drop anchor'), findsNothing);
+    expect(find.byKey(const Key('menuNeedsGps')), findsNothing);
+    for (final t in [
+      'Mark here',
+      'Start track',
+      'Stop track',
+      'New route',
+      'Drop anchor',
+    ]) {
+      expect(find.text(t), findsNothing);
+    }
   });
 
-  testWidgets('anchor_needs_boat_gps_is_disabled_with_reason', (tester) async {
-    var n = 0;
-    await pumpMenu(
-      tester,
-      anchor: AnchorButton.needsBoatGps,
-      onAnchor: () => n++,
-    );
-    expect(find.text('Drop anchor'), findsOneWidget);
-    expect(find.text('Needs a boat GPS (Settings › GPS)'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('menuAnchor')));
-    expect(n, 0);
-  });
+  testWidgets('anchor_row_hidden_shown_and_watch_on', (tester) async {
+    await pumpMenu(tester, showAnchor: false, anchorArmed: true);
+    expect(find.byKey(const Key('menuPlace_anchor')), findsNothing);
+    expect(find.text('Watch on'), findsNothing);
 
-  testWidgets('anchor_ready_and_armed', (tester) async {
-    var n = 0;
-    await pumpMenu(tester, anchor: AnchorButton.ready, onAnchor: () => n++);
-    await tester.tap(find.byKey(const Key('menuAnchor')));
-    expect(n, 1);
-    await pumpMenu(tester, anchor: AnchorButton.armed, onAnchor: () => n++);
-    expect(find.text('Anchor watch on'), findsOneWidget);
-    await tester.tap(find.byKey(const Key('menuAnchor')));
-    expect(n, 2);
-  });
-
-  testWidgets('charts_row_only_when_asked', (tester) async {
     final places = <MenuPlace>[];
     await pumpMenu(tester, onPlace: places.add);
-    expect(find.byKey(const Key('menuPlace_charts')), findsNothing);
-    for (final name in ['marks', 'routes', 'tracks', 'settings']) {
-      await tester.tap(find.byKey(Key('menuPlace_$name')));
-    }
-    expect(places, [
-      MenuPlace.marks,
+    expect(find.widgetWithText(ListTile, 'Anchor'), findsOneWidget);
+    expect(find.text('Watch on'), findsNothing);
+    await tester.tap(find.byKey(const Key('menuPlace_anchor')));
+
+    await pumpMenu(tester, anchorArmed: true, onPlace: places.add);
+    expect(find.text('Watch on'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('menuPlace_anchor')));
+    expect(places, [MenuPlace.anchor, MenuPlace.anchor]);
+  });
+
+  testWidgets('place_rows_call_back', (tester) async {
+    final places = <MenuPlace>[];
+    await pumpMenu(tester, showCharts: true, onPlace: places.add);
+    const all = [
+      MenuPlace.charts,
       MenuPlace.routes,
       MenuPlace.tracks,
+      MenuPlace.marks,
+      MenuPlace.anchor,
       MenuPlace.settings,
-    ]);
-    await pumpMenu(tester, showCharts: true, onPlace: places.add);
-    await tester.tap(find.byKey(const Key('menuPlace_charts')));
-    expect(places.last, MenuPlace.charts);
-    for (final t in ['Charts', 'Marks', 'Routes', 'Tracks', 'Settings']) {
+    ];
+    for (final p in all) {
+      await tester.tap(find.byKey(Key('menuPlace_${p.name}')));
+    }
+    expect(places, all);
+    for (final t in ['Charts', 'Routes', 'Tracks', 'Marks', 'Settings']) {
       expect(find.widgetWithText(ListTile, t), findsOneWidget);
     }
   });
@@ -188,13 +156,11 @@ void main() {
   });
 
   for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
-    testWidgets('recording_dots_use_theme_red_${mode.name}', (tester) async {
+    testWidgets('recording_dot_uses_theme_red_${mode.name}', (tester) async {
       await pumpMenu(tester, recording: true, theme: mode);
       final red = DhruvaTheme.of(mode).extension<DhruvaColors>()!.mob;
-      for (final k in ['trackDot', 'tracksDot']) {
-        final box = tester.widget<Container>(find.byKey(Key(k)));
-        expect((box.decoration! as BoxDecoration).color, red, reason: k);
-      }
+      final box = tester.widget<Container>(find.byKey(const Key('tracksDot')));
+      expect((box.decoration! as BoxDecoration).color, red);
       if (mode == ColourModeDto.night) {
         expect(red.r, greaterThan(red.g));
         expect(red.g, 0);
@@ -210,102 +176,59 @@ void main() {
       ) async {
         if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
         addTearDown(() => debugDefaultTargetPlatformOverride = null);
-        await pumpMenu(
-          tester,
-          density: density,
-          onMarkHere: () {},
-          anchor: AnchorButton.ready,
-          showCharts: true,
-        );
+        await pumpMenu(tester, density: density, showCharts: true);
         final floor = DhruvaSizes.forDensity(density).tapFloor;
         final keys = [
-          'menuMarkHere',
-          'menuTrack',
-          'menuNewRoute',
-          'menuAnchor',
           'colourChoice_day',
           'colourChoice_dusk',
           'colourChoice_night',
-          'menuPlace_charts',
-          'menuPlace_marks',
-          'menuPlace_routes',
-          'menuPlace_tracks',
-          'menuPlace_settings',
+          for (final p in MenuPlace.values) 'menuPlace_${p.name}',
         ];
         for (final k in keys) {
           final size = tester.getSize(find.byKey(Key(k)));
           expect(size.height, greaterThanOrEqualTo(floor), reason: k);
           expect(size.width, greaterThanOrEqualTo(floor), reason: k);
         }
+        debugDefaultTargetPlatformOverride = null;
       });
     }
   }
 
   for (final density in UiDensity.values) {
-    testWidgets('actions_use_one_row_when_wide_and_two_columns_when_narrow_'
-        '${density.name}', (tester) async {
-      Future<List<Rect>> actionRects(Size size) async {
-        await pumpMenu(
+    for (final size in [const Size(360, 640), const Size(640, 360)]) {
+      for (final scale in [1.0, 2.0]) {
+        testWidgets('every_row_is_reachable_${density.name}_'
+            '${size.width.toInt()}x${size.height.toInt()}_$scale', (
           tester,
-          density: density,
-          size: size,
-          onMarkHere: () {},
-          anchor: AnchorButton.ready,
-        );
-        return [
-          for (final k in const [
-            'menuMarkHere',
-            'menuTrack',
-            'menuNewRoute',
-            'menuAnchor',
-          ])
-            tester.getRect(find.byKey(Key(k))),
-        ];
+        ) async {
+          await pumpMenu(
+            tester,
+            density: density,
+            size: size,
+            textScale: scale,
+            showCharts: true,
+            anchorArmed: true,
+            recording: true,
+          );
+          expect(tester.takeException(), isNull);
+          // The first row is in view when it opens.
+          expect(
+            find.byKey(const Key('menuPlace_charts')).hitTestable(),
+            findsOneWidget,
+          );
+          for (final k in [
+            for (final p in MenuPlace.values) 'menuPlace_${p.name}',
+            'colourChoice_night',
+          ]) {
+            final row = find.byKey(Key(k));
+            await tester.ensureVisible(row);
+            await tester.pump();
+            expect(row.hitTestable(), findsOneWidget, reason: k);
+          }
+          expect(tester.takeException(), isNull);
+        });
       }
-
-      final wide = await actionRects(const Size(900, 1000));
-      expect(wide.map((r) => r.top).toSet().length, 1, reason: 'one row');
-      final narrow = await actionRects(const Size(360, 1000));
-      expect(narrow[0].top, narrow[1].top);
-      expect(narrow[2].top, narrow[3].top);
-      expect(narrow[2].top, greaterThan(narrow[0].top), reason: 'two rows');
-      expect(narrow[0].left, lessThan(narrow[1].left));
-      final floor = DhruvaSizes.forDensity(density).tapFloor;
-      for (final r in [...wide, ...narrow]) {
-        expect(r.width, greaterThanOrEqualTo(floor));
-        expect(r.height, greaterThanOrEqualTo(floor));
-      }
-    });
-
-    testWidgets('every_place_row_is_reachable_at_640x360_${density.name}', (
-      tester,
-    ) async {
-      // The sheet is a scroll view in the app; here the same.
-      await pumpMenu(
-        tester,
-        density: density,
-        size: const Size(640, 360),
-        onMarkHere: () {},
-        anchor: AnchorButton.ready,
-        showCharts: true,
-      );
-      // Open on a phone held sideways: the first place row is in view.
-      expect(
-        find.byKey(const Key('menuPlace_marks')).hitTestable(),
-        findsOneWidget,
-      );
-      // The place rows come before the actions on a short screen.
-      expect(
-        tester.getTopLeft(find.byKey(const Key('menuPlace_marks'))).dy,
-        lessThan(tester.getTopLeft(find.byKey(const Key('menuTrack'))).dy),
-      );
-      for (final p in MenuPlace.values) {
-        final row = find.byKey(Key('menuPlace_${p.name}'));
-        await tester.ensureVisible(row);
-        await tester.pump();
-        expect(row.hitTestable(), findsOneWidget, reason: p.name);
-      }
-    });
+    }
   }
 
   testWidgets('menu_night_has_no_white', (tester) async {
@@ -314,14 +237,12 @@ void main() {
       mode: ColourModeDto.night,
       theme: ColourModeDto.night,
       recording: true,
-      onMarkHere: () {},
-      anchor: AnchorButton.needsBoatGps,
+      anchorArmed: true,
       showCharts: true,
     );
     const white = Color(0xFFFFFFFF);
-    for (final t in tester.widgetList<Text>(find.byType(Text))) {
-      final c = t.style?.color;
-      expect(c, isNot(white), reason: t.data);
+    for (final t in tester.widgetList<RichText>(find.byType(RichText))) {
+      expect(t.text.style?.color, isNot(white), reason: t.text.toPlainText());
     }
     for (final i in tester.widgetList<Icon>(find.byType(Icon))) {
       expect(i.color, isNot(white));
