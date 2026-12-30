@@ -67,6 +67,7 @@ import '../plugins/panel_units.dart';
 import '../plugins/panel_view.dart';
 import '../plugins/view_area.dart';
 import '../plugins/panel_widgets.dart' show canPickPlace;
+import '../plugins/place_drag.dart';
 import '../plugins/place_pick.dart';
 import '../plugins/plugin_file_pick.dart';
 import '../plugins/plugin_layer.dart';
@@ -290,6 +291,10 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The buttons plugins put on the chart.
   List<ChartButtonDto> _chartButtons = const [];
+
+  /// The places of plugin panels that can be dragged on the chart.
+  List<PluginPlaceDto> _pluginPlaces = const [];
+  int _placesReadGen = 0;
 
   /// The panel a chart button opened as a short sheet over the live chart.
   ({String plugin, String panel})? _short;
@@ -848,6 +853,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _readS52RestoreError();
     _readDataStoreError();
     unawaited(_readPlugins());
+    unawaited(_readPlaces());
     _readChartButtons();
     _readDrafts();
     _readJobs();
@@ -1593,6 +1599,13 @@ class _ChartScreenState extends State<ChartScreen> {
             k == PluginEventKind.hostRestarted) {
           unawaited(_readPlugins());
         }
+        if (k == PluginEventKind.panelChanged ||
+            k == PluginEventKind.stateChanged ||
+            k == PluginEventKind.layerChanged ||
+            k == PluginEventKind.fieldsChanged ||
+            k == PluginEventKind.hostRestarted) {
+          unawaited(_readPlaces());
+        }
         if (k == PluginEventKind.chartButtonsChanged ||
             k == PluginEventKind.stateChanged ||
             k == PluginEventKind.fieldsChanged ||
@@ -1827,31 +1840,37 @@ class _ChartScreenState extends State<ChartScreen> {
             key: const Key('shortSheet'),
             widthFactor: 1,
             heightFactor: DhruvaSizes.of(context).viewAreaSheetFraction,
-            child: Material(
-              color: Theme.of(context).extension<DhruvaColors>()!.panel,
-              child: _withBearings(
-                (mode) => ValueListenableBuilder<TidePrefs>(
-                  valueListenable: _tidePrefs,
-                  builder: (context, prefs, _) => PluginPanelView(
-                    key: ValueKey(open),
-                    api: widget.api,
-                    plugin: open.plugin,
-                    pluginName: _pluginNames[open.plugin] ?? open.plugin,
-                    panel: open.panel,
-                    title: info?.title,
-                    bearings: mode,
-                    mobInHeader: true,
-                    onActed: () => _pressed(open.plugin),
-                    onClose: () {
-                      _personClosed(open.plugin);
-                      _finishPlace(null, reopen: false);
-                      setState(() => _short = null);
-                    },
-                    pickPlace: (node) =>
-                        _pickPlace(open.plugin, open.panel, node),
-                    pickArea: _pickArea,
-                    live: _live,
-                    units: PanelUnits.fromPrefs(prefs),
+            child: _WhenGone(
+              key: ValueKey(open),
+              onGone: () => WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _shortSpotGone();
+              }),
+              child: Material(
+                key: _shortSheetKey,
+                color: Theme.of(context).extension<DhruvaColors>()!.panel,
+                child: _withBearings(
+                  (mode) => ValueListenableBuilder<TidePrefs>(
+                    valueListenable: _tidePrefs,
+                    builder: (context, prefs, _) => PluginPanelView(
+                      key: ValueKey(open),
+                      api: widget.api,
+                      plugin: open.plugin,
+                      pluginName: _pluginNames[open.plugin] ?? open.plugin,
+                      panel: open.panel,
+                      title: info?.title,
+                      bearings: mode,
+                      mobInHeader: true,
+                      onActed: () => _pressed(open.plugin),
+                      onClose: () {
+                        _personClosed(open.plugin);
+                        _finishPlace(null, reopen: false);
+                        setState(() => _short = null);
+                      },
+                      pickPlace: (node) => _pickForShort(open, node),
+                      pickArea: _pickArea,
+                      live: _live,
+                      units: PanelUnits.fromPrefs(prefs),
+                    ),
                   ),
                 ),
               ),
@@ -1861,6 +1880,43 @@ class _ChartScreenState extends State<ChartScreen> {
       ),
     );
   }
+
+  /// The short sheet comes back after a pick: what was picked is kept in
+  /// the chart left above it.
+  Future<PickedPlaceResult?> _pickForShort(
+    ({String plugin, String panel}) open,
+    String node,
+  ) async {
+    final place = await _pickPlace(open.plugin, open.panel, node);
+    if (place == null || !mounted) return place;
+    final spot = _spotOf(place.at);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final box = _shortSheetKey.currentContext?.findRenderObject();
+      if (!mounted || _short != open || box is! RenderBox) return;
+      _shortSpotGone();
+      _shortSpot = spot;
+      _tapped.add(spot);
+      _uncover(spot, box.localToGlobal(Offset.zero) & box.size);
+    });
+    return place;
+  }
+
+  final _shortSheetKey = GlobalKey();
+
+  /// The place kept in sight above the short sheet, until that goes.
+  TapSpot? _shortSpot;
+
+  void _shortSpotGone() {
+    final spot = _shortSpot;
+    _shortSpot = null;
+    if (spot != null) _sheetClosed(spot);
+  }
+
+  /// A place to keep in sight, on the turn of the world the screen shows.
+  TapSpot _spotOf(LatLonDto at) => TapSpot(
+    LatLng(at.lat, lonNear(at.lon, _map.camera.center.longitude)),
+    ringed: false,
+  );
 
   /// Keeps the credit's state as the controls under it come and go.
   final _creditKey = GlobalKey();
@@ -2119,6 +2175,39 @@ class _ChartScreenState extends State<ChartScreen> {
       // Plugins are an extra: the chart is unaffected.
       debugPrint('Could not read the plugin panels: $e');
     }
+  }
+
+  /// The places that can be dragged. The newest read wins.
+  Future<void> _readPlaces() async {
+    final gen = ++_placesReadGen;
+    try {
+      final places = await widget.api.pluginPlaces();
+      if (!mounted || gen != _placesReadGen) return;
+      if (!listEquals(places, _pluginPlaces)) {
+        setState(() => _pluginPlaces = places);
+      }
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not read the plugin places: $e');
+    }
+  }
+
+  /// A person dragged [place] to [to]: its panel hears of it as of a pick on
+  /// the chart. No panel is opened or closed.
+  Future<bool> _movePlace(PluginPlaceDto place, LatLonDto to) async {
+    _pressed(place.plugin);
+    try {
+      await widget.api.pluginUi(
+        place.plugin,
+        place.panel,
+        place.node,
+        UiActionDto(kind: UiActionKind.setPosition, at: to),
+      );
+    } on BridgeError catch (e) {
+      if (mounted) _say(e.message);
+      return false;
+    }
+    return true;
   }
 
   void _readBands() {
@@ -3719,7 +3808,9 @@ class _ChartScreenState extends State<ChartScreen> {
     return p == null ? null : () => _openPluginPanel(p);
   }
 
-  void _openPluginPanel(PluginPanelInfoDto p) {
+  /// [show]: a place just picked for this panel, kept in the chart left
+  /// above its sheet.
+  void _openPluginPanel(PluginPanelInfoDto p, {LatLonDto? show}) {
     _closedByPerson.remove(p.plugin);
     // A place being picked was for the panel before this one.
     _finishPlace(null, reopen: false);
@@ -3758,6 +3849,8 @@ class _ChartScreenState extends State<ChartScreen> {
     var byPerson = true;
     VoidCallback? remove;
     final sheet = ++_sheets;
+    final spot = show == null ? null : _spotOf(show);
+    if (spot != null) _tapped.add(spot);
     final closed = showPluginPanelSheet(
       context,
       api: widget.api,
@@ -3783,7 +3876,7 @@ class _ChartScreenState extends State<ChartScreen> {
         final reopen = Completer<bool>();
         final place = await _pickPlace(p.plugin, p.panel, node, reopen);
         if (mounted && await reopen.future) {
-          if (mounted) _openPluginPanel(p);
+          if (mounted) _openPluginPanel(p, show: place?.at);
         }
         return place;
       },
@@ -3797,9 +3890,11 @@ class _ChartScreenState extends State<ChartScreen> {
       units: PanelUnits.fromPrefs(_tidePrefs.value),
       live: _live,
       takeTap: _takeTapBehindSheet,
+      onCovers: spot == null ? null : (sheet) => _uncover(spot, sheet),
     );
     unawaited(
       closed.whenComplete(() {
+        if (spot != null && mounted) _sheetClosed(spot);
         if (byPerson) _personClosed(p.plugin);
         // A sheet that took this one's place stays.
         if (sheet != _sheets) return;
@@ -4842,6 +4937,22 @@ class _ChartScreenState extends State<ChartScreen> {
                                   ),
                                 if (_areaEdit != null)
                                   AreaEditLayer(edit: _areaEdit!),
+                                // Under the boat. Always here: it ends a
+                                // drag itself when something takes over.
+                                ListenableBuilder(
+                                  listenable: Listenable.merge([
+                                    widget.watch,
+                                    widget.mob,
+                                  ]),
+                                  builder: (context, _) => PlaceDragLayer(
+                                    api: widget.api,
+                                    mode: widget.mode,
+                                    places: _pluginPlaces,
+                                    blocked: () =>
+                                        _viewArea != null || _viewAreaBlocked,
+                                    onMove: _movePlace,
+                                  ),
+                                ),
                                 BoatLayer(
                                   fix: _fix,
                                   cogDeg: _boatCogDeg,
@@ -5965,6 +6076,28 @@ class _ViewArea {
   double height;
   Size chart;
   final ViewAreaController controller;
+}
+
+/// Says when its child has left the screen.
+class _WhenGone extends StatefulWidget {
+  const _WhenGone({super.key, required this.onGone, required this.child});
+
+  final VoidCallback onGone;
+  final Widget child;
+
+  @override
+  State<_WhenGone> createState() => _WhenGoneState();
+}
+
+class _WhenGoneState extends State<_WhenGone> {
+  @override
+  void dispose() {
+    widget.onGone();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 class _PlacePick {
