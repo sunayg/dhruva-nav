@@ -84,3 +84,18 @@ checkout of `main` draws the "before" picture.
 | Danger at 3 m or less, in water 3 m or deeper, nothing drawn | 3,168 | 0 |
 
 With the fix, the rows of danger holes should all be 0.
+
+## Counts on a full worldwide set, 2026-12-31
+
+| | Before the fix | After |
+|---|---|---|
+| Danger areas that are holes, Standard | 113,848 | 0 |
+| Danger areas that are holes, All | 10,113 | 0 |
+
+After the fix about 64,000 of 14 million grid points still lie under no
+opaque fill. 54,528 of them have nothing charted at all, and the rest only
+areas such as fishing or cable areas. Dhruva shows these in the "no data"
+grey.
+
+Of the danger areas of 3 m or less that a finer chart also covers, 201 of
+1,449 comparisons show water of 3 m or more there with no danger marked.
