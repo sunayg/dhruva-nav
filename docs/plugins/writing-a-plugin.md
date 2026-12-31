@@ -473,6 +473,14 @@ Without the permission the event is never sent, and nothing tells you.
 
 Units follow the project: `_nm`, `_kn`, `_deg` (true), `_m` in names.
 
+**The settings form.** It opens inside your panel and has no Save button: a
+switch or a choice is kept as it is picked, a box when it is left, on Enter
+or with − and +. A value outside `minimum` and `maximum` is said, and the
+last good one stays. A number's unit is its `x-unit`; a unit the engine does
+not know goes at the end of the title, as in `"Keep up to (MB)"` (`MB`, `GB`,
+`KB`, `s`, `min`, `h`, `days`, `%`, `L` and the `x-unit` ones), and the form
+shows it after the number.
+
 **Bad data.** The host refuses a call that carries bad data with
 `invalid-input`; nothing else happens to your plugin (no strike), so send it
 again with good data. Bad data is:

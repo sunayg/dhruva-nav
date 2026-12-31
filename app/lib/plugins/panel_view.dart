@@ -176,6 +176,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   /// The plugin declares a settings form.
   bool _hasForm = false;
 
+  /// The settings form is shown in place of the plugin's page.
+  bool _settings = false;
+
   @override
   void initState() {
     super.initState();
@@ -199,6 +202,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         old.panel != widget.panel ||
         !identical(old.api, widget.api) ||
         !identical(old.viewArea, widget.viewArea)) {
+      if (old.plugin != widget.plugin || old.panel != widget.panel) {
+        _settings = false;
+      }
       _read();
     }
   }
@@ -395,15 +401,19 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       for (final i in _items)
         if (!_isBack(i)) i,
     ];
-    final VoidCallback? goBack =
-        back != null && !back.off && back.node!.off == null
+    final form = _settings && _stopped == null;
+    final VoidCallback? goBack = form
+        ? () => setState(() => _settings = false)
+        : back != null && !back.off && back.node!.off == null
         ? () => unawaited(
             _act(back.node!.id, const UiActionDto(kind: UiActionKind.press)),
           )
         : null;
     widget.back?._set(this, goBack);
-    final subPage = back != null;
-    final heading = back != null
+    final subPage = form || back != null;
+    final heading = form
+        ? 'Settings'
+        : back != null
         ? _pageTitle(back.node!)
         : title == null || title.isEmpty
         ? name
@@ -415,12 +425,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
               minimumSize: Size(sizes.buttonMinWidth, sizes.button),
               tapTargetSize: MaterialTapTargetSize.padded,
             ),
-            onPressed: () => unawaited(
-              openPlace<void>(
-                context,
-                (_) => PluginFormPage(api: widget.api, id: widget.plugin),
-              ),
-            ),
+            onPressed: () => setState(() => _settings = true),
             child: const Text('Settings'),
           )
         : null;
@@ -515,6 +520,11 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         Expanded(
           child: _stopped != null
               ? _stoppedBody(context, _stopped!)
+              : form
+              ? SingleChildScrollView(
+                  padding: EdgeInsets.all(sizes.gap),
+                  child: PluginSettingsForm(api: widget.api, id: widget.plugin),
+                )
               : _tree == null
               ? ListView(
                   padding: EdgeInsets.all(sizes.gap),

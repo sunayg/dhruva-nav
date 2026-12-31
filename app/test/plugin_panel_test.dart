@@ -1208,10 +1208,17 @@ void main() {
       api.setPluginState(ringsId, PluginStateDto.running);
       await tester.pumpAndSettle();
       await tapKey(tester, settings);
-      expect(find.byType(PluginFormPage), findsOneWidget);
+      // Inside the same panel, with a way back.
+      expect(find.byType(PluginSettingsForm), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('pluginPanelName'))).data,
+        'Settings',
+      );
       await tester.enterText(find.byKey(const Key('field_step')), '3');
-      await tapKey(tester, const Key('settingsSave'));
+      await tapKey(tester, const Key('pluginPanelBack'));
       expect(await api.pluginSettings(ringsId), '{"step":3}');
+      expect(find.byType(PluginSettingsForm), findsNothing);
+      expect(find.text('Panel body'), findsOneWidget);
     });
 
     testWidgets('its page under Plugins has none of the three', (tester) async {
@@ -1280,7 +1287,7 @@ void main() {
         expect(find.byKey(const Key('mobButton')).hitTestable(), findsWidgets);
         expect(tester.takeException(), isNull);
         await tapKey(tester, settings);
-        expect(find.byType(PluginFormPage), findsOneWidget);
+        expect(find.byType(PluginSettingsForm), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }
