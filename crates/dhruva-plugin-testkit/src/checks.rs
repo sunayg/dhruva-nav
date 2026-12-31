@@ -152,7 +152,7 @@ pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
 /// - on a normal button: `look` = `quiet`;
 /// - on rows: `opens` = `more`, `look` = `big` or `facts`, `columns` = `1` to `3`,
 ///   `heads` (only with `columns`) and `chart` = a layer's id;
-/// - on rows with `look` = `big`: `fit` = a layer's id;
+/// - on rows with `look` = `big` or `board`: `fit` = a layer's id;
 /// - on a position: `chart` = a layer's id;
 /// - on a position or a date and time: `look` = `row`;
 /// - on a date and time: `look` = `time` or `when`; with `look` = `when`,
@@ -231,7 +231,11 @@ fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
             (rows || matches!(n.kind, UiKind::Position { .. })) && !layer.is_empty()
         }
         ("fit", layer) => {
-            rows && !layer.is_empty() && n.hints.iter().any(|(k, v)| k == "look" && v == "big")
+            // Figures, big or in columns.
+            rows && !layer.is_empty()
+                && n.hints.iter().any(|(k, v)| {
+                    k == "look" && (v == "big" || v == "board" && known_hint(n, k, v))
+                })
         }
         ("look", "row") => matches!(n.kind, UiKind::Position { .. } | UiKind::DateTime { .. }),
         ("look", "time") => matches!(n.kind, UiKind::DateTime { .. }),
@@ -552,6 +556,11 @@ mod tests {
         assert_eq!(warned(&rows, &[("fit", "route")]), 1);
         assert_eq!(warned(&rows, &[("look", "facts"), ("fit", "route")]), 1);
         assert_eq!(warned(&rows, &[big, ("fit", "")]), 1);
+        // A board of figures to compare fits too.
+        let board = [("look", "board"), ("columns", "3"), ("fit", "route")];
+        assert_eq!(warned(&rows, &board), 0);
+        // Without columns it is no board, and nothing to fit for.
+        assert_eq!(warned(&rows, &[("look", "board"), ("fit", "route")]), 2);
         // Not a Rows: neither hint is known.
         assert_eq!(warned(&position, &[big, ("fit", "route")]), 2);
     }
