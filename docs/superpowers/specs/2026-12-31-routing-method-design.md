@@ -254,6 +254,12 @@ Steps, each its own review:
 - **Speed:** on the desktop, no slower than §3 by more than half. On the
   Android emulator, the Mumbai coast within 30 s and Chennai within
   10 min.
+- **Short trips stay short:** off Newport to 41°15.14′ N 071°18.46′ W, and
+  the same with a stop at 41°10.00′ N 071°16.10′ W, on the Android
+  emulator, from a clean start and again after other searches. The classic
+  search in alpha.9 took 45 s and 41 s from a clean start, but once ran
+  over 5 minutes without finishing. The cause is not known; the computer
+  was busier then.
 - **Memory:** inside the plugin's 256 MiB, weather included.
 
 ## 12. Known risks
