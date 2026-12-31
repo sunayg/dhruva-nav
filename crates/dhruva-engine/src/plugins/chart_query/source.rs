@@ -16,7 +16,8 @@ pub struct CellRef {
     /// its compilation scale (a smaller scale denominator is finer); CM93
     /// ranks below every ENC, its levels among themselves coarse to fine.
     /// Cells of an equal rank both count where they overlap (the worse
-    /// answer wins).
+    /// answer wins); the device's charts give only one copy of a cell that is on
+    /// it twice, the newest.
     pub rank: u64,
     pub cell: Arc<PreparedCell>,
 }

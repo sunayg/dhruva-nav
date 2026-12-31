@@ -2222,6 +2222,18 @@ impl From<SourceEntry> for SourceEntryDto {
     }
 }
 
+/// What an import gave, for its end page (see `Engine::import_report`).
+pub struct ImportReportDto {
+    /// Charts this import added or changed.
+    pub charts: u32,
+    /// Imported files that can't be read.
+    pub unreadable: u32,
+    /// The file name of the first of them.
+    pub first_unreadable: Option<String>,
+    /// Imported charts their maker has withdrawn.
+    pub cancelled: u32,
+}
+
 /// What an import will do; nothing is written yet.
 #[derive(Debug, Clone)]
 pub struct ImportPlanDto {
@@ -3723,6 +3735,19 @@ impl DhruvaEngine {
             .engine
             .import_files_plan(&PathBuf::from(root), entries)?
             .into())
+    }
+
+    /// What import `id` gave; `None` unless it is the latest import that
+    /// was moved into place.
+    #[frb(sync)]
+    pub fn import_report(&self, id: String) -> Option<ImportReportDto> {
+        let n = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+        self.engine.import_report(&id).map(|r| ImportReportDto {
+            charts: n(r.charts),
+            unreadable: n(r.unreadable),
+            first_unreadable: r.first_unreadable,
+            cancelled: n(r.cancelled),
+        })
     }
 
     /// Start the copy of the open plan `id` as a job that outlives the
