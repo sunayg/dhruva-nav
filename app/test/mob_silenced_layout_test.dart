@@ -93,6 +93,11 @@ const _views = [
   _View('short_side_200', Size(640, 360), _sidePad, 2),
 ];
 
+Matcher containsRect(Rect r) => predicate<Rect>(
+  (outer) => outer.contains(r.topLeft) && outer.contains(r.bottomRight),
+  'contains $r',
+);
+
 Future<void> _loadRoboto() async {
   final root = Platform.environment['FLUTTER_ROOT'];
   if (root == null) return;
@@ -195,13 +200,11 @@ void main() {
       expect(s.height, sizes.alarmButton);
       expect(c.width, greaterThanOrEqualTo(sizes.tapFloor));
       expect(c.width, closeTo(s.width, 0.5));
-      if (v.side) {
-        expect(c.left, s.left);
-        expect(s.top - c.bottom, greaterThanOrEqualTo(sizes.gapLarge));
-      } else {
-        expect(c.top, s.top);
-        expect(s.left - c.right, greaterThanOrEqualTo(sizes.gapLarge - 0.01));
-      }
+      // Side by side, upright or not, with the hint over Clear.
+      expect(c.top, s.top);
+      expect(s.left - c.right, greaterThanOrEqualTo(sizes.gapLarge - 0.01));
+      expect(hold.bottom, lessThanOrEqualTo(c.top + 0.01));
+      expect(hold.center.dx, closeTo(c.center.dx, 1));
       // Pinned: not part of what scrolls.
       expect(find.descendant(of: body, matching: clear), findsNothing);
     }
@@ -247,16 +250,6 @@ void main() {
         await show(tester, _state(causes: [_lostSeen]));
         expect(onScreen('GPS LOST'), findsOneWidget);
         expect(onScreen('SIMULATOR'), findsOneWidget);
-        expect(tester.takeException(), isNull);
-        if (v.name == 'short_side_200') {
-          // Too little height for all three: the column scrolls from its
-          // foot, so Chart stays and Clear is a scroll away.
-          expect(chart.hitTestable(), findsOneWidget);
-          await tester.ensureVisible(clear);
-          await tester.pump(const Duration(milliseconds: 100));
-          expect(clear.hitTestable(), findsOneWidget);
-          return;
-        }
         expectFoot(tester, v);
       });
 
@@ -278,6 +271,73 @@ void main() {
           expect(r.overlaps(m), isFalse, reason: '$r cut off under MOB $m');
         }
       });
+    }
+
+    for (final v in _views.where((v) => v.side)) {
+      for (final sim in [false, true]) {
+        for (final placing in [false, true]) {
+          final what = '${placing ? 'place' : 'plain'}${sim ? '_sim' : ''}';
+          check('on_its_side_every_button_is_whole_${what}_${v.name}', (
+            tester,
+          ) async {
+            await app(tester, v);
+            if (sim) {
+              api.setSimulator(
+                const SimConfigDto(start: _boat, sogKn: 6, cogDeg: 250),
+              );
+            }
+            await show(
+              tester,
+              _state(
+                marks: placing ? [_mark(1, pos: false)] : null,
+                causes: const [_lostSeen],
+              ),
+            );
+            expectFoot(tester, v);
+            final sizes = DhruvaSizes.of(tester.element(screen));
+            final m = tester.getRect(mobButton);
+            expect(m.height, sizes.mobButton);
+            final buttons = [clear, chart, if (placing) place];
+            expect(placing ? place : clear, findsOneWidget);
+            for (final f in buttons) {
+              final r = tester.getRect(f);
+              expect(
+                r.inflate(sizes.gapSmall - 0.01).overlaps(m),
+                isFalse,
+                reason: '$r is too near MOB $m',
+              );
+              // Nothing is scrolled: not one button can be moved.
+              final column = tester.state<ScrollableState>(
+                find.ancestor(of: f, matching: find.byType(Scrollable)).first,
+              );
+              expect(column.position.maxScrollExtent, 0, reason: '$f');
+            }
+            if (placing) {
+              final p = tester.getRect(place);
+              expect(p.left, tester.getRect(clear).left);
+              expect(p.right, closeTo(tester.getRect(chart).right, 0.5));
+            }
+            // Labels are never drawn under 14 px.
+            for (final t in ['Chart', 'Clear MOB']) {
+              final text = find.descendant(of: screen, matching: find.text(t));
+              final box = tester.renderObject<RenderBox>(text);
+              final drawn = tester.getRect(text).height / box.size.height;
+              final font = tester.widget<RichText>(
+                find.descendant(of: text, matching: find.byType(RichText)),
+              );
+              expect(
+                drawn * font.textScaler.scale(font.text.style!.fontSize!),
+                greaterThanOrEqualTo(14),
+                reason: t,
+              );
+              expect(
+                tester.getRect(t == 'Chart' ? chart : clear).inflate(0.5),
+                containsRect(tester.getRect(text)),
+              );
+            }
+          });
+        }
+      }
     }
 
     for (final v in _views.where((v) => v.side && v.text == 1)) {
@@ -352,6 +412,17 @@ void main() {
         expectFoot(tester, v);
       });
     }
+
+    check('clear_mob_takes_two_lines_when_that_is_larger', (tester) async {
+      await app(tester, _views[6]);
+      await show(tester, _state());
+      final label = find.descendant(
+        of: screen,
+        matching: find.text('Clear MOB'),
+      );
+      final size = tester.renderObject<RenderBox>(label).size;
+      expect(size.height, greaterThan(size.width * 0.6), reason: '$size');
+    });
 
     check('a_hold_on_clear_outlives_a_notice', (tester) async {
       await app(tester, _views[0]);

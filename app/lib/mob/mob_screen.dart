@@ -543,8 +543,7 @@ class _MobScreenState extends State<MobScreen> {
       mobNeedsPlacing(widget.mob.state) ? mobTarget(widget.mob.state) : null;
 
   /// Pinned once the alarm is silenced: Chart, and above it, with no
-  /// position, Place mark. On a [phone] Clear MOB is here too: beside Chart
-  /// when upright, above it on its side.
+  /// position, Place mark. On a [phone] Clear MOB is here too, beside Chart.
   Widget _foot(_Look look, {required bool phone}) {
     final target = _toPlace;
     final place = widget.onPlaceByHand;
@@ -557,11 +556,19 @@ class _MobScreenState extends State<MobScreen> {
       height: look.sizes.alarmButton,
       child: FilledButton(
         key: key,
-        style: style,
+        // Half the column on a phone: the label needs the room.
+        style: phone
+            ? style.copyWith(
+                padding: WidgetStatePropertyAll(
+                  EdgeInsets.symmetric(horizontal: look.sizes.gapSmall),
+                ),
+              )
+            : style,
         onPressed: onPressed,
         child: FittedBox(fit: BoxFit.scaleDown, child: Text(label)),
       ),
     );
+    final side = phone && _isWideFrame(context);
     final chart = button(
       const Key('mobChartButton'),
       'Chart',
@@ -576,12 +583,8 @@ class _MobScreenState extends State<MobScreen> {
           look.silenceButton,
           () => place(target.id),
         ),
-        // On its side there is little height for three.
-        SizedBox(
-          height: phone && _isWideFrame(context)
-              ? look.sizes.gapSmall
-              : look.sizes.gap,
-        ),
+        // On its side the hint's line keeps them apart: no height to spare.
+        if (!side) SizedBox(height: look.sizes.gap),
       ],
     ];
     Widget column(List<Widget> children) => Column(
@@ -590,10 +593,14 @@ class _MobScreenState extends State<MobScreen> {
       children: [...placing, ...children],
     );
     if (!phone) return column([chart]);
-    final hold = Text(
-      'Hold 1 s',
-      textAlign: TextAlign.center,
-      style: look.label.copyWith(height: 1.1),
+    // On its side there is little height: huge text grows this line less.
+    final hold = MediaQuery.withClampedTextScaling(
+      maxScaleFactor: side ? mobSideHintMaxScale : double.infinity,
+      child: Text(
+        'Hold 1 s',
+        textAlign: TextAlign.center,
+        style: look.label.copyWith(height: side ? 1 : 1.1),
+      ),
     );
     final clear = _ClearButton(
       look: look,
@@ -601,19 +608,6 @@ class _MobScreenState extends State<MobScreen> {
       onHold: _askClear,
       fill: true,
     );
-    // Keyed, so a hold on Clear outlives Place mark coming and going.
-    const key = ValueKey('mobClear');
-    if (_isWideFrame(context)) {
-      return column([
-        KeyedSubtree(key: key, child: clear),
-        // Between the two: it keeps them apart and takes no more height.
-        ConstrainedBox(
-          constraints: BoxConstraints(minHeight: look.sizes.gapLarge),
-          child: hold,
-        ),
-        chart,
-      ]);
-    }
     Widget pair(Widget left, Widget right) => Row(
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
@@ -624,7 +618,8 @@ class _MobScreenState extends State<MobScreen> {
     );
     return column([
       pair(hold, const SizedBox.shrink()),
-      KeyedSubtree(key: key, child: pair(clear, chart)),
+      // Keyed, so a hold on Clear outlives Place mark coming and going.
+      KeyedSubtree(key: const ValueKey('mobClear'), child: pair(clear, chart)),
     ]);
   }
 
@@ -1221,12 +1216,7 @@ class _ClearButton extends StatelessWidget {
   final bool busy;
 
   Widget _box(double done, String label) {
-    final text = Text(
-      label,
-      maxLines: 1,
-      softWrap: false,
-      style: look.text.titleMedium!.copyWith(color: look.fg),
-    );
+    final style = look.text.titleMedium!.copyWith(color: look.fg);
     return Container(
       key: const Key('mobClearButton'),
       height: fill ? look.sizes.alarmButton : null,
@@ -1235,7 +1225,7 @@ class _ClearButton extends StatelessWidget {
         minHeight: look.sizes.smallButton,
       ),
       padding: EdgeInsets.symmetric(
-        horizontal: fill ? look.sizes.gap : look.sizes.gapLarge,
+        horizontal: fill ? look.sizes.gapSmall : look.sizes.gapLarge,
       ),
       decoration: ShapeDecoration(
         shape: StadiumBorder(
@@ -1249,10 +1239,12 @@ class _ClearButton extends StatelessWidget {
       // Not filling: only as wide as its words (and its floor), away from a
       // panicked hand.
       child: fill
-          ? Center(
-              child: FittedBox(fit: BoxFit.scaleDown, child: text),
-            )
-          : Center(widthFactor: 1, heightFactor: 1, child: text),
+          ? _FitLabel(label, style: style)
+          : Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Text(label, maxLines: 1, softWrap: false, style: style),
+            ),
     );
   }
 
@@ -1281,6 +1273,59 @@ class _ClearButton extends StatelessWidget {
       ),
     );
   }
+}
+
+/// [label] as large as its box allows, up to its own size: on one line, or
+/// with a word under the other when that draws it larger. Never cut.
+class _FitLabel extends StatelessWidget {
+  const _FitLabel(this.label, {required this.style});
+
+  final String label;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final own = DefaultTextStyle.of(context).style
+          .merge(style)
+          .copyWith(height: 1.05);
+      final scaler = MediaQuery.textScalerOf(context);
+      Size measure(String text) {
+        final painter = TextPainter(
+          text: TextSpan(text: text, style: own),
+          textDirection: TextDirection.ltr,
+          textScaler: scaler,
+        )..layout();
+        final size = painter.size;
+        painter.dispose();
+        return size;
+      }
+
+      double fit(Size s) => math.min(
+        1,
+        math.min(box.maxWidth / s.width, box.maxHeight / s.height),
+      );
+      final one = measure(label);
+      final words = measure(label.replaceAll(' ', '\n'));
+      final two = label.contains(' ') && fit(words) > fit(one);
+      return Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: SizedBox(
+            // As wide as the longest word, the text wraps between the words.
+            width: (two ? words : one).width.ceilToDouble(),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: two ? 2 : 1,
+              softWrap: two,
+              style: own,
+            ),
+          ),
+        ),
+      );
+    },
+  );
 }
 
 /// After a clear that worked: say what became of the MOB track and what

@@ -1303,6 +1303,10 @@ abstract final class DhruvaTheme {
 const double mobLargeMinWidth = 700;
 const double mobLargeMinHeight = 600;
 
+/// The most the MOB screen's "Hold 1 s" grows with the text on a phone on
+/// its side, where the foot has little height.
+const double mobSideHintMaxScale = 1.2;
+
 /// The alarm and MOB screens' drawing and figures grow with a large window
 /// (see [alarmScale]): they are at their normal size in a window of this
 /// size, and at most this many times it.
