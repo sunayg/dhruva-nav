@@ -18,7 +18,7 @@ use dhruva_charts::ChartKind;
 use dhruva_core::Bounds;
 use dhruva_engine::import::{ImportError, SourceEntry};
 use dhruva_engine::import_job::JobEnd;
-use dhruva_engine::{Engine, EngineConfig, EngineError, EngineEvent, GroupNotice};
+use dhruva_engine::{ChartNotice, Engine, EngineConfig, EngineError, EngineEvent, GroupNotice};
 use tempfile::TempDir;
 
 const SRC: &str = "content://tree/charts";
@@ -766,7 +766,7 @@ fn a_rolled_forward_update_is_finished_by_the_first_scan() {
 /// Remember the Charts folders, and name one Android no longer gives (an
 /// SD card that is out).
 #[test]
-fn a_charts_folder_on_a_card_that_is_out_is_named() {
+fn a_charts_folder_on_a_card_that_is_out_is_named_and_its_group_waits() {
     let f = fx();
     let card = f.dir.path().join("card");
     let card_lib = card.join("Charts");
@@ -783,15 +783,19 @@ fn a_charts_folder_on_a_card_that_is_out_is_named() {
     };
     fs::create_dir_all(card_lib.join("Set")).unwrap();
     kap(&card_lib.join("Set/a.kap"), 70.0);
+    fs::create_dir_all(&f.lib).unwrap();
+    kap(&f.lib.join("here.kap"), 71.0);
     let e = open(with_card());
-    assert_eq!(nc(&e), 1);
+    assert_eq!(nc(&e), 2);
+    let id = dhruva_charts::auto_groups::auto_group_id(&card_lib.join("Set"));
+    e.set_active_chart_group(Some(&id)).unwrap();
     drop(e);
 
     // The card is out: Android gives only the first folder.
     let out = f.dir.path().join("card-out");
     fs::rename(&card, &out).unwrap();
     let e = open(without_card());
-    assert_eq!(nc(&e), 0);
+    assert_eq!(nc(&e), 1);
     let errs = e.chart_errors();
     let msg = error_for(&errs, &card_lib).unwrap_or_else(|| panic!("{errs:?}"));
     assert!(msg.contains(&card_lib.display().to_string()), "{msg}");
@@ -799,17 +803,26 @@ fn a_charts_folder_on_a_card_that_is_out_is_named() {
         !msg.starts_with(dhruva_engine::NO_ACCESS_PREFIX),
         "not a v0.1.0 folder: {msg}"
     );
+    // Put aside, not dropped.
+    assert_eq!(e.active_chart_group(), None);
+    assert!(
+        matches!(e.take_group_notice(), Some(GroupNotice::Unreadable { .. })),
+        "the group waits for the card"
+    );
     // A rescan still names it.
     let errs = e.set_chart_dirs(vec![]);
     assert!(error_for(&errs, &card_lib).is_some(), "{errs:?}");
     assert!(e.chart_dirs().is_empty());
     drop(e);
 
-    // The card is back.
+    // The card is back: the group applies, as switches.
     fs::rename(&out, &card).unwrap();
     let e = open(with_card());
-    assert_eq!(nc(&e), 1);
+    assert_eq!(nc(&e), 2);
+    applied(&e);
     assert!(error_for(&e.chart_errors(), &card_lib).is_none());
+    // Picked again, for what follows.
+    e.set_active_chart_group(Some(&id)).unwrap();
     drop(e);
 
     // Out for longer than a month, the folder is forgotten.
@@ -820,6 +833,10 @@ fn a_charts_folder_on_a_card_that_is_out_is_named() {
     f.clock.advance(31 * 24 * 3600);
     let e = open(without_card());
     assert!(error_for(&e.chart_errors(), &card_lib).is_none());
+    assert!(matches!(
+        e.take_group_notice(),
+        Some(GroupNotice::Gone { .. })
+    ));
 }
 
 /// A card whose folder was out at open and is put back while the app runs
@@ -839,20 +856,26 @@ fn a_card_put_back_while_running_is_found_again() {
     };
     fs::create_dir_all(card_lib.join("Set")).unwrap();
     kap(&card_lib.join("Set/a.kap"), 70.0);
+    fs::create_dir_all(&f.lib).unwrap();
+    kap(&f.lib.join("here.kap"), 71.0);
     let e = open(cfg(&with));
-    assert_eq!(nc(&e), 1);
+    assert_eq!(nc(&e), 2);
+    let id = dhruva_charts::auto_groups::auto_group_id(&card_lib.join("Set"));
+    e.set_active_chart_group(Some(&id)).unwrap();
     drop(e);
 
     fs::rename(&card, &out).unwrap();
     let e = open(cfg(std::slice::from_ref(&f.lib)));
-    assert_eq!(nc(&e), 0);
+    assert_eq!(nc(&e), 1);
     assert!(error_for(&e.chart_errors(), &card_lib).is_some());
+    assert_eq!(e.active_chart_group(), None);
 
     fs::rename(&out, &card).unwrap();
     assert!(e.set_library_dirs(with.clone(), false));
     let errs = e.set_chart_dirs(vec![]);
     assert!(error_for(&errs, &card_lib).is_none(), "{errs:?}");
-    assert_eq!(nc(&e), 1);
+    assert_eq!(nc(&e), 2);
+    applied(&e);
     // The same list again changes nothing.
     assert!(!e.set_library_dirs(with, false));
 }
@@ -860,7 +883,7 @@ fn a_card_put_back_while_running_is_found_again() {
 /// Failure path: a card taken out while the app runs is named "Cannot
 /// find", its charts are not forgotten (#168).
 #[test]
-fn a_card_taken_out_while_running_is_named() {
+fn a_card_taken_out_while_running_is_named_and_its_group_waits() {
     let f = fx();
     let card = f.dir.path().join("card");
     let out = f.dir.path().join("card-out");
@@ -871,8 +894,12 @@ fn a_card_taken_out_while_running_is_named() {
     c.library_dirs = with.clone();
     fs::create_dir_all(card_lib.join("Set")).unwrap();
     kap(&card_lib.join("Set/a.kap"), 70.0);
+    fs::create_dir_all(&f.lib).unwrap();
+    kap(&f.lib.join("here.kap"), 71.0);
     let e = open(c);
-    assert_eq!(nc(&e), 1);
+    assert_eq!(nc(&e), 2);
+    let id = dhruva_charts::auto_groups::auto_group_id(&card_lib.join("Set"));
+    e.set_active_chart_group(Some(&id)).unwrap();
 
     fs::rename(&card, &out).unwrap();
     assert!(e.set_library_dirs(vec![f.lib.clone()], false));
@@ -880,13 +907,27 @@ fn a_card_taken_out_while_running_is_named() {
     let msg = error_for(&errs, &card_lib).unwrap_or_else(|| panic!("{errs:?}"));
     assert!(msg.contains("Cannot find"), "{msg}");
     assert!(!msg.starts_with(dhruva_engine::NO_ACCESS_PREFIX), "{msg}");
-    assert_eq!(nc(&e), 0);
+    assert_eq!(nc(&e), 1);
+    assert_eq!(e.active_chart_group(), None);
+    assert!(
+        matches!(e.take_group_notice(), Some(GroupNotice::Unreadable { .. })),
+        "the group waits for the card"
+    );
     // The card is not made again as an empty folder.
     assert!(!card_lib.exists());
-    // Back in.
+    // Back in: the group applies, as switches.
     fs::rename(&out, &card).unwrap();
     assert!(e.set_library_dirs(with, true));
-    assert_eq!(nc(&e), 1);
+    assert_eq!(nc(&e), 2);
+    applied(&e);
+}
+
+/// The waiting group has applied and is gone: of the two charts, the one
+/// outside it is switched off.
+fn applied(e: &Engine) {
+    assert_eq!(e.active_chart_group(), None);
+    assert_eq!(e.take_chart_notice(), Some(ChartNotice::GroupCleared));
+    assert_eq!(e.take_chart_notice(), None);
 }
 
 /// An always-on device that runs for more than a month with the card in
@@ -1073,4 +1114,24 @@ fn a_folder_that_may_not_be_read_has_no_access() {
         dhruva_engine::ChartProblem::NoAccess,
         "{msg}"
     );
+}
+
+#[test]
+fn a_charts_folder_group_is_not_quietly_dropped_while_another_folder_cannot_be_read() {
+    let f = fx();
+    let out = library_and_outside(&f);
+    let e = open(f.cfg());
+    e.set_chart_dirs(vec![out.clone()]);
+    let id = auto_id(&f.lib);
+    e.set_active_chart_group(Some(&id)).unwrap();
+    // The other folder's drive is unplugged for a moment: the group still
+    // counts, so it is cleared with its notice, not dropped as All charts.
+    // What is out shows when it is back.
+    let away = f.dir.path().join("away");
+    fs::rename(&out, &away).unwrap();
+    e.set_chart_dirs(vec![out.clone()]);
+    applied(&e);
+    fs::rename(&away, &out).unwrap();
+    e.set_chart_dirs(vec![out]);
+    assert_eq!(e.take_chart_notice(), None);
 }

@@ -641,3 +641,239 @@ fn an_armed_anchor_watch_stays_armed_over_the_first_start() {
     assert_eq!(e.anchor_config(), armed);
     assert_eq!(e.anchor_restore_error(), None);
 }
+
+/// A picked automatic group of the folder `card`, with the other old
+/// settings saved too, and the folder then taken out. Returns the charts in
+/// the card, outside it, and hidden outside it, and where the folder went.
+fn group_on_a_card_that_is_out() -> (World, [PathBuf; 3], PathBuf) {
+    let mut w = World::new();
+    let a = w.kap("card", "a.kap");
+    let b = w.kap("local", "b.kap");
+    let h = w.kap("local", "h.kap");
+    w.seed_dirs();
+    let card = a.parent().unwrap().to_path_buf();
+    w.set("chart_group_active", &format!("auto:{}", card.display()));
+    w.set("chart_groups_auto", "true");
+    w.set("hidden_charts", &serde_json::to_string(&[&h]).unwrap());
+    w.set(
+        "chart_folder_order",
+        &serde_json::to_string(&w.dirs).unwrap(),
+    );
+    let out = w.dir.path().join("card-out");
+    std::fs::rename(&card, &out).unwrap();
+    (w, [a, b, h], out)
+}
+
+/// Everything as it was while the group waits.
+fn waits(w: &World, e: &Engine, [_, b, h]: &[PathBuf; 3]) {
+    assert_eq!(w.old_keys(), KEYS);
+    assert_eq!(w.setting("charts_off"), None);
+    assert!(notices(e).is_empty());
+    assert_eq!(state(e, b), Some(ChartHereState::On));
+    assert_eq!(state(e, h), Some(ChartHereState::Off));
+}
+
+/// The group applied and was cleared: the same charts show.
+fn applied(w: &World, e: &Engine, [a, b, h]: &[PathBuf; 3]) {
+    assert!(w.old_keys().is_empty());
+    assert_eq!(off(w), [b.clone(), h.clone()]);
+    assert_eq!(notices(e), [OrderCleared, GroupCleared]);
+    assert_eq!(state(e, a), Some(ChartHereState::On));
+    assert_eq!(state(e, b), Some(ChartHereState::Off));
+}
+
+#[test]
+fn a_group_on_a_card_that_is_out_waits_and_applies_when_it_is_back() {
+    let (w, charts, out) = group_on_a_card_that_is_out();
+    let e = w.open();
+    waits(&w, &e, &charts);
+    // Another scan without the card changes nothing.
+    e.set_chart_dirs(w.dirs.clone());
+    waits(&w, &e, &charts);
+    std::fs::rename(&out, charts[0].parent().unwrap()).unwrap();
+    assert!(e.set_chart_dirs(w.dirs.clone()).is_empty());
+    applied(&w, &e, &charts);
+}
+
+#[test]
+fn a_group_waits_over_a_restart() {
+    let (w, charts, out) = group_on_a_card_that_is_out();
+    waits(&w, &w.open(), &charts);
+    waits(&w, &w.open(), &charts);
+    std::fs::rename(&out, charts[0].parent().unwrap()).unwrap();
+    let e = w.open();
+    applied(&w, &e, &charts);
+}
+
+#[test]
+fn a_switch_tapped_while_a_group_waits_ends_the_wait() {
+    let (w, charts, out) = group_on_a_card_that_is_out();
+    let [a, b, h] = &charts;
+    let e = w.open();
+    // A chart hidden in Settings can be switched on.
+    e.set_chart_on(h, true).unwrap();
+    assert!(w.old_keys().is_empty());
+    assert!(off(&w).is_empty());
+    assert_eq!(notices(&e), [OrderCleared]);
+    assert_eq!(state(&e, h), Some(ChartHereState::On));
+    e.set_chart_on(b, false).unwrap();
+    assert_eq!(off(&w), std::slice::from_ref(b));
+
+    std::fs::rename(&out, a.parent().unwrap()).unwrap();
+    assert!(e.set_chart_dirs(w.dirs.clone()).is_empty());
+    for (p, s) in [
+        (a, ChartHereState::On),
+        (b, ChartHereState::Off),
+        (h, ChartHereState::On),
+    ] {
+        assert_eq!(state(&e, p), Some(s), "{p:?}");
+    }
+    assert!(notices(&e).is_empty());
+    drop(e);
+    let e = w.open();
+    assert_eq!(off(&w), std::slice::from_ref(b));
+    assert!(notices(&e).is_empty());
+}
+
+#[test]
+fn a_folder_switch_while_a_group_waits_keeps_hidden_charts_off() {
+    let (w, charts, _out) = group_on_a_card_that_is_out();
+    let [_, b, h] = &charts;
+    let e = w.open();
+    e.set_folder_on(b.parent().unwrap(), false).unwrap();
+    assert!(w.old_keys().is_empty());
+    assert_eq!(off(&w), [b.clone(), h.clone()]);
+    assert_eq!(notices(&e), [OrderCleared]);
+}
+
+#[test]
+fn a_chart_bad_for_one_scan_does_not_start_off() {
+    let mut w = World::new();
+    let a = w.kap("one", "a.kap");
+    let b = w.kap("one", "b.kap");
+    w.seed_dirs();
+    let e = w.open();
+    e.set_chart_on(&a, false).unwrap();
+    let good = std::fs::read(&b).unwrap();
+    std::fs::write(&b, "half a file").unwrap();
+    assert!(!e.set_chart_dirs(w.dirs.clone()).is_empty());
+    std::fs::write(&b, &good).unwrap();
+    assert!(e.set_chart_dirs(w.dirs.clone()).is_empty());
+    assert_eq!(state(&e, &b), Some(ChartHereState::On));
+    assert_eq!(off(&w), [a]);
+}
+
+#[test]
+fn a_chart_missing_from_one_scan_does_not_start_off() {
+    let mut w = World::new();
+    let a = w.kap("one", "a.kap");
+    let b = w.kap("one", "b.kap");
+    w.seed_dirs();
+    let e = w.open();
+    e.set_chart_on(&a, false).unwrap();
+    let good = std::fs::read(&b).unwrap();
+    std::fs::remove_file(&b).unwrap();
+    assert!(e.set_chart_dirs(w.dirs.clone()).is_empty());
+    std::fs::write(&b, &good).unwrap();
+    assert!(e.set_chart_dirs(w.dirs.clone()).is_empty());
+    assert_eq!(state(&e, &b), Some(ChartHereState::On));
+    assert_eq!(off(&w), [a]);
+}
+
+#[test]
+fn a_chart_bad_at_the_last_run_does_not_start_off() {
+    let mut w = World::new();
+    let a = w.kap("one", "a.kap");
+    let b = w.kap("one", "b.kap");
+    w.seed_dirs();
+    let e = w.open();
+    e.set_chart_on(&a, false).unwrap();
+    let good = std::fs::read(&b).unwrap();
+    std::fs::write(&b, "half a file").unwrap();
+    assert!(!e.set_chart_dirs(w.dirs.clone()).is_empty());
+    drop(e);
+    std::fs::write(&b, &good).unwrap();
+    let e = w.open();
+    assert_eq!(state(&e, &b), Some(ChartHereState::On));
+    assert_eq!(off(&w), [a]);
+}
+
+#[test]
+fn a_switch_saved_while_a_scan_adds_new_files_keeps_them_off() {
+    let mut w = World::new();
+    let a = w.kap("off", "a.kap");
+    let b = w.kap("part", "b.kap");
+    w.seed_dirs();
+    let e = Arc::new(w.open());
+    e.set_folder_on(a.parent().unwrap(), false).unwrap();
+    let new = w.kap("off", "new.kap");
+
+    // The switch waits for the data file while the scan adds the new file.
+    let sql = w.sql();
+    sql.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let switch = std::thread::spawn({
+        let e = e.clone();
+        let b = b.clone();
+        move || e.set_chart_on(&b, false).unwrap()
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let scan = std::thread::spawn({
+        let e = e.clone();
+        move || e.rebuild_chart_list()
+    });
+    let until = std::time::Instant::now() + WAIT;
+    while state(&e, &new).is_none() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the scan did not install"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    sql.execute_batch("COMMIT").unwrap();
+    switch.join().unwrap();
+    assert!(scan.join().unwrap().is_empty());
+    assert_eq!(state(&e, &new), Some(ChartHereState::Off));
+    assert_eq!(state(&e, &b), Some(ChartHereState::Off));
+    assert_eq!(off(&w), [a, new, b]);
+}
+
+#[test]
+fn unreadable_switches_are_not_tidied_over() {
+    let mut w = World::new();
+    let a = w.kap("one", "a.kap");
+    w.seed_dirs();
+    w.set("charts_off", "not json");
+    w.set("hidden_charts", &serde_json::to_string(&[&a]).unwrap());
+    let e = w.open();
+    assert_eq!(w.setting("charts_off").as_deref(), Some("not json"));
+    assert_eq!(w.old_keys(), ["hidden_charts"]);
+    assert_eq!(state(&e, &a), Some(ChartHereState::Off));
+    // A switch writes a fresh value, and the next scan tidies.
+    let b = w.kap("one", "b.kap");
+    e.set_chart_dirs(w.dirs.clone());
+    assert_eq!(w.setting("charts_off").as_deref(), Some("not json"));
+    e.set_chart_on(&b, false).unwrap();
+    assert_eq!(off(&w), std::slice::from_ref(&b));
+    e.set_chart_dirs(w.dirs.clone());
+    assert!(w.old_keys().is_empty());
+    assert_eq!(off(&w), [a, b]);
+}
+
+#[test]
+fn unreadable_hidden_charts_are_kept() {
+    let mut w = World::new();
+    let a = w.kap("one", "a.kap");
+    let b = w.kap("two", "b.kap");
+    w.seed_dirs();
+    let group = format!("auto:{}", a.parent().unwrap().display());
+    w.set("chart_group_active", &group);
+    w.set("hidden_charts", "not json");
+    let e = w.open();
+    assert_eq!(off(&w), [b]);
+    assert_eq!(notices(&e), [GroupCleared]);
+    assert_eq!(w.old_keys(), ["hidden_charts"]);
+    drop(e);
+    let e = w.open();
+    assert!(notices(&e).is_empty());
+    assert_eq!(w.setting("hidden_charts").as_deref(), Some("not json"));
+}

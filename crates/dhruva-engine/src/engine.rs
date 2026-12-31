@@ -1064,6 +1064,15 @@ struct Charts {
     /// could not be read. Made active again by the next scan that has it.
     /// Cleared by any pick.
     pending_auto: Option<String>,
+    /// The stored switched-off charts or hidden charts could not be
+    /// parsed. That value is kept: the tidy does not write over it.
+    off_unreadable: bool,
+    hidden_unreadable: bool,
+    /// Charts that were on in a catalog of this run (or the saved chart
+    /// list): one that comes back is not new.
+    seen_on: HashSet<PathBuf>,
+    /// What the scan of the catalog could not read, files and folders.
+    scan_errors: Vec<PathBuf>,
     /// The last group notice, until taken.
     notice: Option<GroupNotice>,
     /// What clearing the old chart settings has to say, until taken.
@@ -1584,6 +1593,16 @@ impl Charts {
         pause: Option<&(dyn Fn() + Send + Sync)>,
     ) {
         let old = std::mem::replace(&mut self.catalog, catalog);
+        self.seen_on.extend(
+            old.charts()
+                .into_iter()
+                .filter(|i| i.kind != ChartKind::Basemap && !self.off.contains(&i.path))
+                .map(|i| i.path.clone()),
+        );
+        let missed = std::mem::replace(
+            &mut self.scan_errors,
+            errors.iter().map(|(p, _)| p.clone()).collect(),
+        );
         self.errors = errors;
         self.errors.extend(drawn.lines());
         // Still failing: left out, as when drawing found them.
@@ -1592,10 +1611,14 @@ impl Charts {
         self.scanned = true;
         self.rebuild_auto();
         // Before the quilts are built, so no frame shows them.
-        let fresh =
-            chart_tidy::new_in_off_folders(&old.charts(), &self.catalog.charts(), &self.off, |p| {
-                folder_of(&self.folders, p)
-            });
+        let fresh = chart_tidy::new_in_off_folders(
+            &old.charts(),
+            &self.catalog.charts(),
+            &self.off,
+            &self.seen_on,
+            &missed,
+            |p| folder_of(&self.folders, p),
+        );
         self.off_unsaved |= !fresh.is_empty();
         self.off.extend(fresh);
         if let Some(g) = self
@@ -1618,6 +1641,7 @@ impl Charts {
     /// group is settled.
     fn install_early(&mut self, catalog: Arc<Catalog>, errors: Vec<(PathBuf, String)>) {
         self.catalog = catalog;
+        self.scan_errors = errors.iter().map(|(p, _)| p.clone()).collect();
         self.errors = errors;
         self.failed_cells.clear();
         self.cm93_bad.clear();
@@ -1660,11 +1684,15 @@ impl Charts {
     /// scan tries again. Also saves new files that started off. Called with
     /// `data` (`store`) and `charts` both held, `data` first. Returns what
     /// could not be saved (also listed in `errors`).
+    ///
+    /// Nothing is cleared while a group waits for its folder
+    /// (`pending_auto`), or over switches that could not be read.
     fn tidy_after_scan(&mut self, store: &Store, db_path: &Path) -> Vec<(PathBuf, String)> {
         // A catalog of other folders (main opened late) would miss charts.
         if self.scanned_dirs != self.dirs {
             return Vec::new();
         }
+        let wait = self.pending_auto.is_some() || self.off_unreadable;
         let saved = [
             KEY_FOLDER_ORDER,
             KEY_GROUP_ACTIVE,
@@ -1672,8 +1700,9 @@ impl Charts {
             KEY_HIDDEN,
         ]
         .iter()
+        .filter(|k| !(self.hidden_unreadable && **k == KEY_HIDDEN))
         .try_fold(false, |any, k| {
-            Ok::<_, EngineError>(any || store.get_setting(k)?.is_some())
+            Ok::<_, EngineError>(any || (!wait && store.get_setting(k)?.is_some()))
         });
         let result = match saved {
             Err(e) => Err(e),
@@ -1685,20 +1714,15 @@ impl Charts {
                     self.group.as_ref(),
                     &self.folder_order,
                 );
-                store.tidy_charts(&tidy.off).map(|()| {
-                    self.off = tidy.off.into_iter().collect();
-                    self.off_unsaved = false;
-                    self.chart_notices.extend(tidy.notices);
-                    self.hidden.clear();
-                    self.folder_order.clear();
-                    self.group = None;
-                    self.pending_auto = None;
-                    self.auto_on = true;
-                    self.rebuild_auto();
-                    self.rebuild();
-                })
+                store
+                    .tidy_charts(&tidy.off, self.hidden_unreadable)
+                    .map(|()| {
+                        self.off_unsaved = false;
+                        self.tidied(tidy);
+                        self.rebuild();
+                    })
             }
-            Ok(false) if self.off_unsaved => {
+            Ok(false) if self.off_unsaved && !self.off_unreadable => {
                 let mut list: Vec<&PathBuf> = self.off.iter().collect();
                 list.sort();
                 serde_json::to_string(&list)
@@ -1715,6 +1739,19 @@ impl Charts {
         );
         self.errors.push(line.clone());
         vec![line]
+    }
+
+    /// Take up a saved `tidy`: its charts are off, the old settings gone.
+    /// The caller rebuilds.
+    fn tidied(&mut self, tidy: chart_tidy::Tidy) {
+        self.off.extend(tidy.off);
+        self.chart_notices.extend(tidy.notices);
+        self.hidden.clear();
+        self.folder_order.clear();
+        self.group = None;
+        self.pending_auto = None;
+        self.auto_on = true;
+        self.rebuild_auto();
     }
 
     /// Whether the scan could not see folder `folder`: a folder it could
@@ -2992,6 +3029,10 @@ impl Engine {
                 chart_notices: BTreeSet::new(),
                 scanned_dirs: Vec::new(),
                 off_unsaved: false,
+                off_unreadable: false,
+                hidden_unreadable: false,
+                seen_on: HashSet::new(),
+                scan_errors: Vec::new(),
                 hidden,
                 first_scan_done: false,
                 s52,
@@ -4648,6 +4689,7 @@ impl Engine {
         data.store()?.set_setting(KEY_HIDDEN, &json)?;
         {
             let mut c = lock(&self.inner.charts);
+            c.hidden_unreadable = false;
             c.hidden = set;
             c.rebuild();
         }
@@ -4761,31 +4803,65 @@ impl Engine {
         Ok(())
     }
 
-    /// Mark charts `paths` on or off, save the list, then redraw. Nothing is sent or redrawn when nothing changes, and nothing
-    /// changes when the save fails.
+    /// Mark charts `paths` on or off, save the list, then redraw. Nothing
+    /// is sent or redrawn when nothing changes, and nothing changes when
+    /// the save fails.
+    ///
+    /// While a group waits for its folder, this choice ends the waiting:
+    /// the old settings are cleared in the same save, without the group.
     fn save_switch(&self, paths: &[PathBuf], on: bool) -> Result<()> {
         // `data` before `charts`, as every setter: the saved list and the
         // one in use stay the same.
         let mut data = lock_data(&self.inner.data);
-        let mut set = lock(&self.inner.charts).off.clone();
-        let mut changed = false;
-        for p in paths {
-            changed |= if on {
-                set.remove(p)
-            } else {
-                set.insert(p.clone())
+        let mark = |set: &mut HashSet<PathBuf>| {
+            let mut changed = false;
+            for p in paths {
+                changed |= if on {
+                    set.remove(p)
+                } else {
+                    set.insert(p.clone())
+                };
+            }
+            changed
+        };
+        let (mut set, tidy, keep_hidden) = {
+            let c = lock(&self.inner.charts);
+            let tidy = c.pending_auto.is_some().then(|| {
+                chart_tidy::tidy(
+                    &c.catalog.charts(),
+                    &c.off,
+                    &c.hidden,
+                    None,
+                    &c.folder_order,
+                )
+            });
+            let set: HashSet<PathBuf> = match &tidy {
+                Some(t) => t.off.iter().cloned().collect(),
+                None => c.off.clone(),
             };
-        }
-        if !changed {
+            (set, tidy, c.hidden_unreadable)
+        };
+        if !mark(&mut set) && tidy.is_none() {
             return Ok(());
         }
-        let mut list: Vec<&PathBuf> = set.iter().collect();
+        let mut list: Vec<PathBuf> = set.into_iter().collect();
         list.sort();
-        let json = serde_json::to_string(&list).map_err(|e| EngineError::Store(e.to_string()))?;
-        data.store()?.set_setting(KEY_CHARTS_OFF, &json)?;
+        if tidy.is_some() {
+            data.store()?.tidy_charts(&list, keep_hidden)?;
+        } else {
+            let json =
+                serde_json::to_string(&list).map_err(|e| EngineError::Store(e.to_string()))?;
+            data.store()?.set_setting(KEY_CHARTS_OFF, &json)?;
+        }
         {
+            // A scan may have switched new files off meanwhile: change the
+            // set as it is now.
             let mut c = lock(&self.inner.charts);
-            c.off = set;
+            if let Some(t) = tidy {
+                c.tidied(t);
+            }
+            mark(&mut c.off);
+            c.off_unreadable = false;
             c.rebuild();
         }
         drop(data);
@@ -7191,6 +7267,8 @@ struct MainSettings {
     detail: i8,
     hidden: HashSet<PathBuf>,
     off: HashSet<PathBuf>,
+    hidden_unreadable: bool,
+    off_unreadable: bool,
     folder_names: HashMap<PathBuf, String>,
     folder_order: Vec<PathBuf>,
     auto_on: bool,
@@ -7241,20 +7319,24 @@ fn read_main_settings(store: &Store) -> MainSettings {
             }),
         None => 0,
     };
+    let mut hidden_unreadable = false;
     let hidden: HashSet<PathBuf> = match get(KEY_HIDDEN) {
         Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
             .map(|v| v.iter().map(|p| normalise(p)).collect())
             .unwrap_or_else(|e| {
                 eprintln!("dhruva: stored hidden charts are unreadable ({e}): {json}");
+                hidden_unreadable = true;
                 HashSet::new()
             }),
         None => HashSet::new(),
     };
+    let mut off_unreadable = false;
     let off: HashSet<PathBuf> = match get(KEY_CHARTS_OFF) {
         Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
             .map(|v| v.iter().map(|p| normalise(p)).collect())
             .unwrap_or_else(|e| {
                 eprintln!("dhruva: stored chart switches are unreadable ({e}): {json}");
+                off_unreadable = true;
                 HashSet::new()
             }),
         None => HashSet::new(),
@@ -7345,6 +7427,8 @@ fn read_main_settings(store: &Store) -> MainSettings {
         recording,
         dirs,
         detail,
+        hidden_unreadable,
+        off_unreadable,
         hidden,
         off,
         folder_names,
@@ -7507,6 +7591,8 @@ impl Inner {
             c.detail = settings.detail;
             c.hidden = settings.hidden;
             c.off = settings.off;
+            c.hidden_unreadable = settings.hidden_unreadable;
+            c.off_unreadable = settings.off_unreadable;
             c.folder_names = settings.folder_names;
             c.folder_order = settings.folder_order;
             c.library_out = library_out;

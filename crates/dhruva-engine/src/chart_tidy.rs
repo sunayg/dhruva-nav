@@ -57,13 +57,17 @@ pub(crate) fn tidy(
     Tidy { off, notices }
 }
 
-/// The charts of `new` that were not in `old` and whose folder had charts
-/// in `old`, every one of them switched off. `folder_of` is asked once for
-/// each chart.
+/// The charts of `new` that were not in `old` nor `seen_on`, and whose
+/// folder had charts in `old`, every one of them switched off. A folder
+/// with something in `missed` (what the scan of `old` could not read) in
+/// or above it does not count: it may hold charts that are on.
+/// `folder_of` is asked once for each chart.
 pub(crate) fn new_in_off_folders(
     old: &[&ChartInfo],
     new: &[&ChartInfo],
     off: &HashSet<PathBuf>,
+    seen_on: &HashSet<PathBuf>,
+    missed: &[PathBuf],
     folder_of: impl Fn(&Path) -> PathBuf,
 ) -> Vec<PathBuf> {
     if off.is_empty() {
@@ -72,7 +76,11 @@ pub(crate) fn new_in_off_folders(
     let known: HashSet<&Path> = old.iter().map(|i| i.path.as_path()).collect();
     let fresh: Vec<&&ChartInfo> = new
         .iter()
-        .filter(|i| i.kind != ChartKind::Basemap && !known.contains(i.path.as_path()))
+        .filter(|i| {
+            i.kind != ChartKind::Basemap
+                && !known.contains(i.path.as_path())
+                && !seen_on.contains(&i.path)
+        })
         .collect();
     if fresh.is_empty() {
         return Vec::new();
@@ -81,6 +89,12 @@ pub(crate) fn new_in_off_folders(
     let mut all_off: HashMap<PathBuf, bool> = HashMap::new();
     for i in old.iter().filter(|i| i.kind != ChartKind::Basemap) {
         *all_off.entry(folder_of(&i.path)).or_insert(true) &= off.contains(&i.path);
+    }
+    // A chart of `old` with a warning was still read.
+    for p in missed.iter().filter(|p| !known.contains(p.as_path())) {
+        for (folder, off) in &mut all_off {
+            *off &= !(p.starts_with(folder) || folder.starts_with(p));
+        }
     }
     fresh
         .into_iter()
