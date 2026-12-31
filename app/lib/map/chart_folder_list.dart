@@ -7,6 +7,7 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/sidebar.dart';
 import '../theme.dart';
 import 'charts_under.dart';
 
@@ -107,7 +108,8 @@ class ChartSwitchRow extends StatelessWidget {
   final ValueChanged<bool> onChanged;
   final VoidCallback? onOpen;
 
-  /// The words' left padding; null: the sheet's.
+  /// The words' left padding; null: the sheet's. In the sidebar the
+  /// switch keeps as far from the other side.
   final double? inset;
 
   @override
@@ -164,7 +166,16 @@ class ChartSwitchRow extends StatelessWidget {
                 ),
         ),
         Padding(
-          padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+          // The switch has a gap of its own at its end.
+          padding: EdgeInsets.fromLTRB(
+            sizes.gapSmall,
+            0,
+            // In the sidebar the switches stand where other pages have them.
+            SidebarScope.maybeOf(context) == null
+                ? sizes.gapSmall
+                : inset ?? sizes.gapSmall,
+            0,
+          ),
           child: MergeSemantics(
             child: Semantics(
               label: 'Show $name',

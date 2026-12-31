@@ -566,6 +566,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Charts on screen'), findsOneWidget);
       expect(card, findsNothing);
+      // The rows keep the margin of every other page, on both sides.
+      final page = tester.getRect(find.byKey(const Key('sidebar')));
+      final pad = DhruvaSizes.of(tester.element(row('/c/harbour'))).pagePad;
+      final words = find.descendant(
+        of: row('/c/harbour'),
+        matching: find.byType(Text),
+      );
+      expect(tester.getRect(words.first).left - page.left, closeTo(pad, 1.5));
+      final toggle = find.descendant(
+        of: row('/c/harbour'),
+        matching: find.byType(Switch),
+      );
+      expect(page.right - tester.getRect(toggle).right, closeTo(pad, 1.5));
     });
 
     testWidgets('the two notices show once; Charts opens ${ui.name}', (
