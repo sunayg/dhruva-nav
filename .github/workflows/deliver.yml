@@ -15,6 +15,14 @@
 # merge to main builds no bundle.
 # Checks and tests are not repeated here: flutter.yml and rust.yml run them
 # on the same push.
+#
+# Caches: only the Android job of a merge to main or of a test build without
+# the bundle uses one (CACHED below). Anything that goes to other people (a
+# tag, a release branch, a build with the bundle) compiles from scratch.
+# A pull request cannot fill a cache that is read here: GitHub keeps what
+# pull request runs save to that pull request alone. The cache is saved
+# before the release key is written, so it can never hold the key. Keep it
+# that way: anyone who opens a pull request can read main's caches.
 
 name: Deliver
 on:
@@ -109,11 +117,33 @@ jobs:
         working-directory: app
     env:
       BUILD_NUMBER: ${{ inputs.build_number }}
+      # See "Caches" at the top.
+      CACHED: ${{ !inputs.build_aab && github.ref_type == 'branch' && !startsWith(github.ref, 'refs/heads/release/') }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
         with:
           targets: aarch64-linux-android,x86_64-linux-android
+      # Compiled dependencies, cargo-ndk and Gradle's downloads. Cargo
+      # checks what it finds and rebuilds whatever changed.
+      - name: Restore the build cache
+        id: cache
+        if: env.CACHED == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: &cache-path |
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/.crates.toml
+            ~/.cargo/.crates2.json
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+            target/release
+            target/aarch64-linux-android/release
+          key: deliver-android-v1-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', 'app/android/**/*.gradle.kts', 'app/android/gradle/wrapper/gradle-wrapper.properties', 'app/pubspec.lock') }}
+          restore-keys: deliver-android-v1-${{ steps.rust.outputs.cachekey }}-
       - run: cargo install cargo-ndk --locked
       - uses: actions/setup-java@v4
         with:
@@ -145,6 +175,21 @@ jobs:
             echo "build_args=--build-number $BUILD_NUMBER" >> "$GITHUB_OUTPUT"
           fi
       - run: flutter pub get
+      # Compiles the Rust libraries through the same Gradle tasks as the APK
+      # build below, which then finds them up to date. No secret exists in
+      # the job yet, so what is saved next cannot hold one.
+      - name: Build the Rust libraries, before the release key
+        if: env.CACHED == 'true'
+        run: |
+          flutter build apk --release --config-only --target-platform android-arm64
+          cd android
+          ./gradlew -Ptarget-platform=android-arm64 :app:buildPluginHost
+      - name: Save the build cache
+        if: env.CACHED == 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *cache-path
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       # The keystore comes from GitHub secrets, never the repository. It is
       # written to the runner's temp folder and removed when the job ends.
       - name: Release key
