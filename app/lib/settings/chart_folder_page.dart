@@ -238,7 +238,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
         ? set.charts
         : [
             for (final c in set.charts)
-              if (c.name.toLowerCase().contains(query)) c,
+              if ('${c.name}\n${_code(c)}'.toLowerCase().contains(query)) c,
           ];
     final side = EdgeInsets.symmetric(horizontal: sizes.pagePad);
     final n = set.charts.length;
@@ -275,7 +275,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                   child: TextField(
                     key: const Key('chartSearch'),
                     decoration: const InputDecoration(
-                      labelText: 'Search by name',
+                      labelText: 'Search by name or code',
                       prefixIcon: Icon(Icons.search),
                       border: OutlineInputBorder(),
                     ),
@@ -303,7 +303,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                 key: Key('chart_${c.path}'),
                 contentPadding: EdgeInsets.zero,
                 title: Text(c.name, style: sizes.rowTitle(text)),
-                subtitle: Text(_line(c), style: sizes.rowDetail(text)),
+                subtitle: Text(_detail(c), style: sizes.rowDetail(text)),
               );
             },
           ),
@@ -361,6 +361,24 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
       ],
     );
   }
+}
+
+/// A chart's short code: its file's name without the ending.
+String _code(ChartInfoDto c) {
+  final file = c.path.substring(c.path.lastIndexOf(RegExp(r'[/\\]')) + 1);
+  final dot = file.lastIndexOf('.');
+  return dot > 0 ? file.substring(0, dot) : file;
+}
+
+/// The small line under a chart: its code first, when its name is a title of
+/// its own, then [_line], which keeps together when the line wraps.
+String _detail(ChartInfoDto c) {
+  final code = _code(c);
+  if (c.kind == ChartKindDto.cm93 ||
+      c.name.toLowerCase() == code.toLowerCase()) {
+    return _line(c);
+  }
+  return '$code · ${_line(c).replaceAll(' ', '\u00a0')}';
 }
 
 /// The line under a chart's name: what kind of chart and its scale.
