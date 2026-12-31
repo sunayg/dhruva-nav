@@ -226,6 +226,20 @@ void main() {
         expect(tester.takeException(), isNull);
       });
 
+      both('a pick refused with no words still says so', (tester) async {
+        api.panelPick = _hit;
+        await start(tester, v);
+        api.pluginPressError = const BridgeError(
+          kind: BridgeErrorKind.store,
+          message: '',
+        );
+        await tapChart(tester);
+        expect(
+          find.widgetWithText(SnackBar, 'Something went wrong. Try again.'),
+          findsOneWidget,
+        );
+      });
+
       group('nothing new', () {
         void nothing() {
           expect(api.panelPickTaps, isEmpty);

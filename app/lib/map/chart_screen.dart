@@ -1842,7 +1842,7 @@ class _ChartScreenState extends State<ChartScreen> {
     try {
       await widget.api.pluginPressChartButton(b.plugin, b.id);
     } on BridgeError catch (e) {
-      if (mounted) _say(e.message);
+      if (mounted) _say(errorText(e));
     }
   }
 
@@ -2292,7 +2292,7 @@ class _ChartScreenState extends State<ChartScreen> {
         UiActionDto(kind: UiActionKind.setPosition, at: to),
       );
     } on BridgeError catch (e) {
-      if (mounted) _say(e.message);
+      if (mounted) _say(errorText(e));
       return false;
     }
     return true;
@@ -3499,7 +3499,7 @@ class _ChartScreenState extends State<ChartScreen> {
         UiActionDto(kind: UiActionKind.pickRow, text: pick.row),
       );
     } on BridgeError catch (e) {
-      if (mounted) _say(e.message);
+      if (mounted) _say(errorText(e));
       return;
     }
     if (mounted && !_viewAreaBlocked) _showPickedPanel(pick);
@@ -3782,7 +3782,7 @@ class _ChartScreenState extends State<ChartScreen> {
         place.name,
       );
     } on BridgeError catch (e) {
-      if (mounted) _say(e.message);
+      if (mounted) _say(errorText(e));
     }
   }
 
