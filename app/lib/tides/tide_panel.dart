@@ -24,6 +24,7 @@ import '../mob/mob_scope.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../widgets/fade_edge.dart';
+import '../widgets/label_fit.dart';
 import 'tide_layer.dart' show formatHeight, heightFactor;
 import 'tide_prefs.dart';
 
@@ -1563,6 +1564,7 @@ class TideGraphPainter extends CustomPainter {
     final axis = Paint()
       ..color = axisColor
       ..strokeWidth = math.max(1, unit);
+    final hours = <(double, TextPainter)>[];
     for (var t = fromMs; t <= toMs; t += _tickEveryH * _msPerHour) {
       final tx = x(t);
       canvas.drawLine(Offset(tx, plotH), Offset(tx, plotH + 4 * unit), axis);
@@ -1571,7 +1573,13 @@ class TideGraphPainter extends CustomPainter {
         math.max(0.0, tx - tp.width / 2),
         math.max(0.0, size.width - tp.width),
       );
-      tp.paint(canvas, Offset(lx, plotH + 4 * unit));
+      hours.add((lx, tp));
+    }
+    // A narrow curve names fewer hours, so that no two touch.
+    for (final i in labelsThatFit([
+      for (final (lx, tp) in hours) (lx, tp.width),
+    ], 4 * unit)) {
+      hours[i].$2.paint(canvas, Offset(hours[i].$1, plotH + 4 * unit));
     }
     canvas.drawLine(Offset(left, plotH), Offset(size.width, plotH), axis);
 

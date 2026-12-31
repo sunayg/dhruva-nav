@@ -22,6 +22,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../layout/wide.dart';
 import '../theme.dart';
+import '../widgets/label_fit.dart';
 import 'panel_units.dart';
 import 'field_format.dart';
 
@@ -655,22 +656,36 @@ class _SliderPainter extends CustomPainter {
     final tickPaint = Paint()
       ..color = tickColour
       ..strokeWidth = tickWidth;
-    for (final (ms, name) in ticks) {
+    for (final (ms, _) in ticks) {
       final x = _x(ms, w);
       canvas.drawLine(
         Offset(x, trackY - radius * 0.6),
         Offset(x, trackY + radius * 0.6),
         tickPaint,
       );
-      final p = TextPainter(
-        text: TextSpan(text: name, style: labelStyle),
-        textDirection: TextDirection.ltr,
-        maxLines: 1,
-      )..layout();
-      final left = (x - p.width / 2)
-          .clamp(0.0, math.max(0.0, w - p.width))
-          .toDouble();
-      p.paint(canvas, Offset(left, height - p.height - labelInset));
+    }
+    // On a narrow bar some days have no name, so that no two touch.
+    final names = [
+      for (final (_, name) in ticks)
+        TextPainter(
+          text: TextSpan(text: name, style: labelStyle),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+        )..layout(),
+    ];
+    final places = [
+      for (final (i, p) in names.indexed)
+        (
+          (_x(ticks[i].$1, w) - p.width / 2)
+              .clamp(0.0, math.max(0.0, w - p.width))
+              .toDouble(),
+          p.width,
+        ),
+    ];
+    final gap = names.isEmpty ? 0.0 : names.first.height / 4;
+    for (final i in labelsThatFit(places, gap)) {
+      final p = names[i];
+      p.paint(canvas, Offset(places[i].$1, height - p.height - labelInset));
     }
     final n = now;
     if (n != null) {
