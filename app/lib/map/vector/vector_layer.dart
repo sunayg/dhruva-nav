@@ -55,6 +55,7 @@ class VectorChartLayer extends StatefulWidget {
     this.colourSource,
     this.atlasSource,
     this.textOutline,
+    this.textPlates = false,
     this.inFlight = VectorChartLayerState.maxInFlight,
     this.band,
     this.keepStale = false,
@@ -91,6 +92,9 @@ class VectorChartLayer extends StatefulWidget {
 
   /// The colour id every text is outlined in; none when null.
   final int? textOutline;
+
+  /// Texts stand on small solid labels, see [VectorStyle.textPlates].
+  final bool textPlates;
 
   /// At most this many tiles are asked at once.
   final int inFlight;
@@ -340,6 +344,7 @@ class VectorChartLayerState extends State<VectorChartLayer> {
       rgba: rgba,
       symbols: symbols,
       textOutline: widget.textOutline,
+      textPlates: widget.textPlates,
     );
     old?.dispose();
     try {

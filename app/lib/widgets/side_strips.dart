@@ -246,6 +246,27 @@ double tallestChild(RenderBox root) {
   return tallest;
 }
 
+/// The soft lower edge of a list that goes on. A tap goes through it.
+class MoreBelowFade extends StatelessWidget {
+  const MoreBelowFade({super.key, required this.background});
+
+  final Color background;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: DecoratedBox(
+      key: const Key('moreBelowFade'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [background.withValues(alpha: 0), background],
+        ),
+      ),
+    ),
+  );
+}
+
 /// [child] in a scroll view that shows, while there is more below, a
 /// scroll bar and a "More below" cue at the bottom (a tap on it scrolls
 /// on). Only used where safety lines would otherwise not fit: nothing is
@@ -356,18 +377,7 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
                   right: 0,
                   bottom: 0,
                   height: sizes.tapFloor,
-                  child: IgnorePointer(
-                    child: DecoratedBox(
-                      key: const Key('moreBelowFade'),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [bg.withValues(alpha: 0), bg],
-                        ),
-                      ),
-                    ),
-                  ),
+                  child: MoreBelowFade(background: bg),
                 ),
               if (_more && widget.showCue && !widget.fade)
                 // Not a Positioned with the bar's own size: that would let a

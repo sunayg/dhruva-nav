@@ -201,7 +201,9 @@ fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
     match (name, value) {
         ("area", "view") => matches!(n.kind, UiKind::Area { .. }),
         ("pin", "bottom") => true,
-        ("nav", "back") | ("look", "done") => matches!(n.kind, UiKind::Button { .. }),
+        ("nav", "back") | ("look", "done") | ("closes", "job") => {
+            matches!(n.kind, UiKind::Button { .. })
+        }
         ("nav", "more") => matches!(n.kind, UiKind::Button { .. } | UiKind::Toggle { .. }),
         ("look", "facts" | "field") => rows,
         // Figures to compare, so in columns.
@@ -438,6 +440,8 @@ mod tests {
         assert_eq!(warned(&save, "saves", "route"), 0);
         assert_eq!(warned(&normal, "saves", "route"), 1);
         assert_eq!(warned(&rows, "saves", "route"), 1);
+        assert_eq!(warned(&normal, "closes", "job"), 0);
+        assert_eq!(warned(&rows, "closes", "job"), 1);
     }
 
     fn warned(kind: &UiKind, hints: &[(&str, &str)]) -> usize {

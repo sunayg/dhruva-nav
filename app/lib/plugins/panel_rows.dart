@@ -262,11 +262,17 @@ class CellContext {
   );
 }
 
-/// Day and time alone within six days of now, else the full date.
-String shortTime(int utcMs, PanelUnits units, int nowMs) =>
-    (utcMs - nowMs).abs() <= const Duration(days: 6).inMilliseconds
-    ? dayTime(utcMs, units)
-    : units.dateTime(utcMs);
+/// "Sun 05:30" within six days of now, "Sun 10 Jan 05:30" within half a year,
+/// else the full date.
+String shortTime(int utcMs, PanelUnits units, int nowMs) {
+  final off = (utcMs - nowMs).abs();
+  if (off <= const Duration(days: 6).inMilliseconds) {
+    return dayTime(utcMs, units);
+  }
+  return off <= const Duration(days: 180).inMilliseconds
+      ? dayDateTime(utcMs, units)
+      : units.dateTime(utcMs);
+}
 
 /// The one caption with things that show a field's value: where it was
 /// read and for what time. Null when none of [cells] shows one.

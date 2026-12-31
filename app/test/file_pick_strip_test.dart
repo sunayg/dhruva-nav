@@ -8,6 +8,7 @@ import 'dart:async';
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/plugins/panel_rows.dart';
 import 'package:dhruva/plugins/plugin_file_pick.dart';
 import 'package:dhruva/settings/settings_platform.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
@@ -33,6 +34,28 @@ void main() {
     player = FakeAlarmPlayer();
     files = FakeSettingsPlatform();
     await installInto(api, offerOf());
+    api.pluginPanelList = const [
+      PluginPanelInfoDto(
+        menu: true,
+        plugin: ringsId,
+        panel: 'main',
+        title: 'Rings',
+      ),
+    ];
+    api.panels[(ringsId, 'main')] = const UiNodeDto(
+      id: 'open',
+      kind: UiKindDto.button,
+      label: 'Open file',
+      buttonStyle: ButtonStyleDto.normal,
+      children: [],
+      facts: [],
+      columns: [],
+      rows: [],
+      options: [],
+      cells: [],
+      hints: [],
+      pickRows: [],
+    );
   });
   tearDown(() => api.close());
 
@@ -135,6 +158,77 @@ void main() {
     ]);
     expect(api.pickedFiles, [(5, '/home/x/wind.grb2')]);
     expect(find.byKey(const Key('filePickStrip')), findsNothing);
+  });
+
+  Future<void> pressInPanel(WidgetTester tester) async {
+    final menu = find.byKey(const Key('menuButton')).hitTestable();
+    if (menu.evaluate().isNotEmpty) {
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+    }
+    await tester.tap(find.byKey(const Key('menuExtra_$ringsId/main')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open file'));
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+
+  eachVariant('a press in the panel opens the picker at once, the panel '
+      'stays', (tester, v) async {
+    await pumpApp(tester, v);
+    files.pickedDataFile = '/home/x/boat.pol';
+    await pressInPanel(tester);
+    await request(tester, 5);
+    expect(files.dataFileTitles, ['Range rings: Wind file']);
+    expect(api.pickedFiles, [(5, '/home/x/boat.pol')]);
+    expect(find.byKey(const Key('filePickStrip')), findsNothing);
+    expect(find.text('Open file'), findsOneWidget);
+    // one press opens one picker: the plugin can't go on by itself
+    await request(tester, 6);
+    expect(files.dataFileTitles, hasLength(1));
+    expect(find.byKey(const Key('filePickStrip')), findsOneWidget);
+  });
+
+  testWidgets('a press some time ago opens no picker', (tester) async {
+    var now = DateTime(2026);
+    LiveValues.now = () => now;
+    addTearDown(() => LiveValues.now = DateTime.now);
+    await pumpApp(tester, day);
+    await pressInPanel(tester);
+    now = now.add(const Duration(seconds: 4));
+    await request(tester, 5);
+    expect(files.dataFileTitles, isEmpty);
+    expect(find.byKey(const Key('filePickStrip')), findsOneWidget);
+  });
+
+  testWidgets('a press while an alarm sounds opens no picker', (tester) async {
+    final asked = <String>[];
+    final watch = ChangeNotifier();
+    addTearDown(watch.dispose);
+    final picks = PluginFilePicks(
+      api: api,
+      platform: files,
+      alarmSounding: () => true,
+      alarmChanges: watch,
+      say: (_) {},
+      takePress: (p) {
+        asked.add(p);
+        return true;
+      },
+    );
+    addTearDown(picks.dispose);
+    await picks.handle(
+      const PluginEventDto(
+        kind: PluginEventKind.pickFile,
+        plugin: ringsId,
+        req: 5,
+        extensions: [],
+        names: [],
+      ),
+    );
+    // used up, so it opens none after the alarm either
+    expect(asked, [ringsId]);
+    expect(files.dataFileTitles, isEmpty);
+    expect(api.pickedFiles, [(5, null)]);
   });
 
   testWidgets('a cancelled pick answers null', (tester) async {

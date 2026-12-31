@@ -300,6 +300,11 @@ class _ChartScreenState extends State<ChartScreen> {
   final Set<String> _closedByPerson = {};
   static const _openPanelAfterClose = Duration(seconds: 2);
 
+  /// Presses that may still open the file picker, by plugin: one picker for
+  /// each, and only soon after it.
+  final Map<String, DateTime> _filePress = {};
+  static const _pickFileAfterPress = Duration(seconds: 3);
+
   /// Chips of jobs that showed fields, waiting to go by themselves.
   final Map<(String, int), Timer> _shownChips = {};
   static const _shownChipStays = Duration(seconds: 4);
@@ -959,6 +964,11 @@ class _ChartScreenState extends State<ChartScreen> {
       alarmChanges: Listenable.merge([widget.watch, widget.mob]),
       say: (m) {
         if (mounted) _say(m);
+      },
+      takePress: (plugin) {
+        final at = _filePress.remove(plugin);
+        return at != null &&
+            LiveValues.clock().difference(at) <= _pickFileAfterPress;
       },
     );
     // There is no initial event for the current state, so it is read
@@ -2168,7 +2178,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _pressed(String plugin) {
-    _lastPress[plugin] = LiveValues.clock();
+    _lastPress[plugin] = _filePress[plugin] = LiveValues.clock();
     _closedByPerson.remove(plugin);
   }
 
@@ -4892,9 +4902,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final camera = _map.camera;
     // The time bar is about to give the chart its room back.
     _chartTime.stopPlay();
-    final bar = _timeBarAside
-        ? _timeBarKey.currentContext?.size?.height ?? 0
-        : 0.0;
+    final bar = _timeBarAside ? _timeBarHeight : 0.0;
     final chart = Size(
       camera.nonRotatedSize.width,
       camera.nonRotatedSize.height + bar,
