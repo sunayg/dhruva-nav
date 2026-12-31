@@ -60,6 +60,22 @@ void main() {
         expect(of(const Size(480, 300)).width, 288);
       });
 
+      test('side_width_asked_for', () {
+        ChartPanelSize asked(Size page) => ChartPanelSize.of(
+          page: page,
+          safe: const EdgeInsets.only(left: 48),
+          bars: 84,
+          chrome: 140,
+          sizes: sizes,
+          sideWidth: 480,
+        );
+        expect(asked(const Size(914, 411)).width, 480);
+        // Never past the page's own room.
+        expect(asked(const Size(500, 300)).width, 452);
+        // Under the chart the panel has the whole width anyway.
+        expect(asked(const Size(411, 731)).width, 363);
+      });
+
       test('side_heights', () {
         final s = of(const Size(731, 411), content: 60);
         expect(s.low, 224);

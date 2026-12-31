@@ -2757,6 +2757,9 @@ class _ChartScreenState extends State<ChartScreen> {
       ]),
       builder: (context, _) {
         final alone = credit ? _creditMark() : const SizedBox.shrink();
+        // The panel beside a small chart can leave a sliver: words stacked a
+        // letter high fit nowhere. Offstage keeps the credit's fade.
+        if (width < 2 * sizes.button) return Offstage(child: alone);
         if (_chartButtonsHidden) return alone;
         final t = _chartTime.time.utcMs;
         // Not even one button and its gaps: nothing extra. Nor where it would

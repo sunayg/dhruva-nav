@@ -40,6 +40,7 @@ class ChartPanelSize {
   /// that scrolls by itself. [side]: whether it goes beside the chart, when
   /// the page's shape does not say (a keyboard has taken part of it).
   /// [keepFree]: the share of the page even a full panel leaves to the chart.
+  /// [sideWidth]: the least width beside the chart, for a body in columns.
   factory ChartPanelSize.of({
     required Size page,
     required EdgeInsets safe,
@@ -51,6 +52,7 @@ class ChartPanelSize {
     double rider = 0,
     double keep = 0,
     double keepFree = 0,
+    double sideWidth = 0,
   }) {
     side ??= page.width > page.height;
     // Beside the chart nothing rides on the panel.
@@ -85,9 +87,12 @@ class ChartPanelSize {
     return ChartPanelSize(
       side: side,
       width: side
-          ? math.min(
-              math.max(_sideShare * beside, sizes.chartPanelMinWidth),
-              _sideMostShare * beside,
+          ? math.max(
+              math.min(
+                math.max(_sideShare * beside, sizes.chartPanelMinWidth),
+                _sideMostShare * beside,
+              ),
+              math.min(sideWidth, room),
             )
           : room,
       low: low,

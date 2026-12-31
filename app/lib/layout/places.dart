@@ -249,6 +249,7 @@ Future<T?>? openSheetInChartPanel<T>(
   String? title,
   bool bodyScrolls = false,
   bool ownHeader = false,
+  double sideWidth = 0,
 }) {
   if (isWide(context)) return null;
   final entry = ChartPanelEntry<T>(
@@ -256,6 +257,7 @@ Future<T?>? openSheetInChartPanel<T>(
     title: title,
     bodyScrolls: bodyScrolls,
     ownHeader: ownHeader,
+    sideWidth: sideWidth,
   );
   final inside = ChartPanelScope.maybeOf(context);
   if (inside != null) return inside.controller.open(entry, over: true);

@@ -272,6 +272,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mobStripMaxHeight,
     required this.tideMarker,
     required this.tideGraphHeight,
+    required this.tideGraphMin,
+    required this.tideGraphShare,
     required this.tideEventText,
     required this.tideNowText,
     required this.tideNowUnit,
@@ -410,6 +412,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobStripMaxHeight: 280,
     tideMarker: 48,
     tideGraphHeight: 220,
+    tideGraphMin: 120,
+    tideGraphShare: 0.22,
     tideEventText: 22,
     tideNowText: 46,
     tideNowUnit: 20,
@@ -548,6 +552,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobStripMaxHeight: 200,
     tideMarker: 40,
     tideGraphHeight: 160,
+    tideGraphMin: 120,
+    tideGraphShare: 0.22,
     tideEventText: 16,
     tideNowText: 40,
     tideNowUnit: 18,
@@ -786,6 +792,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// list's text and the side panel's width.
   final double tideMarker;
   final double tideGraphHeight;
+
+  /// In the panel over the chart the curve takes no more of the screen's
+  /// height than this share, so that some chart stays; never under the least.
+  final double tideGraphMin;
+  final double tideGraphShare;
   final double tideEventText;
 
   /// The height or speed now, large, and its unit, in the tide sheet.

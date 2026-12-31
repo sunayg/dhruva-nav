@@ -1454,23 +1454,19 @@ void main() {
             expect(find.byType(DraggableScrollableSheet), findsNothing);
             expect(find.byKey(const Key('tideSidePanel')), findsNothing);
             final half = tester.getRect(chartPanel);
-            // The page's half: the panel ends above the foot of the page.
-            expect(half.height, closeTo(731 / 2, 40));
+            // Above half the page where the curve needs it, never over all.
+            expect(half.height, greaterThan(731 / 2 - 40));
+            expect(half.height, lessThan(731));
             final mob = find.byKey(const Key('mobButton'));
             expect(mob, findsOneWidget);
             expect(mob.hitTestable(), findsOneWidget);
 
             final curve = find.byKey(const Key('tideGraph'));
-            // At half it is below the fold: the list scrolls to it.
-            await tester.scrollUntilVisible(
-              curve,
-              80,
-              scrollable: find
-                  .descendant(of: chartPanel, matching: find.byType(Scrollable))
-                  .first,
+            expect(
+              tester.getRect(curve).bottom,
+              lessThanOrEqualTo(half.bottom),
+              reason: 'in view as it opens',
             );
-            await tester.ensureVisible(curve);
-            await tester.pumpAndSettle();
             // A sideways drag on the curve moves neither panel nor chart,
             // and asks for no other time.
             final centre = map.camera.center;

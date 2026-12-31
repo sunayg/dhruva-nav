@@ -32,6 +32,7 @@ class ChartPanelEntry<T> {
     this.start = PanelHeight.half,
     this.lowest = PanelHeight.low,
     this.keepFree = 0,
+    this.sideWidth = 0,
     this.onCovers,
   });
 
@@ -61,6 +62,9 @@ class ChartPanelEntry<T> {
   /// The share of the page a full panel leaves to the chart, for a page that
   /// is worked with the chart.
   final double keepFree;
+
+  /// The least width beside the chart, for a body in two columns.
+  final double sideWidth;
 
   /// Told the part of the screen the panel covers, when that changes.
   final void Function(Rect panel)? onCovers;
@@ -233,6 +237,7 @@ class ChartPanelScope extends InheritedWidget {
     required this.canGoBack,
     required this._panel,
     required this._bodyRoom,
+    required this.fullRoom,
     required super.child,
   });
 
@@ -248,6 +253,9 @@ class ChartPanelScope extends InheritedWidget {
 
   /// The height a hidden body is laid out at, so it keeps its place.
   final double _bodyRoom;
+
+  /// The height under the header and above the system's bar at full.
+  final double fullRoom;
 
   static ChartPanelScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<ChartPanelScope>();
@@ -266,6 +274,7 @@ class ChartPanelScope extends InheritedWidget {
       isLow != old.isLow ||
       canGoBack != old.canGoBack ||
       _bodyRoom != old._bodyRoom ||
+      fullRoom != old.fullRoom ||
       controller != old.controller;
 }
 
@@ -401,6 +410,7 @@ class _ChartPanelState extends State<ChartPanel> {
       rider: widget.rider == null ? 0 : _riderHeight,
       keep: top.keep,
       keepFree: top.keepFree,
+      sideWidth: top.entry.sideWidth,
     );
     final state = _panel.height;
     final target =
@@ -647,6 +657,7 @@ class _ChartPanelState extends State<ChartPanel> {
               sizes.tapFloor,
               size.half - chrome - safe.bottom,
             ),
+            fullRoom: math.max(0, size.full - chrome - safe.bottom),
             child: LayoutBuilder(
               builder: (context, box) {
                 final height = math.max(box.maxHeight, need);
@@ -942,6 +953,7 @@ class _PageBody extends StatelessWidget {
         canGoBack: index > 0,
         panel: panel,
         bodyRoom: scope._bodyRoom,
+        fullRoom: scope.fullRoom,
         child: LayoutBuilder(
           builder: (context, box) => Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
