@@ -232,8 +232,8 @@ class ChartImportProgressScreen extends StatefulWidget {
   final EngineApi api;
   final ChartImportController controller;
 
-  /// Opens Problem files from a result that names files that can't be read
-  /// or charts that are withdrawn. No button without it.
+  /// Opens Problem files from a result with files that can't be read. No
+  /// button without it.
   final VoidCallback? onProblemFiles;
 
   @override
@@ -412,7 +412,6 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
         final files = result?.files ?? 0;
         final charts = result?.charts;
         final unreadable = result?.unreadable ?? 0;
-        final withdrawn = result?.cancelled ?? 0;
         // Without a report the files are all there is to count.
         final added = switch (charts) {
           null => files == 1 ? '1 file' : '$files files',
@@ -423,7 +422,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
         final lines = [
           if (added != null)
             ('importResult', '$added, ${formatBytes(result?.bytes ?? 0)} added')
-          else if (unreadable == 0 && withdrawn == 0)
+          else if (unreadable == 0)
             (
               'importNoCharts',
               files == 1
@@ -438,13 +437,6 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
                 _ when unreadable == 1 => '1 file can’t be read.',
                 _ => '$unreadable files can’t be read.',
               },
-            ),
-          if (withdrawn > 0)
-            (
-              'importCancelledCharts',
-              withdrawn == 1
-                  ? '1 chart is withdrawn by its maker.'
-                  : '$withdrawn charts are withdrawn by their makers.',
             ),
         ];
         final problems = widget.onProblemFiles;
@@ -462,7 +454,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
                 Text(line, key: Key(key), style: text.titleMedium),
               ],
               SizedBox(height: sizes.sectionGap),
-              if ((unreadable > 0 || withdrawn > 0) && problems != null) ...[
+              if (unreadable > 0 && problems != null) ...[
                 OutlinedButton(
                   key: const Key('importProblemsButton'),
                   style: OutlinedButton.styleFrom(

@@ -530,16 +530,14 @@ void main() {
       String? result,
       String? noCharts,
       String? unreadable,
-      String? cancelled,
     }) {
       expect(find.text(heading), findsOneWidget);
       expect(textOf('importResult'), result);
       expect(textOf('importNoCharts'), noCharts);
       expect(textOf('importUnreadable'), unreadable);
-      expect(textOf('importCancelledCharts'), cancelled);
       expect(
         find.byKey(const Key('importProblemsButton')),
-        unreadable == null && cancelled == null ? findsNothing : findsOneWidget,
+        unreadable == null ? findsNothing : findsOneWidget,
       );
       expect(find.byKey(const Key('importDoneButton')), findsOneWidget);
     }
@@ -598,30 +596,15 @@ void main() {
           );
         });
 
-        testWidgets('one withdrawn chart', (tester) async {
+        testWidgets('a withdrawn chart is not one that can’t be read', (
+          tester,
+        ) async {
           await done(
             tester,
             density: density,
             report: report(charts: 1, cancelled: 1),
           );
-          expectPage(
-            'Import done',
-            result: '1 chart, 60 MB added',
-            cancelled: '1 chart is withdrawn by its maker.',
-          );
-        });
-
-        testWidgets('two withdrawn charts', (tester) async {
-          await done(
-            tester,
-            density: density,
-            report: report(charts: 2, cancelled: 2),
-          );
-          expectPage(
-            'Import done',
-            result: '2 charts, 60 MB added',
-            cancelled: '2 charts are withdrawn by their makers.',
-          );
+          expectPage('Import done', result: '1 chart, 60 MB added');
         });
 
         testWidgets('no report', (tester) async {
