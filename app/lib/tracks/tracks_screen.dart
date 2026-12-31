@@ -9,6 +9,7 @@ import '../engine/engine_api.dart';
 import '../gpx/gpx_actions.dart';
 import '../layout/sidebar.dart';
 import '../map/bounds.dart';
+import '../marks/mark_here.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/instrument_strip.dart';
 import '../theme.dart';
@@ -20,6 +21,20 @@ String durationText(int ms) {
   final min = ms < 0 ? 0 : ms ~/ 60000;
   if (min < 60) return '$min min';
   return '${min ~/ 60} h ${min % 60} min';
+}
+
+final _mobName = RegExp(r'^MOB (\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)Z$');
+
+/// A track's name as shown. The engine names a man overboard's track in
+/// UTC ("MOB 2026-12-31 07:11Z"): that one is said in local time, in the
+/// form other tracks have. The stored name stays; any other name, a typed
+/// one too, is shown as it is.
+String trackName(String stored) {
+  final m = _mobName.firstMatch(stored);
+  if (m == null) return stored;
+  final at = [for (var i = 1; i <= 5; i++) int.parse(m.group(i)!)];
+  final utc = DateTime.utc(at[0], at[1], at[2], at[3], at[4]);
+  return 'MOB ${stampText(utc.toLocal())}';
 }
 
 /// Recorded tracks as quiet rows: name, length and time; a row opens to its
@@ -179,13 +194,14 @@ class _TracksScreenState extends State<TracksScreen> {
     }
   }
 
-  /// The rows: the recording track first.
+  /// The rows: the recording track first, then the newest.
   List<TrackSummaryDto> get _rows {
     final rec = _recording;
-    if (rec == null) return _tracks;
+    final newest = [..._tracks]
+      ..sort((a, b) => b.startedMs.compareTo(a.startedMs));
     return [
-      ..._tracks.where((t) => t.id == rec),
-      ..._tracks.where((t) => t.id != rec),
+      ...newest.where((t) => t.id == rec),
+      ...newest.where((t) => t.id != rec),
     ];
   }
 
@@ -250,9 +266,11 @@ class _TracksScreenState extends State<TracksScreen> {
     final name = (await askText(
       context,
       title: 'Rename track',
-      initial: t.name,
+      initial: trackName(t.name),
     ))?.trim();
-    if (name == null || name.isEmpty || name == t.name || !mounted) return;
+    if (name == null || name.isEmpty || !mounted) return;
+    // Unchanged: the stored name is not rewritten.
+    if (name == t.name || name == trackName(t.name)) return;
     try {
       await widget.api.renameTrack(t.id, name);
     } on BridgeError catch (e) {
@@ -269,8 +287,8 @@ class _TracksScreenState extends State<TracksScreen> {
       context,
       title: 'Delete track?',
       body: recording
-          ? 'Stop recording and delete ${t.name}?'
-          : '"${t.name}" will be deleted. This cannot be undone.',
+          ? 'Stop recording and delete ${trackName(t.name)}?'
+          : '"${trackName(t.name)}" will be deleted. This cannot be undone.',
     );
     if (!ok || !mounted) return;
     try {
@@ -392,7 +410,7 @@ class _TracksScreenState extends State<TracksScreen> {
               '${ended == null ? '' : ' · ${durationText((ended - t.startedMs).toInt())}'}';
           return QuietRow(
             key: Key('trackRow_${t.id}'),
-            title: t.name,
+            title: trackName(t.name),
             detailLead: t.id == _recording
                 ? recordingText(
                     widget.recordingState?.value ?? RecordingState.recording,
@@ -421,7 +439,7 @@ class _TracksScreenState extends State<TracksScreen> {
                     routes: const [],
                     tracks: [t.id],
                   ),
-                  fileName: gpxExportName(t.name),
+                  fileName: gpxExportName(trackName(t.name)),
                 ),
               ),
             ],
