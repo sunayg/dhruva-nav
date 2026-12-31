@@ -38,6 +38,10 @@ UiNodeDto? viewAreaNode(UiNodeDto tree) {
   return null;
 }
 
+/// Whether a panel has an area item at all, greyed out or not.
+bool hasViewArea(UiNodeDto tree) =>
+    isViewArea(tree) || tree.children.any(hasViewArea);
+
 /// Where the camera's centre goes for [target] to be [fromTarget] away from
 /// the middle of the chart, at [zoom].
 LatLng _centreFor(Crs crs, LatLng target, double zoom, Offset fromTarget) {
