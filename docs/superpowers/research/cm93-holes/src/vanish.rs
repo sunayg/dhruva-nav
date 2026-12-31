@@ -103,7 +103,7 @@ fn coarse(file: &CellFile, index: &Index, cache: &mut Cache, dict: &Dictionary) 
         }
         for finer in [Level::E, Level::F, Level::G] {
             if finer > file.level {
-                let date = &cell.cell.issue_date;
+                let date = &chart_date(&cell, points[points.len() / 2]);
                 pair(
                     &mut out, f, &points, file.level, date, finer, index, cache, dict,
                 );
@@ -136,7 +136,8 @@ fn pair(
     let mut n: Vec<Class> = Vec::new();
     // The shallowest DRVAL1 of the deep water found, for the examples.
     let mut deep_m = f64::INFINITY;
-    // The latest edition date of the finer cells.
+    // The nearest danger of the finer cells, and their latest chart date.
+    let mut near_m = f64::INFINITY;
     let mut to_date = String::new();
     for &p in points {
         let key = (to, cell_index(p.lat, p.lon, to));
@@ -158,9 +159,8 @@ fn pair(
             continue;
         }
         for c in &holding {
-            if c.cell.issue_date > to_date {
-                to_date.clone_from(&c.cell.issue_date);
-            }
+            to_date = to_date.max(chart_date(c, p));
+            near_m = near_m.min(nearest_danger_m(c, p));
         }
         let (class, depth) = classify(&holding, p);
         if class == Class::Deep {
@@ -200,12 +200,64 @@ fn pair(
         "dates (VALSOU <= {SAFETY_M} m): {verdict}: {}",
         compare(from_date, &to_date)
     ));
+    if verdict != "covered" {
+        let near = match near_m {
+            m if m <= 250.0 => "within 250 m",
+            m if m <= 500.0 => "within 500 m",
+            m if m <= LOOK_M => "within 1000 m",
+            _ => "none within 1000 m",
+        };
+        out.add(format!(
+            "finer chart's nearest danger (VALSOU <= {SAFETY_M} m): {verdict}: {near}"
+        ));
+    }
     if verdict == "DEEPER WATER, no danger" && out.examples.len() < EXAMPLES {
         let p = points[points.len() / 2];
         out.examples.push(format!(
             "{:.5} {:.5} {levels} VALSOU {valsou} finer DRVAL1 {deep_m} dates {from_date} -> {to_date}",
             p.lat, p.lon
         ));
+    }
+}
+
+/// The paper chart's date (`_dgdat`, `YYYYMMDD`) of the coverage area of
+/// `c` that holds `p`; empty when not given. `RECDAT` is mostly the day the
+/// set was put together.
+fn chart_date(c: &PreparedCell, p: LatLon) -> String {
+    c.cell
+        .features
+        .iter()
+        .filter(|f| f.class == "M_COVR" && covers(f, p))
+        .filter_map(|f| f.attrs.get("_dgdat"))
+        .max()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// How far a finer chart's danger is looked for.
+const LOOK_M: f64 = 1000.0;
+
+/// Metres from `p` to the nearest danger of `c`, of any kind.
+fn nearest_danger_m(c: &PreparedCell, p: LatLon) -> f64 {
+    c.features_in(&round(p, LOOK_M))
+        .filter(|f| is_danger(&f.class))
+        .map(|f| match &f.geometry {
+            Geometry::Area(_) if covers(f, p) => 0.0,
+            Geometry::Area(rings) => to_lines_m(rings.iter().map(Vec::as_slice), p),
+            _ => distance_m(f, p),
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The box `m` metres round `p`.
+fn round(p: LatLon, m: f64) -> Bounds {
+    let dlat = m / (60.0 * M_PER_NM);
+    let dlon = dlat / p.lat.to_radians().cos().max(0.01);
+    Bounds {
+        south: p.lat - dlat,
+        west: norm_lon(p.lon - dlon),
+        north: p.lat + dlat,
+        east: norm_lon(p.lon + dlon),
     }
 }
 
@@ -224,14 +276,7 @@ fn compare(coarse: &str, fine: &str) -> &'static str {
 /// What the finer cells holding `p` show there, the most telling first, and
 /// the shallowest DRVAL1 of the water there.
 fn classify(cells: &[&PreparedCell], p: LatLon) -> (Class, f64) {
-    let dlat = NEAR_M / (60.0 * M_PER_NM);
-    let dlon = dlat / p.lat.to_radians().cos().max(0.01);
-    let near = Bounds {
-        south: p.lat - dlat,
-        west: norm_lon(p.lon - dlon),
-        north: p.lat + dlat,
-        east: norm_lon(p.lon + dlon),
-    };
+    let near = round(p, NEAR_M);
     let around: Vec<&Feature> = cells.iter().flat_map(|c| c.features_in(&near)).collect();
     let holding: Vec<&Feature> = around.iter().copied().filter(|f| covers(f, p)).collect();
     let water: Vec<f64> = holding
@@ -269,31 +314,32 @@ fn classify(cells: &[&PreparedCell], p: LatLon) -> (Class, f64) {
 fn distance_m(f: &Feature, p: LatLon) -> f64 {
     match &f.geometry {
         Geometry::Point(q) => distance_nm(p, *q) * M_PER_NM,
-        Geometry::Line(parts) => {
-            // Flat, in metres round `p`.
-            let cos = p.lat.to_radians().cos();
-            let flat = |q: LatLon| {
-                (
-                    norm_lon(q.lon - p.lon) * cos * 60.0 * M_PER_NM,
-                    (q.lat - p.lat) * 60.0 * M_PER_NM,
-                )
-            };
-            parts
-                .iter()
-                .flat_map(|l| l.windows(2))
-                .map(|w| {
-                    let (a, b) = (flat(w[0]), flat(w[1]));
-                    let d = (b.0 - a.0, b.1 - a.1);
-                    let len2 = d.0 * d.0 + d.1 * d.1;
-                    let t = if len2 > 0.0 {
-                        (-(a.0 * d.0 + a.1 * d.1) / len2).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    (a.0 + t * d.0).hypot(a.1 + t * d.1)
-                })
-                .fold(f64::INFINITY, f64::min)
-        }
+        Geometry::Line(parts) => to_lines_m(parts.iter().map(Vec::as_slice), p),
         _ => f64::INFINITY,
     }
+}
+
+/// Metres from `p` to the nearest of `lines`, flat round `p`.
+fn to_lines_m<'a>(lines: impl Iterator<Item = &'a [LatLon]>, p: LatLon) -> f64 {
+    let cos = p.lat.to_radians().cos();
+    let flat = |q: LatLon| {
+        (
+            norm_lon(q.lon - p.lon) * cos * 60.0 * M_PER_NM,
+            (q.lat - p.lat) * 60.0 * M_PER_NM,
+        )
+    };
+    lines
+        .flat_map(|l| l.windows(2))
+        .map(|w| {
+            let (a, b) = (flat(w[0]), flat(w[1]));
+            let d = (b.0 - a.0, b.1 - a.1);
+            let len2 = d.0 * d.0 + d.1 * d.1;
+            let t = if len2 > 0.0 {
+                (-(a.0 * d.0 + a.1 * d.1) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (a.0 + t * d.0).hypot(a.1 + t * d.1)
+        })
+        .fold(f64::INFINITY, f64::min)
 }
