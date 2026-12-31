@@ -4,20 +4,28 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
 import '../widgets/clear_dialog.dart';
+import '../widgets/page_ink.dart';
 
 /// A boxed message on a Settings page.
-Widget settingsNotice(ThemeData theme, String text, {Key? key}) => Container(
-  key: key,
-  margin: const EdgeInsets.symmetric(vertical: 8),
-  padding: const EdgeInsets.all(16),
-  decoration: BoxDecoration(
-    border: Border.all(color: theme.colorScheme.primary, width: 3),
-    borderRadius: BorderRadius.circular(8),
-  ),
-  child: Text(text, style: theme.textTheme.titleMedium),
-);
+Widget settingsNotice(ThemeData theme, String text, {Key? key}) {
+  final sizes = theme.extension<DhruvaSizes>() ?? DhruvaSizes.comfortable;
+  return Container(
+    key: key,
+    margin: EdgeInsets.symmetric(vertical: sizes.gapSmall),
+    padding: EdgeInsets.all(sizes.noticePad),
+    decoration: BoxDecoration(
+      border: Border.all(
+        color: theme.colorScheme.primary,
+        width: sizes.noticeBorder,
+      ),
+      borderRadius: BorderRadius.circular(sizes.noticeRadius),
+    ),
+    child: Text(text, style: sizes.rowDetail(theme.textTheme)),
+  );
+}
 
-/// A row with a title, an optional line under it and a switch.
+/// A row with a title, an optional line under it and a switch. It stands on
+/// the page's margin.
 Widget settingsSwitchRow(
   BuildContext context,
   ThemeData theme, {
@@ -26,31 +34,35 @@ Widget settingsSwitchRow(
   String? subtitle,
   required bool value,
   required ValueChanged<bool>? onChanged,
-}) => InkWell(
-  onTap: onChanged == null ? null : () => onChanged(!value),
-  child: ConstrainedBox(
-    constraints: BoxConstraints(minHeight: DhruvaSizes.of(context).tile),
-    child: Row(
-      children: [
-        Expanded(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: theme.textTheme.titleLarge),
-                if (subtitle != null)
-                  Text(subtitle, style: theme.textTheme.bodyLarge),
-              ],
+}) {
+  final sizes = DhruvaSizes.of(context);
+  return PageInk(
+    reach: sizes.pagePad,
+    onTap: onChanged == null ? null : () => onChanged(!value),
+    child: ConstrainedBox(
+      constraints: BoxConstraints(minHeight: sizes.tile),
+      child: Row(
+        children: [
+          Expanded(
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: sizes.rowTitle(theme.textTheme)),
+                  if (subtitle != null)
+                    Text(subtitle, style: sizes.rowDetail(theme.textTheme)),
+                ],
+              ),
             ),
           ),
-        ),
-        const SizedBox(width: 16),
-        Switch(key: switchKey, value: value, onChanged: onChanged),
-      ],
+          SizedBox(width: sizes.gapLarge),
+          Switch(key: switchKey, value: value, onChanged: onChanged),
+        ],
+      ),
     ),
-  ),
-);
+  );
+}
 
 /// A button of the least button size.
 Widget settingsSmallButton(
@@ -166,7 +178,7 @@ class SettingsRow extends StatelessWidget {
         constraints: BoxConstraints(minHeight: sizes.tile),
         child: Padding(
           padding: EdgeInsets.symmetric(
-            horizontal: sizes.pagePad + 8,
+            horizontal: sizes.pagePad,
             vertical: sizes.gapSmall,
           ),
           child: Row(
@@ -176,10 +188,12 @@ class SettingsRow extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: theme.textTheme.titleLarge),
+                    Text(title, style: sizes.rowTitle(theme.textTheme)),
                     if (line != null)
                       DefaultTextStyle(
-                        style: theme.textTheme.bodyLarge ?? const TextStyle(),
+                        style:
+                            sizes.rowDetail(theme.textTheme) ??
+                            const TextStyle(),
                         child: line!,
                       ),
                   ],

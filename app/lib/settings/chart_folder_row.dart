@@ -45,14 +45,16 @@ class ChartFolderRow extends StatelessWidget {
       constraints: BoxConstraints(minHeight: sizes.tile),
       child: Padding(
         padding: EdgeInsets.only(
-          left: sizes.pagePad + 8,
+          left: sizes.pagePad,
           right: sizes.gapSmall,
           top: sizes.gapSmall,
           bottom: sizes.gapSmall,
         ),
         child: Row(
           children: [
-            Expanded(child: Text(title, style: theme.textTheme.titleLarge)),
+            Expanded(
+              child: Text(title, style: sizes.rowTitle(theme.textTheme)),
+            ),
             SizedBox(
               width: sizes.button,
               height: sizes.button,

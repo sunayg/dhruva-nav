@@ -240,7 +240,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
             for (final c in set.charts)
               if (c.name.toLowerCase().contains(query)) c,
           ];
-    final side = EdgeInsets.symmetric(horizontal: sizes.pagePad + 8);
+    final side = EdgeInsets.symmetric(horizontal: sizes.pagePad);
     final n = set.charts.length;
     return CustomScrollView(
       slivers: [
@@ -254,20 +254,20 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                     ? set.from
                     : '${set.from} · ${formatBytes(set.bytes!.toInt())}',
                 key: const Key('folderSource'),
-                style: text.bodyLarge,
+                style: sizes.rowDetail(text),
               ),
               if (_twin)
                 Text(
                   set.path,
                   key: const Key('folderPath'),
-                  style: text.bodyMedium,
+                  style: sizes.rowDetail(text),
                 ),
               SizedBox(height: sizes.gap),
               _actions(context, set),
               SizedBox(height: sizes.sectionGap),
               Text(
                 n == 1 ? '1 chart' : '$n charts',
-                style: text.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                style: sizes.sectionTitle(text),
               ),
               if (many)
                 Padding(
@@ -285,7 +285,10 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
               if (query.isNotEmpty && shown.isEmpty)
                 Padding(
                   padding: EdgeInsets.only(top: sizes.gap),
-                  child: Text('No chart by that name.', style: text.bodyLarge),
+                  child: Text(
+                    'No chart by that name.',
+                    style: sizes.rowDetail(text),
+                  ),
                 ),
             ],
           ),

@@ -52,17 +52,17 @@ class _AboutPageState extends State<AboutPage> {
           Text(
             appName,
             key: const Key('aboutSection'),
-            style: theme.textTheme.titleLarge,
+            style: sizes.rowTitle(theme.textTheme),
           ),
           FutureBuilder<String>(
             future: _version,
             builder: (context, snap) => Text(
               snap.hasData ? 'Version ${snap.data}' : '',
-              style: theme.textTheme.bodyLarge,
+              style: sizes.rowDetail(theme.textTheme),
             ),
           ),
           SizedBox(height: sizes.gap),
-          Text(licenceLine, style: theme.textTheme.bodyLarge),
+          Text(licenceLine, style: sizes.rowDetail(theme.textTheme)),
           SizedBox(height: sizes.sectionGap),
           Container(
             padding: EdgeInsets.all(sizes.noticePad),
@@ -75,9 +75,7 @@ class _AboutPageState extends State<AboutPage> {
             ),
             child: Text(
               notForNavigation,
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w900,
-              ),
+              style: sizes.sectionTitle(theme.textTheme),
             ),
           ),
           SizedBox(height: sizes.sectionGap),
@@ -95,7 +93,7 @@ class _AboutPageState extends State<AboutPage> {
                 ])
                   Padding(
                     padding: EdgeInsets.only(bottom: sizes.gap),
-                    child: Text(c, style: theme.textTheme.bodyLarge),
+                    child: Text(c, style: sizes.rowDetail(theme.textTheme)),
                   ),
               ],
             ),

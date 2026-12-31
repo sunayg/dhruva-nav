@@ -346,13 +346,13 @@ class _TracksScreenState extends State<TracksScreen> {
             child: Text(
               'Start track needs GPS.',
               textAlign: TextAlign.center,
-              style: text.bodyMedium,
+              style: sizes.rowDetail(text),
             ),
           ),
         if (_error != null && !_down)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-            child: Text(_error!, style: text.titleMedium),
+            child: Text(_error!, style: sizes.rowDetail(text)),
           ),
       ],
     );
@@ -377,11 +377,11 @@ class _TracksScreenState extends State<TracksScreen> {
         top: top,
         empty: Text(
           _down ? notAvailable : 'No tracks yet',
-          style: text.titleLarge,
+          style: sizes.rowTitle(text),
         ),
-        padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+        padding: QuietRow.listPadding(sizes),
         itemCount: _down ? 0 : rows.length,
-        separatorBuilder: (_, _) => const Divider(),
+        separatorBuilder: (_, _) => QuietRow.separator(sizes),
         itemBuilder: (context, i) {
           final t = rows[i];
           final shown = t.id == _shownId;

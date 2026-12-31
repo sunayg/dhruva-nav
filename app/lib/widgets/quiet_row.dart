@@ -43,6 +43,15 @@ class QuietRow extends StatelessWidget {
     this.more = const [],
   }) : super(key: key);
 
+  /// The padding of a list of quiet rows: a row's own words then stand on
+  /// the page's margin, and its grey reaches past them.
+  static EdgeInsets listPadding(DhruvaSizes sizes) =>
+      EdgeInsets.symmetric(horizontal: sizes.pagePad - sizes.gap);
+
+  /// The line between two quiet rows, from margin to margin.
+  static Widget separator(DhruvaSizes sizes) =>
+      Divider(indent: sizes.gap, endIndent: sizes.gap);
+
   final Widget? leading;
   final String title;
 

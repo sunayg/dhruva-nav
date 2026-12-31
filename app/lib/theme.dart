@@ -338,6 +338,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.anchorText,
     required this.anchorSmallText,
     required this.soundStripMin,
+    required this.sliderThumbRadius,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -468,6 +469,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorText: 20,
     anchorSmallText: 16,
     soundStripMin: 72,
+    sliderThumbRadius: 10,
   );
 
   static const compact = DhruvaSizes._(
@@ -598,6 +600,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorText: 18,
     anchorSmallText: 14,
     soundStripMin: 72,
+    sliderThumbRadius: 10,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -921,6 +924,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double anchorText;
   final double anchorSmallText;
 
+  /// A slider's knob, from its middle to its edge: the padding that puts
+  /// the knob on the page's margin at the ends.
+  final double sliderThumbRadius;
+
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
 
@@ -931,6 +938,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   TextStyle? pageTitle(TextTheme t) =>
       isCompact ? t.titleLarge : t.headlineMedium;
+
+  /// The heading over a part of a page: bold, between the page's title and
+  /// a row, the same on every page.
+  TextStyle? sectionTitle(TextTheme t) =>
+      (isCompact ? t.titleMedium?.copyWith(fontSize: 18) : t.headlineSmall)
+          ?.copyWith(fontWeight: FontWeight.w800);
 
   /// The main line of a list row (a chart group, a chart).
   TextStyle? rowTitle(TextTheme t) => isCompact ? t.titleMedium : t.titleLarge;

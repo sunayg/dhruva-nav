@@ -154,9 +154,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    final heading = theme.textTheme.titleLarge?.copyWith(
-      fontWeight: FontWeight.w800,
-    );
+    final heading = sizes.sectionTitle(theme.textTheme);
     final users = [
       for (final s in _sources)
         if (!s.builtin) s,
@@ -316,7 +314,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
           ),
           borderRadius: BorderRadius.circular(sizes.noticeRadius),
         ),
-        child: Text(text, style: theme.textTheme.titleMedium),
+        child: Text(text, style: sizes.rowDetail(theme.textTheme)),
       );
 
   Widget _row(

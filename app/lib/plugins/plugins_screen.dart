@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../settings/settings_platform.dart';
 import '../theme.dart';
+import '../widgets/page_ink.dart';
 import '../widgets/dhruva_page.dart';
 import 'install_screen.dart';
 import 'plugin_icon.dart';
@@ -245,7 +246,8 @@ class _PluginsScreenState extends State<PluginsScreen> {
     final row = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        InkWell(
+        PageInk(
+          reach: sizes.pagePad,
           key: Key('pluginRow_${p.id}'),
           onTap: () => Navigator.of(context).push(
             MaterialPageRoute<void>(
