@@ -358,6 +358,20 @@ impl Panels {
             .map(|e| e.tree.clone())
     }
 
+    /// Whether the root of this panel's tree says that the plugin's drawing
+    /// goes with the panel (hint `on-chart` = `while-open`). `None`: there
+    /// is no tree.
+    pub(super) fn goes_with_panel(&self, plugin: &str, panel: &str) -> Option<bool> {
+        lock(&self.m)
+            .get(&(plugin.to_string(), panel.to_string()))
+            .map(|e| {
+                e.tree
+                    .hints
+                    .iter()
+                    .any(|(k, v)| k == "on-chart" && v == "while-open")
+            })
+    }
+
     /// Every list with a `chart` hint that can be picked from: not greyed
     /// out, and in nothing that is.
     pub(super) fn chart_lists(&self) -> Vec<ChartList> {

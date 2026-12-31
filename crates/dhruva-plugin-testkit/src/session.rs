@@ -266,7 +266,9 @@ impl Shared {
             }
             Request::UpdateNode { panel, node } => {
                 let mut p = lock(&self.published);
-                p.warnings.extend(checks::unknown_hints(&panel, &node));
+                let is_root = p.panels.get(&panel).is_some_and(|r| r.id == node.id);
+                p.warnings
+                    .extend(checks::unknown_hints_in(&panel, &node, is_root));
                 let replaced = p
                     .panels
                     .get_mut(&panel)

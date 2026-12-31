@@ -2248,3 +2248,187 @@ fn places_to_drag_are_those_of_a_shown_layer() {
     });
     assert_eq!(r.engine.plugin_places(), vec![]);
 }
+
+// ------------------------------------ drawing that goes with a panel
+
+/// `main`'s tree with a list and a place, both drawn by `lines`. `goes`:
+/// the root says that the drawing goes with the panel.
+fn set_main(r: &Rig, h: &FakeHost, goes: bool) {
+    let mut tree = UiNode::new(
+        "root",
+        UiKind::Column,
+        vec![
+            list_of(&["low", "high"], Some(LINES)),
+            position("from", Some((10.0, 20.0)), Some(LINES)),
+        ],
+    );
+    if goes {
+        tree.hints = vec![("on-chart".into(), "while-open".into())];
+    }
+    r.ask(
+        h,
+        A,
+        Request::SetPanel {
+            panel: "main".into(),
+            tree,
+        },
+    )
+    .unwrap();
+}
+
+/// A rig with two timed tracks on the chart.
+fn timed_tracks() -> (Rig, FakeHost) {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    let now = r.now_ms();
+    let tracks = two_tracks()
+        .into_iter()
+        .map(|f| (f, now - 3_600_000, now + 3_600_000))
+        .collect();
+    r.set_timed_layer(&h, A, LINES, tracks).unwrap();
+    (r, h)
+}
+
+/// Everything of A that the chart would draw or take a tap on: all there,
+/// or none of it.
+fn assert_on_chart(r: &Rig, on: bool, when: &str) {
+    let (x, y, _, _) = tile_at(10.0, 20.5, 8);
+    assert_eq!(r.engine.plugin_on_chart(A), on, "{when}");
+    assert_eq!(r.tile(A, LINES, 8, x, y).is_some(), on, "tile, {when}");
+    assert_eq!(!r.engine.plugin_places().is_empty(), on, "places, {when}");
+    assert_eq!(pick(r, 10.0, 20.5).is_some(), on, "pick, {when}");
+    assert_eq!(
+        !r.engine.plugin_time_steps().is_empty(),
+        on,
+        "steps, {when}"
+    );
+}
+
+fn layer_events(r: &Rig, rx: &std::sync::mpsc::Receiver<dhruva_engine::EngineEvent>) -> usize {
+    r.advance_ms(1000);
+    changed(rx)
+}
+
+#[test]
+fn drawing_with_the_hint_is_there_only_while_the_panel_is_open() {
+    let (r, h) = timed_tracks();
+    set_main(&r, &h, true);
+    assert!(r.engine.plugin_goes_with_panel(A));
+    assert!(r.engine.plugin_shown(A), "the person has no switch to set");
+    assert_on_chart(&r, false, "closed");
+
+    let rx = r.engine.subscribe();
+    r.engine.set_open_plugin_panel(Some(A));
+    assert_on_chart(&r, true, "open");
+    assert_eq!(layer_events(&r, &rx), 1, "told once");
+    r.engine.set_open_plugin_panel(Some(A));
+    assert_eq!(layer_events(&r, &rx), 0, "nothing changed");
+
+    r.engine.set_open_plugin_panel(Some("org.other"));
+    assert_on_chart(&r, false, "another plugin's panel");
+    assert_eq!(layer_events(&r, &rx), 1);
+    r.engine.set_open_plugin_panel(None);
+    assert_eq!(layer_events(&r, &rx), 0, "it was off already");
+
+    r.engine.set_open_plugin_panel(Some(A));
+    assert_eq!(layer_events(&r, &rx), 1);
+    r.engine.set_open_plugin_panel(None);
+    assert_on_chart(&r, false, "closed again");
+    assert_eq!(layer_events(&r, &rx), 1);
+}
+
+#[test]
+fn a_hint_that_arrives_hides_and_one_that_goes_gives_back_the_switch() {
+    let (r, h) = timed_tracks();
+    set_main(&r, &h, false);
+    assert_on_chart(&r, true, "no hint");
+    let rx = r.engine.subscribe();
+    set_main(&r, &h, true);
+    assert_on_chart(&r, false, "the hint arrived");
+    assert_eq!(layer_events(&r, &rx), 1);
+    set_main(&r, &h, true);
+    assert_eq!(layer_events(&r, &rx), 0, "the same again");
+    set_main(&r, &h, false);
+    assert!(!r.engine.plugin_goes_with_panel(A));
+    assert_on_chart(&r, true, "the hint went");
+    assert_eq!(layer_events(&r, &rx), 1);
+}
+
+/// A person who switched the plugin off before it asked to go with its
+/// panel has no switch any more to turn it back on.
+#[test]
+fn an_old_switch_off_does_not_hide_it_while_open() {
+    let (r, h) = timed_tracks();
+    r.engine.set_plugin_shown(A, false).unwrap();
+    set_main(&r, &h, true);
+    assert!(r.engine.plugin_shown(A));
+    r.engine.set_open_plugin_panel(Some(A));
+    assert_on_chart(&r, true, "open");
+    set_main(&r, &h, false);
+    assert!(!r.engine.plugin_shown(A), "the switch is kept");
+    assert_on_chart(&r, false, "back to the switch");
+}
+
+/// The root may be replaced on its own.
+#[test]
+fn an_update_of_the_root_node_changes_the_hint() {
+    let (r, h) = timed_tracks();
+    set_main(&r, &h, true);
+    let node = UiNode::new("root", UiKind::Column, vec![]);
+    r.ask(
+        &h,
+        A,
+        Request::UpdateNode {
+            panel: "main".into(),
+            node,
+        },
+    )
+    .unwrap();
+    assert!(!r.engine.plugin_goes_with_panel(A));
+}
+
+#[test]
+fn without_the_hint_opening_and_closing_change_nothing() {
+    let (r, h) = timed_tracks();
+    set_main(&r, &h, false);
+    let rx = r.engine.subscribe();
+    for open in [Some(A), Some("org.other"), None] {
+        r.engine.set_open_plugin_panel(open);
+        assert_on_chart(&r, true, "open or closed");
+    }
+    assert_eq!(layer_events(&r, &rx), 0);
+}
+
+#[test]
+fn a_stopped_plugin_keeps_its_answer_and_an_uninstall_forgets_it() {
+    let (r, h) = timed_tracks();
+    set_main(&r, &h, true);
+    h.send(&FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Trap,
+        text: "boom".into(),
+    });
+    wait_until("stopped", || {
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    let (x, y, _, _) = tile_at(10.0, 20.5, 8);
+    assert!(r.engine.plugin_goes_with_panel(A));
+    assert!(
+        r.tile(A, LINES, 8, x, y).is_none(),
+        "its layer is held, closed"
+    );
+    r.engine.set_open_plugin_panel(Some(A));
+    assert!(r.tile(A, LINES, 8, x, y).is_some(), "open");
+    r.engine.plugin_remove(A).unwrap();
+    r.engine.plugins_barrier();
+    wait_until("forgotten", || !r.engine.plugin_goes_with_panel(A));
+}
+
+#[test]
+fn the_open_panel_can_be_told_with_no_plugins() {
+    let r = Rig::new(vec![]);
+    r.engine.set_open_plugin_panel(Some(A));
+    r.engine.set_open_plugin_panel(None);
+    assert!(r.engine.plugin_on_chart(A));
+    assert!(!r.engine.plugin_goes_with_panel(A));
+}

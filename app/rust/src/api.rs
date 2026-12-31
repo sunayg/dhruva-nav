@@ -6881,6 +6881,25 @@ impl DhruvaEngine {
         Ok(self.engine.set_plugin_shown(&plugin, on)?)
     }
 
+    /// Which plugin's panel the person has open (`None`: none).
+    #[frb(sync)]
+    pub fn set_open_plugin_panel(&self, plugin: Option<String>) {
+        self.engine.set_open_plugin_panel(plugin.as_deref());
+    }
+
+    /// Whether what a plugin draws is on the chart now.
+    #[frb(sync)]
+    pub fn plugin_on_chart(&self, plugin: String) -> bool {
+        self.engine.plugin_on_chart(&plugin)
+    }
+
+    /// Whether a plugin's drawing goes with its panel: it is drawn while
+    /// the panel is open, and has no switch of its own.
+    #[frb(sync)]
+    pub fn plugin_goes_with_panel(&self, plugin: String) -> bool {
+        self.engine.plugin_goes_with_panel(&plugin)
+    }
+
     /// The plugins whose shown fields have no data at `time_ms` for a place
     /// (the middle of the chart).
     #[frb(sync)]
