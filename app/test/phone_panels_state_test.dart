@@ -186,5 +186,15 @@ void main() {
         now,
       );
     });
+
+    testWidgets('a_removed_plugin_takes_its_panel_$n', (tester) async {
+      await start(tester, size);
+      await openPanel(tester);
+      expect(_panel, findsOneWidget);
+      api.pluginPanelList = const [];
+      await api.pluginRemove(_plugin);
+      await settle(tester);
+      expect(_panel, findsNothing);
+    });
   }
 }

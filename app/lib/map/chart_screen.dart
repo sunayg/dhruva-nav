@@ -3032,6 +3032,12 @@ class _ChartScreenState extends State<ChartScreen> {
         }
       });
       _pluginPageTick.value++;
+      // Removed: its panel goes. A stopped one is still a plugin, and its
+      // panel stays to say so.
+      if (_panelPlugin case final open?
+          when !infos.any((i) => i.id == open.plugin)) {
+        _closePanel();
+      }
       // Its area goes with it, or the chart would stay taken.
       final area = _viewArea;
       if (area != null &&
