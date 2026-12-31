@@ -386,6 +386,66 @@ class _ChartScreenState extends State<ChartScreen> {
           ) !=
           null;
 
+  // Back in the app, a fix is usually a moment away: only the "last one at"
+  // strip waits for it. Everything else goes by [_old] at once.
+  static const _resumeWait = Duration(seconds: 5);
+  static const _resumeWaitMost = Duration(seconds: 15);
+  Timer? _lastAtWait;
+
+  /// Runs from the first wait until a fix: leaving and coming back again
+  /// and again must not hide the strip without end.
+  Timer? _lastAtMost;
+  bool _lastAtSpent = false;
+
+  /// Out of sight since the last show, and whether it may wait then: not if
+  /// the position was old already when the app was left.
+  bool _away = false;
+  bool _mayWait = false;
+
+  bool get _waiting => _lastAtWait?.isActive ?? false;
+
+  /// The "last one at" strip shows. Never held while a MOB is active.
+  bool get _lastAtShown => _old && (widget.mob.active || !_waiting);
+
+  void _leftApp() {
+    if (!_away) {
+      _away = true;
+      _mayWait = _waiting || !_old;
+    }
+    widget.api.setForeground(false);
+  }
+
+  void _backInSight() {
+    if (!_away) return;
+    _away = false;
+    if (!_mayWait ||
+        _lastAtSpent ||
+        defaultTargetPlatform == TargetPlatform.linux) {
+      return;
+    }
+    if (_lastAtMost?.isActive != true) {
+      _lastAtMost = Timer(_resumeWaitMost, () {
+        _lastAtSpent = true;
+        _endWait();
+      });
+    }
+    _lastAtWait?.cancel();
+    _lastAtWait = Timer(_resumeWait, _endWait);
+    setState(() {});
+  }
+
+  void _endWait() {
+    _lastAtWait?.cancel();
+    if (mounted) setState(() {});
+  }
+
+  /// A fix came: nothing to wait for, and the next time starts afresh.
+  void _waitOver() {
+    _lastAtWait?.cancel();
+    _lastAtMost?.cancel();
+    _lastAtSpent = false;
+  }
+
   /// The GPS went off or came back, or the simulator started or stopped,
   /// maybe with no engine event: what is drawn from [_old] is built again.
   void _onGpsChanged() {
@@ -914,8 +974,10 @@ class _ChartScreenState extends State<ChartScreen> {
     // is only a lost focus (a desktop window), so it changes nothing.
     _lifecycle = AppLifecycleListener(
       onResume: () => widget.api.setForeground(true),
-      onHide: () => widget.api.setForeground(false),
-      onPause: () => widget.api.setForeground(false),
+      // Before the first frame back, so the strip does not flash.
+      onShow: _backInSight,
+      onHide: _leftApp,
+      onPause: _leftApp,
       onDetach: () => widget.api.setForeground(false),
     );
     _openedSub = widget.openedGpx?.listen(_importOpened);
@@ -1532,6 +1594,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _viewTimer?.cancel();
     _sub?.cancel();
     _lifecycle?.dispose();
+    _waitOver();
     _leaveAsked?.cancel();
     _openedSub?.cancel();
     _tides.dispose();
@@ -1610,6 +1673,7 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.fix:
         final f = e.fix;
         if (f == null) return;
+        _waitOver();
         setState(() {
           _fix = f;
           _positionOld = false;
@@ -5466,7 +5530,7 @@ class _ChartScreenState extends State<ChartScreen> {
             ? _openGpsSettings
             : widget.onTurnOnGps,
       )
-    else if (_old)
+    else if (_lastAtShown)
       GpsOffBanner.lastAt(formatFixTime(_fix!.timeMs)),
     if (widget.watch.restoreError != null)
       RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
@@ -5498,7 +5562,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _s52RestoreError,
       _s52SafetyM,
       _dataStoreError,
-      _old ? _fix!.timeMs : null,
+      _lastAtShown ? _fix!.timeMs : null,
     );
     if (_toldStrips == now) return;
     _toldStrips = now;
