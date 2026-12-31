@@ -4,6 +4,7 @@
 // main button, short choices as buttons, short times, quiet buttons and
 // arrows. General to any plugin.
 
+import 'package:dhruva/theme.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/panel_rows.dart';
 import 'package:dhruva/plugins/panel_view.dart';
@@ -454,11 +455,12 @@ void main() {
     ]);
     expect(find.byIcon(Icons.chevron_right), findsNWidgets(2));
     final row = tester.getRect(find.byKey(const Key('pickRow_a')));
-    // No room is kept for a tick.
-    expect(tester.getRect(find.text('a')).left, closeTo(row.left, 0.5));
+    // No room is kept for a tick: only what the grey reaches past the words.
+    final past = DhruvaSizes.of(tester.element(find.text('a'))).gapSmall;
+    expect(tester.getRect(find.text('a')).left, closeTo(row.left + past, 0.5));
     expect(
       tester.getRect(find.byIcon(Icons.chevron_right).first).right,
-      closeTo(row.right, 0.5),
+      closeTo(row.right - past, 0.5),
     );
     await close(tester);
   });
