@@ -650,6 +650,8 @@ class PanelRows extends StatelessWidget {
     );
   }
 
+  static const _warningIcon = Icons.warning_amber;
+
   /// What a board's row says under its figures: " · " between, and the last
   /// words of a warning row marked and in [caution].
   InlineSpan _boardRest(List<UiCellDto> rest, bool warning, Color caution) {
@@ -661,9 +663,16 @@ class PanelRows extends StatelessWidget {
           ctx.line(rest.sublist(0, rest.length - 1), caution),
           const TextSpan(text: ' · '),
         ],
+        // The app's own icon: ⚠ as a letter is a yellow picture on Android,
+        // also at night.
         TextSpan(
-          text: '⚠ $last',
-          semanticsLabel: 'Warning: $last',
+          text: String.fromCharCode(_warningIcon.codePoint),
+          semanticsLabel: 'Warning: ',
+          style: TextStyle(color: caution, fontFamily: _warningIcon.fontFamily),
+        ),
+        TextSpan(
+          text: ' $last',
+          semanticsLabel: last,
           style: TextStyle(color: caution, fontWeight: FontWeight.w600),
         ),
       ],

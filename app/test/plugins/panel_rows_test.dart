@@ -291,6 +291,8 @@ void main() {
       find.text('Arrives first · Warning: In the dark', findRichText: true),
       findsOneWidget,
     );
+    // The sign as a letter is a yellow picture on Android, also at night.
+    expect(find.textContaining('⚠', findRichText: true), findsNothing);
     expect(tester.getSize(rowOf('A')).height, greaterThanOrEqualTo(v.floor));
     await tester.tap(rowOf('A'));
     await tester.pump();
