@@ -18,9 +18,9 @@ is a navigation app.
   code is tagged without the suffix (`v0.2.0`; only the version line
   changes) and promoted in Play.
 - An alpha needs no App Bundle: run Deliver by hand with `build_aab` off.
-  It then reuses compiled dependencies from a cache, which is much quicker.
-  Builds for other people (a tag, a release branch, or with the bundle)
-  never use the cache.
+  That takes about 11 minutes instead of 16 to 20. A cache was tried and
+  taken out: GitHub's 10 GB limit dropped it within the hour, and it took
+  room from the caches pull requests use.
 - Alpha and beta builds of one version share one count, so the Android
   version code always goes up: after `1.0.0-alpha.9` comes
   `1.0.0-beta.10`, never `1.0.0-beta.1`.
