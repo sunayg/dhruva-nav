@@ -200,7 +200,9 @@ fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
     match (name, value) {
         ("area", "view") => matches!(n.kind, UiKind::Area { .. }),
         ("pin", "bottom") => true,
-        ("nav", "back") | ("look", "done") | ("closes", "job") => matches!(n.kind, UiKind::Button { .. }),
+        ("nav", "back") | ("look", "done") | ("closes", "job") => {
+            matches!(n.kind, UiKind::Button { .. })
+        }
         ("nav", "more") => matches!(n.kind, UiKind::Button { .. } | UiKind::Toggle { .. }),
         ("look", "facts" | "field") => rows,
         // Figures to compare, so in columns.
