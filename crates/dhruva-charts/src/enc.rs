@@ -19,9 +19,9 @@
 //! area covers its bounds rectangle.
 
 use crate::error::{ChartError, catch_panic};
-use crate::source::{ChartInfo, ChartKind, ChartSource, bounds_ring};
+use crate::source::{CellEdition, ChartInfo, ChartKind, ChartSource, bounds_ring};
 use dhruva_core::{ColourMode, LatLon, TileId};
-use dhruva_s57::{CellMeta, PreparedCell, S57Error, open_prepared, prepared_meta};
+use dhruva_s57::{CellMeta, PreparedCell, S57Error, UpdateIssueKind, open_prepared, prepared_meta};
 use lru::LruCache;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -255,6 +255,19 @@ impl EncChart {
 impl ChartSource for EncChart {
     fn info(&self) -> &ChartInfo {
         &self.info
+    }
+
+    fn cell_edition(&self) -> Option<CellEdition> {
+        let cancelled = self
+            .meta
+            .update_issues
+            .iter()
+            .any(|i| i.kind == UpdateIssueKind::Cancelled);
+        Some(CellEdition {
+            edition: self.meta.edition,
+            cancelled,
+            update: self.meta.update,
+        })
     }
 
     fn coverage(&self) -> Vec<Vec<LatLon>> {

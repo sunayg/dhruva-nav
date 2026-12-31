@@ -31,9 +31,29 @@ pub struct ChartInfo {
     pub scale: u32,
 }
 
+/// How new a copy of an ENC cell is: greater is newer, by the fields in
+/// order. Only the newest of several copies of a cell is used (see
+/// [`crate::copies`]).
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+pub struct CellEdition {
+    pub edition: u32,
+    /// The producer has cancelled the cell: this copy knows more.
+    pub cancelled: bool,
+    /// The last update applied.
+    pub update: u32,
+}
+
 /// Anything that can draw part of a 256 px Web-Mercator tile.
 pub trait ChartSource: Send + Sync {
     fn info(&self) -> &ChartInfo;
+
+    /// The edition of an ENC cell; `None` for other charts, and where it is
+    /// not known.
+    fn cell_edition(&self) -> Option<CellEdition> {
+        None
+    }
 
     /// Lowest tile zoom this chart draws at; the catalog does not offer it
     /// for coarser tiles. By default no limit: the quilt's scale ranges

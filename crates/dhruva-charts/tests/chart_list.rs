@@ -10,6 +10,7 @@ mod s57_writer;
 
 use bsb_writer::{Ref, write_bsb};
 use dhruva_charts::quilt::QuiltSettings;
+use dhruva_charts::save_list_as_older;
 use dhruva_charts::{Catalog, ChartInfo, ChartKind, ScanOptions, TileRenderer};
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px};
 use s57_writer::{BOYLAT_RCID, CellSpec, UpdateRecord, UpdateSpec, write_cell, write_update};
@@ -517,14 +518,24 @@ fn kaps_of_an_older_list_show_at_start_and_are_opened_again() {
     };
     let dirs = vec![charts];
     Catalog::scan_with_options(&dirs, &opts);
-    // Version 2 (bytes 8..12) holds the same body as version 3.
-    let mut bytes = fs::read(&list).unwrap();
-    bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
-    fs::write(&list, bytes).unwrap();
+    assert!(save_list_as_older(&list, 2));
 
     let saved = Catalog::from_saved_list(&dirs, &opts).expect("a list");
     assert_eq!(saved.catalog.charts().len(), 1);
     assert_eq!(Catalog::scan_with_options(&dirs, &opts).opened, 1);
     // And once only.
     assert_eq!(Catalog::scan_with_options(&dirs, &opts).opened, 0);
+}
+
+/// A version 3 list says no edition: its ENCs are opened again, once, and
+/// its KAPs are not.
+#[test]
+fn encs_of_a_version_3_list_are_opened_again() {
+    let s = set();
+    Catalog::scan_with_options(&s.dirs(), &s.opts);
+    assert!(save_list_as_older(s.list_file(), 3));
+    let saved = Catalog::from_saved_list(&s.dirs(), &s.opts).expect("a list");
+    assert_eq!(saved.catalog.charts().len(), 5);
+    assert_eq!(Catalog::scan_with_options(&s.dirs(), &s.opts).opened, 1);
+    assert_eq!(Catalog::scan_with_options(&s.dirs(), &s.opts).opened, 0);
 }
