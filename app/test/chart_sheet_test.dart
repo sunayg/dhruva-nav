@@ -562,7 +562,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(card, findsNothing);
       expect(find.text('All charts here are hidden'), findsOneWidget);
-      await tester.tapAt(const Offset(5, 5));
+      await tester.tap(find.byKey(const Key('chartPanelClose')));
       await tester.pumpAndSettle();
       expect(card, findsOneWidget);
       final show = find.byKey(const Key('hiddenChartsShow'));

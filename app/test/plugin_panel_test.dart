@@ -275,6 +275,12 @@ Future<void> tapInMenu(WidgetTester tester, Key key) async {
   await tester.tap(find.byKey(key));
 }
 
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
+);
+
 void main() {
   late FakeEngineApi api;
 
@@ -1470,7 +1476,7 @@ void main() {
       await tester.ensureVisible(find.byKey(panelRowKey));
       await tapInMenu(tester, panelRowKey);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+      expect(_pluginPanel, findsNothing);
       final panel = find.byKey(const Key('pluginSidePanel'));
       expect(panel, findsOneWidget);
 
@@ -1532,7 +1538,7 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
           expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
-          expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+          expect(_pluginPanel, findsOneWidget);
           await tester.tap(find.byKey(const Key('pluginPanelClose')));
           await tester.pumpAndSettle();
           // The chart and its buttons keep their size and can be hit.
@@ -1555,7 +1561,7 @@ void main() {
       await tapInMenu(tester, panelRowKey);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
-      expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+      expect(_pluginPanel, findsOneWidget);
       expect(find.text('Panel body'), findsOneWidget);
       expect(find.text('Rings panel'), findsWidgets);
     });
@@ -1580,7 +1586,7 @@ void main() {
           await tapInMenu(tester, panelRowKey);
           await tester.pumpAndSettle();
           expect(
-            find.byKey(Key(wide ? 'pluginSidePanel' : 'pluginPanelSheet')),
+            wide ? find.byKey(const Key('pluginSidePanel')) : _pluginPanel,
             findsOneWidget,
           );
           await tester.tap(find.byKey(const Key('areaDraw_a')));
@@ -1590,7 +1596,7 @@ void main() {
           expect(find.byKey(const Key('areaCorner1')), findsOneWidget);
           expect(find.byKey(const Key('areaEditCorners')), findsOneWidget);
           if (!wide) {
-            expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+            expect(_pluginPanel, findsNothing);
           }
           await tester.tap(find.byKey(const Key('areaDoneButton')));
           await tester.pumpAndSettle();
@@ -1604,7 +1610,7 @@ void main() {
           expect(box.east.abs(), lessThanOrEqualTo(180));
           // The sheet is back, and the panel with it.
           if (!wide) {
-            expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+            expect(_pluginPanel, findsOneWidget);
           }
         },
       );

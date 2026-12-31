@@ -1312,23 +1312,23 @@ void main() {
           .onTap('builtin:xtide#7');
     }
 
-    testWidgets('compact_side_panel_beside_chart_with_close', (tester) async {
+    testWidgets('compact_narrow_panel_over_the_chart_with_close', (
+      tester,
+    ) async {
       await pumpApp(tester, UiSize.compact);
       tapMarker(tester);
       await tester.pump();
       await tester.pump();
-      final panel = find.byKey(const Key('tideSidePanel'));
+      final panel = find.byKey(const Key('chartPanel'));
       expect(panel, findsOneWidget);
-      expect(tester.getSize(panel).width, DhruvaSizes.compact.tidePanelWidth);
+      expect(find.byKey(const Key('tideSidePanel')), findsNothing);
+      await tester.pumpAndSettle();
       expect(find.byType(FlutterMap), findsOneWidget);
       expect(find.text('Test Harbour'), findsOneWidget);
-      // The chart is beside it, not under it.
-      expect(
-        tester.getRect(find.byType(FlutterMap)).right,
-        lessThanOrEqualTo(tester.getRect(panel).left + 0.5),
-      );
+      // Over the chart, which keeps its size.
+      expect(tester.getSize(find.byType(FlutterMap)).width, 800);
       await tester.tap(find.byKey(const Key('tidePanelClose')));
-      await tester.pump();
+      await tester.pumpAndSettle();
       expect(panel, findsNothing);
     });
 
@@ -1407,26 +1407,143 @@ void main() {
           await tester.pump();
         }
 
-        // In Comfortable the sheet is over the bar: the bar moves first.
-        if (size == UiSize.comfortable) await next();
         tapMarker(tester);
-        await tester.pump(const Duration(milliseconds: 400));
-        await tester.pump(const Duration(milliseconds: 400));
-        if (size == UiSize.compact) {
-          expect(find.textContaining('Height now'), findsOneWidget);
-          await next();
-        }
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Height now'), findsOneWidget);
+        // Low, the panel leaves the time bar in reach.
+        final handle = find.byKey(const Key('chartPanelHandle'));
+        await tester.fling(handle, const Offset(0, 400), 2000);
+        await tester.pumpAndSettle();
+        await next();
+        await tester.tap(handle);
+        await tester.pumpAndSettle();
         expect(api.chartTimeMs, isNotNull);
         expect(api.tideNowQueries.last.$2, api.chartTimeMs);
         expect(find.textContaining(', not now'), findsWidgets);
         expect(find.textContaining('min later'), findsOneWidget);
-        if (size == UiSize.compact) {
-          await tester.tap(find.byKey(const Key('timeBarNow')));
-          await tester.pump();
-          await tester.pump();
-          expect(find.textContaining('Height now'), findsOneWidget);
-        }
+        await tester.fling(handle, const Offset(0, 400), 2000);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('timeBarNow')));
+        await tester.pumpAndSettle();
+        await tester.tap(handle);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('Height now'), findsOneWidget);
       });
+    }
+
+    // A narrow window: the station is in the panel over the live chart.
+    final chartPanel = find.byKey(const Key('chartPanel'));
+    for (final size in [UiSize.comfortable, UiSize.compact]) {
+      for (final linux in [false, true]) {
+        final name = '${size.name}${linux ? '_linux' : ''}';
+        testWidgets('tide_opens_over_the_chart_$name', (tester) async {
+          if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          try {
+            api.tidePredictionResult = prediction();
+            api.tideNowResult = nowDto();
+            await pumpApp(
+              tester,
+              size,
+              view: const Size(411, 731),
+              mode: ColourModeDto.night,
+            );
+            tapMarker(tester);
+            await tester.pumpAndSettle();
+            expect(chartPanel, findsOneWidget);
+            expect(find.byType(BottomSheet), findsNothing);
+            expect(find.byType(DraggableScrollableSheet), findsNothing);
+            expect(find.byKey(const Key('tideSidePanel')), findsNothing);
+            final half = tester.getRect(chartPanel);
+            // Above half the page where the curve needs it, never over all.
+            expect(half.height, greaterThan(731 / 2 - 40));
+            expect(half.height, lessThan(731));
+            final mob = find.byKey(const Key('mobButton'));
+            expect(mob, findsOneWidget);
+            expect(mob.hitTestable(), findsOneWidget);
+
+            final curve = find.byKey(const Key('tideGraph'));
+            expect(
+              tester.getRect(curve).bottom,
+              lessThanOrEqualTo(half.bottom),
+              reason: 'in view as it opens',
+            );
+            // A sideways drag on the curve moves neither panel nor chart,
+            // and asks for no other time.
+            final centre = map.camera.center;
+            final rect = tester.getRect(curve);
+            api.tideNowQueries.clear();
+            await tester.dragFrom(
+              Offset(rect.left + rect.width * 0.3, rect.center.dy),
+              Offset(rect.width * 0.5, 0),
+            );
+            await tester.pumpAndSettle();
+            expect(tester.getRect(chartPanel), half);
+            expect(tester.getRect(curve), rect);
+            expect(map.camera.center, centre);
+            expect(api.tideNowQueries, isEmpty);
+            expect(find.textContaining(', not now'), findsNothing);
+            expect(api.chartTimeMs, isNull);
+
+            await tester.dragFrom(
+              Offset(200, half.top - 120),
+              const Offset(-90, 0),
+            );
+            await tester.pumpAndSettle();
+            expect(map.camera.center, isNot(centre), reason: 'chart is live');
+            expect(tester.getRect(chartPanel), half);
+
+            // Low: the header alone, with MOB, and no fade over it.
+            await tester.fling(
+              find.byKey(const Key('tideHeader')),
+              const Offset(0, 400),
+              2000,
+            );
+            await tester.pumpAndSettle();
+            expect(tester.getSize(chartPanel).height, lessThan(half.height));
+            expect(mob.hitTestable(), findsOneWidget);
+            expect(find.byKey(const Key('moreBelow')), findsNothing);
+            await tester.tap(find.byKey(const Key('tidePanelClose')));
+            await tester.pumpAndSettle();
+            expect(chartPanel, findsNothing);
+            expect(mob.hitTestable(), findsOneWidget);
+            expect(tester.takeException(), isNull);
+          } finally {
+            debugDefaultTargetPlatformOverride = null;
+          }
+        });
+
+        testWidgets('tide_side_$name', (tester) async {
+          if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          try {
+            api.tidePredictionResult = prediction();
+            await pumpApp(tester, size, view: const Size(731, 411));
+            tapMarker(tester);
+            await tester.pumpAndSettle();
+            final rect = tester.getRect(chartPanel);
+            expect(rect.right, 731);
+            expect(rect.top, 0);
+            expect(rect.left, greaterThan(200));
+            expect(find.byKey(const Key('tideSidePanel')), findsNothing);
+            expect(find.byType(DraggableScrollableSheet), findsNothing);
+            expect(
+              find.byKey(const Key('mobButton')).hitTestable(),
+              findsOneWidget,
+            );
+
+            // Turned to a wide window the station stays open, beside the
+            // chart, and comes back over it when narrow again.
+            tester.view.physicalSize = const Size(1280, 800);
+            await tester.pumpAndSettle();
+            expect(chartPanel, findsNothing);
+            expect(find.byType(TidePanel), findsOneWidget);
+            tester.view.physicalSize = const Size(731, 411);
+            await tester.pumpAndSettle();
+            expect(tester.takeException(), isNull);
+          } finally {
+            debugDefaultTargetPlatformOverride = null;
+          }
+        });
+      }
     }
 
     testWidgets('comfortable_sheet_leaves_simulator_banner', (tester) async {
@@ -1435,7 +1552,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
       await tester.pump(const Duration(milliseconds: 400));
       expect(find.byKey(const Key('tideSidePanel')), findsNothing);
-      expect(find.byType(DraggableScrollableSheet), findsOneWidget);
+      expect(find.byType(DraggableScrollableSheet), findsNothing);
+      expect(find.byKey(const Key('chartPanel')), findsOneWidget);
       expect(find.text('Test Harbour'), findsOneWidget);
       final banner = find.text('SIMULATOR — not real GPS');
       expect(banner, findsOneWidget);
@@ -1553,32 +1671,23 @@ void main() {
                 }
               }
 
-              // The header drags the sheet down to its least size (a hair over
-              // it: at the very least a modal sheet closes).
-              tester
-                  .state<ScrollableState>(
-                    find
-                        .descendant(
-                          of: panel,
-                          matching: find.byType(Scrollable),
-                        )
-                        .first,
-                  )
-                  .position
-                  .jumpTo(0);
-              await tester.pump();
-              final before = tester.getRect(panel);
-              final least = 0.41 * 0.6 * view.height;
-              await tester.dragFrom(
-                tester.getRect(close).centerLeft - const Offset(100, 0),
-                Offset(0, before.height - least),
-              );
-              await tester.pumpAndSettle();
-              expect(
-                tester.getRect(panel).height,
-                closeTo(least, 2),
-                reason: 'the header drags the sheet',
-              );
+              // The header drags the panel: down to low, where it is all
+              // that shows. Beside the chart there is no height to lose.
+              final whole = find.byKey(const Key('chartPanel'));
+              final before = tester.getRect(whole);
+              if (view.height > view.width) {
+                await tester.fling(
+                  find.byKey(const Key('tideHeader')),
+                  const Offset(0, 600),
+                  2000,
+                );
+                await tester.pumpAndSettle();
+                expect(
+                  tester.getRect(whole).height,
+                  lessThan(before.height),
+                  reason: 'the header drags the panel',
+                );
+              }
               headerStays('at the least size');
               final g = await tester.startGesture(tester.getCenter(mob));
               await tester.pump(mobHoldDuration);

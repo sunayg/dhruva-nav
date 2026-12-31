@@ -10,6 +10,7 @@ import 'package:dhruva/plugins/plugin_layers_list.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -55,6 +56,12 @@ UiNodeDto _tree() => _node(
     _node('to', UiKindDto.position, label: 'To'),
     _node('a', UiKindDto.area, label: 'Area'),
   ],
+);
+
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
 );
 
 void main() {
@@ -140,7 +147,7 @@ void main() {
   }
 
   Finder panel(({String name, Size size, bool beside}) on) =>
-      find.byKey(Key(on.beside ? 'pluginSidePanel' : 'pluginPanelSheet'));
+      on.beside ? find.byKey(const Key('pluginSidePanel')) : _pluginPanel;
 
   Future<void> close(WidgetTester tester) async {
     await tester.tap(find.byKey(const Key('pluginPanelClose')));

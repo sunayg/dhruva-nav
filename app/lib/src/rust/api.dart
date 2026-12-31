@@ -610,6 +610,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// that wait or run first, then the newest.
   List<PluginJobDto> pluginJobs();
 
+  /// The box round what `plugin` has drawn in `layer`; `west > east`
+  /// crosses 180 degrees. None for a layer that is empty, unknown,
+  /// switched off or not drawn.
+  BoundsDto? pluginLayerBounds({required String plugin, required String layer});
+
   /// One tile of a plugin layer as a draw list whose colour ids index
   /// `plugin_palette`; none when the tile has nothing, the layer is off,
   /// or drawing it took too long. Async, and it never uses the shared

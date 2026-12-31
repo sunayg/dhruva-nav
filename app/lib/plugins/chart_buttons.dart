@@ -280,6 +280,7 @@ class ChartButtons extends StatelessWidget {
     final sizes = DhruvaSizes.of(context);
     showDhruvaSheet<void>(
       title: title,
+      modal: true,
       context: context,
       // With the colour key, as tall as it needs: more of it is in sight.
       isScrollControlled: over != null,

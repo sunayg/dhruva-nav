@@ -4,7 +4,6 @@
 // top, and a chart button's time written as a row writes it.
 
 import 'package:dhruva/engine/engine_api.dart';
-import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/plugins/chart_buttons.dart';
 import 'package:dhruva/plugins/panel_rows.dart';
 import 'package:dhruva/plugins/panel_units.dart';
@@ -99,31 +98,6 @@ void main() {
     await tester.tap(find.byKey(const Key('open')));
     await tester.pumpAndSettle();
   }
-
-  eachVariant('a panel sheet keeps its button above the gesture bar', (
-    tester,
-    v,
-  ) async {
-    api.panels[(_id, 'list')] = _page('from');
-    await page(tester, v, (context) {
-      showPluginPanelSheet(
-        context,
-        api: api,
-        plugin: _id,
-        pluginName: 'Harbours',
-        panel: 'list',
-        bearings: BearingMode.trueOnly,
-      );
-    });
-    final button = tester.getRect(
-      find.ancestor(
-        of: find.text('Go'),
-        matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
-      ),
-    );
-    expect(button.bottom, lessThanOrEqualTo(phone.height - _bar));
-    expect(button.height, greaterThanOrEqualTo(v.floor));
-  });
 
   eachVariant('any sheet keeps its last button above the gesture bar', (
     tester,

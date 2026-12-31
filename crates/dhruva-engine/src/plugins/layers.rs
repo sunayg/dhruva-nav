@@ -59,7 +59,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, channel, sync_channel}
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use dhruva_core::{LatLon as Geo, TileId, lonlat_to_world_px, wrap_offsets};
+use dhruva_core::{Bounds, LatLon as Geo, TileId, lonlat_to_world_px, wrap_offsets};
 use dhruva_plugin_protocol::{
     ColourRole, Feature, Geometry, LatLon, LineStyle, MAX_FEATURES, MAX_LAYER_BYTES,
     MAX_OFFER_ITEMS, PluginSymbol, Symbol, TimeRange, check_time_range,
@@ -701,6 +701,18 @@ impl Layers {
             }
         }
         any.then_some(false)
+    }
+
+    /// The box round every feature of an offered layer, whatever its time.
+    /// `None`: not there, or no feature.
+    pub(crate) fn bounds(&self, plugin: &str, layer: &str) -> Option<Bounds> {
+        let live = lock(&self.inner)
+            .slots
+            .get(&(plugin.to_string(), layer.to_string()))
+            .filter(|s| s.offered)?
+            .live
+            .clone()?;
+        ViewBox::bounds(&live.boxes)
     }
 
     /// The distinct `from` times of a time-based layer (at most

@@ -21,6 +21,8 @@ import 'downloads/downloads_controller.dart';
 import 'downloads/network_state.dart';
 import 'engine/engine_api.dart';
 import 'gpx/gpx_actions.dart';
+import 'layout/chart_panel.dart';
+import 'layout/places.dart';
 import 'layout/sidebar.dart';
 import 'layout/wide.dart';
 import 'map/chart_screen.dart';
@@ -158,6 +160,7 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
   );
 
   /// The wide layout's MOB slot, and whether a dialog is open over it.
+  final _chartPanel = ChartPanelController();
   final _mobLink = SidebarMobLink();
 
   /// The chart's safety strips, drawn above a full page too (#124).
@@ -207,6 +210,9 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _chartStrips
+      ..mobStrips = _mobStrips
+      ..overChart = _stripsOverChart;
     _hub = AlarmHub(
       service: widget.alarmService ?? defaultAlarmService(),
       player: widget.alarmPlayer ?? defaultAlarmPlayer(),
@@ -273,6 +279,7 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
     _foldedNotifier.dispose();
     _sidebarFoldedNotifier.dispose();
     _mobLink.dispose();
+    _chartPanel.dispose();
     _chartStrips.dispose();
     _routes.pageOverChart.dispose();
     if (widget.downloads == null) _downloads.dispose();
@@ -352,6 +359,37 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
     _mob.showChart();
   }
 
+  Widget _mobStrip({required bool beside, double? linesMax}) => MobStrip(
+    error: _mob.error,
+    mob: _mob,
+    bearings: _bearingsNotifier,
+    onPlaceByHand: _placeByHand,
+    beside: beside,
+    linesMax: linesMax,
+    gpsOff: widget.gpsOff?.value,
+  );
+
+  /// The MOB strip, or a failed press with no MOB up yet, for the chart page
+  /// to show while [_stripsOverChart].
+  /// Its numbers and buttons are whole there; large text under them scrolls,
+  /// so that it leaves some chart.
+  List<Widget> _mobStrips(BuildContext context) => [
+    if (_mob.error != null && !_mob.stripShown) MobErrorStrip(why: _mob.error!),
+    if (_mob.stripShown)
+      _mobStrip(beside: true, linesMax: 1.5 * DhruvaSizes.of(context).tapFloor),
+  ];
+
+  /// A panel is open at the side of the chart, so the strips go over what is
+  /// left of it. Not under a page, nor may a dialog dim the MOB strip: it is
+  /// in its own column then.
+  bool _stripsOverChart(BuildContext context) =>
+      _chartPanel.isOpen &&
+      panelTakesSide(context) &&
+      _routes.pageOverChart.value == null &&
+      !(_routes.coversChart && _mobStrips(context).isNotEmpty) &&
+      !(_mob.active && _mob.showFullScreen) &&
+      !_watch.showAlarmScreen;
+
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'Dhruva',
@@ -378,11 +416,15 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
             widget.api.simulating,
             _routes.pageOverChart,
             _chartStrips,
+            _chartPanel,
           ]),
           builder: (context, _) {
             final mobFull = _mob.active && _mob.showFullScreen;
             final error = _mob.error != null && !mobFull;
             final strip = _mob.stripShown;
+            // With a panel at the side the chart page shows them, over the
+            // chart: a column here would leave the panel all of the rest.
+            final inChart = _stripsOverChart(context);
             // Not over the full-screen alarm or MOB screen, which cover the
             // pages as they cover the chart's strips.
             // (A page shows its own SIMULATOR banner; the Anchor page its
@@ -396,19 +438,11 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
                       if (!_chartStrips.anchorOnTop || !_anchorNotice(s)) s,
                   ]
                 : const <Widget>[];
-            final shown = error || strip || lifted.isNotEmpty;
+            final shown = ((error || strip) && !inChart) || lifted.isNotEmpty;
             // On a short, wide screen the strip is a column beside the pages
             // instead of a row above them, so it does not eat their height.
             final beside = stripsBeside(context);
             final sizes = DhruvaSizes.of(context);
-            Widget mobStrip({required bool beside}) => MobStrip(
-              error: _mob.error,
-              mob: _mob,
-              bearings: _bearingsNotifier,
-              onPlaceByHand: _placeByHand,
-              beside: beside,
-              gpsOff: widget.gpsOff?.value,
-            );
             final liftedStrips = lifted.isEmpty
                 ? null
                 : ScrollWithCue(
@@ -426,7 +460,7 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
                 // whole, and the chart's strips scroll in what is left (a
                 // slice is always kept for them).
                 ? PriorityColumn(
-                    first: mobStrip(beside: true),
+                    first: _mobStrip(beside: true),
                     second: liftedStrips,
                     secondFloor: 2 * sizes.tapFloor,
                   )
@@ -441,8 +475,8 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
                         // Beside the pages the strip gets at most the column's height
                         // and scrolls its lower lines if they do not fit.
                         beside
-                            ? Flexible(child: mobStrip(beside: true))
-                            : mobStrip(beside: false),
+                            ? Flexible(child: _mobStrip(beside: true))
+                            : _mobStrip(beside: false),
                       // The chart's strips, over a page: they scroll, with a cue,
                       // in the room the MOB strip and the page's floor leave.
                       // Never cut.
@@ -561,38 +595,41 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
     // The chart page's strip column, so sheets over the chart leave it
     // clear.
     home: SideStripsScope(
-      child: ChartScreen(
-        api: widget.api,
-        watch: _watch,
-        mob: _mob,
-        mode: _mode,
-        modeListenable: _modeNotifier,
-        onSetMode: _colours.pick,
-        colours: _colours,
-        sizeListenable: _sizeNotifier,
-        onSetSize: _setSize,
-        bearingsListenable: _bearingsNotifier,
-        onSetBearings: _setBearings,
-        foldedListenable: _foldedNotifier,
-        onSetFolded: _setFolded,
-        sidebarFoldedListenable: _sidebarFoldedNotifier,
-        onSetSidebarFolded: _setSidebarFolded,
-        holdHintSeen: _holdHintSeen,
-        onHoldHintShown: _holdHintShown,
-        mapController: widget.mapController,
-        initialView: widget.initialChartView,
-        onViewChanged: _setChartView,
-        gpsOff: widget.gpsOff,
-        onTurnOnGps: widget.deviceGps?.turnOn,
-        tidePrefs: widget.tidePrefs,
-        gpxFiles: widget.gpxFiles,
-        openedGpx: widget.openedGpx,
-        noticeSound: widget.noticeSound,
-        chartImport: widget.chartImport,
-        settingsPlatform: widget.settingsPlatform,
-        downloads: _downloads,
-        network: widget.networkState ?? const DefaultNetworkState(),
-        strips: _chartStrips,
+      child: ChartPanelHost(
+        controller: _chartPanel,
+        child: ChartScreen(
+          api: widget.api,
+          watch: _watch,
+          mob: _mob,
+          mode: _mode,
+          modeListenable: _modeNotifier,
+          onSetMode: _colours.pick,
+          colours: _colours,
+          sizeListenable: _sizeNotifier,
+          onSetSize: _setSize,
+          bearingsListenable: _bearingsNotifier,
+          onSetBearings: _setBearings,
+          foldedListenable: _foldedNotifier,
+          onSetFolded: _setFolded,
+          sidebarFoldedListenable: _sidebarFoldedNotifier,
+          onSetSidebarFolded: _setSidebarFolded,
+          holdHintSeen: _holdHintSeen,
+          onHoldHintShown: _holdHintShown,
+          mapController: widget.mapController,
+          initialView: widget.initialChartView,
+          onViewChanged: _setChartView,
+          gpsOff: widget.gpsOff,
+          onTurnOnGps: widget.deviceGps?.turnOn,
+          tidePrefs: widget.tidePrefs,
+          gpxFiles: widget.gpxFiles,
+          openedGpx: widget.openedGpx,
+          noticeSound: widget.noticeSound,
+          chartImport: widget.chartImport,
+          settingsPlatform: widget.settingsPlatform,
+          downloads: _downloads,
+          network: widget.networkState ?? const DefaultNetworkState(),
+          strips: _chartStrips,
+        ),
       ),
     ),
   );
@@ -634,6 +671,18 @@ class _RouteWatch extends NavigatorObserver {
 
   bool get hasDialog => _routes.any((r) => r is RawDialogRoute);
 
+  /// A page, sheet or dialog is over the chart; not a drop-down or pop-up
+  /// menu, which hangs on a button that must stay where it is.
+  bool get coversChart => _routes
+      .skip(1)
+      .any(
+        (r) =>
+            r is! PopupRoute ||
+            r is RawDialogRoute ||
+            r is ModalBottomSheetRoute,
+      );
+  bool _coversSeen = false;
+
   /// The route on top puts a barrier over the MOB button below it (a dialog,
   /// a pop-up menu, a sheet without its own MOB).
   bool get covered => _routes.isNotEmpty && coversMob(_routes.last);
@@ -662,6 +711,10 @@ class _RouteWatch extends NavigatorObserver {
         final top = _pageOver;
         _strips.top = top;
         pageOverChart.value = top;
+        if (_coversSeen != coversChart) {
+          _coversSeen = coversChart;
+          _strips.changed();
+        }
       } on FlutterError {
         // The app is gone.
       }

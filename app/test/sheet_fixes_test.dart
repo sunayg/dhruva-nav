@@ -180,7 +180,7 @@ void main() {
       expectTitleBesideMob(tester, 'Mark 1');
       expect(
         find.descendant(
-          of: find.byType(BottomSheet),
+          of: find.byKey(const Key('chartPanel')),
           matching: find.text('Mark 1'),
         ),
         findsOneWidget,
@@ -229,10 +229,13 @@ void main() {
           await tester.scrollUntilVisible(
             find.byKey(const Key('markDelete')),
             40,
-            scrollable: find.descendant(
-              of: find.byType(BottomSheet),
-              matching: find.byType(Scrollable),
-            ),
+            // The panel's own, outermost one round the rows.
+            scrollable: find
+                .ancestor(
+                  of: find.byKey(const Key('markDelete')),
+                  matching: find.byType(Scrollable),
+                )
+                .last,
           );
           await tester.ensureVisible(find.byKey(const Key('markDelete')));
           await tester.pumpAndSettle();
@@ -381,7 +384,7 @@ void main() {
       await addMark(tester, down: 200);
       await tapMark(tester);
       final mark = tester.getRect(find.byKey(const Key('mark_m1')));
-      final sheet = tester.getRect(find.byType(BottomSheet));
+      final sheet = tester.getRect(find.byKey(const Key('chartPanel')));
       expect(mark.center.dy + sizes.tapFloor / 2, lessThanOrEqualTo(sheet.top));
       expect(find.byKey(const Key('tapMarker')), findsNothing);
     });
@@ -405,7 +408,7 @@ void main() {
       expect(find.byTooltip('Centred on boat'), findsOneWidget);
       await tapMark(tester);
       expect(find.byTooltip('Centred on boat'), findsNothing);
-      await tester.tapAt(const Offset(10, 100));
+      await tester.tap(find.byKey(const Key('chartPanelClose')));
       await tester.pumpAndSettle();
       expect(find.byTooltip('Centred on boat'), findsOneWidget);
     });
@@ -424,17 +427,12 @@ void main() {
       );
       await tester.pumpAndSettle(const Duration(milliseconds: 600));
       final marker = find.byKey(const Key('tide_s1'));
-      final before = map.camera.center;
       await tester.tap(marker);
       await tester.pumpAndSettle();
-      if (size == UiSize.compact) {
-        // A panel beside the chart, not a sheet over it.
-        expect(find.byType(TidePanel), findsOneWidget);
-        expect(map.camera.center, before);
-        return;
-      }
-      final sheet = tester.getRect(find.byType(BottomSheet));
-      expect(tester.getRect(marker).bottom, lessThanOrEqualTo(sheet.top));
+      // Narrow: both sizes have the panel over the chart.
+      expect(find.byType(TidePanel), findsOneWidget);
+      final panel = tester.getRect(find.byKey(const Key('chartPanel')));
+      expect(tester.getRect(marker).bottom, lessThanOrEqualTo(panel.top));
     });
   }
 }

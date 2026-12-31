@@ -305,9 +305,11 @@ void main() {
           ),
         );
         await settleSome(tester);
+        expect(find.byKey(const ValueKey('cm93Sheet')), findsOneWidget);
+        // The panel over the chart carries it.
         expect(
           find.descendant(
-            of: find.byKey(const ValueKey('cm93Sheet')),
+            of: find.byKey(const Key('chartPanel')),
             matching: _mob,
           ),
           findsOneWidget,

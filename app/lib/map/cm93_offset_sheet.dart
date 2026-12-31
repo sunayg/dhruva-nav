@@ -7,6 +7,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/places.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart' show failedText;
@@ -31,6 +32,30 @@ Future<void> showCm93OffsetSheet(
   // another has replaced is not open either, even before it is closed.
   var open = true;
   final token = _current = Object();
+  void closed() {
+    open = false;
+    // A newer sheet has taken over the outline: leave it alone.
+    if (identical(_current, token)) {
+      _current = null;
+      // The panel can close after the chart page is gone.
+      if (context.mounted) outline.value = null;
+    }
+  }
+
+  // Narrow window: in the panel over the chart, which has MOB and the title.
+  final inPanel = openSheetInChartPanel<void>(
+    context,
+    (sheet) => Cm93OffsetSheet(
+      api: api,
+      area: area,
+      outline: outline,
+      isOpen: () => open && identical(_current, token),
+      onClose: () => Navigator.of(sheet).pop(),
+      inPanel: true,
+    ),
+    title: _title(area),
+  );
+  if (inPanel != null) return inPanel.then((_) => closed());
   late final PersistentBottomSheetController controller;
   controller = Scaffold.of(context).showBottomSheet(
     enableDrag: false,
@@ -43,15 +68,10 @@ Future<void> showCm93OffsetSheet(
     ),
   );
   onOpened?.call(controller);
-  return controller.closed.then((_) {
-    open = false;
-    // A newer sheet has taken over the outline: leave it alone.
-    if (identical(_current, token)) {
-      _current = null;
-      outline.value = null;
-    }
-  });
+  return controller.closed.then((_) => closed());
 }
+
+String _title(Cm93AreaDto area) => 'CM93 area ${area.label} · 1:${area.scale}';
 
 /// The latest sheet opened, so a sheet replaced by another does not clear
 /// the newer one's outline.
@@ -67,7 +87,11 @@ class Cm93OffsetSheet extends StatefulWidget {
     required this.outline,
     required this.isOpen,
     required this.onClose,
+    this.inPanel = false,
   });
+
+  /// The panel over the chart is its frame: no header of its own.
+  final bool inPanel;
 
   final EngineApi api;
   final Cm93AreaDto area;
@@ -292,6 +316,95 @@ class _Cm93OffsetSheetState extends State<Cm93OffsetSheet> {
       visualDensity: VisualDensity.standard,
       minimumSize: Size(sizes.smallButton, sizes.smallButton),
     );
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!widget.inPanel)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              sizes.pagePad,
+              sizes.gapSmall,
+              sizes.pagePad,
+              0,
+            ),
+            child: Text(_title(area), style: theme.textTheme.titleLarge),
+          ),
+        _row(
+          context,
+          rowKey: const ValueKey('cm93East'),
+          fieldKey: const ValueKey('cm93EastField'),
+          label: 'East',
+          controller: _eastText,
+          focus: _eastFocus,
+          value: _east,
+          isEast: true,
+        ),
+        _row(
+          context,
+          rowKey: const ValueKey('cm93North'),
+          fieldKey: const ValueKey('cm93NorthField'),
+          label: 'North',
+          controller: _northText,
+          focus: _northFocus,
+          value: _north,
+          isEast: false,
+        ),
+        if (wgs != null)
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+            child: Text(
+              "Chart's own WGS 84 shift: $wgs",
+              style: theme.textTheme.bodyMedium,
+            ),
+          ),
+        if (_error != null)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              sizes.pagePad,
+              sizes.gapSmall,
+              sizes.pagePad,
+              0,
+            ),
+            child: Text(
+              _error!,
+              key: const ValueKey('cm93Error'),
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.error,
+              ),
+            ),
+          ),
+        Padding(
+          padding: EdgeInsets.all(sizes.pagePad),
+          child: Wrap(
+            spacing: sizes.gap,
+            runSpacing: sizes.gapSmall,
+            children: [
+              OutlinedButton(
+                style: full(),
+                onPressed: _saving ? null : () => _set(east: 0, north: 0),
+                child: const Text('Reset to 0'),
+              ),
+              OutlinedButton(
+                style: full(),
+                onPressed: widget.onClose,
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.standard,
+                  minimumSize: Size(sizes.smallButton, sizes.smallButton),
+                ),
+                onPressed: _saving ? null : _save,
+                child: const Text('Save'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (widget.inPanel) {
+      return KeyedSubtree(key: const ValueKey('cm93Sheet'), child: body);
+    }
     // Never taller than the allowed share of what the keyboard leaves, so
     // the strips and the SIMULATOR banner at the top stay in view.
     final media = MediaQuery.of(context);
@@ -319,105 +432,7 @@ class _Cm93OffsetSheetState extends State<Cm93OffsetSheet> {
                     child: MobHeaderButton(),
                   ),
                 ),
-              Flexible(
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          sizes.pagePad,
-                          sizes.gapSmall,
-                          sizes.pagePad,
-                          0,
-                        ),
-                        child: Text(
-                          'CM93 area ${area.label} · 1:${area.scale}',
-                          style: theme.textTheme.titleLarge,
-                        ),
-                      ),
-                      _row(
-                        context,
-                        rowKey: const ValueKey('cm93East'),
-                        fieldKey: const ValueKey('cm93EastField'),
-                        label: 'East',
-                        controller: _eastText,
-                        focus: _eastFocus,
-                        value: _east,
-                        isEast: true,
-                      ),
-                      _row(
-                        context,
-                        rowKey: const ValueKey('cm93North'),
-                        fieldKey: const ValueKey('cm93NorthField'),
-                        label: 'North',
-                        controller: _northText,
-                        focus: _northFocus,
-                        value: _north,
-                        isEast: false,
-                      ),
-                      if (wgs != null)
-                        Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: sizes.pagePad,
-                          ),
-                          child: Text(
-                            "Chart's own WGS 84 shift: $wgs",
-                            style: theme.textTheme.bodyMedium,
-                          ),
-                        ),
-                      if (_error != null)
-                        Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            sizes.pagePad,
-                            sizes.gapSmall,
-                            sizes.pagePad,
-                            0,
-                          ),
-                          child: Text(
-                            _error!,
-                            key: const ValueKey('cm93Error'),
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: theme.colorScheme.error,
-                            ),
-                          ),
-                        ),
-                      Padding(
-                        padding: EdgeInsets.all(sizes.pagePad),
-                        child: Wrap(
-                          spacing: sizes.gap,
-                          runSpacing: sizes.gapSmall,
-                          children: [
-                            OutlinedButton(
-                              style: full(),
-                              onPressed: _saving
-                                  ? null
-                                  : () => _set(east: 0, north: 0),
-                              child: const Text('Reset to 0'),
-                            ),
-                            OutlinedButton(
-                              style: full(),
-                              onPressed: widget.onClose,
-                              child: const Text('Cancel'),
-                            ),
-                            FilledButton(
-                              style: FilledButton.styleFrom(
-                                visualDensity: VisualDensity.standard,
-                                minimumSize: Size(
-                                  sizes.smallButton,
-                                  sizes.smallButton,
-                                ),
-                              ),
-                              onPressed: _saving ? null : _save,
-                              child: const Text('Save'),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              Flexible(child: SingleChildScrollView(child: body)),
             ],
           ),
         ),

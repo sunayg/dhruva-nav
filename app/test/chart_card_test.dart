@@ -624,7 +624,7 @@ void main() {
               if (open.hitTestable().evaluate().isNotEmpty) {
                 await tester.tap(open);
                 await settle(tester);
-                if (find.byKey(const Key('shortSheet')).evaluate().isEmpty) {
+                if (find.byKey(const Key('chartPanel')).evaluate().isEmpty) {
                   expectClear(tester, ui);
                 }
               }

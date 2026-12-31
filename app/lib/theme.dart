@@ -238,7 +238,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mapButtonGap,
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
-    required this.viewAreaSheetFraction,
     required this.chartCardMaxWidth,
     required this.chartCardRowWidth,
     required this.chartCardMinWidth,
@@ -273,6 +272,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mobStripMaxHeight,
     required this.tideMarker,
     required this.tideGraphHeight,
+    required this.tideGraphMin,
+    required this.tideGraphShare,
     required this.tideEventText,
     required this.tideNowText,
     required this.tideNowUnit,
@@ -345,6 +346,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.anchorSmallText,
     required this.soundStripMin,
     required this.sliderThumbRadius,
+    required this.chartPanelMinWidth,
+    required this.chartPanelTopGap,
+    required this.chartPanelGrip,
+    required this.stripBesideMin,
+    required this.chartLeastHeight,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -375,7 +381,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 16,
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
-    viewAreaSheetFraction: 0.5,
     chartCardMaxWidth: 440,
     chartCardRowWidth: 360,
     chartCardMinWidth: 160,
@@ -410,6 +415,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobStripMaxHeight: 280,
     tideMarker: 48,
     tideGraphHeight: 220,
+    tideGraphMin: 120,
+    tideGraphShare: 0.22,
     tideEventText: 22,
     tideNowText: 46,
     tideNowUnit: 20,
@@ -482,6 +489,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorSmallText: 16,
     soundStripMin: 72,
     sliderThumbRadius: 10,
+    chartPanelMinWidth: 320,
+    chartPanelTopGap: 44,
+    chartPanelGrip: 24,
+    stripBesideMin: 240,
+    chartLeastHeight: 96,
   );
 
   static const compact = DhruvaSizes._(
@@ -512,7 +524,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 8,
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
-    viewAreaSheetFraction: 0.5,
     chartCardMaxWidth: 400,
     chartCardRowWidth: 320,
     chartCardMinWidth: 140,
@@ -547,6 +558,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobStripMaxHeight: 200,
     tideMarker: 40,
     tideGraphHeight: 160,
+    tideGraphMin: 120,
+    tideGraphShare: 0.22,
     tideEventText: 16,
     tideNowText: 40,
     tideNowUnit: 18,
@@ -619,6 +632,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorSmallText: 14,
     soundStripMin: 72,
     sliderThumbRadius: 10,
+    chartPanelMinWidth: 300,
+    chartPanelTopGap: 32,
+    chartPanelGrip: 20,
+    stripBesideMin: 240,
+    chartLeastHeight: 96,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -698,10 +716,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// screen height, so the strips and the SIMULATOR banner above it stay
   /// in view; a longer list scrolls inside it.
   final double sheetMaxScreenFraction;
-
-  /// How much of the chart the panel that picks an area from the view
-  /// covers.
-  final double viewAreaSheetFraction;
 
   /// The "No charts yet" card on the chart: its widest, the width from which
   /// its words and buttons share a row (grows with the text size), the
@@ -787,6 +801,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// list's text and the side panel's width.
   final double tideMarker;
   final double tideGraphHeight;
+
+  /// In the panel over the chart the curve takes no more of the screen's
+  /// height than this share, so that some chart stays; never under the least.
+  final double tideGraphMin;
+  final double tideGraphShare;
   final double tideEventText;
 
   /// The height or speed now, large, and its unit, in the tide sheet.
@@ -967,6 +986,31 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// A slider's knob, from its middle to its edge: the padding that puts
   /// the knob on the page's margin at the ends.
   final double sliderThumbRadius;
+
+  /// The panel over the chart on a narrow window: its least width beside the
+  /// chart, and the chart left above it at its tallest.
+  final double chartPanelMinWidth;
+  final double chartPanelTopGap;
+
+  /// The height of the handle's own strip on an upright phone. A tap or a
+  /// drag on the header under it does the same, so the target is larger.
+  final double chartPanelGrip;
+
+  /// The least width the figures are laid out in beside a side panel. In
+  /// less than this (a very wide panel on a small phone) they keep the whole
+  /// width, and the panel lies over part of them.
+  final double stripBesideMin;
+
+  /// The height of chart that stays in view, where there is room for it,
+  /// under the safety strips on a phone on its side with a panel open. The
+  /// time bar goes first, then all but the first row of the figures.
+  final double chartLeastHeight;
+
+  /// The least a panel beside the chart is wide: its handle, and the fullest
+  /// header's buttons (a plugin page's: Back, ⋯, MOB and Close) with their
+  /// gaps.
+  double get chartPanelHeaderWidth =>
+      4 * tapFloor + pageHeaderPad + 2 * gap + gapSmall + mobButton;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

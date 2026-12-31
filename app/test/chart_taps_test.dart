@@ -482,9 +482,16 @@ void main() {
         expect(marker, findsOneWidget);
         expect(find.byKey(_placeKey), findsNothing);
         expect(find.byKey(_outsideKey), findsNothing);
+        // The chart is live: a tap there leaves it. × closes it.
         await tester.tapAt(const Offset(10, 200));
+        // The map says a tap after its double tap time.
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        expect(sheet, findsOneWidget);
+        await tester.tap(find.byKey(const Key('chartPanelClose')));
         await tester.pumpAndSettle();
         expect(sheet, findsNothing);
+        expect(menu, findsNothing);
         expect(marker, findsNothing);
       });
 
@@ -599,7 +606,7 @@ void main() {
         PointerDeviceKind.touch,
       );
       expect(buzzes, hasLength(1));
-      final top = tester.getTopLeft(find.byType(BottomSheet)).dy;
+      final top = tester.getTopLeft(find.byKey(const Key('chartPanel'))).dy;
       expect(tester.getRect(marker).bottom, lessThanOrEqualTo(top));
     });
 

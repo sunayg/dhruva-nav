@@ -183,23 +183,23 @@ void main() {
           )) {
             expect(b.color?.a ?? 0, 0);
           }
-          // One MOB shows, the sheet's: the chart's is not drawn, so it
-          // cannot look live behind an undimmed sheet.
-          final drawn = tester
-              .widgetList<Visibility>(
-                find.ancestor(
-                  of: find.byKey(const Key('mobButton')),
-                  matching: find.byType(Visibility),
-                ),
-              )
-              .where((w) => !w.visible);
-          expect(drawn, hasLength(1));
+          // One MOB, the panel's: the chart's is not there.
+          expect(find.byKey(const Key('mobButton')), findsOneWidget);
           expect(
-            find.byKey(const Key('mobButton')).hitTestable(),
+            find.descendant(
+              of: find.byKey(const Key('chartPanel')),
+              matching: find.byKey(const Key('mobButton')).hitTestable(),
+            ),
             findsOneWidget,
           );
-          // A tap on the chart closes it, and the marker goes too.
+          // The chart is live: a tap there leaves the panel open. × closes
+          // it, and the marker goes too.
           await tester.tapAt(const Offset(10, 300));
+          // The map says a tap after its double tap time.
+          await tester.pump(const Duration(milliseconds: 500));
+          await tester.pumpAndSettle();
+          expect(find.byKey(const Key('chartPanel')), findsOneWidget);
+          await tester.tap(find.byKey(const Key('chartPanelClose')));
           await tester.pumpAndSettle();
           expect(find.text('Details'), findsNothing);
           expect(marker, findsNothing);
@@ -223,7 +223,7 @@ void main() {
         await tester.tapAt(Offset(chart.center.dx - 40, chart.bottom - 200));
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pumpAndSettle();
-        await tester.tapAt(const Offset(10, 100));
+        await tester.tap(find.byKey(const Key('chartPanelClose')));
         await tester.pumpAndSettle();
         expect(find.byTooltip('Centred on boat'), findsOneWidget);
       });
@@ -267,7 +267,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
         await tester.pumpAndSettle();
         final marker = tester.getRect(find.byKey(const Key('tapMarker')));
-        final sheet = tester.getRect(find.byType(BottomSheet));
+        final sheet = tester.getRect(find.byKey(const Key('chartPanel')));
         expect(marker.bottom, lessThanOrEqualTo(sheet.top));
         // Just enough.
         expect(sheet.top - marker.bottom, lessThan(sizes.gap + 2));
@@ -286,7 +286,7 @@ void main() {
         await tester.pumpAndSettle();
         await unfold(tester);
         final marker = tester.getRect(find.byKey(const Key('tapMarker')));
-        final sheet = tester.getRect(find.byType(BottomSheet));
+        final sheet = tester.getRect(find.byKey(const Key('chartPanel')));
         expect(marker.bottom, lessThanOrEqualTo(sheet.top));
       });
 
@@ -487,30 +487,37 @@ void main() {
           await info(tester);
 
           await unfold(tester);
-          final sheet = find.byType(BottomSheet);
+          final sheet = find.byKey(const Key('chartPanel'));
           expect(sheet, findsOneWidget);
-          final top = tester.getTopLeft(sheet).dy;
           final strips = [
             find.text('SIMULATOR — not real GPS'),
             find.byKey(const Key('gpsOffBanner')),
           ];
+          // Never over a strip: under them, or beside them.
+          final panel = tester.getRect(sheet);
           for (final strip in strips) {
             expect(strip, findsOneWidget);
-            final bottom = tester.getBottomLeft(strip).dy;
-            expect(top, greaterThanOrEqualTo(bottom), reason: '$screen');
+            expect(
+              panel.overlaps(tester.getRect(strip)),
+              isFalse,
+              reason: '$screen',
+            );
           }
-          expect(
-            tester.getSize(sheet).height,
-            lessThanOrEqualTo(screen.height * sizes.sheetMaxScreenFraction),
-            reason: '$screen',
-          );
+          // Upright it leaves some chart; on its side the chart is beside it.
+          if (screen.height > screen.width) {
+            expect(
+              panel.height,
+              lessThanOrEqualTo(screen.height * sizes.sheetMaxScreenFraction),
+              reason: '$screen',
+            );
+          }
           // The list scrolls inside the sheet.
           expect(find.text('Depth area 49'), findsNothing);
           await tester.scrollUntilVisible(
             find.text('Depth area 49'),
             200,
             scrollable: find.descendant(
-              of: sheet,
+              of: find.byType(ChartObjectsSheet),
               matching: find.byType(Scrollable),
             ),
           );
@@ -672,7 +679,7 @@ void main() {
         await tapChart(tester);
         await unfold(tester);
 
-        final sheet = find.byType(BottomSheet);
+        final sheet = find.byKey(const Key('chartPanel'));
         final texts = find.descendant(
           of: sheet,
           matching: find.byType(RichText),

@@ -10,6 +10,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/place_pick.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -55,6 +56,12 @@ UiNodeDto _root({String? off, bool field = true, bool area = false}) => _node(
     if (area) _node('a', UiKindDto.area, label: 'Area'),
     _node('go', UiKindDto.button, label: 'Go'),
   ],
+);
+
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
 );
 
 void main() {
@@ -154,7 +161,9 @@ void main() {
       (tester) async {
         await startPick(tester, size: size);
         if (size == _narrow) {
-          expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+          // Low: its title, none of its fields.
+          expect(_pluginPanel, findsOneWidget);
+          expect(find.byKey(_pick), findsNothing);
         }
         expect(
           find.text(
@@ -175,9 +184,9 @@ void main() {
         expect(sent.action.at!.lon, closeTo(want.longitude, 1e-6));
         expect(sent.action.name, isNull);
         expect(
-          find.byKey(
-            Key(size == _wide ? 'pluginSidePanel' : 'pluginPanelSheet'),
-          ),
+          size == _wide
+              ? find.byKey(const Key('pluginSidePanel'))
+              : _pluginPanel,
           findsOneWidget,
           reason: 'the panel is back',
         );
@@ -429,7 +438,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byKey(_bar), findsNothing);
     expect(api.uiActions, isEmpty);
-    expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
   });
 
   testWidgets('an anchor alarm ends the pick, and no panel comes back', (
@@ -448,7 +457,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byKey(_bar), findsNothing);
     expect(api.uiActions, isEmpty);
-    expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
   });
 
   testWidgets('a slow mark lookup after Cancel sends nothing', (tester) async {

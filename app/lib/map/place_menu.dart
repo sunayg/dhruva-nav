@@ -258,6 +258,10 @@ class OpenPlaceMenu {
   /// As last seen.
   PlaceAlarms alarms;
 
+  /// Set while it is a page of the panel over the chart: what opens from it
+  /// goes on top.
+  BuildContext? context;
+
   /// Takes the sheet away, once it is up.
   VoidCallback? closeSheet;
 }

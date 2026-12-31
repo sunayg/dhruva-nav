@@ -30,6 +30,9 @@ Future<String?> showChartSheet(
   required int zoom,
   bool getCharts = false,
   ValueChanged<bool>? onUp,
+
+  /// The chart's own camera, where it moves behind the sheet.
+  ValueListenable<MapCamera>? live,
 }) {
   // The sheet's view does not move while it is up: a camera that stays put.
   final camera = ValueNotifier<MapCamera>(
@@ -54,7 +57,7 @@ Future<String?> showChartSheet(
     ),
     builder: (sheet) => ChartsPanel(
       api: api,
-      camera: camera,
+      camera: live ?? camera,
       onUp: onUp,
       onGetCharts: getCharts
           ? () => Navigator.of(sheet).pop(getChartsChoice)
