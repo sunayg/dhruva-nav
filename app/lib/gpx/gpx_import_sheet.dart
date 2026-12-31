@@ -323,29 +323,34 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
               ),
               SizedBox(width: sizes.gapSmall),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.name,
-                      style: sizes
-                          .rowTitle(text)
-                          ?.copyWith(color: skip == null ? null : faint),
-                    ),
-                    if (kind != 'waypoint')
+                // Air above and below, so that rows whose words wrap are
+                // as far apart as rows of one line.
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: sizes.gap),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        '${groupThousands(item.points)} '
-                        '${item.points == 1 ? 'point' : 'points'}',
+                        item.name,
                         style: sizes
-                            .rowDetail(text)
+                            .rowTitle(text)
                             ?.copyWith(color: skip == null ? null : faint),
                       ),
-                    if (skip != null)
-                      Text(
-                        skip,
-                        style: sizes.rowDetail(text)?.copyWith(color: faint),
-                      ),
-                  ],
+                      if (kind != 'waypoint')
+                        Text(
+                          '${groupThousands(item.points)} '
+                          '${item.points == 1 ? 'point' : 'points'}',
+                          style: sizes
+                              .rowDetail(text)
+                              ?.copyWith(color: skip == null ? null : faint),
+                        ),
+                      if (skip != null)
+                        Text(
+                          skip,
+                          style: sizes.rowDetail(text)?.copyWith(color: faint),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ],
