@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The chart stays bright behind a plugin's panel sheet, and a tap there on a
-/// plugin's line picks its row without closing the panel.
+/// The chart stays bright and live behind a plugin's panel: a tap on a
+/// plugin's line picks its row, and no tap on the chart closes the panel.
 library;
 
 import 'package:dhruva/app.dart';
@@ -12,6 +12,7 @@ import 'package:dhruva/theme.dart';
 import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:dhruva_fakes/fake_notice_sound.dart';
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,7 +30,7 @@ const _hit = PanelPickDto(
   row: 'b',
 );
 
-/// Narrow: the panel is a sheet.
+/// Narrow: the panel is over the chart.
 const _narrow = Size(500, 900);
 
 /// The chart screen's two sizes; each also with its own platform's density.
@@ -55,6 +56,12 @@ UiNodeDto _node(
   cells: const [],
   hints: const [],
   pickRows: const [],
+);
+
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
 );
 
 void main() {
@@ -117,7 +124,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  final sheet = find.byKey(const Key('pluginPanelSheet'));
+  final sheet = _pluginPanel;
 
   Future<void> openPanel(WidgetTester tester) async {
     await menu(tester, const Key('menuExtra_$ringsId/$_panel'));
@@ -126,6 +133,11 @@ void main() {
 
   Color? barrierOf(WidgetTester tester, Finder inSheet) =>
       ModalRoute.of(tester.element(inSheet))!.barrierColor;
+
+  Future<void> closePanel(WidgetTester tester) async {
+    await tester.tap(find.byKey(const Key('pluginPanelClose')));
+    await settle(tester);
+  }
 
   /// A spot of bare chart above the sheet, off the middle.
   Offset behind(WidgetTester tester) {
@@ -158,7 +170,8 @@ void main() {
       both("the chart behind a plugin's panel is not dimmed", (tester) async {
         await start(tester, v);
         await openPanel(tester);
-        expect(barrierOf(tester, sheet)!.a, 0);
+        // The panel is part of the chart's page: nothing is laid over it.
+        expect(barrierOf(tester, sheet), isNull);
         // The sheet's header still holds the MOB button.
         expect(
           find.byKey(const Key('mobButton')).hitTestable(),
@@ -231,23 +244,22 @@ void main() {
         expect(sheet, findsOneWidget);
         expect(find.text('Other panel'), findsOneWidget);
         expect(find.text(_title), findsNothing);
-        // One sheet, not two: closing it leaves the chart.
-        api.panelPick = null;
-        await tapBehind(tester);
+        // One panel, not two: closing it leaves the chart.
+        await closePanel(tester);
         expect(sheet, findsNothing);
       });
 
-      both('a tap elsewhere closes it, as now', (tester) async {
+      both('a tap elsewhere leaves it open', (tester) async {
         await start(tester, v);
         await openPanel(tester);
         await tapBehind(tester);
         expect(api.panelPickTaps, hasLength(1));
-        expect(sheet, findsNothing);
+        expect(sheet, findsOneWidget);
         expect(api.uiActions, isEmpty);
         expect(find.byType(ChartObjectsSheet), findsNothing);
       });
 
-      both('a tap off the chart closes it and asks no plugin', (tester) async {
+      both('a tap off the chart asks no plugin', (tester) async {
         api.panelPick = _hit;
         await start(tester, v);
         // A strip over the chart: the banner that says it is simulated.
@@ -259,7 +271,7 @@ void main() {
         await tester.tapAt(Offset(chart.center.dx, chart.top / 2));
         await settle(tester);
         expect(api.panelPickTaps, isEmpty);
-        expect(sheet, findsNothing);
+        expect(sheet, findsOneWidget);
       });
 
       both('during man overboard no plugin hears of it', (tester) async {
@@ -275,7 +287,7 @@ void main() {
         await tapBehind(tester);
         expect(api.panelPickTaps, isEmpty);
         expect(api.uiActions, isEmpty);
-        expect(sheet, findsNothing);
+        expect(sheet, findsOneWidget);
       });
     });
   }

@@ -3,8 +3,8 @@
 /// A plugin's panel: the tree the engine holds, shown with Dhruva's own
 /// widgets. The tree is flattened (columns and sections vanish) into a list
 /// built lazily, so a big panel costs only what is on screen. Opens beside
-/// the chart when the screen is wide enough, else as a bottom sheet, as the
-/// tide panel does. The panel always shows the plugin's name.
+/// the chart when the screen is wide enough, else in the panel over the live
+/// chart (see [ChartPanel]). The panel always shows the plugin's name.
 library;
 
 import 'dart:async';
@@ -14,11 +14,12 @@ import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/chart_panel.dart';
 import '../layout/places.dart';
 import '../mob/mob_scope.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
-import '../widgets/dhruva_sheet.dart';
+import '../widgets/fade_edge.dart';
 import '../widgets/icon_title.dart';
 import 'off_frame.dart';
 import 'panel_rows.dart';
@@ -76,10 +77,28 @@ bool _isMore(PanelItem i) =>
 String _pageTitle(UiNodeDto back) =>
     (back.label ?? '').replaceFirst(RegExp(r'^‹\s*'), '');
 
+/// One line of figures for a low panel: the values of the first rows drawn
+/// big, or null without them.
+String? panelSummary(UiNodeDto tree, String Function(UiCellDto) text) {
+  UiNodeDto? big(UiNodeDto n) {
+    if (n.kind == UiKindDto.rows && hasHint(n, 'look', 'big')) return n;
+    for (final c in n.children) {
+      if (big(c) case final found?) return found;
+    }
+    return null;
+  }
+
+  final values = [
+    for (final r in big(tree)?.pickRows ?? const <UiRowDto>[])
+      if (r.value case final v?) text(v),
+  ].where((v) => v.isNotEmpty);
+  return values.isEmpty ? null : values.join(' · ');
+}
+
 /// Whether a panel opens beside the chart, given the width of the chart
 /// page (the screen less any strips column beside it): when there is room
 /// for two panels, so the chart always keeps at least a panel's width.
-/// Else it is a bottom sheet.
+/// Else it is over the chart.
 bool panelBesideChart(BuildContext context, double pageWidth) =>
     pageWidth >= 2 * DhruvaSizes.of(context).panelWidth;
 
@@ -109,7 +128,7 @@ class PluginPanelView extends StatefulWidget {
   /// Told how to go a page back, while there is a page to go back to.
   final PanelBack? back;
 
-  /// The panel is a route of its own (the sheet): the system's Back goes a
+  /// The panel is a route of its own (over the chart, or a sheet): the system's Back goes a
   /// page back before it closes it.
   final bool popsBack;
 
@@ -141,7 +160,7 @@ class PluginPanelView extends StatefulWidget {
   final BearingMode bearings;
   final VoidCallback? onClose;
 
-  /// Only for the bottom sheet (the side panel sits beside the chart's own
+  /// Only over the chart (the side panel sits beside the chart's own
   /// MOB button).
   final bool mobInHeader;
 
@@ -165,6 +184,10 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   String? _error;
 
   final _scroll = ScrollController();
+
+  /// The body's height when last in view: a low panel keeps it laid out so,
+  /// so that the list stays where it was.
+  double? _bodyHeight;
 
   /// Which page the tree shows: a plugin's pages all come as one tree, so
   /// a page is known by its first item.
@@ -343,6 +366,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     return PopupMenuButton<UiNodeDto>(
       key: const Key('pluginPanelMore'),
       tooltip: 'More',
+      // Not inside the panel over the chart, which would cut it off.
+      useRootNavigator: ChartPanelScope.maybeOf(context) != null,
       icon: const Icon(Icons.more_horiz),
       style: IconButton.styleFrom(minimumSize: Size.square(sizes.tapFloor)),
       onSelected: (n) => unawaited(
@@ -438,7 +463,13 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                 minimumSize: Size(sizes.buttonMinWidth, sizes.button),
               ),
               onPressed: () => unawaited(
-                openPlace<void>(context, (_) => PluginsScreen(api: widget.api)),
+                openPlace<void>(
+                  // A page of the app's, never one inside the panel.
+                  ChartPanelScope.maybeOf(context) == null
+                      ? context
+                      : Navigator.of(context, rootNavigator: true).context,
+                  (_) => PluginsScreen(api: widget.api),
+                ),
               ),
               child: const Text('Plugins'),
             ),
@@ -501,85 +532,82 @@ class _PluginPanelViewState extends State<PluginPanelView> {
             child: const Text('Settings'),
           )
         : null;
-    final page = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: EdgeInsets.fromLTRB(
-            sizes.gap,
-            sizes.gapSmall,
-            sizes.gapSmall,
-            0,
-          ),
-          // Beside the title when there is room for both, else under it.
-          child: LayoutBuilder(
-            builder: (context, box) {
-              final beside =
-                  box.maxWidth >=
-                  MediaQuery.textScalerOf(context).scale(sizes.panelWidth - 40);
-              final row = Row(
-                children: [
-                  if (subPage) ...[
-                    IconButton(
-                      key: const Key('pluginPanelBack'),
-                      tooltip: 'Back',
-                      constraints: BoxConstraints(
-                        minWidth: sizes.tapFloor,
-                        minHeight: sizes.tapFloor,
-                      ),
-                      icon: const Icon(Icons.arrow_back),
-                      onPressed: goBack,
-                    ),
-                    SizedBox(width: sizes.pageHeaderPad),
-                  ],
-                  Expanded(
-                    child: IconTitle(
-                      icon: subPage ? null : pluginIcon(widget.icon),
-                      title: heading,
-                      titleKey: const Key('pluginPanelName'),
-                      semanticsLabel: heading == name
-                          ? name
-                          : '$heading, $name',
-                      // Large text in a narrow panel: a size down, so
-                      // the header leaves the page its room.
-                      style: beside
-                          ? sizes.pageTitle(theme.textTheme)
-                          : sizes.rowTitle(theme.textTheme),
-                    ),
+    final panel = ChartPanelScope.maybeOf(context);
+    final low = panel?.isLow ?? false;
+    final Widget header = Padding(
+      padding: EdgeInsets.fromLTRB(
+        sizes.gap,
+        sizes.gapSmall,
+        sizes.gapSmall,
+        0,
+      ),
+      // Beside the title when there is room for both, else under it.
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final beside =
+              box.maxWidth >=
+              MediaQuery.textScalerOf(context).scale(sizes.panelWidth - 40);
+          final row = Row(
+            children: [
+              if (subPage) ...[
+                IconButton(
+                  key: const Key('pluginPanelBack'),
+                  tooltip: 'Back',
+                  constraints: BoxConstraints(
+                    minWidth: sizes.tapFloor,
+                    minHeight: sizes.tapFloor,
                   ),
-                  if (more.isNotEmpty && !form) _moreButton(more),
-                  if (settings != null && beside) ...[
-                    settings,
-                    SizedBox(width: sizes.gapSmall),
-                  ],
-                  if (widget.mobInHeader &&
-                      MobScope.maybeOf(context) != null) ...[
-                    const MobHeaderButton(),
-                    SizedBox(width: sizes.gapSmall),
-                  ],
-                  if (widget.onClose != null)
-                    IconButton(
-                      key: const Key('pluginPanelClose'),
-                      tooltip: 'Close',
-                      constraints: BoxConstraints(
-                        minWidth: sizes.tapFloor,
-                        minHeight: sizes.tapFloor,
-                      ),
-                      icon: const Icon(Icons.close),
-                      onPressed: widget.onClose,
-                    ),
-                ],
-              );
-              if (settings == null || beside) return row;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [row, settings],
-              );
-            },
-          ),
-        ),
-        if (_error != null)
-          Padding(
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed: goBack,
+                ),
+                SizedBox(width: sizes.pageHeaderPad),
+              ],
+              Expanded(
+                child: IconTitle(
+                  icon: subPage ? null : pluginIcon(widget.icon),
+                  title: heading,
+                  titleKey: const Key('pluginPanelName'),
+                  semanticsLabel: heading == name ? name : '$heading, $name',
+                  // Large text in a narrow panel: a size down, so
+                  // the header leaves the page its room.
+                  style: beside
+                      ? sizes.pageTitle(theme.textTheme)
+                      : sizes.rowTitle(theme.textTheme),
+                ),
+              ),
+              if (more.isNotEmpty && !form) _moreButton(more),
+              if (settings != null && beside) ...[
+                settings,
+                SizedBox(width: sizes.gapSmall),
+              ],
+              if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
+                const MobHeaderButton(),
+                SizedBox(width: sizes.gapSmall),
+              ],
+              if (widget.onClose != null)
+                IconButton(
+                  key: const Key('pluginPanelClose'),
+                  tooltip: 'Close',
+                  constraints: BoxConstraints(
+                    minWidth: sizes.tapFloor,
+                    minHeight: sizes.tapFloor,
+                  ),
+                  icon: const Icon(Icons.close),
+                  onPressed: widget.onClose,
+                ),
+            ],
+          );
+          if (settings == null || beside) return row;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [row, settings],
+          );
+        },
+      ),
+    );
+    final Widget? error = _error == null
+        ? null
+        : Padding(
             padding: EdgeInsets.symmetric(horizontal: sizes.gap),
             child: Text(
               _error!,
@@ -589,29 +617,46 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                 fontWeight: FontWeight.w700,
               ),
             ),
-          ),
-        Expanded(
-          child: _stopped != null
-              ? _stoppedBody(context, _stopped!)
-              : form
-              ? SingleChildScrollView(
-                  padding: EdgeInsets.all(sizes.gap),
-                  child: PluginSettingsForm(api: widget.api, id: widget.plugin),
-                )
-              : _tree == null
-              ? ListView(
-                  padding: EdgeInsets.all(sizes.gap),
+          );
+    final Widget body = _stopped != null
+        ? _stoppedBody(context, _stopped!)
+        : form
+        ? SingleChildScrollView(
+            padding: EdgeInsets.all(sizes.gap),
+            child: PluginSettingsForm(api: widget.api, id: widget.plugin),
+          )
+        : _tree == null
+        ? ListView(
+            padding: EdgeInsets.all(sizes.gap),
+            children: [
+              _lead,
+              Text(
+                'Nothing to show. The plugin may be off.',
+                style: sizes.rowDetail(theme.textTheme),
+              ),
+            ],
+          )
+        : _body(items, ctx, subPage);
+    final page = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: panel == null
+          ? [header, ?error, Expanded(child: body)]
+          : [
+              ChartPanelHandle(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    _lead,
-                    Text(
-                      'Nothing to show. The plugin may be off.',
-                      style: sizes.rowDetail(theme.textTheme),
-                    ),
+                    header,
+                    if (low) ?_lowLine(ctx),
+                    ?error,
+                    SizedBox(height: sizes.gapSmall),
                   ],
-                )
-              : _body(items, ctx, subPage),
-        ),
-      ],
+                ),
+              ),
+              Expanded(child: _held(low, body)),
+              ChartPanelPinned(child: _lowPin(low, ctx)),
+            ],
     );
     if (!widget.popsBack) return page;
     return PopScope(
@@ -620,6 +665,83 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         if (!didPop) goBack?.call();
       },
       child: page,
+    );
+  }
+
+  /// Under the title of a low panel: the answer's figures, or why there is
+  /// none.
+  Widget? _lowLine(PanelContext ctx) {
+    final sizes = DhruvaSizes.of(context);
+    final tree = _tree;
+    final words = _stopped != null
+        ? '${widget.pluginName} has stopped'
+        : tree == null
+        ? null
+        : panelSummary(
+            tree,
+            CellContext(
+              units: ctx.units,
+              bearings: ctx.bearings,
+              magnetic: ctx.magnetic,
+              live: ctx.live,
+              plugin: widget.plugin,
+            ).rowText,
+          );
+    if (words == null) return null;
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: sizes.gap),
+      // Wraps, never cut; the largest text stops growing as the title's does.
+      child: MediaQuery.withClampedTextScaling(
+        maxScaleFactor: 1.5,
+        child: Text(
+          words,
+          key: const Key('pluginPanelSummary'),
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+      ),
+    );
+  }
+
+  /// The body over the chart: out of sight while the panel is low, and laid
+  /// out as it was, so it keeps its place.
+  Widget _held(bool low, Widget body) => LayoutBuilder(
+    builder: (context, box) {
+      if (!low) _bodyHeight = box.maxHeight;
+      final height = low
+          ? _bodyHeight ?? DhruvaSizes.of(context).panelWidth
+          : box.maxHeight;
+      return ClipRect(
+        child: OverflowBox(
+          alignment: Alignment.topCenter,
+          minHeight: height,
+          maxHeight: height,
+          child: Offstage(
+            offstage: low,
+            child: ExcludeFocus(
+              excluding: low,
+              child: TickerMode(
+                enabled: !low,
+                child: FadeEdge(child: body),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  /// The pinned button of a low panel, whose list is out of sight.
+  Widget _lowPin(bool low, PanelContext ctx) {
+    final sizes = DhruvaSizes.of(context);
+    final pin = _items
+        .where((i) => i.node != null && hasHint(i.node!, 'pin', 'bottom'))
+        .firstOrNull;
+    if (!low || pin == null || _settings || _stopped != null) {
+      return const SizedBox.shrink();
+    }
+    return Padding(
+      padding: EdgeInsets.fromLTRB(sizes.gap, 0, sizes.gap, sizes.gapSmall),
+      child: buildPanelNode(pin.node!, ctx, off: pin.off),
     );
   }
 
@@ -821,95 +943,4 @@ class PluginSidePanel extends StatelessWidget {
       ),
     );
   }
-}
-
-/// A panel as a bottom sheet, at most `sheetMaxScreenFraction` of the screen
-/// tall, so the strips at the top stay in view. Its header carries the MOB
-/// button, as every sheet's does. The chart behind is not dimmed, and
-/// [takeTap] may use a tap on it (see [showBesideStrips]).
-Future<void> showPluginPanelSheet(
-  BuildContext context, {
-  required EngineApi api,
-  required String plugin,
-  required String pluginName,
-  String? icon,
-  required String panel,
-  String? title,
-  required BearingMode bearings,
-  PickPlace? pickPlace,
-  Future<GeoBoxDto?> Function(GeoBoxDto? initial)? pickArea,
-  PanelUnits units = const PanelUnits(),
-  LiveValues? live,
-  bool hideButton = false,
-  VoidCallback? onActed,
-  ValueChanged<VoidCallback>? onOpened,
-  VoidCallback? onPicking,
-  Future<bool> Function(Offset at)? takeTap,
-  void Function(Rect sheet)? onCovers,
-}) {
-  final sizes = DhruvaSizes.of(context);
-  final height =
-      MediaQuery.sizeOf(context).height * sizes.sheetMaxScreenFraction;
-  var told = false;
-  return showBesideStrips<void>(
-    context: context,
-    isScrollControlled: true,
-    constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height),
-    takeTap: takeTap,
-    builder: (sheet) {
-      if (!told) {
-        told = true;
-        final route = ModalRoute.of(sheet);
-        final navigator = Navigator.of(sheet);
-        onOpened?.call(() {
-          if (route != null && route.isActive) navigator.removeRoute(route);
-        });
-      }
-      // Above the keyboard, and still clear of the top of the screen.
-      final keyboard = MediaQuery.viewInsetsOf(sheet).bottom;
-      final media = MediaQueryData.fromView(View.of(sheet));
-      final room = media.size.height - keyboard - media.padding.top;
-      return SheetCovers(
-        onCovers: onCovers,
-        child: Padding(
-          padding: EdgeInsets.only(bottom: keyboard),
-          child: SizedBox(
-            key: const Key('pluginPanelSheet'),
-            height: math.min(height, math.max(room, 0)),
-            child: PluginPanelView(
-              api: api,
-              plugin: plugin,
-              pluginName: pluginName,
-              icon: icon,
-              panel: panel,
-              title: title,
-              bearings: bearings,
-              mobInHeader: true,
-              popsBack: true,
-              onActed: onActed,
-              onClose: () => Navigator.of(sheet).pop(),
-              // The sheet covers the chart: it closes while a place is picked
-              // or the box is drawn.
-              pickPlace: pickPlace == null
-                  ? null
-                  : (node) {
-                      onPicking?.call();
-                      Navigator.of(sheet).pop();
-                      return pickPlace(node);
-                    },
-              pickArea: pickArea == null
-                  ? null
-                  : (initial) {
-                      onPicking?.call();
-                      Navigator.of(sheet).pop();
-                      return pickArea(initial);
-                    },
-              units: units,
-              live: live,
-            ),
-          ),
-        ),
-      );
-    },
-  );
 }

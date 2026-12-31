@@ -283,6 +283,9 @@ class _ChartPanelState extends State<ChartPanel> {
   /// How far the finger has gone up, also past where the panel can go.
   double _moved = 0;
 
+  /// The page as last laid out.
+  Size? _page;
+
   /// The height drawn just now, part way while it slides.
   double _shown = 0;
 
@@ -307,6 +310,10 @@ class _ChartPanelState extends State<ChartPanel> {
       return const SizedBox.shrink();
     }
     if (_dragged != top) _drag = null;
+    // A keyboard or a turn: no slide, so that the field in use is brought
+    // into view in the panel as it will be.
+    final resized = _page != null && _page != page;
+    _page = page;
     final sizes = DhruvaSizes.of(context);
     final media = MediaQuery.of(context);
     // A keyboard takes height from the page: it does not turn the phone.
@@ -346,7 +353,8 @@ class _ChartPanelState extends State<ChartPanel> {
 
     return TweenAnimationBuilder<double>(
       tween: Tween(end: target),
-      duration: _drag != null || !top.settled || media.disableAnimations
+      duration:
+          _drag != null || !top.settled || resized || media.disableAnimations
           ? Duration.zero
           : _slide,
       curve: Curves.easeOut,
@@ -830,9 +838,11 @@ class _PageBody extends StatelessWidget {
                         ? scope._bodyRoom
                         : math.max(
                             area.maxHeight,
-                            entry.ownHeader
-                                ? page.header ?? area.maxHeight
-                                : sizes.tapFloor,
+                            !entry.ownHeader
+                                ? sizes.tapFloor
+                                : page.header == null
+                                ? area.maxHeight
+                                : page.header! + page.pinned,
                           );
                     return ClipRect(
                       child: OverflowBox(
@@ -845,7 +855,11 @@ class _PageBody extends StatelessWidget {
                             excluding: hidden,
                             child: TickerMode(
                               enabled: !hidden,
-                              child: FadeEdge(child: body),
+                              // An own header's body fades its list
+                              // itself: not the main button under it.
+                              child: entry.ownHeader
+                                  ? body
+                                  : FadeEdge(child: body),
                             ),
                           ),
                         ),
@@ -892,6 +906,27 @@ class ChartPanelHandle extends StatelessWidget {
     return _Measure(
       onHeight: (h) => panel._measured(page, () => page.header = h),
       child: _DragArea(panel: panel, child: child),
+    );
+  }
+}
+
+/// The main button of an [ChartPanelEntry.ownHeader] body, when the body
+/// draws it itself: a low panel keeps room for it under the header. Keep it
+/// in the tree with no size while there is none. Outside the panel it is
+/// just [child].
+class ChartPanelPinned extends StatelessWidget {
+  const ChartPanelPinned({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final panel = ChartPanelScope.maybeOf(context)?._panel;
+    final page = _PageScope.maybeOf(context);
+    if (panel == null || page == null) return child;
+    return _Measure(
+      onHeight: (h) => panel._measured(page, () => page.pinned = h),
+      child: child,
     );
   }
 }

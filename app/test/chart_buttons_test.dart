@@ -10,6 +10,7 @@ import 'package:dhruva/plugins/panel_units.dart';
 import 'package:dhruva/plugins/panel_rows.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,6 +83,12 @@ UiNodeDto node(
   cells: const [],
   hints: const [],
   pickRows: pickRows,
+);
+
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
 );
 
 void main() {
@@ -250,12 +257,11 @@ void main() {
     api.panels.remove((_id, _list)); // the plugin has not answered
     await tester.tap(chip('list'));
     await tester.pump();
-    expect(find.byKey(const Key('shortSheet')), findsOneWidget);
+    expect(_pluginPanel, findsOneWidget);
     expect(api.pressedChartButtons, [(_id, 'list')]);
-    // A short sheet over a chart that is still there to use.
-    final sheet = tester.getRect(find.byKey(const Key('shortSheet')));
-    final map = tester.getRect(find.byType(FlutterMap));
-    expect(sheet.height, closeTo(map.height / 2, 1));
+    // Half of the page, over a chart that is still there to use.
+    final sheet = tester.getRect(_pluginPanel);
+    expect(sheet.height, closeTo(_size.height / 2, 1));
     expect(chip('list'), findsNothing);
   });
 
@@ -284,7 +290,7 @@ void main() {
     await tester.tap(chip('again'));
     await settle(tester);
     expect(api.pressedChartButtons, [(_id, 'again')]);
-    expect(find.byKey(const Key('shortSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
   });
 
   eachVariant('an outside-only button shows only when mid-chart is outside', (
@@ -466,7 +472,7 @@ void main() {
     api.pluginPanelList = [];
     api.setPluginState(_id, PluginStateDto.stopped);
     await settle(tester);
-    expect(find.byKey(const Key('shortSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
     expect(chip('list'), findsNothing);
   });
 
@@ -483,7 +489,7 @@ void main() {
     expect(find.byKey(const Key('mobButton')), findsOneWidget);
     await tester.tap(find.byKey(const Key('pluginPanelClose')));
     await settle(tester);
-    expect(find.byKey(const Key('shortSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
     expect(chip('list'), findsOneWidget);
   });
 
@@ -506,7 +512,7 @@ void main() {
       ),
     );
     await settle(tester);
-    expect(find.byKey(const Key('shortSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
     expect(chip('list'), findsNothing);
   });
 
@@ -526,7 +532,7 @@ void main() {
     await api.pluginRemove(_id);
     api.emitChartButtonsChanged();
     await settle(tester);
-    expect(find.byKey(const Key('shortSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
     expect(chip('list'), findsNothing);
   });
 
@@ -668,9 +674,9 @@ void main() {
     api.pluginPanelList = [info(_list), info(other)];
     await emit(tester, ask(PluginEventKind.stateChanged));
     await openFromMenu(tester, _list);
-    expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+    expect(_pluginPanel, findsOneWidget);
     await emit(tester, ask(PluginEventKind.closePanel));
-    expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
 
     // Beside the chart.
     tester.view.physicalSize = const Size(1400, 900);
@@ -693,7 +699,7 @@ void main() {
     await emit(tester, ask(PluginEventKind.openPanel, panel: other));
     expect(find.text('The other one'), findsOneWidget);
     expect(find.text('The list'), findsNothing);
-    expect(find.byKey(const Key('shortSheet')), findsOneWidget);
+    expect(_pluginPanel, findsOneWidget);
 
     await tester.tap(find.byKey(const Key('pluginPanelClose')));
     await tester.pumpAndSettle();
@@ -703,10 +709,10 @@ void main() {
     await emit(tester, ask(PluginEventKind.openPanel, panel: other));
     expect(find.text('The other one'), findsOneWidget);
     expect(find.text('The list'), findsNothing);
-    expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+    expect(_pluginPanel, findsOneWidget);
     // The sheet that took its place can be closed too.
     await emit(tester, ask(PluginEventKind.closePanel));
-    expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
   });
 
   eachVariant(
@@ -961,10 +967,7 @@ void main() {
         }
         addTearDown(tester.view.resetViewInsets);
         final list = find
-            .descendant(
-              of: find.byKey(Key(fromMenu ? 'pluginPanelSheet' : 'shortSheet')),
-              matching: find.byType(Scrollable),
-            )
+            .descendant(of: _pluginPanel, matching: find.byType(Scrollable))
             .first;
 
         Future<void> use(Key key) async {

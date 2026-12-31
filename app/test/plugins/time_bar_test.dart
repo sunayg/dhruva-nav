@@ -15,6 +15,7 @@ import 'package:dhruva/plugins/time_bar.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/instrument_strip.dart';
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -25,6 +26,12 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 import '../plugin_ui_support.dart';
 import 'weather_support.dart' as w;
 import '../helpers/menu_pages.dart';
+
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
+);
 
 void main() {
   late FakeEngineApi api;
@@ -832,7 +839,7 @@ void main() {
       expect(arrow, findsOneWidget);
       await tester.tap(line);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+      expect(_pluginPanel, findsOneWidget);
     });
 
     eachVariant('with data there is no line', (tester, v) async {

@@ -5,7 +5,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
-import 'package:flutter/rendering.dart' show BoxHitTestResult;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -285,19 +284,14 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The sidebar is on screen and not folded, as last laid out.
   bool _sidebarOpen = false;
 
-  /// Whether that panel is really beside the chart (there may be no room),
-  /// and the plugin whose panel is up as a sheet.
+  /// Whether that panel is really beside the chart (there may be no room).
   final _sideShown = ValueNotifier<bool>(false);
 
   /// The open plugin panel's way one page back, if it has one.
   final _panelBack = PanelBack();
-  String? _sheetPlugin;
 
-  /// The panel of the modal sheet, while [_removeSheet] is set.
-  ({String plugin, String panel})? _sheetPanel;
-
-  /// How to take the modal plugin sheet away.
-  VoidCallback? _removeSheet;
+  /// Counts the plugin panels opened over the chart, so that only the one
+  /// still there is tidied up after.
   int _sheets = 0;
 
   /// When a person last pressed something of a plugin's, and the plugins
@@ -324,10 +318,14 @@ class _ChartScreenState extends State<ChartScreen> {
   List<PluginPlaceDto> _pluginPlaces = const [];
   int _placesReadGen = 0;
 
-  /// The panel a chart button opened as a short sheet over the live chart.
-  ({String plugin, String panel})? _short;
+  /// The plugin's panel in the panel over the live chart, if it is there.
+  ({String plugin, String panel})? _panelPlugin;
 
-  /// The panel over the live chart on a narrow window: marks, places, Info.
+  /// Bumped when what that panel shows from this page changes.
+  final _pluginPageTick = ValueNotifier<int>(0);
+
+  /// The panel over the live chart on a narrow window: marks, places, Info,
+  /// plugins.
   late final ChartPanelController _panel;
   var _ownPanel = false;
   var _panelWasOpen = false;
@@ -747,8 +745,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _areaEdit == null &&
       _placePick == null &&
       _viewArea == null &&
-      _short == null &&
-      _sheetPlugin == null &&
+      _panelPlugin == null &&
       widget.mob.placingId == null;
 
   Widget _shownRouteBar(RouteDto route) => ShownRouteBar(
@@ -810,7 +807,20 @@ class _ChartScreenState extends State<ChartScreen> {
     final was = _wasWide;
     _wasWide = wide;
     if (was == null || was == wide) return;
+    // A plugin's panel goes to the other place; this page's frame is being
+    // built, so it opens there after it.
+    final plugin = wide ? _panelPlugin : _pluginSide;
+    if (plugin != null) {
+      final fromButton = _sideFromButton;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _wasWide == wide) _movePlugin(plugin, fromButton);
+      });
+    }
     if (wide) {
+      // Not closed by the person: what tidies up after it stands aside.
+      _sheets++;
+      _panelSpotGone();
+      _panelPlugin = null;
       // It is for a narrow window only.
       _closePanel();
       _placesToSidebar();
@@ -1355,7 +1365,8 @@ class _ChartScreenState extends State<ChartScreen> {
         FocusManager.instance.primaryFocus?.context
                 ?.findAncestorWidgetOfExactType<EditableText>() ==
             null) {
-      _panelBackOrClose();
+      // A plugin's page of its own goes back first.
+      (_panelBackNow ?? _panelBackOrClose)();
     } else {
       final back = _panelBackNow;
       final focus = FocusManager.instance.primaryFocus;
@@ -1380,6 +1391,8 @@ class _ChartScreenState extends State<ChartScreen> {
           widget.mob.placingId != null ||
           widget.mob.active ||
           widget.watch.showAlarmScreen ||
+          // Another page lies over the plugin's.
+          _panel.canGoBack ||
           (_places?.usable == true && (_places!.navigator?.canPop() ?? false))
       ? null
       : _panelBack.go;
@@ -1476,20 +1489,17 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onPanel() {
     if (!mounted) return;
     final open = _panel.isOpen;
-    // It takes the place of a plugin's short sheet or area sheet.
-    if (open && !_panelWasOpen) {
-      if (_short != null) {
-        _finishPlace(null, reopen: false);
-        _short = null;
-      }
-      _closeViewArea();
-    }
+    // It takes the place of a plugin's area sheet.
+    if (open && !_panelWasOpen) _closeViewArea();
+    if (!open) _panelPlugin = null;
     _panelWasOpen = open;
     setState(() {});
   }
 
   void _panelBackOrClose() {
-    if (!_panel.back()) _closePanel();
+    if (_panel.back()) return;
+    if (_panelPlugin case final open?) _personClosed(open.plugin);
+    _closePanel();
   }
 
   void _panelSized(ChartPanelSize size) {
@@ -1633,10 +1643,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final chart = _chartSize ?? page;
     final inset = MapButtons.inset(context);
     final pad = MediaQuery.paddingOf(body);
-    final noButtons =
-        wide ||
-        _viewArea?.frame != null ||
-        (_short != null && _placePick == null && _areaEdit == null);
+    final noButtons = wide || _viewArea?.frame != null;
     final buttons = noButtons
         ? 0.0
         : _edit != null || _placing
@@ -1984,8 +1991,8 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The plugin whose panel is open, beside the chart or as a sheet.
   String? get _openPanelPlugin =>
-      _sheetPlugin ??
-      _short?.plugin ??
+      _panelPlugin?.plugin ??
+      (_viewArea?.frame != null ? _viewArea?.plugin : null) ??
       (_sideShown.value ? _pluginSide?.plugin : null);
 
   /// The plugin whose panel is open, for what it draws on the chart. Unlike
@@ -1993,8 +2000,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// the chart, and while it is away for a place or a box picked for it.
   String? get _drawingPanelPlugin =>
       _placePick?.plugin ??
-      _sheetPlugin ??
-      _short?.plugin ??
+      _panelPlugin?.plugin ??
       _viewArea?.plugin ??
       _pluginSide?.plugin ??
       _areaPlugin;
@@ -2027,12 +2033,13 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!mounted) return;
     try {
       final list = widget.api.pluginChartButtons();
+      var switchedOff = false;
       setState(() {
         _chartButtons = list;
         // Switched off: its panel goes with its buttons, unless it is the
         // one with the switch, which stays to turn it on again. (A plugin
         // whose drawing goes with its panel has no switch: always shown.)
-        if (_short case final open?
+        if (_panelPlugin case final open?
             when !widget.api.pluginShown(open.plugin) &&
                 !_pluginPanels.any(
                   (p) =>
@@ -2040,9 +2047,10 @@ class _ChartScreenState extends State<ChartScreen> {
                       p.panel == open.panel &&
                       p.menu,
                 )) {
-          _short = null;
+          switchedOff = true;
         }
       });
+      if (switchedOff) _closePanel();
     } catch (e) {
       // Plugins are an extra: the chart is unaffected.
       debugPrint('Could not read the chart buttons: $e');
@@ -2070,10 +2078,7 @@ class _ChartScreenState extends State<ChartScreen> {
         .where((p) => p.plugin == plugin && p.panel == panel)
         .firstOrNull;
     if (info == null || info.stopped != null) return;
-    if (_removeSheet case final remove?) {
-      remove();
-      _openPluginPanel(info);
-    } else if (_pluginSide != null && !_sideFromButton) {
+    if (_pluginSide != null && !_sideFromButton) {
       _openPluginPanel(info);
     } else {
       _openButtonPanel(plugin, panel);
@@ -2083,20 +2088,19 @@ class _ChartScreenState extends State<ChartScreen> {
   /// `close-panel`: the plugin's own panel goes, wherever it is.
   void _pluginCloses(String plugin) {
     if (_viewArea?.plugin == plugin) _closeViewArea();
-    if (_sheetPlugin == plugin) _removeSheet?.call();
+    if (_panelPlugin?.plugin == plugin) _closePanel();
     setState(() {
-      if (_short?.plugin == plugin) _short = null;
       if (_pluginSide?.plugin == plugin) _pluginSide = null;
     });
   }
 
+  /// A panel a chart button opened goes with its plugin; one opened from the
+  /// Menu stays and says that it stopped.
   void _closeStoppedShort() {
-    final open = _short;
-    if (open == null || !mounted) return;
+    final open = _panelPlugin;
+    if (open == null || !_sideFromButton || !mounted) return;
     try {
-      if (!_offersPanel(open.plugin, open.panel)) {
-        setState(() => _short = null);
-      }
+      if (!_offersPanel(open.plugin, open.panel)) _closePanel();
     } catch (e) {
       debugPrint('Could not read the panels: $e');
     }
@@ -2147,7 +2151,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// Something else has the chart: its buttons make way.
   bool get _chartButtonsHidden =>
-      _viewArea != null || _short != null || _viewAreaBlocked;
+      _viewArea != null || _panelPlugin != null || _viewAreaBlocked;
 
   Future<void> _pressChartButton(ChartButtonDto b) async {
     _pressed(b.plugin);
@@ -2186,11 +2190,14 @@ class _ChartScreenState extends State<ChartScreen> {
   /// it folds for the panel.
   bool _panelHasRoom(double pageWidth) {
     final sizes = DhruvaSizes.of(context);
-    return panelBesideChart(
-      context,
-      pageWidth +
-          (_sidebarOpen ? sizes.sidebarWidth - sizes.sidebarFoldedWidth : 0),
-    );
+    return isWide(context) &&
+        panelBesideChart(
+          context,
+          pageWidth +
+              (_sidebarOpen
+                  ? sizes.sidebarWidth - sizes.sidebarFoldedWidth
+                  : 0),
+        );
   }
 
   /// The sidebar is folded: by the person ([saved]), or because a plugin's
@@ -2213,118 +2220,176 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openButtonPanel(String plugin, String panel) {
-    _closePanel();
-    _closedByPerson.remove(plugin);
-    _finishPlace(null, reopen: false);
-    _closeViewArea();
     final info = _pluginPanels
         .where((p) => p.plugin == plugin && p.panel == panel)
         .firstOrNull;
     final beside = _panelHasRoom(_pageWidth);
     final wants = info != null && _wantsViewArea(info);
+    _closedByPerson.remove(plugin);
+    _finishPlace(null, reopen: false);
+    // Open already: it stays as it is, in view.
+    if (!beside && !wants && _showsAlready(plugin, panel)) {
+      _sideFromButton = true;
+      _readJobs();
+      return;
+    }
+    _closePanel();
+    _closeViewArea();
     setState(() {
+      _sideFromButton = true;
       if (beside) {
         _tidePanelId = null;
         _setPluginSide(plugin, panel);
-        _sideFromButton = true;
-        _short = null;
-      } else {
-        _short = wants ? null : (plugin: plugin, panel: panel);
       }
     });
-    if (wants) _openViewArea(info, sheet: !beside);
+    if (wants) {
+      _openViewArea(info, sheet: !beside);
+    } else if (!beside) {
+      _showInPanel(plugin, panel);
+    }
     _readJobs();
   }
 
-  /// The panel a chart button opened, over the lower part of the chart: the
-  /// chart above it and the time bar stay in use.
-  Widget _shortSheet(({String plugin, String panel}) open) {
-    final info = _pluginPanels
-        .where((p) => p.plugin == open.plugin && p.panel == open.panel)
-        .firstOrNull;
-    return Positioned.fill(
-      child: Visibility(
-        // Out of the way while a place or a box is picked, and back after.
-        visible: _placePick == null && _areaEdit == null,
-        maintainState: true,
-        child: Align(
-          alignment: Alignment.bottomCenter,
-          child: FractionallySizedBox(
-            key: const Key('shortSheet'),
-            widthFactor: 1,
-            heightFactor: DhruvaSizes.of(context).viewAreaSheetFraction,
-            child: _WhenGone(
-              key: ValueKey(open),
-              onGone: () => WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted) _shortSpotGone();
-              }),
-              child: Material(
-                key: _shortSheetKey,
-                color: Theme.of(context).extension<DhruvaColors>()!.panel,
-                child: _withBearings(
-                  (mode) => ValueListenableBuilder<TidePrefs>(
-                    valueListenable: _tidePrefs,
-                    builder: (context, prefs, _) => PluginPanelView(
-                      key: ValueKey(open),
-                      api: widget.api,
-                      plugin: open.plugin,
-                      pluginName: _pluginNames[open.plugin] ?? open.plugin,
-                      icon: _pluginIcons[open.plugin],
-                      panel: open.panel,
-                      title: info?.title,
-                      bearings: mode,
-                      mobInHeader: true,
-                      onActed: () => _pressed(open.plugin),
-                      onClose: () {
-                        _personClosed(open.plugin);
-                        _finishPlace(null, reopen: false);
-                        setState(() => _short = null);
-                      },
-                      pickPlace: (node) => _pickForShort(open, node),
-                      picking: _pickingIn(open.plugin, open.panel),
-                      back: _panelBack,
-                      pickArea: _pickArea,
-                      live: _live,
-                      units: PanelUnits.fromPrefs(prefs),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
+  /// Whether this panel is the one over the chart, on top; a low one comes up.
+  bool _showsAlready(String plugin, String panel) {
+    if (_panelPlugin != (plugin: plugin, panel: panel) || _panel.canGoBack) {
+      return false;
+    }
+    if (_panel.height == PanelHeight.low) _panel.height = PanelHeight.half;
+    return true;
+  }
+
+  /// A plugin's panel in the panel over the live chart.
+  void _showInPanel(String plugin, String panel) {
+    final open = (plugin: plugin, panel: panel);
+    final shown = ++_sheets;
+    _panelSpotGone();
+    // Before it opens: what listens to the panel reads this.
+    _panelPlugin = open;
+    final closed = _panel.open<void>(
+      ChartPanelEntry(
+        ownHeader: true,
+        bodyScrolls: true,
+        builder: (_) => _pluginPage(open),
       ),
+    );
+    setState(() {});
+    unawaited(
+      closed.whenComplete(() {
+        // Another panel took its place, or the window turned wide.
+        if (!mounted || shown != _sheets) return;
+        _finishPlace(null, reopen: false);
+        _panelSpotGone();
+        setState(() => _panelPlugin = null);
+      }),
     );
   }
 
-  /// The short sheet comes back after a pick: what was picked is kept in
-  /// the chart left above it.
-  Future<PickedPlaceResult?> _pickForShort(
+  /// The window crossed between wide and narrow: the plugin's panel goes
+  /// from beside the chart to over it, or back.
+  void _movePlugin(({String plugin, String panel}) open, bool fromButton) {
+    final info = _pluginPanels
+        .where((p) => p.plugin == open.plugin && p.panel == open.panel)
+        .firstOrNull;
+    if (info == null) return;
+    if (!isWide(context)) {
+      // An area chosen beside the chart goes to the sheet for it.
+      _closeViewArea();
+      if (_pluginSide != null) setState(() => _pluginSide = null);
+    }
+    _openPluginPanel(info);
+    _sideFromButton = fromButton;
+  }
+
+  Widget _pluginPage(({String plugin, String panel}) open) =>
+      ValueListenableBuilder<int>(
+        valueListenable: _pluginPageTick,
+        builder: (context, _, _) {
+          final info = _pluginPanels
+              .where((p) => p.plugin == open.plugin && p.panel == open.panel)
+              .firstOrNull;
+          return _withBearings(
+            (mode) => ValueListenableBuilder<TidePrefs>(
+              valueListenable: _tidePrefs,
+              builder: (context, prefs, _) => PluginPanelView(
+                key: ValueKey(open),
+                api: widget.api,
+                plugin: open.plugin,
+                pluginName: _pluginNames[open.plugin] ?? open.plugin,
+                icon: _pluginIcons[open.plugin],
+                panel: open.panel,
+                title: info?.title,
+                bearings: mode,
+                mobInHeader: true,
+                popsBack: true,
+                onActed: () => _pressed(open.plugin),
+                onClose: () {
+                  _personClosed(open.plugin);
+                  _finishPlace(null, reopen: false);
+                  _closePanel();
+                },
+                pickPlace: (node) => _pickForPanel(open, node),
+                picking: _pickingIn(open.plugin, open.panel),
+                back: _panelBack,
+                pickArea: (initial) => _pickAreaForPanel(open, initial),
+                live: _live,
+                units: PanelUnits.fromPrefs(prefs),
+              ),
+            ),
+          );
+        },
+      );
+
+  /// The panel is low while a place is picked and then back; what was picked
+  /// is kept in the chart it leaves.
+  Future<PickedPlaceResult?> _pickForPanel(
     ({String plugin, String panel}) open,
     String node,
   ) async {
-    final place = await _pickPlace(open.plugin, open.panel, node);
-    if (place == null || !mounted) return place;
-    final spot = _spotOf(place.at);
+    final picked = _pickPlace(open.plugin, open.panel, node);
+    if (_placePick != null) _panel.holdLow();
+    final place = await picked;
+    if (place == null || !mounted || _panelPlugin != open) return place;
+    _panelSpotGone();
+    final spot = _panelSpot = _spotOf(place.at);
+    setState(() => _tapped.add(spot));
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final box = _shortSheetKey.currentContext?.findRenderObject();
-      if (!mounted || _short != open || box is! RenderBox) return;
-      _shortSpotGone();
-      _shortSpot = spot;
-      _tapped.add(spot);
-      _uncover(spot, box.localToGlobal(Offset.zero) & box.size);
+      if (mounted) _keepSpotClear();
     });
     return place;
   }
 
-  final _shortSheetKey = GlobalKey();
+  /// Drawing a box takes the whole chart: the panel closes and opens again.
+  Future<GeoBoxDto?> _pickAreaForPanel(
+    ({String plugin, String panel}) open,
+    GeoBoxDto? initial,
+  ) async {
+    final height = _panel.height;
+    final alarms = placeAlarms(widget.watch, widget.mob);
+    final fromButton = _sideFromButton;
+    _closePanel();
+    final box = await _pickArea(initial, plugin: open.plugin);
+    final info = _pluginPanels
+        .where((p) => p.plugin == open.plugin && p.panel == open.panel)
+        .firstOrNull;
+    // Never back over an alarm that started meanwhile, or over another panel.
+    if (mounted &&
+        info != null &&
+        !_panel.isOpen &&
+        !alarmStarted(alarms, placeAlarms(widget.watch, widget.mob))) {
+      _openPluginPanel(info);
+      _sideFromButton = fromButton;
+      _panel.height = height;
+    }
+    return box;
+  }
 
-  /// The place kept in sight above the short sheet, until that goes.
-  TapSpot? _shortSpot;
+  /// The picked place kept in sight beside the panel, until that goes.
+  TapSpot? _panelSpot;
 
-  void _shortSpotGone() {
-    final spot = _shortSpot;
-    _shortSpot = null;
+  void _panelSpotGone() {
+    final spot = _panelSpot;
+    _panelSpot = null;
     if (spot != null) _sheetClosed(spot);
   }
 
@@ -2520,7 +2585,7 @@ class _ChartScreenState extends State<ChartScreen> {
   bool _mayOpenDraft() =>
       mounted &&
       !_viewAreaBlocked &&
-      (_removeSheet != null || (ModalRoute.of(context)?.isCurrent ?? false));
+      (ModalRoute.of(context)?.isCurrent ?? false);
 
   void _showDraft(DraftDto d, {bool Function()? mayOpen}) {
     _draftOpening = true;
@@ -2556,8 +2621,8 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _sayRouteSaved(String label, VoidCallback onPressed) {
-    // A plugin's panel as a sheet would hide the message and its button.
-    _removeSheet?.call();
+    // A full panel would hide the message and its button.
+    if (_panel.height == PanelHeight.full) _panel.height = PanelHeight.half;
     _say(
       'Route saved',
       duration: const Duration(seconds: 8),
@@ -2574,9 +2639,7 @@ class _ChartScreenState extends State<ChartScreen> {
         () => unawaited(_tryAsync(() => widget.api.undoSavedDraft(id))),
       );
     } else {
-      // It waits in the strip for Approve, with no event of its own. A
-      // plugin's panel as a sheet would hide the strip and the reason.
-      _removeSheet?.call();
+      // It waits in the strip for Approve, with no event of its own.
       _readDrafts();
     }
   }
@@ -2601,6 +2664,7 @@ class _ChartScreenState extends State<ChartScreen> {
           _pluginSide = null;
         }
       });
+      _pluginPageTick.value++;
       // Its area goes with it, or the chart would stay taken.
       final area = _viewArea;
       if (area != null &&
@@ -3779,8 +3843,8 @@ class _ChartScreenState extends State<ChartScreen> {
               ? PlaceCautions(found: menu.found)
               : null,
           keepClear: _mapButtonsArea(context, box),
-          // A plugin's short sheet or the panel lies under the place.
-          above: _short != null || (_panel.isOpen && _panelSize?.side == false),
+          // The panel lies under the place.
+          above: _panel.isOpen && _panelSize?.side == false,
           onOutside: _closePlaceMenu,
           children: [
             PlaceActionRows(actions: _placeActions(menu)),
@@ -3923,45 +3987,16 @@ class _ChartScreenState extends State<ChartScreen> {
     if (mounted && !_viewAreaBlocked) _showPickedPanel(pick);
   }
 
-  /// A tap behind a plugin's panel sheet: true when it hit a plugin's line,
-  /// and the sheet stays. Else it closes the sheet, as any tap behind one.
-  Future<bool> _takeTapBehindSheet(Offset global) async {
-    if (!mounted || !_mapReady) return false;
-    final chart = _bodyMapKey.currentContext?.findRenderObject();
-    final page = _scaffoldKey.currentContext?.findRenderObject();
-    if (chart is! RenderBox || page is! RenderBox) return false;
-    // On the chart itself, not on a strip or a button over it.
-    final hit = BoxHitTestResult();
-    page.hitTest(hit, position: page.globalToLocal(global));
-    if (!hit.path.any((e) => e.target == chart)) return false;
-    bool busy() =>
-        _edit != null ||
-        _areaEdit != null ||
-        _placePick != null ||
-        _viewAreaBlocked;
-    if (busy()) return false;
-    final seq = ++_pickSeq;
-    final at = _map.camera.screenOffsetToLatLng(chart.globalToLocal(global));
-    final pick = await _askPlugins(at);
-    if (!mounted) return false;
-    // Tapped again: the newer tap says what happens.
-    if (seq != _pickSeq) return true;
-    if (pick == null || busy()) return false;
-    unawaited(_sendPick(pick));
-    return true;
-  }
-
   /// Open the panel a pick was made in, unless it is on the screen already.
   void _showPickedPanel(PanelPickDto pick) {
     final panel = (plugin: pick.plugin, panel: pick.panel);
-    if (_short == panel || (_sideShown.value && _pluginSide == panel)) return;
-    if (_removeSheet != null && _sheetPanel == panel) return;
+    if (_panelPlugin == panel || (_sideShown.value && _pluginSide == panel)) {
+      return;
+    }
     final info = _pluginPanels
         .where((p) => p.plugin == pick.plugin && p.panel == pick.panel)
         .firstOrNull;
     if (info == null) return;
-    // Another panel's sheet makes way: never one sheet on another.
-    _removeSheet?.call();
     _openPluginPanel(info);
   }
 
@@ -4398,9 +4433,6 @@ class _ChartScreenState extends State<ChartScreen> {
       _finishPlace(null);
     } else if (_panel.isOpen) {
       _panelBackOrClose();
-    } else if (_short case final open?) {
-      _personClosed(open.plugin);
-      setState(() => _short = null);
     } else if (_places case final places?
         when places.usable &&
             (places.navigator?.canPop() ?? false) &&
@@ -4749,10 +4781,7 @@ class _ChartScreenState extends State<ChartScreen> {
         ),
       ),
     );
-    setState(() {
-      _viewArea = open;
-      if (sheet) _sheetPlugin = p.plugin;
-    });
+    setState(() => _viewArea = open);
     if (view != null) _map.move(view.centre, view.zoom);
   }
 
@@ -4765,11 +4794,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final camera = _map.camera;
     setState(() {
       _viewArea = null;
-      if (frame != null) {
-        _sheetPlugin = null;
-      } else {
-        _pluginSide = null;
-      }
+      if (frame == null) _pluginSide = null;
     });
     if (frame == null) return;
     _map.move(
@@ -4813,18 +4838,16 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// The area is over but its panel stays open: beside the chart, or in the
-  /// short sheet, which leaves the chart live. The camera stays.
+  /// panel over it, which leaves the chart live. The camera stays.
   void _endViewArea() {
     final open = _viewArea;
     if (open == null) return;
     open.controller.dispose();
-    setState(() {
-      _viewArea = null;
-      if (open.frame != null) {
-        _sheetPlugin = null;
-        _short = (plugin: open.plugin, panel: open.panel);
-      }
-    });
+    setState(() => _viewArea = null);
+    if (open.frame != null) {
+      _sideFromButton = true;
+      _showInPanel(open.plugin, open.panel);
+    }
   }
 
   /// An alarm, MOB or another use of the chart closes it.
@@ -4832,16 +4855,6 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!mounted) return;
     _checkPlaceMenu();
     if (_viewArea != null && _viewAreaBlocked) _closeViewArea();
-    // A pick for the sheet's own panel is not another use of the chart.
-    if (_short != null &&
-        (_edit != null ||
-            widget.mob.placingId != null ||
-            widget.mob.active ||
-            widget.watch.showAlarmScreen ||
-            widget.watch.state.isAlarm)) {
-      _finishPlace(null, reopen: false);
-      setState(() => _short = null);
-    }
   }
 
   /// The chart under the area sheet changed size (the device turned, a
@@ -4930,99 +4943,33 @@ class _ChartScreenState extends State<ChartScreen> {
     return p == null ? null : () => _openPluginPanel(p);
   }
 
-  /// [show]: a place just picked for this panel, kept in the chart left
-  /// above its sheet.
-  void _openPluginPanel(PluginPanelInfoDto p, {LatLonDto? show}) {
-    _closePanel();
-    _closedByPerson.remove(p.plugin);
+  void _openPluginPanel(PluginPanelInfoDto p) {
     // A place being picked was for the panel before this one.
     _finishPlace(null, reopen: false);
+    _closedByPerson.remove(p.plugin);
+    final beside = _panelHasRoom(_pageWidth);
+    final wants = _wantsViewArea(p);
+    if (!beside && !wants && _showsAlready(p.plugin, p.panel)) {
+      _sideFromButton = false;
+      _readJobs();
+      return;
+    }
+    _closePanel();
     _closeViewArea();
-    final name = _pluginNames[p.plugin] ?? p.plugin;
-    if (_panelHasRoom(_pageWidth)) {
-      final wants = _wantsViewArea(p);
+    _sideFromButton = false;
+    if (beside) {
       setState(() {
         _tidePanelId = null;
         _setPluginSide(p.plugin, p.panel);
-        _sideFromButton = false;
-        _short = null;
       });
-      if (wants) _openViewArea(p, sheet: false);
-      // It may take the place of another plugin's panel.
-      _readJobs();
-      return;
     }
-    if (_short != null) setState(() => _short = null);
-    if (_wantsViewArea(p)) {
-      _openViewArea(p, sheet: true);
-      _readJobs();
-      return;
+    if (wants) {
+      _openViewArea(p, sheet: !beside);
+    } else if (!beside) {
+      _showInPanel(p.plugin, p.panel);
     }
-    setState(() {
-      _sheetPlugin = p.plugin;
-    });
-    _sheetPanel = (plugin: p.plugin, panel: p.panel);
+    // It may take the place of another plugin's panel.
     _readJobs();
-    // Ours until the app takes it away itself (a swap, a pick).
-    var byPerson = true;
-    VoidCallback? remove;
-    final sheet = ++_sheets;
-    final spot = show == null ? null : _spotOf(show);
-    if (spot != null) _tapped.add(spot);
-    final closed = showPluginPanelSheet(
-      context,
-      api: widget.api,
-      plugin: p.plugin,
-      pluginName: name,
-      icon: _pluginIcons[p.plugin],
-      panel: p.panel,
-      title: p.title,
-      bearings: widget.bearingsListenable?.value ?? BearingMode.trueOnly,
-      onActed: () => _pressed(p.plugin),
-      onOpened: (take) {
-        remove = () {
-          byPerson = false;
-          _removeSheet = null;
-          take();
-        };
-        _removeSheet = remove;
-      },
-      onPicking: () {
-        byPerson = false;
-        _removeSheet = null;
-      },
-      pickPlace: (node) async {
-        final reopen = Completer<bool>();
-        final place = await _pickPlace(p.plugin, p.panel, node, reopen);
-        if (mounted && await reopen.future) {
-          if (mounted) _openPluginPanel(p, show: place?.at);
-        }
-        return place;
-      },
-      // The sheet covers the chart, so it closes while the box is drawn and
-      // opens again after.
-      pickArea: (initial) async {
-        final box = await _pickArea(initial, plugin: p.plugin);
-        if (mounted) _openPluginPanel(p);
-        return box;
-      },
-      units: PanelUnits.fromPrefs(_tidePrefs.value),
-      live: _live,
-      takeTap: _takeTapBehindSheet,
-      onCovers: spot == null ? null : (sheet) => _uncover(spot, sheet),
-    );
-    unawaited(
-      closed.whenComplete(() {
-        if (spot != null && mounted) _sheetClosed(spot);
-        if (byPerson) _personClosed(p.plugin);
-        // A sheet that took this one's place stays.
-        if (sheet != _sheets) return;
-        _removeSheet = null;
-        if (mounted) {
-          setState(() => _sheetPlugin = null);
-        }
-      }),
-    );
   }
 
   /// A person draws the box for a plugin's area field: two corners to drag
@@ -5155,6 +5102,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     final pick = _PlacePick(plugin, panel, node, label, reopen);
     setState(() => _placePick = pick);
+    _pluginPageTick.value++;
     return pick.done.future;
   }
 
@@ -5185,6 +5133,8 @@ class _ChartScreenState extends State<ChartScreen> {
     final pick = _placePick;
     if (pick == null) return;
     setState(() => _placePick = null);
+    _panel.release();
+    _pluginPageTick.value++;
     pick.end(place, reopen: reopen);
   }
 
@@ -6324,16 +6274,11 @@ class _ChartScreenState extends State<ChartScreen> {
                           ViewAreaFrame(frame: open.frame),
                           if (open.frame != null) _viewAreaSheet(open),
                         ],
-                        // A sheet over the chart carries MOB itself.
-                        if (_short case final open?) _shortSheet(open),
                         // Under MOB and its buttons, never over them.
                         if (_placeMenu case final menu? when !menu.sheet)
                           _placePopup(menu),
-                        if (wide ||
-                            _viewArea?.frame != null ||
-                            (_short != null &&
-                                _placePick == null &&
-                                _areaEdit == null))
+                        // A sheet over the chart carries MOB itself.
+                        if (wide || _viewArea?.frame != null)
                           const SizedBox.shrink()
                         else if (_edit == null)
                           Positioned.fill(
@@ -7402,27 +7347,6 @@ class _ViewArea {
 }
 
 /// Says when its child has left the screen.
-class _WhenGone extends StatefulWidget {
-  const _WhenGone({super.key, required this.onGone, required this.child});
-
-  final VoidCallback onGone;
-  final Widget child;
-
-  @override
-  State<_WhenGone> createState() => _WhenGoneState();
-}
-
-class _WhenGoneState extends State<_WhenGone> {
-  @override
-  void dispose() {
-    widget.onGone();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => widget.child;
-}
-
 class _PlacePick {
   _PlacePick(this.plugin, this.panel, this.node, this.label, this.reopen);
 

@@ -13,6 +13,7 @@ import 'package:dhruva/plugins/field_layer.dart';
 import 'package:dhruva/plugins/view_area.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/tides/tide_layer.dart';
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
@@ -73,6 +74,12 @@ MapCamera _camera(Size size, LatLng centre, double zoom) => MapCamera(
   zoom: zoom,
   rotation: 0,
   nonRotatedSize: size,
+);
+
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
 );
 
 void main() {
@@ -392,7 +399,7 @@ void main() {
     });
 
     group('the area item goes from the open panel (#350)', () {
-      final short = find.byKey(const Key('shortSheet'));
+      final short = _pluginPanel;
       final side = find.byKey(const Key('pluginSidePanel'));
       final other = find.byKey(const Key('chartButton_org.example.other_b'));
       const wide = Size(1400, 800);
@@ -791,7 +798,7 @@ void main() {
     testWidgets('without the hint the area field is as today', (tester) async {
       await open(tester, tree: _tree(hint: false));
       expect(sheet, findsNothing);
-      expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+      expect(_pluginPanel, findsOneWidget);
       expect(find.byKey(const Key('areaDraw_area')), findsOneWidget);
       expect(sent(), isEmpty);
     });

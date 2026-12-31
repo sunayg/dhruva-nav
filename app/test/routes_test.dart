@@ -13,6 +13,7 @@ import 'package:dhruva/map/overlays.dart';
 import 'package:dhruva/routes/route_edit_mode.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
@@ -33,6 +34,12 @@ WaypointDto wp(String id, String name, double lat, double lon) => WaypointDto(
   id: id,
   name: name,
   pos: LatLonDto(lat: lat, lon: lon),
+);
+
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
 );
 
 void main() {
@@ -2473,7 +2480,7 @@ void main() {
         await start(tester, narrowSize);
         await narrowShow(tester, 'r1');
         await press(tester, find.byKey(const Key('chartButton_${id}_list')));
-        expect(find.byKey(const Key('shortSheet')), findsOneWidget);
+        expect(_pluginPanel, findsOneWidget);
         expect(bar, findsNothing);
         await press(tester, find.text('Pick'));
         expect(find.byKey(const Key('placePickBar')), findsOneWidget);
