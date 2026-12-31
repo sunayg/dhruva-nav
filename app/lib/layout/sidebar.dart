@@ -485,7 +485,7 @@ class _SidebarState extends State<Sidebar> {
     Widget foldButton(bool iconOnly) => iconOnly
         ? IconButton(
             key: const Key('sidebarFold'),
-            tooltip: 'Hide',
+            tooltip: 'Fold the menu',
             onPressed: widget.editing == null
                 ? () => widget.onFolded(true)
                 : null,
@@ -495,14 +495,18 @@ class _SidebarState extends State<Sidebar> {
             ),
             icon: const Icon(Icons.keyboard_double_arrow_right),
           )
-        : TextButton.icon(
-            key: const Key('sidebarFold'),
-            onPressed: () => widget.onFolded(true),
-            style: TextButton.styleFrom(
-              minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
+        : Tooltip(
+            message: 'Fold the menu',
+            child: TextButton.icon(
+              key: const Key('sidebarFold'),
+              onPressed: () => widget.onFolded(true),
+              style: TextButton.styleFrom(
+                minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
+              ),
+              icon: const Icon(Icons.keyboard_double_arrow_right),
+              // Not "Hide": pages use that word for what they show.
+              label: const Text('Menu'),
             ),
-            icon: const Icon(Icons.keyboard_double_arrow_right),
-            label: const Text('Hide'),
           );
 
     final (centreLabel, centreIcon) = centreLook(
@@ -590,7 +594,7 @@ class _SidebarState extends State<Sidebar> {
                               ),
                               IconButton(
                                 key: const Key('sidebarOpen'),
-                                tooltip: 'Open the sidebar',
+                                tooltip: 'Open the menu',
                                 constraints: BoxConstraints.tightFor(
                                   width: sizes.tapFloor,
                                   height: sizes.tapFloor,

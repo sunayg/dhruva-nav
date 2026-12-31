@@ -195,7 +195,14 @@ void main() {
         );
         expect(find.byKey(const Key('menuPlace_charts')), findsOneWidget);
         expect(find.byKey(const Key('menuPlace_settings')), findsOneWidget);
-        expect(find.text('Hide'), findsOneWidget);
+        expect(find.byTooltip('Fold the menu'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('sidebarFold')),
+            matching: find.text('Menu'),
+          ),
+          findsOneWidget,
+        );
         expect(find.byKey(const Key('sidebarNavigator')), findsOneWidget);
         // Nothing but the sidebar at the chart's right edge: it is at the
         // window's edge, full height of the page.
@@ -209,6 +216,17 @@ void main() {
         expect(api.mobCalls, ['markMob']);
       });
 
+      // Fold is at the bottom in an ordinary small window too.
+      testWidgets('fold_at_the_bottom_at_900x600_$where', (tester) async {
+        await pump(tester, size: const Size(900, 600), ui: ui, linux: linux);
+        final fold = tester.getRect(find.byKey(const Key('sidebarFold')));
+        final menu = tester.getRect(find.byKey(const Key('sidebarNavigator')));
+        expect(fold.top, greaterThanOrEqualTo(menu.bottom));
+        await tester.tap(find.byKey(const Key('sidebarFold')));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Open the menu'), findsOneWidget);
+      });
+
       testWidgets('narrow_keeps_floating_buttons_$where', (tester) async {
         await pump(tester, size: const Size(800, 600), ui: ui, linux: linux);
         expect(_sidebar, findsNothing);
@@ -216,7 +234,7 @@ void main() {
         expect(find.byKey(const Key('menuButton')), findsOneWidget);
         expect(find.byKey(const Key('groupButton')), findsOneWidget);
         expect(_mob, findsOneWidget);
-        expect(find.text('Hide'), findsNothing);
+        expect(find.byKey(const Key('sidebarFold')), findsNothing);
       });
 
       testWidgets('one_mob_with_dialog_open_$where', (tester) async {
@@ -397,7 +415,7 @@ void main() {
         final s = sizes(tester);
         expect(tester.getSize(_sidebar).width, s.sidebarFoldedWidth);
         expect(find.byKey(const Key('menuPlace_charts')), findsNothing);
-        expect(find.text('Hide'), findsNothing);
+        expect(find.byKey(const Key('sidebarFold')), findsNothing);
         expect(_mob.hitTestable(), findsOneWidget);
         expect(tester.getSize(_mob).width, s.mobButton);
         expect(_mob.hitTestable(), findsOneWidget);

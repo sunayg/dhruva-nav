@@ -430,7 +430,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 560,
     sideChartMin: 280,
     sideChartFloor: 160,
-    sidebarShortBelow: 560,
+    sidebarShortBelow: 360,
     instrumentFloor: 80,
     followLineWidth: 360,
     panelWidth: 420,
@@ -561,7 +561,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 480,
     sideChartMin: 240,
     sideChartFloor: 128,
-    sidebarShortBelow: 480,
+    sidebarShortBelow: 300,
     instrumentFloor: 72,
     followLineWidth: 300,
     panelWidth: 360,
@@ -827,8 +827,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sideChartMin;
   final double sideChartFloor;
 
-  /// A sidebar shorter than this (a tablet on its side) puts Fold beside
-  /// MOB and Centre, to leave the place the room.
+  /// A sidebar shorter than this has no room for Fold at the bottom under
+  /// the place: it goes beside MOB and Centre.
   final double sidebarShortBelow;
 
   /// The least height the instrument strip keeps (its first row of
