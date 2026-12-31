@@ -130,12 +130,11 @@ void main() {
     await tester.tap(dots);
     await tester.pumpAndSettle();
     expect(
-      tester
-          .widget<CheckedPopupMenuItem<UiNodeDto>>(
-            find.byKey(const Key('panelMore_lines')),
-          )
-          .checked,
-      isTrue,
+      find.descendant(
+        of: find.byKey(const Key('panelMore_lines')),
+        matching: find.byIcon(Icons.check),
+      ),
+      findsOneWidget,
     );
     expect(
       tester

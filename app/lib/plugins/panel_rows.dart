@@ -502,7 +502,11 @@ class PanelRows extends StatelessWidget {
         : _opens || _facts
         ? 0.0
         : sizes.gapLarge * 2;
-    final trail = _opens ? IconTheme.of(context).size ?? sizes.icon : 0.0;
+    final trail = _board
+        ? sizes.gapSmall
+        : _opens
+        ? IconTheme.of(context).size ?? sizes.icon
+        : 0.0;
     final base = DefaultTextStyle.of(context).style;
     final bold = MediaQuery.boldTextOf(context);
     final scaler = MediaQuery.textScalerOf(context);
@@ -549,6 +553,8 @@ class PanelRows extends StatelessWidget {
           }
         }
       }
+      // Large figures want more air after the title.
+      if (_board) title += sizes.gapSmall;
       final used =
           lead +
           title +
@@ -623,7 +629,11 @@ class PanelRows extends StatelessWidget {
             constraints: BoxConstraints(minHeight: sizes.tile),
             child: Padding(
               padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
-              child: child,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                heightFactor: 1,
+                child: child,
+              ),
             ),
           ),
         ),
@@ -702,6 +712,7 @@ class PanelRows extends StatelessWidget {
               ],
             ),
           ),
+          SizedBox(width: t.trail),
         ],
       ),
     );

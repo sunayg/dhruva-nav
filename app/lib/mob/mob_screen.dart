@@ -1050,7 +1050,16 @@ class _ClearedPanelState extends State<_ClearedPanel> {
       }
       return Padding(
         padding: EdgeInsets.only(top: look.sizes.gapLarge),
-        child: SizedBox(height: look.sizes.alarmButton, child: child),
+        // Calm: no wider than a panel, however wide the window.
+        child: Align(
+          alignment: Alignment.centerLeft,
+          heightFactor: 1,
+          child: SizedBox(
+            width: calm ? look.sizes.panelWidth : double.infinity,
+            height: look.sizes.alarmButton,
+            child: child,
+          ),
+        ),
       );
     }
 

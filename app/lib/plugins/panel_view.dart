@@ -357,13 +357,24 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         for (final i in more)
           if (i.node case final n?)
             if (n.kind == UiKindDto.toggle)
-              CheckedPopupMenuItem(
+              PopupMenuItem(
                 key: Key('panelMore_${n.id}'),
                 value: n,
                 height: sizes.tapFloor,
                 enabled: !i.off && n.off == null,
-                checked: n.on_ ?? false,
-                child: Text(n.label ?? ''),
+                // The tick at the end, so all the words line up.
+                child: Semantics(
+                  checked: n.on_ ?? false,
+                  child: Row(
+                    children: [
+                      Expanded(child: Text(n.label ?? '')),
+                      if (n.on_ ?? false) ...[
+                        SizedBox(width: sizes.gap),
+                        const Icon(Icons.check),
+                      ],
+                    ],
+                  ),
+                ),
               )
             else
               PopupMenuItem(
