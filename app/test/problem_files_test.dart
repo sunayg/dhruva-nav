@@ -88,19 +88,14 @@ void main() {
       'Partly damaged':
           'These charts show, but parts can be missing. Get a new copy before '
           'you sail by them.',
-      'Can’t be read':
-          'Damaged or cut short, so they are left out. Copy or download them '
-          'again.',
-      'Not supported':
-          'Dhruva can’t read this kind of chart, so they are left out.',
-      'Withdrawn':
-          'The chart maker has cancelled these charts, so they are left out. '
-          'Get the new ones.',
+      'Can’t be read': 'Not shown: damaged. Copy or download them again.',
+      'Not supported': 'Not shown: Dhruva can’t read this kind.',
+      'Withdrawn': 'Not shown: cancelled by the maker. Get the new ones.',
       'Update not used':
           'The chart shows, but without this update. Get a new copy.',
       'Not found': 'If they are on a memory card, put the card back in.',
       'No access': 'Dhruva is not allowed to read these.',
-      'Something else': 'Look under Details.',
+      'Other problems': 'See Details.',
     };
     var above = 0.0;
     for (final MapEntry(:key, :value) in words.entries) {

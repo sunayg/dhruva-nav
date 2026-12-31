@@ -204,7 +204,7 @@ drawn first. World maps are not listed.
   after a restart. A hidden folder keeps its place and goes grey. If only
   some of its charts are hidden, the switch is on; tap it to hide them all.
 - **The small line** under the name may say `3 charts` (those on the
-  screen), `1 hidden`, `Zoom in to see`, or `Under Harbour pictures` (its
+  screen), `1 hidden`, `Zoom in to see`, or `Covered by Harbour pictures` (its
   charts are wholly covered here by that folder).
 - **Tap the name** of a folder with more than one chart to see its charts,
   each with its own switch. A chart's line gives the place and scale, like
@@ -276,8 +276,8 @@ saves on its own. A depth in the wrong order is not saved; Dhruva says why
 and what is still in force. **Depth numbers** shows the depths written on
 the chart. At **All** they always show.
 
-**Names and notes**: **Text**, **Buoy names** and **Light details**. The
-last two are off while **Text** is off.
+**Names and notes**: **All text**, **Buoy names** and **Light details**. The
+last two are off while **All text** is off.
 
 **Preferred charts**: a slider from **Wide area** to **Close-up**. Towards
 **Close-up**, detailed charts show from further out. It works like OpenCPN's

@@ -239,9 +239,7 @@ void main() {
     testWidgets('page_without_charts ${density.name}', (tester) async {
       await pump(tester, density);
       expect(
-        find.text(
-          'No charts yet. You see only a rough world map, not for sailing by.',
-        ),
+        find.text('No charts yet. The world map is too rough to sail by.'),
         findsOneWidget,
       );
       expectOrder(tester, ['noChartsText', 'getChartsButton']);
@@ -436,7 +434,7 @@ void main() {
       await tapKey(tester, 'addFilesButton');
       await tapKey(tester, 'typePathButton');
       expect(platform.calls, isEmpty);
-      expect(find.textContaining("picker isn't available"), findsNothing);
+      expect(find.textContaining('picker here'), findsNothing);
       await tester.enterText(k('folderPathField'), '/sd/C');
       await tapKey(tester, 'folderPathAdd');
       expect(api.setChartDirsCalls.last, ['/home/a/Picked', '/sd/C']);
@@ -449,7 +447,7 @@ void main() {
     await tapKey(tester, 'addFilesButton');
     await tapKey(tester, 'chooseFolderButton');
     expect(
-      find.textContaining("The folder picker isn't available here"),
+      find.textContaining('No folder picker here. Type the path.'),
       findsOneWidget,
     );
     await tester.enterText(k('folderPathField'), '/typed');
