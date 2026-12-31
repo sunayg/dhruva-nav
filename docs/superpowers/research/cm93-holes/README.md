@@ -25,11 +25,37 @@ settings (safety contour 3 m).
   classes of the areas that hold it (`M_` classes left out), or
   `nothing charted`. Most first. This tells why such gaps exist.
 - `grid points in coverage`: how many grid points were looked at.
+- `danger areas over: drying / water / cut out`: what lies under each
+  obstruction, wreck or rock area in its own cell, by most of its sample
+  points: ground that dries (`WATLEV 4`, or `DRVAL1` below 0), a depth
+  area, or nothing (CM93 cut the area out).
 - `DEPARE drawn without DRVAL1 and DRVAL2`: depth areas drawn with no
   depth at all, split into intertidal (`WATLEV 4`) and other.
 
 Dhruva also lays a "no data" grey (NODTA) under each CM93 cell. It is not
 counted as a fill, so these counts show what would be grey.
+
+## Do dangers vanish when zoomed in?
+
+```bash
+cargo run --release --manifest-path docs/superpowers/research/cm93-holes/Cargo.toml -- "$DHRUVA_TEST_CM93" vanish
+```
+
+For every danger area of levels D, E and F, each finer level (E to G) is
+looked at where the area is, on up to a 6 × 6 grid of points inside it.
+A pair of levels is skipped when the finer cells cover under half of the
+points. Each point is the first of: land, drying ground, a danger area,
+near a point or line danger (within 100 m), water under 3 m (or with no
+`DRVAL1`), water of 3 m or more, nothing filled. The verdict:
+
+- `covered`: at least half the points are land, drying or a danger.
+- `gap`: else, most of the rest have nothing filled.
+- `shallow water, no danger`: else, most of the water left is under 3 m.
+- `DEEPER WATER, no danger`: else.
+
+Each count is by level pair, and again for dangers with `VALSOU` of 3 m or
+less. Up to 20 places of the worst kind are printed. Keep them out of the
+repository.
 
 ## Counts on 2026-12-31 before the fix, a 2015 CM93 set
 

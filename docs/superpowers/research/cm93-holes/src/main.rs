@@ -2,12 +2,14 @@
 
 //! Counts what a CM93 set leaves unfilled in Dhruva: obstruction and wreck
 //! areas no opaque area fill of any feature in the cell covers (holes), and
-//! gaps with no danger. Reads only. Usage: `cm93-holes <CM93 root> <standard|all>`.
+//! gaps with no danger. Reads only. Usage: `cm93-holes <CM93 root> <standard|all|vanish>`.
+
+mod vanish;
 
 use dhruva_cm93::{read_cell, read_cell_file, Dictionary, Level, ReadContext};
 use dhruva_core::{norm_lon, rings_contain, Bounds, LatLon};
 use dhruva_s52::{portray, CellContext, DisplayCategory, Instruction, Library, S52Settings};
-use dhruva_s57::{Feature, Geometry, PreparedCell};
+use dhruva_s57::{Feature, Geometry, PreparedCell, Prim};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -73,35 +75,41 @@ fn water_round(f: &Feature, areas: &[(&Feature, bool)]) -> &'static str {
     }
 }
 
-fn scan(
-    path: &Path,
+/// One cell file of the set.
+pub(crate) struct CellFile {
+    path: PathBuf,
     level: Level,
     index: u32,
     sub: char,
-    dict: &Dictionary,
-    st: &S52Settings,
-) -> Counts {
-    let mut c = Counts::new();
-    let mut add = |k: String| *c.entry(k).or_default() += 1;
+}
+
+/// The cell, prepared, so a context knows it is CM93, as in the app.
+fn load(file: &CellFile, dict: &Dictionary) -> Option<PreparedCell> {
     let ctx = ReadContext {
         dict,
-        level,
-        cell_index: index,
-        subcell: sub,
+        level: file.level,
+        cell_index: file.index,
+        subcell: file.sub,
         set_id: "scan",
         offsets: &|_| (0.0, 0.0),
     };
-    let Some(cell) = read_cell_file(path)
-        .ok()
-        .and_then(|b| read_cell(&b, &ctx).ok())
-    else {
+    let bytes = read_cell_file(&file.path).ok()?;
+    Some(PreparedCell::new(read_cell(&bytes, &ctx).ok()?.cell))
+}
+
+fn is_danger(class: &str) -> bool {
+    matches!(class, "OBSTRN" | "WRECKS" | "UWTROC")
+}
+
+fn scan(file: &CellFile, dict: &Dictionary, st: &S52Settings) -> Counts {
+    let mut c = Counts::new();
+    let mut add = |k: String| *c.entry(k).or_default() += 1;
+    let Some(prepared) = load(file, dict) else {
         add("cells that failed to load".into());
         return c;
     };
-    // Prepared, so the context knows the cell is CM93, as in the app.
-    let prepared = PreparedCell::new(cell.cell);
     let cell = &prepared.cell;
-    add(format!("cells {}", level.letter()));
+    add(format!("cells {}", file.level.letter()));
     let cx = CellContext::new(&prepared);
     let drawn = |f: &Feature| portray(f, Library::builtin(), st, &cx);
     let areas: Vec<(&Feature, bool)> = cell
@@ -159,17 +167,37 @@ fn scan(
         add(format!("{GAP}{classes}"));
     }
     for (f, _) in &areas {
-        if !["OBSTRN", "WRECKS", "UWTROC"].contains(&f.class.as_str()) {
+        if !is_danger(&f.class) {
             continue;
         }
         let (mut inside, mut bare) = (0, 0);
+        // What lies under the area: [drying, water, cut out].
+        let mut over = [0, 0, 0];
         for k in 0..N * N {
             let mid = |i: usize| (i as f64 + 0.5) / N as f64;
             let p = at(&f.bounds, mid(k / N), mid(k % N));
             if covers(f, p) {
                 inside += 1;
+                let depths: Vec<&Feature> = areas
+                    .iter()
+                    .map(|(g, _)| *g)
+                    .filter(|g| matches!(g.class.as_str(), "DEPARE" | "DRGARE") && covers(g, p))
+                    .collect();
+                let dries = depths.iter().any(|g| {
+                    number(g, "WATLEV") == Some(4.0) || number(g, "DRVAL1").is_some_and(|d| d < 0.0)
+                });
+                over[match (dries, depths.is_empty()) {
+                    (true, _) => 0,
+                    (false, false) => 1,
+                    (false, true) => 2,
+                }] += 1;
                 bare += usize::from(!areas.iter().any(|(g, fill)| *fill && covers(g, p)));
             }
+        }
+        if f.prim == Prim::Area && inside > 0 {
+            let most = (0..3).rev().max_by_key(|&i| over[i]).unwrap_or(2);
+            let what = ["drying", "water", "cut out"][most];
+            add(format!("danger areas over: {what}"));
         }
         let depth = number(f, "VALSOU");
         let hole = inside > 0 && bare * 2 > inside;
@@ -199,7 +227,7 @@ fn scan(
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (Some(root), Some(detail)) = (args.get(1), args.get(2)) else {
-        eprintln!("usage: cm93-holes <CM93 root> <standard|all>");
+        eprintln!("usage: cm93-holes <CM93 root> <standard|all|vanish>");
         std::process::exit(2);
     };
     let root = Path::new(root);
@@ -214,7 +242,7 @@ fn main() {
         ..S52Settings::default()
     };
 
-    let mut files: Vec<(PathBuf, Level, u32, char)> = Vec::new();
+    let mut files: Vec<CellFile> = Vec::new();
     for block in std::fs::read_dir(root).expect("CM93 root").flatten() {
         let name = block.file_name().to_string_lossy().into_owned();
         if name.len() != 8 || !name.bytes().all(|b| b.is_ascii_digit()) {
@@ -231,13 +259,22 @@ fn main() {
                     continue;
                 };
                 let sub = n.chars().next().unwrap_or('0');
-                files.push((f.path(), level, lat * 10_000 + lon, sub));
+                files.push(CellFile {
+                    path: f.path(),
+                    level,
+                    index: lat * 10_000 + lon,
+                    sub,
+                });
             }
         }
     }
+    if detail == "vanish" {
+        vanish::run(&files, &dict);
+        return;
+    }
     let total = files
         .par_iter()
-        .map(|(p, l, i, s)| scan(p, *l, *i, *s, &dict, &st))
+        .map(|f| scan(f, &dict, &st))
         .reduce(Counts::new, |mut a, b| {
             for (k, v) in b {
                 *a.entry(k).or_default() += v;
