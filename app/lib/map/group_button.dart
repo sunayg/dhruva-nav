@@ -8,41 +8,25 @@ import '../theme.dart';
 /// Tap for "Charts on screen". A round button in Comfortable; in Compact a
 /// slim one in the style of the map toolbar.
 class GroupButton extends StatelessWidget {
-  const GroupButton({super.key, required this.onPressed, this.marked = false});
+  const GroupButton({super.key, required this.onPressed});
 
   final VoidCallback onPressed;
-
-  /// Some charts are switched off for this session: a small dot on the icon
-  /// and a line in the tooltip.
-  final bool marked;
 
   @override
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
-    final tip = marked ? 'Charts. Some charts switched off' : 'Charts';
-    Widget icon([double? size]) {
-      final i = Icon(Icons.layers, size: size);
-      return marked
-          ? Badge(
-              smallSize: sizes.markDot,
-              backgroundColor: Theme.of(context).colorScheme.onSurface,
-              child: i,
-            )
-          : i;
-    }
-
     if (!sizes.isCompact) {
       return FloatingActionButton(
         heroTag: null,
-        tooltip: tip,
+        tooltip: 'Charts',
         onPressed: onPressed,
-        child: icon(),
+        child: const Icon(Icons.layers),
       );
     }
     final theme = Theme.of(context);
     final text = theme.colorScheme.onSurface;
     return Tooltip(
-      message: tip,
+      message: 'Charts',
       child: TextButton(
         style: TextButton.styleFrom(
           backgroundColor: theme.extension<DhruvaColors>()!.panel,
@@ -57,7 +41,7 @@ class GroupButton extends StatelessWidget {
           ),
         ),
         onPressed: onPressed,
-        child: icon(sizes.fabIcon),
+        child: Icon(Icons.layers, size: sizes.fabIcon),
       ),
     );
   }

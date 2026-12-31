@@ -500,7 +500,8 @@ class _ChartScreenState extends State<ChartScreen> {
   /// How many "Charts on screen" panels are up.
   final _panels = ValueNotifier<int>(0);
 
-  /// Some charts are hidden (the Charts button's mark). Read at start and on each chartsChanged.
+  /// Some charts are hidden (for the all-hidden card). Read at start and on
+  /// each chartsChanged.
   bool _chartsSwitched = false;
 
   /// The mark being placed, as last seen: the chart moves to it when that
@@ -1011,7 +1012,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// Whether any chart is hidden, for the Charts button's mark.
+  /// Whether any chart is hidden, for the all-hidden card.
   void _readSwitched() {
     try {
       _chartsSwitched = widget.api.anyChartSwitched();
@@ -5836,7 +5837,6 @@ class _ChartScreenState extends State<ChartScreen> {
                                   old: _old,
                                   noFix: _fix == null,
                                   onGroup: _openCharts,
-                                  groupMarked: _chartsSwitched,
                                   onMenu: _openMenu,
                                   onCentre: _onCentrePressed,
                                   onMob: widget.mob.press,

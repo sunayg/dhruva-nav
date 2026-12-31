@@ -71,7 +71,8 @@ is used, or to the plugin API.
 - **Hidden charts.** Any chart can be hidden, also the last one. When every
   chart here is hidden the panel says "All charts here are hidden", and with
   the panel closed so does a card on the map, with **Show**, which shows the
-  folders here. The dot on the Charts button stays while anything is hidden.
+  folders here. The dot on the Charts button was removed on
+  2026-12-31, because some chart is nearly always hidden.
 - **No chart here.** "No charts here. You see only the world map." with **Get
   charts**. This is the only place the panel offers it.
 - A renamed folder, a failed chart or a new download changes the list at once.
@@ -166,7 +167,7 @@ In this order, all on one page, defaults as today:
 2. **Depths:** Safety, Shallow, Deep (− and +, and typing, as today), Depth
    numbers.
 3. **Names and notes:** Text, Buoy names, Light details.
-4. **Closer charts appear:** Later to Sooner.
+4. **Preferred charts:** Wide area to Close-up.
 
 - When only picture charts show here: "Harbour pictures is a picture, so it does not
   change." When only the world map shows: "Only the world map shows here. It

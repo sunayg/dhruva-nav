@@ -281,7 +281,7 @@ void main() {
   for (final linux in [false, true]) {
     for (final size in [UiSize.compact, UiSize.comfortable]) {
       testWidgets(
-        'group_button_mark_${size.name}_${linux ? 'linux' : 'default'}',
+        'group_button_no_mark_${size.name}_${linux ? 'linux' : 'default'}',
         (tester) async {
           if (linux) {
             debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -298,11 +298,8 @@ void main() {
           api.anySwitched = true;
           await tester.pumpWidget(DhruvaApp(api: api, initialSize: size));
           await tester.pump(const Duration(milliseconds: 100));
-          expect(badge, findsOneWidget);
-          expect(
-            find.byTooltip('Charts. Some charts switched off'),
-            findsOneWidget,
-          );
+          expect(badge, findsNothing);
+          expect(find.byTooltip('Charts'), findsOneWidget);
         },
       );
     }

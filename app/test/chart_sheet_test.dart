@@ -531,7 +531,7 @@ void main() {
       expect(card, findsOneWidget);
       expect(
         find.descendant(of: button, matching: find.byType(Badge)),
-        findsOneWidget,
+        findsNothing,
       );
       // The panel says it instead while it is open.
       await tester.tap(button);
