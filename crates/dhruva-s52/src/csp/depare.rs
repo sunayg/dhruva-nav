@@ -23,8 +23,8 @@ use dhruva_s57::Feature;
 
 /// A CM93 area that covers and uncovers (`dries`) has the drying colour,
 /// whatever depths it gives. Other depth areas are coloured by the
-/// mariner's shallow, safety and deep contours. Dredged areas get the same colour plus a pattern and a dashed
-/// edge.
+/// mariner's shallow, safety and deep contours. Dredged areas get the same
+/// colour plus a pattern and a dashed edge.
 pub(super) fn depare01(f: &Feature, s: &S52Settings, dries: bool) -> Vec<String> {
     if dries {
         return vec!["AC(DEPIT)".to_string()];

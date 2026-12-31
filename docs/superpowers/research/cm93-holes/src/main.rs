@@ -173,11 +173,23 @@ fn scan(file: &CellFile, dict: &Dictionary, st: &S52Settings) -> Counts {
         let (mut inside, mut bare) = (0, 0);
         // What lies under the area: [drying, water, cut out].
         let mut over = [0, 0, 0];
+        // Points on land that reaches past the area's box: the area's fill
+        // hides those.
+        let mut hidden = 0;
+        let within = |g: &Feature| {
+            let (b, d) = (&g.bounds, &f.bounds);
+            b.south >= d.south && b.north <= d.north && b.west >= d.west && b.east <= d.east
+        };
         for k in 0..N * N {
             let mid = |i: usize| (i as f64 + 0.5) / N as f64;
             let p = at(&f.bounds, mid(k / N), mid(k % N));
             if covers(f, p) {
                 inside += 1;
+                hidden += usize::from(
+                    areas
+                        .iter()
+                        .any(|(g, _)| g.class == "LNDARE" && !within(g) && covers(g, p)),
+                );
                 let depths: Vec<&Feature> = areas
                     .iter()
                     .map(|(g, _)| *g)
@@ -198,6 +210,12 @@ fn scan(file: &CellFile, dict: &Dictionary, st: &S52Settings) -> Counts {
             let most = (0..3).rev().max_by_key(|&i| over[i]).unwrap_or(2);
             let what = ["drying", "water", "cut out"][most];
             add(format!("danger areas over: {what}"));
+            if hidden > 0 {
+                add("danger areas partly over land that reaches past them".into());
+            }
+            if over[0] > 0 && most != 0 {
+                add("danger areas partly, not mostly, over drying ground".into());
+            }
         }
         let depth = number(f, "VALSOU");
         let hole = inside > 0 && bare * 2 > inside;

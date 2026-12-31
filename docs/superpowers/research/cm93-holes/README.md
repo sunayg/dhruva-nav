@@ -29,6 +29,9 @@ settings (safety contour 3 m).
   obstruction, wreck or rock area in its own cell, by most of its sample
   points: ground that dries (`WATLEV 4`, or `DRVAL1` below 0), a depth
   area, or nothing (CM93 cut the area out).
+- `danger areas partly over land that reaches past them` and `danger areas
+  partly, not mostly, over drying ground`: where the area's fill may hide
+  land or drying ground.
 - `DEPARE drawn without DRVAL1 and DRVAL2`: depth areas drawn with no
   depth at all, split into intertidal (`WATLEV 4`) and other.
 
