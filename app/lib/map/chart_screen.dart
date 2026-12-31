@@ -65,6 +65,7 @@ import '../plugins/notice_banner.dart';
 import '../plugins/notice_sound.dart';
 import '../plugins/area_pick.dart';
 import '../plugins/panel_units.dart';
+import '../plugins/panel_fit.dart';
 import '../plugins/panel_view.dart';
 import '../plugins/plugin_icon.dart';
 import '../plugins/view_area.dart';
@@ -1636,7 +1637,10 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onPanel() {
     if (!mounted) return;
     final open = _panel.isOpen;
-    if (!open) _panelPlugin = null;
+    if (!open) {
+      _panelPlugin = null;
+      _fit.cancel();
+    }
     // A plugin's area goes with its page: closed, or another in its place.
     // It also takes the place of one beside the chart.
     if (_viewArea case final area? when area.over) {
@@ -1667,6 +1671,98 @@ class _ChartScreenState extends State<ChartScreen> {
       _reframeForBar(area);
     }
     _keepSpotClear();
+  }
+
+  /// A plugin's `fit` hint: what it found is brought into view.
+  late final _fit = PanelFit(
+    bounds: (plugin, layer) {
+      try {
+        return widget.api.pluginLayerBounds(plugin, layer);
+      } catch (e) {
+        debugPrint('Could not read the layer: $e');
+        return null;
+      }
+    },
+    fit: _fitFound,
+  );
+
+  /// Looks at what the open panel shows, over the chart or beside it.
+  void _lookForFit() {
+    final open = _panelPlugin ?? _pluginSide;
+    if (open == null || !mounted) return;
+    try {
+      final tree = widget.api.pluginPanel(open.plugin, open.panel);
+      if (tree == null) return;
+      _fit.see(
+        open.plugin,
+        open.panel,
+        tree,
+        may: _panelPlugin != null && !isWide(context),
+      );
+    } catch (e) {
+      debugPrint('Could not read the panel: $e');
+    }
+  }
+
+  /// Fits [b] into what a half panel leaves of the chart, once. A point is
+  /// only brought into view, at the zoom it has.
+  void _fitFound(String plugin, String panel, BoundsDto b) {
+    final size = _panelSize;
+    if (!mounted ||
+        !_mapReady ||
+        size == null ||
+        _panelPlugin != (plugin: plugin, panel: panel) ||
+        _panel.canGoBack ||
+        isWide(context) ||
+        _viewArea != null ||
+        _viewAreaBlocked) {
+      return;
+    }
+    final camera = _map.camera;
+    final chart = Offset.zero & camera.nonRotatedSize;
+    final free = chart.intersect(size.free(PanelHeight.half));
+    final margin = DhruvaSizes.of(context).gapLarge;
+    final room = free.deflate(margin);
+    if (room.width <= 0 || room.height <= 0) return;
+    if (b.south == b.north && b.west == b.east) {
+      final at = LatLng(b.south, lonNear(b.west, camera.center.longitude));
+      final on = camera.latLngToScreenOffset(at);
+      if (room.contains(on)) return;
+      _pauseFollowingForPanel(at);
+      _map.move(
+        camera.screenOffsetToLatLng(
+          camera.nonRotatedSize.center(on - room.center),
+        ),
+        camera.zoom,
+      );
+      return;
+    }
+    _pauseFollowingForPanel(camera.center);
+    _fitBounds(
+      b,
+      padding: EdgeInsets.fromLTRB(
+        room.left,
+        room.top,
+        chart.width - room.right,
+        chart.height - room.bottom,
+      ),
+    );
+    // Not moved again for a spot that was kept in sight.
+    for (final spot in _tapped) {
+      spot.moved = true;
+    }
+  }
+
+  /// As when the chart moves for a spot: following pauses, and comes back
+  /// when the panel closes unless the chart was moved by hand.
+  void _pauseFollowingForPanel(LatLng at) {
+    if (!_following) return;
+    if (_panelSpot == null) {
+      final spot = _panelSpot = TapSpot(at, ringed: false)..moved = true;
+      _tapped.add(spot);
+    }
+    _panelSpot!.wasFollowing = true;
+    setState(() => _following = false);
   }
 
   void _noteBars() =>
@@ -1985,6 +2081,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _sideShown.dispose();
     _ownBearings.dispose();
     _credit.dispose();
+    _fit.dispose();
     unawaited(_userMoved.close());
     _menuTick.dispose();
     _recordingState.dispose();
@@ -2156,6 +2253,18 @@ class _ChartScreenState extends State<ChartScreen> {
             k == PluginEventKind.hostRestarted) {
           _readJobs();
         }
+        if (e.plugin case PluginEventDto(
+          kind: PluginEventKind.layerChanged,
+          :final plugin?,
+          :final layer?,
+        )) {
+          _fit.layerWritten(plugin, layer);
+        }
+        if (k == PluginEventKind.panelChanged ||
+            k == PluginEventKind.stateChanged ||
+            k == PluginEventKind.hostRestarted) {
+          _lookForFit();
+        }
         if (k == PluginEventKind.openPanel) {
           if (e.plugin case PluginEventDto(:final plugin?, :final panel?)) {
             _pluginOpens(plugin, panel);
@@ -2262,6 +2371,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _pressed(String plugin) {
+    _fit.pressed();
     _lastPress[plugin] = _filePress[plugin] = LiveValues.clock();
     _closedByPerson.remove(plugin);
   }
@@ -2468,6 +2578,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final open = (plugin: plugin, panel: panel);
     final shown = ++_sheets;
     _panelSpotGone();
+    _fit.cancel();
     // Before it opens: what listens to the panel reads this.
     _panelPlugin = open;
     final closed = _panel.open<void>(
@@ -2487,6 +2598,8 @@ class _ChartScreenState extends State<ChartScreen> {
         setState(() => _panelPlugin = null);
       }),
     );
+    // It may open on an answer not seen yet.
+    _lookForFit();
   }
 
   /// The window crossed between wide and narrow: the plugin's panel goes
@@ -3225,6 +3338,7 @@ class _ChartScreenState extends State<ChartScreen> {
       unawaited(_readCard());
     });
     if (hasGesture) {
+      _fit.handMoved();
       _userMoved.add(null);
       for (final spot in _tapped) {
         spot
@@ -5716,7 +5830,7 @@ class _ChartScreenState extends State<ChartScreen> {
     ),
   );
 
-  void _fitBounds(BoundsDto b) {
+  void _fitBounds(BoundsDto b, {EdgeInsets? padding}) {
     if (!_mapReady) return;
     if (b.south == b.north && b.west == b.east) {
       // A point: centre on it; zoom in to 12 if further out, never out.
@@ -5731,11 +5845,13 @@ class _ChartScreenState extends State<ChartScreen> {
         LatLng(b.south, -span / 2),
         LatLng(b.north, span / 2),
       ),
-      padding: EdgeInsets.all(DhruvaSizes.of(context).tile),
+      padding: padding ?? EdgeInsets.all(DhruvaSizes.of(context).tile),
       maxZoom: 16,
     ).fit(_map.camera);
     setState(() => _following = false);
-    _map.move(LatLng(fit.center.latitude, centreLon), fit.zoom);
+    // Uneven padding puts the middle of the screen beside the box's middle.
+    final lon = (centreLon + fit.center.longitude + 540) % 360 - 180;
+    _map.move(LatLng(fit.center.latitude, lon), fit.zoom);
   }
 
   /// Opens Routes, at [openId] if given.
