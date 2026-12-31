@@ -443,26 +443,32 @@ class _RouteEditBarState extends State<RouteEditBar> {
         : _row(context),
   );
 
-  /// What the time bar would have warned of: a time that is not now, and
-  /// data that has ended.
-  List<Widget> _timeLines(BuildContext context, {TextAlign? align}) {
+  /// What the time bar would have warned of.
+  Widget _warning(BuildContext context, Key key, String words) {
     final theme = Theme.of(context);
-    Widget line(Key key, String words) => Text(
+    return Text(
       words,
       key: key,
-      textAlign: align,
+      textAlign: widget.atSide || !widget.inSidebar ? TextAlign.center : null,
       style: theme.textTheme.bodyMedium?.copyWith(
         color:
             theme.extension<DhruvaColors>()?.warning ?? theme.colorScheme.error,
         fontWeight: FontWeight.bold,
       ),
     );
-    return [
-      if (widget.chartTime case final t?) line(const Key('editChartTime'), t),
-      for (final (plugin, words) in widget.gaps)
-        line(Key('fieldGap_$plugin'), words),
-    ];
   }
+
+  /// The chart time, while it is not now.
+  Widget? _timeLine(BuildContext context) => switch (widget.chartTime) {
+    final words? => _warning(context, const Key('editChartTime'), words),
+    null => null,
+  };
+
+  /// Data that has ended.
+  List<Widget> _gapLines(BuildContext context) => [
+    for (final (plugin, words) in widget.gaps)
+      _warning(context, Key('fieldGap_$plugin'), words),
+  ];
 
   /// "Click" on a laptop's wide layout; a phone or tablet is tapped.
   String _tap(BuildContext context) =>
@@ -483,7 +489,6 @@ class _RouteEditBarState extends State<RouteEditBar> {
       style: style ?? text.bodyMedium,
     );
     final List<Widget> words;
-    final time = _timeLines(context, align: TextAlign.center);
     if (selected != null) {
       words = [
         line('Point ${selected + 1} of $n', style: text.titleLarge),
@@ -506,7 +511,24 @@ class _RouteEditBarState extends State<RouteEditBar> {
           line('Drag to move, ${_tap(context).toLowerCase()} to delete'),
       ];
     }
-    return [...time, ...words];
+    final time = _timeLine(context);
+    final gaps = _gapLines(context);
+    // At the side the words scroll early: the total (or the point) is kept
+    // above all but the warnings of missing data.
+    // There it also stays on one line, a little smaller if it must, so half
+    // of it is never faded out. (The hint with no points is a sentence.)
+    final first = n == 0
+        ? words.first
+        : Padding(
+            // Clear of the scroll bar.
+            padding: EdgeInsets.symmetric(
+              horizontal: DhruvaSizes.of(context).gapSmall,
+            ),
+            child: FittedBox(fit: BoxFit.scaleDown, child: words.first),
+          );
+    return widget.atSide
+        ? [...gaps, first, ?time, ...words.skip(1)]
+        : [?time, ...gaps, ...words];
   }
 
   /// Under the chart. The text has the bar's whole width, so on a phone it
@@ -534,8 +556,11 @@ class _RouteEditBarState extends State<RouteEditBar> {
                     sizes.bigButton + sizes.gap,
                   ),
                 ),
-                child: SingleChildScrollView(
-                  primary: false,
+                // Faded, so a row that does not fit is not cut through.
+                child: ScrollWithCue(
+                  shrinkWrap: true,
+                  fade: true,
+                  background: Theme.of(context).scaffoldBackgroundColor,
                   // Side by side when they fit.
                   child: Wrap(
                     alignment: WrapAlignment.center,
@@ -666,10 +691,11 @@ class _RouteEditBarState extends State<RouteEditBar> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
-                    // No "More below" bar: it would cover what little
-                    // there is room for. The scroll bar says there is more.
+                    // Faded, not the "More below" bar: it would cover what
+                    // little there is room for.
                     child: ScrollWithCue(
-                      showCue: false,
+                      fade: true,
+                      background: theme.scaffoldBackgroundColor,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: _words(context),
@@ -840,7 +866,8 @@ class _RouteEditBarState extends State<RouteEditBar> {
                     key: const Key('editTotal'),
                     style: theme.textTheme.titleMedium,
                   ),
-                  ..._timeLines(context),
+                  ?_timeLine(context),
+                  ..._gapLines(context),
                 ],
               ),
             ),

@@ -224,6 +224,73 @@ void main() {
         });
       }
 
+      final fade = find.descendant(
+        of: find.byType(RouteEditBar),
+        matching: find.byKey(const Key('moreBelowFade')),
+      );
+
+      for (final (name, view) in const [
+        ('under the chart', upright),
+        ('at the side', side),
+      ]) {
+        testWidgets('words that scroll fade out, $name', (tester) async {
+          api.chartTimeMs = w.nowMs + 12 * w.hourMs;
+          await start(tester, view: view, size: size);
+          await draw(tester);
+          await addPoints(tester);
+          // Large from here: the test font overflows the menu on the way.
+          tester.platformDispatcher.textScaleFactorTestValue = 2;
+          for (var i = 0; i < 3; i++) {
+            await tester.pump(const Duration(milliseconds: 200));
+          }
+          expect(fade, findsOneWidget);
+        });
+      }
+
+      testWidgets('words that fit do not fade', (tester) async {
+        await start(tester, size: size);
+        await draw(tester);
+        await addPoints(tester);
+        await tester.pump();
+        expect(fade, findsNothing);
+      });
+
+      testWidgets('at the side the total comes before all but warnings', (
+        tester,
+      ) async {
+        api.chartTimeMs = w.nowMs + 12 * w.hourMs;
+        api.fieldGapsAt = (_) => [
+          FieldGapDto(
+            plugin: 'org.example.buoys',
+            pluginName: 'Buoys',
+            quantities: const [],
+            edgeMs: w.nowMs,
+            before: false,
+          ),
+        ];
+        await start(tester, view: side, size: size);
+        await draw(tester);
+        await addPoints(tester);
+        double top(Finder f) => tester.getTopLeft(f).dy;
+        final gap = find.byKey(const Key('fieldGap_org.example.buoys'));
+        final total = find.byKey(const Key('editTotal'));
+        final time = find.byKey(const Key('editChartTime'));
+        expect(top(gap), lessThan(top(total)));
+        expect(top(total), lessThan(top(time)));
+        expect(top(time), lessThan(top(find.text('2 points'))));
+        expect(
+          top(find.text('2 points')),
+          lessThan(top(find.byKey(const Key('legBearing')))),
+        );
+
+        await tester.tap(find.byKey(const Key('editPoint0')));
+        await tester.pump(const Duration(milliseconds: 500));
+        final point = find.text('Point 1 of 2');
+        expect(top(gap), lessThan(top(point)));
+        expect(top(point), lessThan(top(time)));
+        expect(top(time), lessThan(top(find.text('Drag it to move'))));
+      });
+
       testWidgets('turning the phone keeps the points and the selection', (
         tester,
       ) async {
