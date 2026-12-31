@@ -616,6 +616,7 @@ const UWTROC: u8 = 32;
 const COALNE: u8 = 33;
 const DEPCNT: u8 = 34;
 const SLCONS: u8 = 35;
+const ZEMCNT: u8 = 36;
 
 /// [`dict`] with the classes of the edge tests.
 fn edge_dict() -> Dictionary {
@@ -629,6 +630,7 @@ fn edge_dict() -> Dictionary {
         ("COALNE", COALNE),
         ("DEPCNT", DEPCNT),
         ("SLCONS", SLCONS),
+        ("ZEMCNT", ZEMCNT),
     ] {
         classes.push_str(&format!("\n{name}|{n}|A|6|{name} (made up)|OBJNAM"));
     }
@@ -681,7 +683,7 @@ fn run_lengths(c: &S57Cell, class: &str) -> Option<Vec<usize>> {
 #[test]
 fn a_danger_strokes_a_flagged_edge_that_no_shore_line_draws() {
     for (class, name) in [(OBSTRN, "OBSTRN"), (WRECKS, "WRECKS"), (UWTROC, "UWTROC")] {
-        for line in [COALNE, SLCONS] {
+        for line in [COALNE, SLCONS, ZEMCNT] {
             // Edge 1 is also a shore line, edge 3 only the depth area's.
             let c = flagged_area(class, &[1, 3], &[(line, 2, 1), (DEPARE, 4, 3)]);
             // Edge 0, then edges 2 and 3 joined.

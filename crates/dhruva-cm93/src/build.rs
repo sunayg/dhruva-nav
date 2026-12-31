@@ -434,8 +434,9 @@ fn is_danger(class: &str) -> bool {
     matches!(class, "OBSTRN" | "WRECKS" | "UWTROC")
 }
 
-/// The edges the cell's shore lines use: coasts and shore constructions,
-/// the lines shown at every detail. `None` when no danger area has a
+/// The edges the cell's shore lines use: coasts, shore constructions and
+/// zero metre contours (`ZEMCNT`, the edge of drying ground), which Standard
+/// shows; other depth contours it does not. `None` when no danger area has a
 /// flagged edge, so nobody asks.
 fn shore_edges(cell: &RawCell, mapped: &[Mapped]) -> Option<HashSet<u16>> {
     let objects = || {
@@ -449,7 +450,7 @@ fn shore_edges(cell: &RawCell, mapped: &[Mapped]) -> Option<HashSet<u16>> {
         .any(|(o, c)| o.kind() == 4 && is_danger(c) && o.edges.iter().any(|&r| flagged(cell, r)))
         .then(|| {
             objects()
-                .filter(|(o, c)| o.kind() == 2 && matches!(*c, "COALNE" | "SLCONS"))
+                .filter(|(o, c)| o.kind() == 2 && matches!(*c, "COALNE" | "SLCONS" | "ZEMCNT"))
                 .flat_map(|(o, _)| o.edges.iter().map(|r| r & 0x1fff))
                 .collect()
         })
@@ -457,9 +458,10 @@ fn shore_edges(cell: &RawCell, mapped: &[Mapped]) -> Option<HashSet<u16>> {
 
 /// The runs of an area's outline that are stroked, in file units. An edge
 /// with bit 13 set is left out (another feature owns it, like S-57 MASK),
-/// except that with `shore` (see [`shore_edges`]) only those among them are. Kept edges join while each starts where the last ended;
-/// a skipped edge breaks the run. `None` when no edge is skipped: the whole
-/// ring is stroked.
+/// except that with `shore` (see [`shore_edges`]) only those among them are.
+/// Kept edges join while each starts where the last ended; a skipped edge
+/// breaks the run. `None` when no edge is skipped: the whole ring is
+/// stroked.
 fn stroke_runs(
     cell: &RawCell,
     obj: &RawObject,
@@ -576,7 +578,7 @@ fn build_feature(
             }
             // A danger area's flagged edge is often shared only with the
             // depth area round it, which draws no line: stroke it unless a
-            // shore line does. (A depth contour is not shown at Standard.)
+            // shore line does. (Standard hides most depth contours.)
             let shore = shore.filter(|_| is_danger(&class));
             strokes = stroke_runs(cell, obj, shore, b)?.map(|runs| {
                 runs.into_iter()
