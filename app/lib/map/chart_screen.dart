@@ -2203,14 +2203,22 @@ class _ChartScreenState extends State<ChartScreen> {
         _chartTime,
         _live,
         widget.mob,
+        widget.watch,
+        _onGetCharts,
+        _panels,
         _tidePrefs,
       ]),
       builder: (context, _) {
         final alone = credit ? _creditMark() : const SizedBox.shrink();
         if (_chartButtonsHidden) return alone;
         final t = _chartTime.time.utcMs;
-        // Not even one button and its gaps: nothing extra.
-        final tiny = height < sizes.button + 2 * sizes.gapSmall;
+        // Not even one button and its gaps: nothing extra. Nor where it would
+        // squeeze the card about missing charts, whose buttons come first.
+        final tiny =
+            height <
+            (_cardShown != null || _hiddenCardShown
+                ? 3 * sizes.button + 4 * sizes.gap
+                : sizes.button + 2 * sizes.gapSmall);
         final shaded = tiny
             ? null
             : _chartTime.fields
