@@ -655,7 +655,12 @@ void main() {
             findsOneWidget,
           );
           expect(off(tester), isTrue);
-          expect(totalText(tester), 'Tap the chart to add points');
+          // A laptop is clicked; a phone is tapped, wide or not.
+          final click = wide && defaultTargetPlatform == TargetPlatform.linux;
+          expect(
+            totalText(tester),
+            '${click ? 'Click' : 'Tap'} the chart to add points',
+          );
 
           await tapChart(tester, c + const Offset(-150, -100));
           expect(totalText(tester), contains('1 point'));
@@ -668,7 +673,10 @@ void main() {
             expect(totalText(tester), contains('2 points'));
             expect(find.text('Point 2'), findsOneWidget);
             expect(
-              find.text('Drag a point to move it. Tap it to delete.'),
+              find.text(
+                'Drag a point to move it. '
+                '${click ? 'Click' : 'Tap'} it to delete.',
+              ),
               findsOneWidget,
             );
           } else {

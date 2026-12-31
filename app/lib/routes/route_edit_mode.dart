@@ -2,6 +2,7 @@
 
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
@@ -9,6 +10,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../engine/ids.dart';
+import '../layout/wide.dart';
 import '../map/overlays.dart';
 import '../marks/mark_here.dart';
 import '../settings/ui_prefs.dart';
@@ -425,6 +427,12 @@ class _RouteEditBarState extends State<RouteEditBar> {
         widget.inSidebar ? _column(context) : _row(context),
   );
 
+  /// "Click" on a laptop's wide layout; a phone or tablet is tapped.
+  String _tap(BuildContext context) =>
+      isWide(context) && defaultTargetPlatform == TargetPlatform.linux
+      ? 'Click'
+      : 'Tap';
+
   /// Under the chart. The text has the bar's whole width, so on a phone it
   /// stays short and the chart keeps its room (#129).
   Widget _row(BuildContext context) {
@@ -450,13 +458,16 @@ class _RouteEditBarState extends State<RouteEditBar> {
       final leg = n < 2 ? null : _leg(n - 1);
       words = [
         line(
-          n == 0 ? 'Tap the chart to add points' : length ?? _count(n),
+          n == 0
+              ? '${_tap(context)} the chart to add points'
+              : length ?? _count(n),
           key: const Key('editTotal'),
           style: text.titleLarge,
         ),
         if (length != null) line(_count(n)),
         if (leg != null) line('Last leg $leg', key: const Key('legBearing')),
-        if (n == 1) line('Drag to move, tap to delete'),
+        if (n == 1)
+          line('Drag to move, ${_tap(context).toLowerCase()} to delete'),
       ];
     }
     return Material(
@@ -654,7 +665,7 @@ class _RouteEditBarState extends State<RouteEditBar> {
                   ),
                   Text(
                     pts.isEmpty
-                        ? 'Tap the chart to add points'
+                        ? '${_tap(context)} the chart to add points'
                         : [?length, _count(pts.length)].join(' · '),
                     key: const Key('editTotal'),
                     style: theme.textTheme.titleMedium,
@@ -672,7 +683,7 @@ class _RouteEditBarState extends State<RouteEditBar> {
             ),
             if (pts.isNotEmpty && selected == null)
               Text(
-                'Drag a point to move it. Tap it to delete.',
+                'Drag a point to move it. ${_tap(context)} it to delete.',
                 style: theme.textTheme.bodySmall,
               ),
             SizedBox(height: sizes.gapSmall),
