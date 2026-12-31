@@ -900,6 +900,8 @@ void main() {
       final map = await open(tester, size: const Size(1400, 800));
       expect(find.byKey(const Key('pluginSidePanel')), findsOneWidget);
       expect(sheet, findsNothing);
+      // What will be downloaded is framed on the chart.
+      expect(tester.getRect(frame), tester.getRect(find.byType(FlutterMap)));
       final box = sent().single.area!;
       final whole = boxUnder(
         map.camera,
@@ -908,6 +910,39 @@ void main() {
       expect(box.north, closeTo(whole.north, 0.01));
       expect(box.west, closeTo(whole.west, 0.01));
     });
+
+    for (final mode in ColourModeDto.values) {
+      testWidgets('beside the chart the frame goes with its page ($mode)', (
+        tester,
+      ) async {
+        await open(tester, size: const Size(1400, 800), mode: mode);
+        expect(frame, findsOneWidget);
+        Future<void> changed() async {
+          api.emitPluginEvent(
+            const PluginEventDto(
+              kind: PluginEventKind.panelChanged,
+              plugin: _plugin,
+              panel: 'main',
+              extensions: [],
+              names: [],
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        // Another page of the same panel: no area, no frame.
+        api.panels[(_plugin, 'main')] = _node('root', UiKindDto.column);
+        await changed();
+        expect(frame, findsNothing);
+        // Back to the page with the area.
+        api.panels[(_plugin, 'main')] = _tree();
+        await changed();
+        expect(frame, findsOneWidget);
+        await tester.tap(find.byKey(const Key('pluginPanelClose')));
+        await tester.pumpAndSettle();
+        expect(frame, findsNothing);
+      });
+    }
 
     /// Whether [lon] is between the box's west and east, going east.
     bool holds(GeoBoxDto b, double lon) =>

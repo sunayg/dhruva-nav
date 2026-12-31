@@ -249,37 +249,48 @@ class ViewAreaController {
 
 /// The dashed line round the area, over the chart. Takes no touches.
 class ViewAreaFrame extends StatelessWidget {
-  const ViewAreaFrame({super.key, required this.frame});
+  const ViewAreaFrame({super.key, this.frame});
 
-  final Rect frame;
+  /// Where it is on the chart; without one, round all of the chart.
+  final Rect? frame;
 
   @override
-  Widget build(BuildContext context) => Positioned.fromRect(
-    key: const Key('viewAreaFrame'),
-    rect: frame,
-    child: IgnorePointer(
+  Widget build(BuildContext context) {
+    final line = IgnorePointer(
       child: CustomPaint(
         painter: _Dashes(
           Theme.of(context).colorScheme.primary,
+          Theme.of(context).colorScheme.surface,
           DhruvaSizes.of(context).outlineWidth,
         ),
       ),
-    ),
-  );
+    );
+    const key = Key('viewAreaFrame');
+    return switch (frame) {
+      final rect? => Positioned.fromRect(key: key, rect: rect, child: line),
+      null => Positioned.fill(key: key, child: line),
+    };
+  }
 }
 
+/// Dashes on a wider plain line, so that they stand out on any chart.
 class _Dashes extends CustomPainter {
-  const _Dashes(this.colour, this.width);
+  const _Dashes(this.colour, this.under, this.width);
 
   final Color colour;
+  final Color under;
   final double width;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final path = Path()..addRect((Offset.zero & size).deflate(width / 2));
+    final path = Path()..addRect((Offset.zero & size).deflate(width));
     final paint = Paint()
-      ..color = colour
+      ..color = under
       ..style = PaintingStyle.stroke
+      ..strokeWidth = width * 2;
+    canvas.drawPath(path, paint);
+    paint
+      ..color = colour
       ..strokeWidth = width;
     for (final m in path.computeMetrics()) {
       for (var at = 0.0; at < m.length; at += width * 7) {
@@ -289,5 +300,6 @@ class _Dashes extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_Dashes old) => old.colour != colour || old.width != width;
+  bool shouldRepaint(_Dashes old) =>
+      old.colour != colour || old.under != under || old.width != width;
 }

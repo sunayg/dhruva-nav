@@ -4412,13 +4412,27 @@ class _ChartScreenState extends State<ChartScreen> {
   /// given back. A tree not there yet, or a greyed-out item, keeps it.
   void _checkAreaItem(PluginEventDto e) {
     final open = _viewArea;
-    if (open == null) return;
+    final side = _pluginSide;
+    final shown = open != null ? (open.plugin, open.panel) : null;
+    final of = shown ?? (side != null ? (side.plugin, side.panel) : null);
+    if (of == null) return;
     final changed =
         e.kind == PluginEventKind.hostRestarted ||
         (e.kind == PluginEventKind.panelChanged &&
-            e.plugin == open.plugin &&
-            e.panel == open.panel);
+            e.plugin == of.$1 &&
+            e.panel == of.$2);
     if (!changed) return;
+    if (open == null) {
+      // Beside the chart an area item can come, or come back, while the
+      // panel is open.
+      final info = _pluginPanels
+          .where((p) => p.plugin == of.$1 && p.panel == of.$2)
+          .firstOrNull;
+      if (info != null && _wantsViewArea(info)) {
+        _openViewArea(info, sheet: false);
+      }
+      return;
+    }
     try {
       final tree = widget.api.pluginPanel(open.plugin, open.panel);
       if (tree != null && !hasViewArea(tree)) _endViewArea();
@@ -5928,10 +5942,10 @@ class _ChartScreenState extends State<ChartScreen> {
                         _topLeft(wide),
                         // On a wide window MOB, Centre and the menu are in the
                         // sidebar.
-                        if (_viewArea case final open?
-                            when open.frame != null) ...[
-                          ViewAreaFrame(frame: open.frame!),
-                          _viewAreaSheet(open),
+                        if (_viewArea case final open?) ...[
+                          // Beside the chart the area is all of it.
+                          ViewAreaFrame(frame: open.frame),
+                          if (open.frame != null) _viewAreaSheet(open),
                         ],
                         // A sheet over the chart carries MOB itself.
                         if (_short case final open?) _shortSheet(open),
