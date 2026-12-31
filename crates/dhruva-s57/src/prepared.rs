@@ -12,11 +12,12 @@ use crate::{
 };
 use dhruva_core::{Bounds, LatLon};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -114,6 +115,14 @@ pub struct PreparedCell {
     /// Every DEPCNT VALDCO, sorted, without repeats (see
     /// [`PreparedCell::depth_contours_m`]).
     contours_m: Vec<f64>,
+    /// By feature index, see [`PreparedCell::water_round_m`].
+    water_round: Mutex<HashMap<usize, Option<f64>>>,
+}
+
+/// Whether `f` is an area that may hold a [`PreparedCell::water_round_m`].
+fn may_hold_water_round(f: &Feature) -> bool {
+    matches!(f.class.as_str(), "OBSTRN" | "WRECKS" | "UWTROC")
+        && matches!(f.geometry, Geometry::Area(_))
 }
 
 impl PreparedCell {
@@ -132,7 +141,26 @@ impl PreparedCell {
             meta,
             index,
             contours_m,
+            water_round: Mutex::default(),
         }
+    }
+
+    /// The depth of the water round the danger area that is feature
+    /// `index`: what `find` answers, asked once and then remembered. It
+    /// must not depend on any setting.
+    pub fn water_round_m(&self, index: usize, find: impl FnOnce() -> Option<f64>) -> Option<f64> {
+        let known = || {
+            self.water_round
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        if let Some(&found) = known().get(&index) {
+            return found;
+        }
+        // Not locked while searching.
+        let found = find();
+        known().insert(index, found);
+        found
     }
 
     /// The depth contour values (every DEPCNT's VALDCO) of the cell, in
@@ -184,6 +212,10 @@ impl PreparedCell {
                 Geometry::Soundings(s) => s.capacity() * size_of::<(LatLon, f64)>(),
                 Geometry::Line(r) | Geometry::Area(r) => rings(r),
             };
+            // What `water_round` may come to hold.
+            if c.source == CellSource::Cm93 && may_hold_water_round(f) {
+                n += 2 * size_of::<(usize, Option<f64>)>();
+            }
         }
         n += self.index.buckets.capacity() * size_of::<Vec<u32>>()
             + self

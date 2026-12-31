@@ -92,11 +92,12 @@ use crate::drawlist::{self, DrawItem, DrawList};
 use crate::hpgl::HpglDrawing;
 use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::labels::{GivesWay, Placer, Rect};
+use crate::portray::lookup_for;
 use crate::tessellate::{self, P, Square};
 use crate::thin::{Lighthouse, is_lighthouse_part, is_major_light, symbol_size, thin};
 use crate::{
     CellContext, Library, Lookup, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray,
-    portray_lookup, scamin_exempt, select_lookup,
+    portray_lookup, scamin_exempt,
 };
 use dhruva_core::{
     Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat, wrap_offsets,
@@ -268,7 +269,7 @@ pub(crate) fn shown<'l>(
         let &(_, priority) = portray(f, lib, s, ctx).first()?;
         return Some(Shown::Soundings { priority });
     }
-    let lookup = select_lookup(f, lib)?;
+    let lookup = lookup_for(f, lib, ctx)?;
     // SCAMIN is decided after the lookup: it never hides Display Base,
     // group 1, meta objects, or a feature promoted to Display Base.
     if beyond_scamin && !scamin_exempt(f, lookup, s, ctx) {
@@ -1706,6 +1707,8 @@ impl Builder<'_> {
                     let mut attrs = f.attrs.clone();
                     attrs.insert("QUAPOS".to_string(), q.to_string());
                     let geometry = match f.geometry {
+                        // A CM93 danger looks at the water round its rings.
+                        Geometry::Area(_) if ctx.is_cm93_danger_area(f) => f.geometry.clone(),
                         Geometry::Line(_) => Geometry::Line(Vec::new()),
                         _ => Geometry::Area(Vec::new()),
                     };

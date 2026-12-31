@@ -100,6 +100,21 @@ pub fn promoted_to_base(name: &str, f: &Feature, s: &S52Settings, ctx: &CellCont
     }
 }
 
+/// The fill of a CM93 danger area whose lookup gives none: by its depth,
+/// else by its water level. No depth is made up.
+pub(crate) fn danger_fill(f: &Feature, s: &S52Settings) -> &'static str {
+    match num(f, "VALSOU") {
+        Some(v) if v < 0.0 => "DEPIT",
+        Some(v) if v <= s.safety_m => "DEPVS",
+        Some(v) => depare::seabed01(v, v + 0.01, s),
+        None => match int(f, "WATLEV") {
+            Some(1 | 2) => "CHBRN",
+            Some(4) => "DEPIT",
+            _ => "DEPVS",
+        },
+    }
+}
+
 /// A number attribute: absent, blank, non-numeric or non-finite is `None`.
 fn num(f: &Feature, attr: &str) -> Option<f64> {
     f.attrs

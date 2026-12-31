@@ -20,9 +20,11 @@
 //! that WRECKS02 shares.
 
 use super::{has, int, num, push, sounding};
+use crate::build::feature_index;
+use crate::portray::is_danger;
 use crate::{CellContext, S52Settings};
-use dhruva_core::LatLon;
-use dhruva_s57::{Feature, Geometry, Prim};
+use dhruva_core::{Bounds, LatLon, norm_lon, rings_contain};
+use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell, Prim};
 
 /// Obstructions shallower than the safety contour that lie in water deeper
 /// than it get the isolated danger symbol; others are drawn by their depth
@@ -173,7 +175,8 @@ fn default_depth(f: &Feature) -> Option<f64> {
 ///
 /// The depth area is the first DEPARE or DRGARE area that contains the
 /// danger's reference point ([`reference_point`]). With no cell, nothing
-/// is around the danger, so only an unknown depth makes it isolated.
+/// is around the danger, so only an unknown depth makes it isolated. In a
+/// CM93 cell, see [`depth_round_m`].
 pub(super) fn udwhaz03(
     f: &Feature,
     depth: Option<f64>,
@@ -212,9 +215,124 @@ pub(super) fn isolated_danger(
     }
     // OpenCPN also tests a DRVAL2 for line depth areas, but only areas are
     // ever found around a danger.
-    reference_point(f)
-        .and_then(|p| ctx.depth_area_at(p))
-        .is_some_and(|area| num(area, "DRVAL1").unwrap_or(0.0) >= safety_m && expsou != Some(1))
+    depth_round_m(f, ctx).is_some_and(|d| d >= safety_m) && expsou != Some(1)
+}
+
+/// The DRVAL1 of a depth area; 0 when it has none.
+fn drval1_m(area: &Feature) -> f64 {
+    num(area, "DRVAL1").unwrap_or(0.0)
+}
+
+/// The depth of the water a danger lies in, when some is charted: the
+/// depth area at its reference point. CM93 cuts a danger area out of the
+/// depth area round it, so there, when no depth area holds that point (or
+/// the point is outside the danger, a concave one), it is the deepest
+/// water touching the danger's edge. A point danger in such a gap takes
+/// the water round the danger area that holds it.
+fn depth_round_m(f: &Feature, ctx: &CellContext) -> Option<f64> {
+    let at = reference_point(f)?;
+    let here = ctx.depth_area_at(at).map(drval1_m);
+    let Some(cell) = ctx.cell().filter(|c| c.cell.source == CellSource::Cm93) else {
+        return here;
+    };
+    match &f.geometry {
+        Geometry::Area(rings) if ctx.is_cm93_danger_area(f) => {
+            if here.is_some() && rings_contain(rings, at) {
+                here
+            } else {
+                water_round_m(f, cell, ctx)
+            }
+        }
+        Geometry::Point(p) if here.is_none() => {
+            let here = Bounds {
+                south: p.lat,
+                west: p.lon,
+                north: p.lat,
+                east: p.lon,
+            };
+            ctx.features_in(&here)
+                .into_iter()
+                .filter(|a| {
+                    a.prim == Prim::Area
+                        && is_danger(&a.class)
+                        && matches!(&a.geometry, Geometry::Area(r) if rings_contain(r, *p))
+                })
+                .filter_map(|a| water_round_m(a, cell, ctx))
+                .reduce(f64::max)
+        }
+        _ => here,
+    }
+}
+
+/// Most edges of a danger area looked out from.
+const EDGES_LOOKED_FROM: usize = 16;
+/// How far out from an edge the water is looked for.
+const STEP_OUT_M: f64 = 5.0;
+/// Metres in a degree of latitude.
+const M_PER_DEG: f64 = 60.0 * dhruva_core::M_PER_NM;
+
+/// The greatest DRVAL1 of the depth areas touching the edge of danger area
+/// `f` of `cell`; `None` when there is none. Remembered in the cell.
+fn water_round_m(f: &Feature, cell: &PreparedCell, ctx: &CellContext) -> Option<f64> {
+    let find = || {
+        let Geometry::Area(rings) = &f.geometry else {
+            return None;
+        };
+        points_round(rings)
+            .into_iter()
+            .filter(|p| !rings_contain(rings, *p))
+            .filter_map(|p| ctx.depth_area_at(p).map(drval1_m))
+            .reduce(f64::max)
+    };
+    let index = feature_index(cell, f);
+    // A copy of a feature (as the builder makes per QUAPOS) is not kept.
+    match cell.cell.features.get(index) {
+        Some(own) if std::ptr::eq(own, f) => cell.water_round_m(index, find),
+        _ => find(),
+    }
+}
+
+/// Points [`STEP_OUT_M`] to each side of the middle of up to
+/// [`EDGES_LOOKED_FROM`] edges, spread evenly over `rings`.
+fn points_round(rings: &[Vec<LatLon>]) -> Vec<LatLon> {
+    // (middle, unit normal to the north and east).
+    let edges: Vec<(LatLon, f64, f64)> = rings
+        .iter()
+        .flat_map(|r| r.windows(2))
+        .filter_map(|w| {
+            let (a, b) = (w[0], w[1]);
+            let lat = (a.lat + b.lat) / 2.0;
+            let dlon = norm_lon(b.lon - a.lon);
+            let north = b.lat - a.lat;
+            let east = dlon * lat.to_radians().cos();
+            let len = north.hypot(east);
+            let middle = LatLon {
+                lat,
+                lon: norm_lon(a.lon + dlon / 2.0),
+            };
+            (len > 0.0 && len.is_finite() && middle.lon.is_finite()).then_some((
+                middle,
+                east / len,
+                -north / len,
+            ))
+        })
+        .collect();
+    let n = edges.len().min(EDGES_LOOKED_FROM);
+    let mut out = Vec::with_capacity(2 * n);
+    for k in 0..n {
+        let (middle, north, east) = edges[k * edges.len() / n];
+        let cos = middle.lat.to_radians().cos();
+        for side in [-STEP_OUT_M, STEP_OUT_M] {
+            let p = LatLon {
+                lat: middle.lat + side * north / M_PER_DEG,
+                lon: norm_lon(middle.lon + side * east / (M_PER_DEG * cos)),
+            };
+            if p.lat.is_finite() && p.lon.is_finite() {
+                out.push(p);
+            }
+        }
+    }
+    out
 }
 
 /// QUAPNT01: a symbol for low positional accuracy (QUAPOS 2..=9).
