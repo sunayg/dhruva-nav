@@ -275,6 +275,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.tideNowText,
     required this.tideNowUnit,
     required this.tidePanelWidth,
+    required this.tideColumnsMin,
     required this.pagePad,
     required this.sectionGap,
     required this.noticePad,
@@ -408,6 +409,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     tideNowText: 46,
     tideNowUnit: 20,
     tidePanelWidth: 420,
+    tideColumnsMin: 480,
     pagePad: 16,
     sectionGap: 24,
     noticePad: 16,
@@ -541,6 +543,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     tideNowText: 40,
     tideNowUnit: 18,
     tidePanelWidth: 360,
+    tideColumnsMin: 480,
     pagePad: 12,
     sectionGap: 16,
     noticePad: 12,
@@ -774,6 +777,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double tideNowText;
   final double tideNowUnit;
   final double tidePanelWidth;
+
+  /// The least width of a low tide panel with the value and the curve side
+  /// by side.
+  final double tideColumnsMin;
 
   /// Settings-style pages (Tide data): the page's padding, the gap between
   /// sections, and a notice box's padding, border and corner radius; the

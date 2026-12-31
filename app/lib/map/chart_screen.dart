@@ -3931,7 +3931,9 @@ class _ChartScreenState extends State<ChartScreen> {
     if (on.dx < sheet.left || on.dx > sheet.right) return;
     final sizes = DhruvaSizes.of(context);
     final up = on.dy + TapMarker.sizeOf(sizes) / 2 + sizes.gap - sheet.top;
-    if (up <= 0) return;
+    // A sheet over all the chart leaves nowhere to move it to.
+    final roomAbove = sheet.top - MediaQuery.viewPaddingOf(context).top;
+    if (up <= 0 || roomAbove < TapMarker.sizeOf(sizes)) return;
     if (_following) {
       spot.wasFollowing = true;
       setState(() => _following = false);
