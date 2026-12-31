@@ -729,12 +729,19 @@ void main() {
             'Buoy names',
             'Light details',
             'Colour and rhythm, like Fl R 4s',
+            'Preferred charts',
+            'Wide area',
+            'Close-up',
+          ]) {
+            expect(find.text(words), findsOneWidget, reason: words);
+          }
+          for (final words in [
             'Closer charts appear',
             'Later',
             'Sooner',
             'As you zoom in.',
           ]) {
-            expect(find.text(words), findsOneWidget, reason: words);
+            expect(find.text(words), findsNothing, reason: words);
           }
         });
 
@@ -1156,7 +1163,7 @@ void main() {
               .descendant(of: panel, matching: find.byType(Scrollable))
               .first;
           await tester.scrollUntilVisible(
-            find.text('As you zoom in.'),
+            find.text('Close-up'),
             100,
             scrollable: scroll,
           );

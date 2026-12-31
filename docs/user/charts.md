@@ -193,10 +193,9 @@ Tap it for **Problem files**, which says what is wrong and what to do;
 
 ## Charts on screen
 
-Tap the **Charts** button on the chart (the layers icon; it carries a dot
-while anything is hidden), or **Charts** in the sidebar. **Charts on
-screen** opens: a sheet on a phone, the sidebar on a wide window. You can
-still use the map, and the list follows it.
+Tap the **Charts** button on the chart (the layers icon), or **Charts** in
+the sidebar. **Charts on screen** opens: a sheet on a phone, the sidebar on
+a wide window. You can still use the map, and the list follows it.
 
 There is one row for each folder with a chart on the screen, the top one
 drawn first. World maps are not listed.
@@ -280,9 +279,9 @@ the chart. At **All** they always show.
 **Names and notes**: **Text**, **Buoy names** and **Light details**. The
 last two are off while **Text** is off.
 
-**Closer charts appear**: a slider from **Later** to **Sooner**. It picks
-less or more detailed charts as you zoom in, like OpenCPN's chart zoom
-setting.
+**Preferred charts**: a slider from **Wide area** to **Close-up**. Towards
+**Close-up**, detailed charts show from further out. It works like OpenCPN's
+chart zoom setting.
 
 If only picture charts or the world map show here, the panel says that they
 do not change.

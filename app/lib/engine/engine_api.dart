@@ -302,7 +302,7 @@ abstract class EngineApi {
   /// The name shown for [folder]: the given one, or its own.
   String chartFolderName(String folder);
 
-  /// Whether any chart is switched off (the group button's mark).
+  /// Whether any chart is switched off (for the all-hidden card).
   bool anyChartSwitched();
 
   /// The charts switched off (those hidden in Settings aside). Cheap.
