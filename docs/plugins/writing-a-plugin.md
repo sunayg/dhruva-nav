@@ -660,7 +660,8 @@ Rules the installer checks:
   (shipped inside Dhruva; a key can be revoked). Any other signer, or no
   signature, is refused: "This name is kept for Dhruva's own plugins."
 - `name` up to 60 characters; `author` up to 100; `description` up to 1000.
-- `version` and `api` are semver.
+- `version` and `api` are semver. A build number after a plus sign counts
+  when Dhruva looks for a newer version, so `0.2.11+7` updates `0.2.11`.
 - `licence` is an SPDX expression, or `LicenseRef-Proprietary`.
 - `icon` is optional: one of the names below, as in `icon = "wind"`. Dhruva
   shows it by your plugin's name. It is drawn in one colour, which Dhruva
