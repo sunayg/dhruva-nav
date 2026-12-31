@@ -129,11 +129,15 @@ class _MobOverlayState extends State<MobOverlay> {
 
 /// The colours of an alarm screen, from the theme.
 class _Look {
-  _Look(BuildContext context, {this.scale = 1})
-    : colors = Theme.of(context).extension<DhruvaColors>()!,
+  _Look(BuildContext context, {this.scale = 1, this.calm = false})
+    : theme = Theme.of(context),
+      colors = Theme.of(context).extension<DhruvaColors>()!,
       sizes = DhruvaSizes.of(context),
       text = Theme.of(context).textTheme;
 
+  /// Not an alarm: the theme's own ground and text.
+  final bool calm;
+  final ThemeData theme;
   final DhruvaColors colors;
   final DhruvaSizes sizes;
   final TextTheme text;
@@ -145,8 +149,8 @@ class _Look {
   TextStyle _grown(TextStyle s) =>
       scale == 1 ? s : s.copyWith(fontSize: s.fontSize! * scale);
 
-  Color get bg => colors.alarmBackground;
-  Color get fg => colors.alarmText;
+  Color get bg => calm ? theme.scaffoldBackgroundColor : colors.alarmBackground;
+  Color get fg => calm ? theme.colorScheme.onSurface : colors.alarmText;
 
   TextStyle get title => _grown(
     text.headlineMedium!.copyWith(color: fg, fontWeight: FontWeight.w900),
@@ -218,6 +222,7 @@ class _Frame extends StatelessWidget {
     this.pinned,
     this.wide = false,
     this.large = false,
+    this.calm = false,
   });
 
   final EngineApi api;
@@ -236,9 +241,12 @@ class _Frame extends StatelessWidget {
   /// A large window: the title and the body sit in the middle.
   final bool large;
 
+  /// Not an alarm: ordinary colours and no frame round the screen.
+  final bool calm;
+
   @override
   Widget build(BuildContext context) {
-    final look = _Look(context);
+    final look = _Look(context, calm: calm);
     final edge = look.sizes.gapLarge;
     // A Column, not a lazy list: a keyed child keeps its state (a hold
     // under way) when a notice comes or goes above it.
@@ -381,12 +389,14 @@ class _Frame extends StatelessWidget {
                 top: !simulating,
                 child: Container(
                   margin: EdgeInsets.all(look.sizes.gapSmall),
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: look.fg,
-                      width: look.sizes.noteBorder * 2,
-                    ),
-                  ),
+                  decoration: calm
+                      ? null
+                      : BoxDecoration(
+                          border: Border.all(
+                            color: look.fg,
+                            width: look.sizes.noteBorder * 2,
+                          ),
+                        ),
                   child: content,
                 ),
               ),
@@ -987,10 +997,20 @@ class _ClearedPanelState extends State<_ClearedPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final look = _Look(context);
-    final api = widget.mob.api;
+    final mob = widget.mob;
+    final api = mob.api;
     final route = widget.report.resumeRouteName;
     final skipped = widget.report.skipped;
+    // Cleared and silent, with nothing failed, it is an ordinary page. While
+    // anything still sounds or did not work it stays red.
+    final calm =
+        !mob.sounding &&
+        !mob.soundMayBeOn &&
+        mob.soundError == null &&
+        _error == null &&
+        skipped.isEmpty &&
+        widget.report.track != MobClearTrackDto.notYet;
+    final look = _Look(context, calm: calm);
     final track = switch (widget.report.track) {
       MobClearTrackDto.none => null,
       MobClearTrackDto.saved => 'Track saved',
@@ -1001,21 +1021,43 @@ class _ClearedPanelState extends State<_ClearedPanel> {
       String label,
       VoidCallback onPressed, {
       ButtonStyle? style,
-    }) => Padding(
-      padding: EdgeInsets.only(top: look.sizes.gapLarge),
-      child: SizedBox(
-        height: look.sizes.alarmButton,
-        child: FilledButton(
+      bool main = true,
+    }) {
+      final size = Size(look.sizes.buttonMinWidth, look.sizes.alarmButton);
+      final Widget child;
+      if (!calm) {
+        child = FilledButton(
           key: key,
           style: style ?? look.button(look.sizes.alarmButton),
           onPressed: onPressed,
           child: Text(label),
-        ),
-      ),
-    );
+        );
+      } else if (main) {
+        // Filled at night too, to stand apart from Not now.
+        child = FilledButton(
+          key: key,
+          style: FilledButton.styleFrom(minimumSize: size),
+          onPressed: onPressed,
+          child: Text(label),
+        );
+      } else {
+        child = OutlinedButton(
+          key: key,
+          style: OutlinedButton.styleFrom(minimumSize: size),
+          onPressed: onPressed,
+          child: Text(label),
+        );
+      }
+      return Padding(
+        padding: EdgeInsets.only(top: look.sizes.gapLarge),
+        child: SizedBox(height: look.sizes.alarmButton, child: child),
+      );
+    }
+
     return _Frame(
       key: const Key('mobClearedPanel'),
       api: api,
+      calm: calm,
       wide: _isWideFrame(context),
       header: Text('MOB cleared', style: look.title),
       // The next man overboard needs no answer first. Where the MOB screen
@@ -1057,6 +1099,7 @@ class _ClearedPanelState extends State<_ClearedPanel> {
             'Not now',
             () => _answer(api.discardSuspendedRoute, 'drop the route'),
             style: look.chartButton,
+            main: false,
           ),
         ] else
           button(const Key('mobClearedOk'), 'OK', widget.onDone),
