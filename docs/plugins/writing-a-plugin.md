@@ -291,6 +291,7 @@ sent. The app knows these:
 | `nav` = `back` | a `Button` | Marks the way back of a page other than a panel's first. The app does not draw it in the page: the header gets a back arrow, and the button's label is its title (a leading `‹ ` is left off, so the button still reads as a way back in an older app). The arrow, Escape and the system's Back press it |
 | `nav` = `more` | a `Button` or `Toggle` | Behind ⋯ in the panel's header, for what is seldom pressed. A switch has a tick there, a `Danger` button red words |
 | `saves` = `route` | a panel `Button` whose label's first word is "Save" | A route you propose while you hear of the press is saved at once, with Undo (see "Proposing a trip") |
+| `closes` = `job` | a `Button` | When the job its press starts first gives a known fraction, the app closes the panel, and the chip on the chart follows the job from there. A job that ends before that, or another press in the panel, leaves it open, so say what went wrong beside the button |
 | `opens` = `more` | a `Rows` | Ends each row with an arrow, for a list that opens something; the picked row has no tick |
 | `look` = `big` | a `Rows` | Puts the rows side by side as figures: small title, large value |
 | `columns` = `1`, `2` or `3` | a `Rows` | Lines up that many first detail cells in columns, the value last; the rest go on a second line |
@@ -431,7 +432,8 @@ pick; a pick of a row that has gone is dropped.
 **Panels out of the Menu, and opening them.** `PanelInfo { menu: false }`
 keeps a panel out of the app's Menu: it is reached from a button or a row.
 `ui::open_panel(id)` opens one of your panels and `ui::close_panel()` closes
-the open one. Both work only in `on_ui` (`not-allowed` elsewhere).
+the open one. Both work only in `on_ui` (`not-allowed` elsewhere, also in a job: to close
+a form once its job is on its way, use the hint `closes` = `job`).
 
 The sample `plugins/chart-buttons/` uses all of this.
 

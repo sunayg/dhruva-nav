@@ -181,7 +181,10 @@ Widget buildPanelNode(UiNodeDto n, PanelContext c, {bool off = false}) {
     case UiKindDto.column:
       return Column(
         key: key,
-        crossAxisAlignment: CrossAxisAlignment.start,
+        // The main button is as wide under a message as it is alone.
+        crossAxisAlignment: hasHint(n, 'pin', 'bottom')
+            ? CrossAxisAlignment.stretch
+            : CrossAxisAlignment.start,
         children: [
           if (reason != null) OffReason(reason),
           for (final k in n.children) buildPanelNode(k, c, off: isOff),
@@ -1386,6 +1389,7 @@ class _NumberNode extends StatefulWidget {
 
 class _NumberNodeState extends State<_NumberNode> {
   double? _drag;
+  final _focus = FocusNode();
   late final TextEditingController _text = TextEditingController(
     text: _plain(widget.node.number),
   );
@@ -1408,6 +1412,7 @@ class _NumberNodeState extends State<_NumberNode> {
 
   @override
   void dispose() {
+    _focus.dispose();
     _text.dispose();
     super.dispose();
   }
@@ -1473,15 +1478,19 @@ class _NumberNodeState extends State<_NumberNode> {
         ),
       );
     }
-    return panelPad(
+    final row = panelPad(
       context,
       Row(
         children: [
-          Expanded(child: label),
+          // As large as a switch's words beside it.
+          Expanded(
+            child: Text(n.label ?? '', style: sizes.rowTitle(theme.textTheme)),
+          ),
           SizedBox(width: sizes.gap),
           SizedBox(
             width: sizes.tile * 2.5,
             child: TextField(
+              focusNode: _focus,
               key: Key('panelNumber_${n.id}'),
               controller: _text,
               enabled: widget.enabled,
@@ -1527,6 +1536,13 @@ class _NumberNodeState extends State<_NumberNode> {
           ),
         ],
       ),
+    );
+    // A tap anywhere on the row opens the number.
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTap: widget.enabled ? _focus.requestFocus : null,
+      child: row,
     );
   }
 }

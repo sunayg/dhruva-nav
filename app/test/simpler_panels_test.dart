@@ -238,9 +238,9 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('Thu 12:00'), findsOneWidget);
-    // Further off than six days: the full date, as before.
+    // Further off than six days: the day and month too.
     expect(
-      find.textContaining('Made up, on 2027-01-20', findRichText: true),
+      find.textContaining('Made up, on Wed 20 Jan 06:00', findRichText: true),
       findsOneWidget,
     );
     await close(tester);
