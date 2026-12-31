@@ -135,7 +135,12 @@ class FieldLine {
 
 /// What a tap reads from one plugin's fields.
 class FieldBlock {
-  const FieldBlock(this.plugin, this.lines, this.footers);
+  const FieldBlock(
+    this.plugin,
+    this.lines,
+    this.footers, {
+    this.sources = const [],
+  });
 
   /// The id of the plugin that publishes the fields.
   final String plugin;
@@ -143,6 +148,10 @@ class FieldBlock {
 
   /// "GFS 0.25°, run 06Z, +8 h · Wed 02:00", one for each model read.
   final List<String> footers;
+
+  /// The same in few words, "GFS 0.25° · Wed 02:00"; the whole of it goes
+  /// under Details.
+  final List<String> sources;
 }
 
 String _offsetH(double h) {
@@ -213,6 +222,7 @@ FieldBlock _block(String plugin, List<PointValueDto> values, PanelUnits units) {
   }
   final lines = <FieldLine>[];
   final footers = <String>[];
+  final sources = <String>{};
   final seenFooter = <(String, int)>{};
   for (final k in order) {
     final vs = byKey[k]!;
@@ -223,6 +233,7 @@ FieldBlock _block(String plugin, List<PointValueDto> values, PanelUnits units) {
         : k.$1;
     lines.add(FieldLine(label, text));
     final first = vs.first;
+    sources.add('${modelOf(first.source)} · ${dayTime(first.validMs, units)}');
     if (seenFooter.add((first.source, first.runMs))) {
       footers.add(
         '${modelOf(first.source)}, run ${runText(first.runMs)}, '
@@ -230,7 +241,7 @@ FieldBlock _block(String plugin, List<PointValueDto> values, PanelUnits units) {
       );
     }
   }
-  return FieldBlock(plugin, lines, footers);
+  return FieldBlock(plugin, lines, footers, sources: sources.toList());
 }
 
 String? _valueText(String kind, List<PointValueDto> vs, PanelUnits units) {
