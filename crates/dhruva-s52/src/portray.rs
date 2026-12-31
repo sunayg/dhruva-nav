@@ -256,10 +256,13 @@ pub fn portray(
 }
 
 /// Whether `f` is moved to the DISPLAYBASE category: a CM93 danger area
-/// ([`CellContext::is_cm93_danger_area`]), or one a conditional procedure
-/// of lookup `l` moves there (ruling R6).
+/// ([`CellContext::is_cm93_danger_area`]), an area of group 1, or one a
+/// conditional procedure of lookup `l` moves there (ruling R6). The library
+/// puts dredged and unsurveyed areas in Standard, but they are cut out of
+/// the depth areas: hidden, they would leave a hole.
 fn promoted(f: &Feature, l: &Lookup, s: &S52Settings, ctx: &CellContext) -> bool {
     ctx.is_cm93_danger_area(f)
+        || is_group_1_area(f)
         || instruction::parse(&l.instruction)
             .iter()
             .any(|p| matches!(p, Parsed::Cs(name) if csp::promoted_to_base(name, f, s, ctx)))
@@ -270,6 +273,11 @@ const GROUP_1: [&str; 7] = [
     "DEPARE", "DRGARE", "LNDARE", "UNSARE", "PONTON", "FLODOC", "HULKES",
 ];
 
+/// DEPARE lines are contours, not group 1.
+fn is_group_1_area(f: &Feature) -> bool {
+    f.prim == Prim::Area && GROUP_1.contains(&f.class.as_str())
+}
+
 /// Whether SCAMIN may never hide `f`, drawn by lookup `l`. S-52 says SCAMIN
 /// does not apply to Display Base, group 1 or meta objects (OpenCPN,
 /// `s52plib.cpp`, checks the lookup's category and group-1 priority). A
@@ -279,9 +287,8 @@ pub fn scamin_exempt(f: &Feature, l: &Lookup, s: &S52Settings, ctx: &CellContext
     l.category == DisplayCategory::Base
         || l.priority == 1
         || f.class.starts_with("M_")
-        // Group 1 is the area objects; DEPARE lines are contours, which
-        // SCAMIN thins (the safety contour excepted, below).
-        || (f.prim == Prim::Area && GROUP_1.contains(&f.class.as_str()))
+        // Group 1 areas among them; DEPARE lines are contours, which SCAMIN
+        // thins (the safety contour excepted).
         || promoted(f, l, s, ctx)
 }
 
