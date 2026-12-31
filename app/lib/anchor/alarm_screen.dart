@@ -75,12 +75,15 @@ class _AlarmScreen extends StatelessWidget {
     final onRed = night ? const Color(0xFFFF2020) : const Color(0xFFFFFFFF);
     final bg = off ? theme.scaffoldBackgroundColor : red;
     final fg = off ? theme.colorScheme.onSurface : onRed;
-    final border = off ? theme.extension<DhruvaColors>()!.mob : onRed;
+    // No frame on that page, but its room stays.
+    final border = off ? const Color(0x00000000) : onRed;
     // A large window: the drawing and figures grow and sit in its middle.
     final large = isLargeWindow(context);
     final scale = alarmScale(context);
     final centred = large && watch.sounding;
     final align = centred ? TextAlign.center : null;
+    // A wide window after Stop: one narrow column of words and buttons.
+    final oneColumn = !watch.sounding && isWide(context);
     final buttonBg = night ? const Color(0xFF000000) : const Color(0xFFFFFFFF);
     final buttonFg = night ? const Color(0xFFFF2020) : const Color(0xFFB00000);
     final big = TextStyle(
@@ -154,7 +157,7 @@ class _AlarmScreen extends StatelessWidget {
       return Padding(
         padding: EdgeInsets.only(top: sizes.gapLarge),
         child: LayoutBuilder(
-          builder: (context, c) => c.maxWidth >= least
+          builder: (context, c) => !oneColumn && c.maxWidth >= least
               ? Row(
                   children: [
                     Expanded(child: words),
@@ -318,6 +321,16 @@ class _AlarmScreen extends StatelessWidget {
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: children,
                             );
+                            if (oneColumn) {
+                              page = Center(
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: sizes.choiceColumn,
+                                  ),
+                                  child: page,
+                                ),
+                              );
+                            }
                             page = Padding(
                               padding: EdgeInsets.symmetric(
                                 horizontal: sizes.gapLarge,

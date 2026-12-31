@@ -334,6 +334,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.anchorDrawingMin,
     required this.anchorColumnsMin,
     required this.anchorPickBeside,
+    required this.choiceColumn,
     required this.anchorText,
     required this.anchorSmallText,
     required this.soundStripMin,
@@ -463,6 +464,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorDrawingMin: 96,
     anchorColumnsMin: 600,
     anchorPickBeside: 300,
+    choiceColumn: 480,
     anchorText: 20,
     anchorSmallText: 16,
     soundStripMin: 72,
@@ -592,6 +594,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorDrawingMin: 96,
     anchorColumnsMin: 600,
     anchorPickBeside: 300,
+    choiceColumn: 480,
     anchorText: 18,
     anchorSmallText: 14,
     soundStripMin: 72,
@@ -905,6 +908,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double anchorDrawingMin;
   final double anchorColumnsMin;
   final double anchorPickBeside;
+
+  /// The widest the column of choices after an anchor alarm grows in a wide
+  /// window.
+  final double choiceColumn;
 
   /// The least height of the "sound may still be on" strip: its Stop is
   /// full size in every size.

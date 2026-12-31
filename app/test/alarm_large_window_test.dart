@@ -255,4 +255,99 @@ void main() {
       expect(b.style!.textStyle!.resolve({})!.fontFamily, want, reason: k);
     }
   });
+
+  group('after Stop', () {
+    final screen = find.byKey(const Key('alarmScreen'));
+    final buttons = [
+      for (final k in [
+        'rearmSameButton',
+        'rearmHereButton',
+        'closeAlarmButton',
+      ])
+        find.byKey(Key(k)),
+    ];
+
+    Color frame(WidgetTester tester) {
+      final box = tester.widget<Container>(
+        find.descendant(
+          of: screen,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Container &&
+                (w.decoration as BoxDecoration?)?.border != null,
+          ),
+        ),
+      );
+      return ((box.decoration! as BoxDecoration).border! as Border).top.color;
+    }
+
+    Future<void> stopped(
+      WidgetTester tester,
+      Size size, {
+      UiSize ui = UiSize.compact,
+    }) async {
+      await app(tester, size, ui: ui);
+      await alarm(tester);
+      expect(frame(tester).a, 1);
+      await tester.tap(stop);
+      await tester.pumpAndSettle();
+    }
+
+    for (final ui in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets('a wide window has one column (${ui.name})', (tester) async {
+        await stopped(tester, const Size(1366, 768), ui: ui);
+        final first = tester.getRect(buttons.first);
+        expect(first.width, lessThanOrEqualTo(480));
+        expect(first.center.dx, closeTo(1366 / 2, 1));
+        for (final b in buttons) {
+          expect(tester.getRect(b).size, first.size);
+          expect(tester.getRect(b).left, first.left);
+        }
+        // Each explanation right above its button.
+        for (final (words, b) in [
+          ('Watch the old place again, 40 m limit.', buttons[0]),
+          ('Watch from where the boat is now, 40 m limit.', buttons[1]),
+        ]) {
+          final gap =
+              tester.getRect(b).top - tester.getRect(find.text(words)).bottom;
+          expect(gap, inInclusiveRange(0, 24), reason: words);
+        }
+        expect(frame(tester).a, 0);
+      });
+    }
+
+    testWidgets('a phone keeps its layout, without the frame', (tester) async {
+      await stopped(tester, const Size(412, 915), ui: UiSize.comfortable);
+      // As before: a choice beside its words, Leave off the full width.
+      expect(tester.getSize(buttons.last).width, 412 - 2 * (8 + 6 + 16));
+      expect(
+        tester.getRect(buttons.first).left,
+        greaterThan(tester.getRect(find.text('Anchor has not moved')).left),
+      );
+      expect(tester.getRect(buttons.first).right, 412 - (8 + 6 + 16));
+      expect(tester.getSize(buttons.first).width, lessThan(352));
+      expect(frame(tester).a, 0);
+    });
+
+    testWidgets('a failed stop keeps the frame', (tester) async {
+      final player = FakeAlarmPlayer()..failStop = StateError('player hung');
+      tester.view.physicalSize = const Size(1366, 768);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(
+          initialChartView: testView,
+          api: api,
+          alarmService: FakeAlarmService(),
+          alarmPlayer: player,
+        ),
+      );
+      await tick(tester);
+      await alarm(tester);
+      await tester.tap(stop);
+      await tester.pumpAndSettle();
+      expect(find.text('SOUND MAY STILL BE ON'), findsWidgets);
+      expect(frame(tester).a, 1);
+    });
+  });
 }
