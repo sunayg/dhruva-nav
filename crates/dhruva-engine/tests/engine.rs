@@ -17,7 +17,7 @@ use chrono::{DateTime, Duration, TimeZone, Utc};
 use dhruva_charts::ChartKind;
 use dhruva_core::{Bounds, ColourMode, LatLon};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, CHART_EXPECTED_ZOOM, ChartCard, ChartHereState, Engine,
+    AnchorConfig, AnchorState, CHART_EXPECTED_ZOOM, ChartCard, ChartHereState, ChartNotice, Engine,
     EngineConfig, EngineError, EngineEvent, FixSource, MobState, OpenHooks, PositionFix, SimConfig,
     ViewArea, ViewCoverage, motion::Motion,
 };
@@ -1665,7 +1665,7 @@ mod groups {
 
     #[cfg(unix)]
     #[test]
-    fn unreadable_folder_keeps_saved_group_and_returns() {
+    fn unreadable_folder_keeps_saved_group_until_it_returns() {
         if running_as_root() {
             eprintln!("skipped: root can read a folder of mode 0o000");
             return;
@@ -1683,12 +1683,16 @@ mod groups {
         );
         assert_eq!(e.active_chart_group(), None);
         assert_eq!(stored_active(&f).as_deref(), Some(id.as_str()));
-        // Back: the next good scan makes it active again.
+        assert_eq!(e.take_chart_notice(), None);
+        // Back: the next good scan applies it, as switches: the charts
+        // outside it are off.
         lock.unlock();
         assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
-        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
+        assert_eq!(e.active_chart_group(), None);
+        assert_eq!(stored_active(&f), None);
         assert_eq!(centre_pixel(&e), RED);
         assert_eq!(e.take_group_notice(), None);
+        assert_eq!(e.take_chart_notice(), Some(ChartNotice::GroupCleared));
     }
 
     #[cfg(unix)]
@@ -1733,8 +1737,10 @@ mod groups {
         let _lock = Locked::new(&f.b);
         let errs = e.set_chart_dirs(vec![f.charts.clone()]);
         assert!(!errs.is_empty());
-        assert_eq!(e.active_chart_group().as_deref(), Some(id.as_str()));
+        // The group is there, so it becomes switches and is not "lost".
+        assert_eq!(e.active_chart_group(), None);
         assert_eq!(e.take_group_notice(), None);
+        assert_eq!(e.take_chart_notice(), Some(ChartNotice::GroupCleared));
         assert_eq!(centre_pixel(&e), RED);
     }
 
