@@ -4,6 +4,8 @@
 
 mod common;
 mod dl_support;
+#[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
+mod s57_writer;
 
 use std::fs;
 use std::time::Duration;
@@ -79,6 +81,63 @@ fn download_commits_pack() {
     // The library list still reads the record (#81).
     let sets = e.library_sets();
     assert_eq!(sets[0].2.as_deref(), Some("download:osm-kap/baltic-kap"));
+    drop(s);
+}
+
+#[test]
+fn done_counts_cancelled_cells_apart_from_unreadable_ones() {
+    use s57_writer::{CellSpec, UpdateSpec, write_cell, write_update};
+    let f = fx();
+    let tmp = f.dir.path().join("cells");
+    fs::create_dir_all(&tmp).unwrap();
+    let bytes = |name: &str, cancel: bool| {
+        let base = tmp.join(format!("{name}.000"));
+        write_cell(
+            &base,
+            CellSpec {
+                name: name.into(),
+                ..CellSpec::default()
+            },
+        );
+        let update = tmp.join(format!("{name}.001"));
+        if cancel {
+            let spec = UpdateSpec {
+                name: name.into(),
+                edition: 0,
+                update: 1,
+                records: Vec::new(),
+            };
+            write_update(&update, &spec);
+        }
+        (
+            fs::read(base).unwrap(),
+            fs::read(update).unwrap_or_default(),
+        )
+    };
+    let good = bytes("US5GOOD1", false);
+    let gone = bytes("US2GONE1", true);
+    let entries: Vec<(&str, &[u8])> = vec![
+        ("ENC_ROOT/US5GOOD1/US5GOOD1.000", &good.0),
+        ("ENC_ROOT/US2GONE1/US2GONE1.000", &gone.0),
+        ("ENC_ROOT/US2GONE1/US2GONE1.001", &gone.1),
+    ];
+    let s = Server::start(vec![("/ri.7z", archives::seven_z(&entries))]);
+    let l = list(vec![source(
+        "noaa",
+        Format::S57,
+        ArchiveKind::SevenZ,
+        &["*"],
+        vec![pack("ri", "Rhode Island", s.url("/ri.7z"))],
+    )]);
+    let e = f.open(&l);
+    let rx = e.subscribe();
+    let id = e.download_pack("noaa", "ri", false).unwrap();
+    let done = wait_job(&rx, &mut Vec::new(), &id, "Done", is_done);
+    let c = done.counts.expect("counts");
+    assert_eq!(c.added, 1, "{c:?}");
+    assert_eq!(c.unreadable, 0, "{c:?}");
+    assert!(c.unreadable_files.is_empty(), "{c:?}");
+    assert_eq!(c.cancelled, ["US2GONE1"], "{c:?}");
     drop(s);
 }
 

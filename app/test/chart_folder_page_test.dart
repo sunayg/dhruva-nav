@@ -14,6 +14,7 @@ import 'package:dhruva/settings/chart_import_screen.dart';
 import 'package:dhruva/settings/chart_set.dart';
 import 'package:dhruva/settings/problem_files_page.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -87,6 +88,42 @@ void main() {
     await tester.tap(key(k));
     await tester.pumpAndSettle();
   }
+
+  ChartErrorDto cancelled(String path) => ChartErrorDto(
+    path: path,
+    message: 'chart cancelled: edition 0',
+    noAccess: false,
+    kind: ChartProblemDto.cancelled,
+  );
+
+  for (final density in UiDensity.values) {
+    testWidgets('old charts are counted, their names under Details '
+        '${density.name}', (tester) async {
+      harbour();
+      f.api.chartErrorList = [
+        cancelled('$lib/Harbour/US3NY01M/US3NY01M.001'),
+        cancelled('$lib/Harbour/US2EC03M/US2EC03M.006'),
+        cancelled('$lib/Other/US4CN22M/US4CN22M.002'),
+      ];
+      await open(tester, density: density);
+      expect(find.text('2 old charts left out'), findsOneWidget);
+      expect(find.textContaining('US2EC03M'), findsNothing);
+      await tapKey(tester, 'oldChartsDetails');
+      expect(find.text('US2EC03M, US3NY01M'), findsOneWidget);
+      final floor = DhruvaSizes.forDensity(density).tapFloor;
+      expect(
+        tester.getSize(key('oldChartsDetails')).height,
+        greaterThanOrEqualTo(floor),
+      );
+    });
+  }
+
+  testWidgets('no old charts, no line', (tester) async {
+    harbour();
+    await open(tester);
+    expect(key('oldCharts'), findsNothing);
+    expect(key('oldChartsDetails'), findsNothing);
+  });
 
   group('chartSetsOf', () {
     test('a chart counts in the deepest folder that holds it', () {

@@ -13,6 +13,7 @@ import 'chart_dirs.dart';
 import 'chart_import_controller.dart';
 import 'chart_import_screen.dart';
 import 'chart_set.dart';
+import 'old_charts.dart';
 import 'problem_files_page.dart';
 import 'rename_dialog.dart';
 import 'settings_deps.dart';
@@ -46,6 +47,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
   String _query = '';
   String? _error;
   bool _removing = false;
+  bool _oldDetails = false;
   bool _closed = false;
 
   /// Bumped by every [_load]; a load that finishes late is dropped.
@@ -266,6 +268,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                   key: const Key('folderPath'),
                   style: sizes.rowDetail(text),
                 ),
+              if (set.cancelled.isNotEmpty) ..._oldCharts(context, set),
               SizedBox(height: sizes.gap),
               _actions(context, set),
               SizedBox(height: sizes.sectionGap),
@@ -314,6 +317,37 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
         ),
       ],
     );
+  }
+
+  /// The cancelled cells left out, their names behind Details.
+  List<Widget> _oldCharts(BuildContext context, ChartSet set) {
+    final sizes = DhruvaSizes.of(context);
+    final text = Theme.of(context).textTheme;
+    return [
+      SizedBox(height: sizes.gapSmall),
+      Text(
+        oldChartsLine(set.cancelled.length),
+        key: const Key('oldCharts'),
+        style: sizes.rowDetail(text),
+      ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          key: const Key('oldChartsDetails'),
+          style: TextButton.styleFrom(
+            // Level with the lines above and below.
+            padding: EdgeInsets.zero,
+            minimumSize: Size(sizes.button, sizes.button),
+          ),
+          onPressed: () => setState(() => _oldDetails = !_oldDetails),
+          icon: Icon(_oldDetails ? Icons.expand_less : Icons.expand_more),
+          iconAlignment: IconAlignment.end,
+          label: const Text('Details'),
+        ),
+      ),
+      if (_oldDetails)
+        Text(set.cancelled.join(', '), style: sizes.rowDetail(text)),
+    ];
   }
 
   Widget _actions(BuildContext context, ChartSet set) {

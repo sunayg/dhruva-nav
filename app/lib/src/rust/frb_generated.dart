@@ -10525,14 +10525,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   DoneCountsDto dco_decode_done_counts_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 5)
-      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
     return DoneCountsDto(
       added: dco_decode_u_64(arr[0]),
       skipped: dco_decode_u_64(arr[1]),
-      unreadable: dco_decode_u_64(arr[2]),
-      unreadableFiles: dco_decode_list_String(arr[3]),
-      bytes: dco_decode_u_64(arr[4]),
+      cancelled: dco_decode_list_String(arr[2]),
+      unreadable: dco_decode_u_64(arr[3]),
+      unreadableFiles: dco_decode_list_String(arr[4]),
+      bytes: dco_decode_u_64(arr[5]),
     );
   }
 
@@ -14047,12 +14048,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_added = sse_decode_u_64(deserializer);
     var var_skipped = sse_decode_u_64(deserializer);
+    var var_cancelled = sse_decode_list_String(deserializer);
     var var_unreadable = sse_decode_u_64(deserializer);
     var var_unreadableFiles = sse_decode_list_String(deserializer);
     var var_bytes = sse_decode_u_64(deserializer);
     return DoneCountsDto(
       added: var_added,
       skipped: var_skipped,
+      cancelled: var_cancelled,
       unreadable: var_unreadable,
       unreadableFiles: var_unreadableFiles,
       bytes: var_bytes,
@@ -18733,6 +18736,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_u_64(self.added, serializer);
     sse_encode_u_64(self.skipped, serializer);
+    sse_encode_list_String(self.cancelled, serializer);
     sse_encode_u_64(self.unreadable, serializer);
     sse_encode_list_String(self.unreadableFiles, serializer);
     sse_encode_u_64(self.bytes, serializer);

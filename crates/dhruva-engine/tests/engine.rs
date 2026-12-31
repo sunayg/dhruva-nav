@@ -4537,11 +4537,21 @@ mod vectors {
     }
 
     #[test]
-    fn objects_at_warns_of_cancelled_cell() {
-        assert_eq!(
-            warning_with_update(0).as_deref(),
-            Some("This chart has been cancelled by its producer and should not be used.")
+    fn objects_at_reads_nothing_of_a_cancelled_cell() {
+        let f = fixture((0.0, 5.0));
+        write_update(
+            &f.charts.join("DH5TEST1.001"),
+            &UpdateSpec {
+                name: "DH5TEST1".into(),
+                edition: 0,
+                update: 1,
+                records: Vec::new(),
+            },
         );
+        let e = open(config(&f.root, &f.clock));
+        assert_eq!(e.set_chart_dirs(vec![f.charts.clone()]).len(), 1);
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert!(o.cell.is_none() && o.objects.is_empty(), "{o:?}");
     }
 
     #[test]

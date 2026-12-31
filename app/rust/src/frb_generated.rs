@@ -12339,12 +12339,14 @@ impl SseDecode for crate::api::DoneCountsDto {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_added = <u64>::sse_decode(deserializer);
         let mut var_skipped = <u64>::sse_decode(deserializer);
+        let mut var_cancelled = <Vec<String>>::sse_decode(deserializer);
         let mut var_unreadable = <u64>::sse_decode(deserializer);
         let mut var_unreadableFiles = <Vec<String>>::sse_decode(deserializer);
         let mut var_bytes = <u64>::sse_decode(deserializer);
         return crate::api::DoneCountsDto {
             added: var_added,
             skipped: var_skipped,
+            cancelled: var_cancelled,
             unreadable: var_unreadable,
             unreadable_files: var_unreadableFiles,
             bytes: var_bytes,
@@ -17435,6 +17437,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::DoneCountsDto {
         [
             self.added.into_into_dart().into_dart(),
             self.skipped.into_into_dart().into_dart(),
+            self.cancelled.into_into_dart().into_dart(),
             self.unreadable.into_into_dart().into_dart(),
             self.unreadable_files.into_into_dart().into_dart(),
             self.bytes.into_into_dart().into_dart(),
@@ -20613,6 +20616,7 @@ impl SseEncode for crate::api::DoneCountsDto {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <u64>::sse_encode(self.added, serializer);
         <u64>::sse_encode(self.skipped, serializer);
+        <Vec<String>>::sse_encode(self.cancelled, serializer);
         <u64>::sse_encode(self.unreadable, serializer);
         <Vec<String>>::sse_encode(self.unreadable_files, serializer);
         <u64>::sse_encode(self.bytes, serializer);

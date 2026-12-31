@@ -170,15 +170,94 @@ fn a_broken_update_counts_only_what_was_applied() {
     assert_eq!(drawn(d.path()), [whole]);
 }
 
+/// The paths of the catalog's charts.
+fn listed(c: &Catalog) -> Vec<PathBuf> {
+    c.charts().iter().map(|c| c.path.clone()).collect()
+}
+
+fn scan(dir: &Path) -> Catalog {
+    Catalog::scan(&[dir.to_path_buf()]).catalog
+}
+
 #[test]
-fn a_cancelled_copy_wins_over_its_edition() {
+fn a_cancelled_cell_is_left_out_and_still_reported() {
     let d = tempfile::tempdir().unwrap();
     let cancelled = cell(d.path(), "a", spec(7));
     // EDTN 0: the producer cancels the cell.
     update(&cancelled, 0, 1);
-    let other = cell(d.path(), "z", spec(7));
-    update(&other, 7, 1);
-    assert_eq!(drawn(d.path()), [cancelled]);
+    let rep = Catalog::scan(&[d.path().to_path_buf()]);
+    assert!(listed(&rep.catalog).is_empty());
+    assert!(rep.catalog.sources().is_empty());
+    assert!(
+        matches!(&rep.errors[..], [(p, dhruva_charts::ChartError::Cancelled(_))]
+            if p == &cancelled.with_extension("001")),
+        "{:?}",
+        rep.errors
+    );
+}
+
+#[test]
+fn no_older_copy_comes_back_for_a_cancelled_cell() {
+    // Older by its edition, and by its updates.
+    for older in [spec(6), spec(7)] {
+        let d = tempfile::tempdir().unwrap();
+        let cancelled = cell(d.path(), "a", spec(7));
+        update(&cancelled, 0, 1);
+        cell(d.path(), "z", older);
+        assert!(listed(&scan(d.path())).is_empty());
+    }
+}
+
+#[test]
+fn a_newer_edition_is_shown_again_after_a_cancelled_one() {
+    let d = tempfile::tempdir().unwrap();
+    let cancelled = cell(d.path(), "a", spec(7));
+    update(&cancelled, 0, 1);
+    let newer = cell(d.path(), "z", spec(8));
+    assert_eq!(listed(&scan(d.path())), [newer]);
+}
+
+#[test]
+fn the_saved_list_leaves_a_cancelled_cell_out() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    let cancelled = cell(&charts, "a", spec(7));
+    update(&cancelled, 0, 1);
+    cell(&charts, "z", spec(6));
+    let dirs = vec![charts];
+    let opts = ScanOptions {
+        list_file: Some(d.path().join("charts.list")),
+        ..ScanOptions::new(d.path().join("prepared"))
+    };
+    let first = Catalog::scan_with_options(&dirs, &opts);
+    assert!(listed(&first.catalog).is_empty());
+    let saved = Catalog::from_saved_list(&dirs, &opts).expect("a list");
+    assert!(listed(&saved.catalog).is_empty());
+    assert_eq!(saved.errors.len(), 1, "{:?}", saved.errors);
+    // The next scan takes the list's word, opening nothing.
+    let again = Catalog::scan_with_options(&dirs, &opts);
+    assert!(listed(&again.catalog).is_empty());
+    assert!(again.same_as_list);
+    assert_eq!(again.opened, 0);
+}
+
+#[test]
+fn a_cancelling_update_that_arrives_later_takes_the_cell_out() {
+    let d = tempfile::tempdir().unwrap();
+    let charts = d.path().join("charts");
+    let base = cell(&charts, "a", spec(7));
+    let dirs = vec![charts];
+    let opts = ScanOptions {
+        list_file: Some(d.path().join("charts.list")),
+        skip_unchanged_folders: true,
+        ..ScanOptions::new(d.path().join("prepared"))
+    };
+    assert_eq!(
+        listed(&Catalog::scan_with_options(&dirs, &opts).catalog),
+        std::slice::from_ref(&base)
+    );
+    update(&base, 0, 1);
+    assert!(listed(&Catalog::scan_with_options(&dirs, &opts).catalog).is_empty());
 }
 
 #[test]

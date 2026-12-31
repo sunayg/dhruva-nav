@@ -1941,6 +1941,10 @@ class DoneCountsDto {
   /// Files in the archive that are not chart files.
   final BigInt skipped;
 
+  /// The names of the cells their producer has cancelled: left out, and
+  /// in neither count above.
+  final List<String> cancelled;
+
   /// Files the scan could not read.
   final BigInt unreadable;
 
@@ -1953,6 +1957,7 @@ class DoneCountsDto {
   const DoneCountsDto({
     required this.added,
     required this.skipped,
+    required this.cancelled,
     required this.unreadable,
     required this.unreadableFiles,
     required this.bytes,
@@ -1962,6 +1967,7 @@ class DoneCountsDto {
   int get hashCode =>
       added.hashCode ^
       skipped.hashCode ^
+      cancelled.hashCode ^
       unreadable.hashCode ^
       unreadableFiles.hashCode ^
       bytes.hashCode;
@@ -1973,6 +1979,7 @@ class DoneCountsDto {
           runtimeType == other.runtimeType &&
           added == other.added &&
           skipped == other.skipped &&
+          cancelled == other.cancelled &&
           unreadable == other.unreadable &&
           unreadableFiles == other.unreadableFiles &&
           bytes == other.bytes;
