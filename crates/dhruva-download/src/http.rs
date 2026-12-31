@@ -68,7 +68,7 @@ pub enum NetError {
     NoAnswer,
     #[error("{host} answered with error {status}.")]
     Server { host: String, status: u16 },
-    #[error("This pack changed on the server. Starting again.")]
+    #[error("Newer charts found. Starting again.")]
     Changed,
     #[error("Stopped.")]
     Stopped,

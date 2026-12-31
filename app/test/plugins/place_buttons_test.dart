@@ -143,6 +143,22 @@ void main() {
         );
       });
 
+      both('a press refused with no words still says so', (tester) async {
+        api.objectsAtResult = const ObjectsAtDto(objects: []);
+        api.pressPlaceRefusal = '';
+        await start(tester, v);
+        await tapAt(tester, middle(tester));
+        await tester.tapAt(
+          middle(tester),
+          buttons: kSecondaryButton,
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(_go));
+        await tester.pumpAndSettle();
+        expect(find.text('Something went wrong. Try again.'), findsOneWidget);
+      });
+
       both('empty water opens nothing when no plugin has one', (tester) async {
         api.placeButtonList = [];
         api.objectsAtResult = const ObjectsAtDto(objects: []);

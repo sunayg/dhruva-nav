@@ -322,9 +322,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
     final ok = await confirmDelete(
       context,
       title: 'Remove chart folder?',
-      body:
-          'Charts in "$dir" will no longer be shown. The files themselves '
-          'are not deleted.',
+      body: 'Charts in "$dir" stop showing. The files are not deleted.',
       confirmLabel: 'Remove',
     );
     if (!ok || !mounted) return;
@@ -399,8 +397,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
               Padding(
                 padding: side.add(EdgeInsets.only(top: sizes.gapSmall)),
                 child: Text(
-                  'No charts yet. You see only a rough world map, not for '
-                  'sailing by.',
+                  'No charts yet. The world map is too rough to sail by.',
                   key: const Key('noChartsText'),
                   style: text.bodyLarge,
                 ),

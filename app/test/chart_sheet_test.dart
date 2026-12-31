@@ -326,7 +326,10 @@ void main() {
       '/c/far/f.kap': '/c/top',
     };
     await pumpPanel(tester);
-    expect(says(row('/c/harbour'), '2 charts · Under top'), findsOneWidget);
+    expect(
+      says(row('/c/harbour'), '2 charts · Covered by top'),
+      findsOneWidget,
+    );
     expect(says(row('/c/far'), 'Zoom in to see'), findsOneWidget);
     // One of them off: the drawn one still says what lies over it.
     await tester.tap(row('/c/harbour'));
@@ -336,7 +339,7 @@ void main() {
     await tester.tap(find.byKey(const Key('folderBack')));
     await tester.pumpAndSettle();
     expect(
-      says(row('/c/harbour'), '2 charts, 1 hidden · Under top'),
+      says(row('/c/harbour'), '2 charts, 1 hidden · Covered by top'),
       findsOneWidget,
     );
     // All off: no "Under".

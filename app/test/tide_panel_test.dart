@@ -36,6 +36,7 @@ TideStationInfoDto info({
   String? ref,
   double? flood = 45,
   double? ebb = 225,
+  String source = 'XTide harmonics',
 }) => TideStationInfoDto(
   id: 'builtin:xtide#7',
   name: 'Test Harbour',
@@ -46,7 +47,7 @@ TideStationInfoDto info({
   zone: known ? 'Asia/Kolkata' : '',
   zoneKnown: known,
   sourceName: 'harmonics-test.tcd',
-  dataSource: 'XTide harmonics',
+  dataSource: source,
   referenceName: ref,
   floodDirDeg: flood,
   ebbDirDeg: ebb,
@@ -61,12 +62,20 @@ TidePredictionDto prediction({
   bool empty = false,
   double? flood = 45,
   double? ebb = 225,
+  String source = 'XTide harmonics',
 }) {
   final pts = [for (var i = 0; i <= 24; i++) _day0 + i * _hour];
   final vals = [for (var i = 0; i <= 24; i++) 1.0 + (i % 12) / 6];
   final cur = kind == TideStationKindDto.current;
   return TidePredictionDto(
-    info: info(kind: kind, known: known, ref: ref, flood: flood, ebb: ebb),
+    info: info(
+      kind: kind,
+      known: known,
+      ref: ref,
+      flood: flood,
+      ebb: ebb,
+      source: source,
+    ),
     pointsMs: frb.Int64List.fromList(empty ? [] : pts),
     values: Float64List.fromList(empty ? [] : vals),
     events: [
@@ -339,6 +348,13 @@ void main() {
         findsOneWidget,
       );
       expect(find.textContaining('NOAA'), findsNothing);
+    });
+
+    testWidgets('a CO-OPS station is said to be NOAA data', (tester) async {
+      api.tidePredictionResult = prediction(source: 'CO-OPS Metadata API');
+      await pumpPanel(tester);
+      expect(find.text('Data: NOAA'), findsOneWidget);
+      expect(find.textContaining('CO-OPS'), findsNothing);
     });
 
     testWidgets('no_distance_without_fix', (tester) async {

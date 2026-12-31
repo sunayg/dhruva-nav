@@ -59,10 +59,9 @@ const MAX_LIST_BYTES: u64 = 4 * 1024 * 1024;
 /// does not read it: it tells a kept job by `kept_after_cancel`.
 const CANCELLED: &str = "Cancelled";
 /// A user-started network call while another is still running.
-const ONE_AT_A_TIME: &str =
-    "Another check with the server is still running. Try again when it ends.";
+const ONE_AT_A_TIME: &str = "Still checking. Try again soon.";
 /// A second Download of a pack that is queued, running or paused.
-const ALREADY_LISTED: &str = "This pack is already in Downloads.";
+const ALREADY_LISTED: &str = "Already in Downloads.";
 /// Cancel or pause after the move into the Charts folder began.
 const INSTALLING: &str = "Already installing";
 /// The end of a job whose step panicked.
@@ -75,8 +74,8 @@ const REFUSED: &str = "This download can't be used. Try again later.";
 const NOT_MOVED: &str = "Could not save the charts. Try again.";
 /// A cancelled job whose old edition could not be put back: the job and
 /// the old edition at `.replaced-<id>` are kept.
-const CANCEL_KEPT_OLD: &str = "Cancelled, but the old charts could not be put back: \
-     a folder with their name is in the way. Move it, then discard this download.";
+const CANCEL_KEPT_OLD: &str =
+    "Old charts not put back. Move the folder that has their name, then remove this download.";
 /// A job stopped inside its swap: the old edition was put back at start.
 const SWAP_ROLLED_BACK: &str = "Stopped while replacing; your old charts are back";
 /// Ending of a discarded job's folder (`.download-<id>.gone`) waiting to
@@ -469,10 +468,7 @@ impl State {
 
 /// Why a second form of a region is refused while the first is listed.
 fn other_form_text(dest_name: &str) -> String {
-    format!(
-        "The other form of {dest_name} is already in Downloads. Wait until it is done, \
-         or cancel it first."
-    )
+    format!("{dest_name} is already downloading in the other format. Wait, or cancel it first.")
 }
 
 /// The download side of the engine. Lock order: `state` is a leaf, apart

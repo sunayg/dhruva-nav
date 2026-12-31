@@ -400,7 +400,10 @@ void main() {
       await pump(tester, density: density, linux: true);
       await tapKey(tester, 'checkUpdatesButton');
       await tapKey(tester, 'updateAllButton');
-      expect(find.textContaining("can't tell the network type"), findsOne);
+      expect(
+        find.text("Can't tell if this is Wi-Fi. Don't update on mobile data."),
+        findsOne,
+      );
       await tapKey(tester, 'confirmCancel');
       expect(asked(), isEmpty);
       await tapKey(tester, 'updateAllButton');

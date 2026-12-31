@@ -192,7 +192,7 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
               ))
                 PluginSwitchRow(
                   switchKey: const Key('muteNoticesSwitch'),
-                  title: 'Mute the sound of its notices',
+                  title: 'Mute notice sounds',
                   value: p.noticesMuted,
                   onChanged: (m) => _run(() => _api.pluginMuteNotices(p.id, m)),
                 ),
@@ -201,7 +201,7 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
                 PluginChartControls(api: _api, plugin: p.id),
                 if (_schema == null)
                   Text(
-                    'Settings show while the plugin is running.',
+                    'Turn the plugin on to see its settings.',
                     key: const Key('noSettings'),
                     style: detail,
                   )
@@ -323,7 +323,7 @@ class _PluginFormPageState extends State<PluginFormPage> {
               )
             else if (_loaded)
               Text(
-                'Settings show while the plugin is running.',
+                'Turn the plugin on to see its settings.',
                 style: sizes.rowDetail(Theme.of(context).textTheme),
               ),
           ],

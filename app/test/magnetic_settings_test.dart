@@ -76,7 +76,7 @@ void main() {
       expect(
         magneticNote(var_(expired: true)),
         'Magnetic model out of date (WMM-2025, valid to 31 Dec 2029). '
-        'Add a newer WMM.COF in Settings.',
+        'Update it in Settings, Display.',
       );
       expect(
         magneticNote(var_(zone: MagZoneDto.blackout)),
@@ -478,6 +478,7 @@ void main() {
       await pump(tester);
       final remove = find.byKey(const Key('removeModelFile'));
       await show(tester, remove);
+      expect(find.text('From your own file'), findsOneWidget);
       await tester.tap(remove);
       await tester.pump(const Duration(milliseconds: 100));
       expect(api.removedModels, 1);

@@ -158,10 +158,9 @@ void main() {
     for (final line in [
       'Start a new file?',
       "Your old marks, routes and tracks won't come back.",
-      "The damaged file stays on this device, but Dhruva can't read it.",
+      'The damaged file is kept.',
       'Reset',
-      'Marks, routes, tracks, chart groups, added chart folders and depth '
-          'settings',
+      'Marks, routes, tracks, added chart folders and depth settings',
       'Stays',
       'Your charts, anchor watch and man overboard',
       'If you exported your marks before, you can import that file next.',
@@ -345,6 +344,21 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('disk full'), findsOneWidget);
       expect(find.byType(DataStoreStrip), findsOneWidget);
+    });
+
+    testWidgets('a_failed_start_new_with_no_words', (tester) async {
+      api.dataStoreErrorValue = _broken;
+      api.startNewDataFileError = const BridgeError(
+        kind: BridgeErrorKind.store,
+        message: '',
+      );
+      await pumpApp(tester);
+      await tester.tap(find.byKey(const Key('dataStoreStartNew')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('dataStoreConfirm')));
+      await tester.pumpAndSettle();
+      expect(find.text('Something went wrong. Try again.'), findsOneWidget);
+      expect(find.textContaining('Engine error'), findsNothing);
     });
 
     testWidgets('follow_note_shown_once', (tester) async {

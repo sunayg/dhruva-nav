@@ -138,8 +138,7 @@ void main() {
       expect(find.text('Type path'), findsNothing);
       expect(
         tester.widget<Text>(find.byKey(const Key('usbLine'))).data,
-        'By USB: copy charts into /data/Charts. They show up here by '
-        'themselves.',
+        'By USB: copy charts into /data/Charts.',
       );
       expect(
         find.text(
@@ -185,7 +184,7 @@ void main() {
       expect(
         find.descendant(
           of: find.byType(AlertDialog),
-          matching: find.textContaining('files themselves are not deleted'),
+          matching: find.textContaining('The files are not deleted.'),
         ),
         findsOneWidget,
       );

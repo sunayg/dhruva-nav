@@ -198,10 +198,8 @@ fn other_form_queued_while_the_first_is_listed_is_refused() {
     let e = f.open(&l);
     let rx = e.subscribe();
     let mut seen = Vec::new();
-    let want = format!(
-        "The other form of {BALTIC} is already in Downloads. Wait until it \
-         is done, or cancel it first."
-    );
+    let want =
+        format!("{BALTIC} is already downloading in the other format. Wait, or cancel it first.");
     let refused = |e: &Engine| match e.download_pack("osm-mbtiles", "baltic-mbtiles", false) {
         Err(EngineError::Busy(m)) => assert_eq!(m, want),
         other => panic!("{other:?}"),
@@ -271,7 +269,7 @@ fn failed_form_tried_again_while_the_other_is_listed_is_refused() {
         .download_pack("osm-mbtiles", "baltic-mbtiles", false)
         .unwrap();
     match e.resume_download(&a, false) {
-        Err(EngineError::Busy(m)) => assert!(m.starts_with("The other form of"), "{m}"),
+        Err(EngineError::Busy(m)) => assert!(m.contains("in the other format"), "{m}"),
         other => panic!("{other:?}"),
     }
     assert!(matches!(job(&e, &a).phase, JobPhase::Failed(_)));
@@ -1026,7 +1024,7 @@ fn cancel_keeps_the_job_while_the_old_edition_cannot_go_back() {
         matches!(j.phase, JobPhase::Failed(_))
     });
     assert!(
-        matches!(&j.phase, JobPhase::Failed(m) if m.starts_with("Cancelled, but the old charts")),
+        matches!(&j.phase, JobPhase::Failed(m) if m.starts_with("Old charts not put back.")),
         "{j:?}"
     );
     // Nothing is lost: the old edition and the job's record stay.

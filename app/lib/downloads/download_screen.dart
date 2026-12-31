@@ -676,7 +676,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         ),
       if (widget.region!.approx)
         Text(
-          'The box is a rough guide.',
+          'The box is approximate.',
           key: const Key('roughBox'),
           style: Theme.of(context).textTheme.bodyMedium,
         ),
@@ -689,7 +689,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
       padding: EdgeInsets.symmetric(vertical: DhruvaSizes.of(context).gap),
       child: Text(
         widget.region == null && _known && !_reading
-            ? 'This download is gone.'
+            ? 'This download was removed.'
             : 'Reading…',
         key: const Key('waiting'),
         style: Theme.of(context).textTheme.bodyMedium,
@@ -1106,10 +1106,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         ),
         if (_forms.any((f) => f.source.format == SourceFormatDto.kap) &&
             _forms.any((f) => f.source.format == SourceFormatDto.mbtiles))
-          Text(
-            'KAP is the smaller download. MBTiles is one big file.',
-            style: small,
-          ),
+          Text('KAP is the smaller download.', style: small),
       ] else
         KvRow('Format', chosen.label, valueKey: const Key('format')),
       if (kind != null) KvRow('Kind', kind),

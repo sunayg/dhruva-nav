@@ -87,10 +87,7 @@ fn if_range_mismatch_restarts() {
         .download(&mut j, &part, &stop, &mut |_, _| {})
         .unwrap_err();
     assert!(matches!(e, NetError::Changed), "{e:?}");
-    assert_eq!(
-        e.to_string(),
-        "This pack changed on the server. Starting again."
-    );
+    assert_eq!(e.to_string(), "Newer charts found. Starting again.");
     assert_eq!(j.done_bytes, 0);
     assert_eq!(std::fs::metadata(&part).unwrap().len(), 0);
 }
