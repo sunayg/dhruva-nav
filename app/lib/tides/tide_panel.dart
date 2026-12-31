@@ -1017,21 +1017,33 @@ class _TidePanelState extends State<TidePanel> {
         : 'Distance needs GPS';
 
     final back = widget.onBack;
+    final showMob = widget.mobInHeader && MobScope.maybeOf(context) != null;
+    final close = widget.onClose == null
+        ? null
+        : iconBtn(
+            const Key('tidePanelClose'),
+            Icons.close,
+            'Close',
+            widget.onClose!,
+          );
     Widget header = Padding(
       padding: back == null
           ? EdgeInsets.fromLTRB(
               16,
               // Under the panel's handle there is room enough already.
-              sideways || widget.inChartPanel || (big && widget.mobInHeader)
+              widget.inChartPanel
+                  ? 0
+                  : sideways || (big && widget.mobInHeader)
                   ? sizes.gapSmall
                   : 16,
-              16,
+              // MOB at the same place as in every panel.
+              widget.inChartPanel ? sizes.gapSmall : 16,
               0,
             )
           : EdgeInsets.fromLTRB(
               sizes.pageHeaderPad,
-              sizes.pageHeaderPad,
-              sizes.pagePad,
+              widget.inChartPanel ? 0 : sizes.pageHeaderPad,
+              widget.inChartPanel ? sizes.gapSmall : sizes.pagePad,
               0,
             ),
       child: Row(
@@ -1093,18 +1105,21 @@ class _TidePanelState extends State<TidePanel> {
               ],
             ),
           ),
-          if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
-            SizedBox(width: sizes.gapSmall),
-            const MobHeaderButton(),
-            SizedBox(width: sizes.gapSmall),
+          // Over the chart MOB is at the edge, as in every panel.
+          if (widget.inChartPanel) ...[
+            ?close,
+            if (showMob) ...[
+              SizedBox(width: sizes.gap),
+              const MobHeaderButton(),
+            ],
+          ] else ...[
+            if (showMob) ...[
+              SizedBox(width: sizes.gapSmall),
+              const MobHeaderButton(),
+              SizedBox(width: sizes.gapSmall),
+            ],
+            ?close,
           ],
-          if (widget.onClose != null)
-            iconBtn(
-              const Key('tidePanelClose'),
-              Icons.close,
-              'Close',
-              widget.onClose!,
-            ),
         ],
       ),
     );

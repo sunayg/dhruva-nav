@@ -348,6 +348,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sliderThumbRadius,
     required this.chartPanelMinWidth,
     required this.chartPanelTopGap,
+    required this.chartPanelGrip,
+    required this.stripBesideMin,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -488,6 +490,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderThumbRadius: 10,
     chartPanelMinWidth: 320,
     chartPanelTopGap: 44,
+    chartPanelGrip: 24,
+    stripBesideMin: 240,
   );
 
   static const compact = DhruvaSizes._(
@@ -628,6 +632,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderThumbRadius: 10,
     chartPanelMinWidth: 300,
     chartPanelTopGap: 32,
+    chartPanelGrip: 20,
+    stripBesideMin: 240,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -983,11 +989,20 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double chartPanelMinWidth;
   final double chartPanelTopGap;
 
+  /// The height of the handle's own strip on an upright phone. A tap or a
+  /// drag on the header under it does the same, so the target is larger.
+  final double chartPanelGrip;
+
+  /// The least width the figures are laid out in beside a side panel. In
+  /// less than this (a very wide panel on a small phone) they keep the whole
+  /// width, and the panel lies over part of them.
+  final double stripBesideMin;
+
   /// The least a panel beside the chart is wide: its handle, and the fullest
   /// header's buttons (a plugin page's: Back, ⋯, MOB and Close) with their
   /// gaps.
   double get chartPanelHeaderWidth =>
-      4 * tapFloor + pageHeaderPad + gap + 2 * gapSmall + mobButton;
+      4 * tapFloor + pageHeaderPad + 2 * gap + gapSmall + mobButton;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);

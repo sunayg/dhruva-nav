@@ -229,7 +229,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(page.panel.height, h);
     }
-    expect(tester.getSize(find.byKey(_handle)).height, v.floor);
+    // A thin strip: the title under it takes the same taps.
+    expect(tester.getSize(find.byKey(_handle)).height, v.floor == 40 ? 20 : 24);
+    await tester.tap(find.text('Forecast'));
+    await tester.pumpAndSettle();
+    expect(page.panel.height, PanelHeight.full);
   });
 
   eachVariant('screen_reader', (tester, v) async {
@@ -519,7 +523,7 @@ void main() {
     expect(page.panel.height, PanelHeight.low);
     expect(find.text('own low false'), findsOneWidget);
     expect(find.text('own row').hitTestable(), findsNothing);
-    expect(_rect(tester).height, v.floor + 60);
+    expect(_rect(tester).height, (v.floor == 40 ? 20 : 24) + 60);
   });
 
   eachVariant('turned', (tester, v) async {

@@ -73,12 +73,17 @@ class ChartPanelEntry<T> {
 class _Open<T> {
   _Open(this.entry)
     : height = _atLeast(entry.start, entry.lowest),
+      open = entry.start == PanelHeight.low ? PanelHeight.half : entry.start,
       lowest = entry.lowest,
       keepFree = entry.keepFree;
 
   final ChartPanelEntry<T> entry;
   final _done = Completer<T?>();
   PanelHeight height;
+
+  /// The last height that was not low: what a panel beside the chart, which
+  /// is only low or open, opens to, and what it has when upright again.
+  PanelHeight open;
 
   /// As the entry asked, until [ChartPanelController.limit].
   PanelHeight lowest;
@@ -137,6 +142,7 @@ class ChartPanelController extends ChangeNotifier {
     // A height chosen during a pick is the one to keep.
     _held = false;
     top.height = to;
+    if (to != PanelHeight.low) top.open = to;
     _changed();
   }
 
@@ -394,7 +400,7 @@ class _ChartPanelState extends State<ChartPanel> {
     final side = page.width > page.height + media.viewInsets.bottom;
     final header = top.header ?? 0;
     final chrome = math.max(
-      (side ? 0 : sizes.tapFloor) + header + top.pinned,
+      (side ? 0 : sizes.chartPanelGrip) + header + top.pinned,
       sizes.tapFloor,
     );
     var content = top.content;
@@ -590,7 +596,7 @@ class _ChartPanelState extends State<ChartPanel> {
       direction: size.side ? Axis.horizontal : Axis.vertical,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _grip(context, size.side),
+        _grip(context, size.side, top),
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -600,7 +606,7 @@ class _ChartPanelState extends State<ChartPanel> {
                   constraints: BoxConstraints(
                     maxHeight: math.max(
                       0,
-                      height - (size.side ? 0 : sizes.tapFloor),
+                      height - (size.side ? 0 : sizes.chartPanelGrip),
                     ),
                   ),
                   child: SingleChildScrollView(
@@ -685,19 +691,23 @@ class _ChartPanelState extends State<ChartPanel> {
   }
 
   /// The handle: a bar along the top, or down the left edge beside the chart.
-  Widget _grip(BuildContext context, bool side) {
+  /// Upright its strip is thin: the header under it takes the same taps.
+  Widget _grip(BuildContext context, bool side, _Open<Object?> top) {
     final sizes = DhruvaSizes.of(context);
     final t = Theme.of(context).bottomSheetTheme;
     final bar = t.dragHandleSize ?? const Size(32, 4);
+    final low = _panel.height == PanelHeight.low;
     return Semantics(
       key: const Key('chartPanelHandle'),
       container: true,
       button: true,
       label: 'Panel size',
       onTap: _tap,
+      // Beside the chart there are two heights: only what does something.
       customSemanticsActions: {
-        const CustomSemanticsAction(label: 'Larger'): _larger,
-        const CustomSemanticsAction(label: 'Smaller'): _smaller,
+        if (!side || low) const CustomSemanticsAction(label: 'Larger'): _larger,
+        if (!side || (!low && top.lowest == PanelHeight.low))
+          const CustomSemanticsAction(label: 'Smaller'): _smaller,
       },
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -716,7 +726,7 @@ class _ChartPanelState extends State<ChartPanel> {
         onHorizontalDragCancel: side ? _dragCancel : null,
         child: SizedBox(
           width: side ? sizes.tapFloor : null,
-          height: side ? null : sizes.tapFloor,
+          height: side ? null : sizes.chartPanelGrip,
           child: Center(
             child: Container(
               width: side ? bar.height : bar.width,
@@ -835,9 +845,21 @@ class _ChartPanelState extends State<ChartPanel> {
     );
   }
 
+  /// Beside the chart the panel is only low or open.
+  void _tapBeside() {
+    final top = _panel._top;
+    if (top == null) return;
+    if (_panel.height == PanelHeight.low) {
+      _panel.height = top.open;
+    } else if (top.lowest == PanelHeight.low) {
+      _panel.height = PanelHeight.low;
+    }
+  }
+
   void _tap() {
     final size = _size;
     if (size == null) return;
+    if (size.side) return _tapBeside();
     // Half to full, full to half. Where the two are one height (short
     // content, or beside the chart) a tap there goes low.
     _panel.height = switch (_panel.height) {
@@ -851,6 +873,10 @@ class _ChartPanelState extends State<ChartPanel> {
   void _larger() {
     final size = _size;
     if (size == null) return;
+    if (size.side) {
+      if (_panel.height == PanelHeight.low) _tapBeside();
+      return;
+    }
     if (_panel.height == PanelHeight.low) {
       _panel.height = PanelHeight.half;
     } else if (size.full > size.half) {
@@ -861,6 +887,10 @@ class _ChartPanelState extends State<ChartPanel> {
   void _smaller() {
     final size = _size;
     if (size == null) return;
+    if (size.side) {
+      if (_panel.height != PanelHeight.low) _tapBeside();
+      return;
+    }
     _panel.height = _panel.height == PanelHeight.full && size.full > size.half
         ? PanelHeight.half
         : PanelHeight.low;
@@ -906,6 +936,9 @@ class _ChartPanelState extends State<ChartPanel> {
         to = _moved < 0 ? PanelHeight.low : PanelHeight.half;
       }
     }
+    // Beside the chart half and full look the same: a drag never changes
+    // which of the two is kept for upright.
+    if (size.side && to != PanelHeight.low) to = top.open;
     setState(() {});
     _panel.height = to;
   }
@@ -1141,6 +1174,11 @@ class _DragArea extends StatelessWidget {
     behavior: HitTestBehavior.opaque,
     // The grip is what a screen reader uses.
     excludeFromSemantics: true,
+    // Upright, a tap here is a tap on the thin handle above. The buttons in
+    // the header win their own.
+    onTap: () {
+      if (panel._size?.side == false) panel._tap();
+    },
     onVerticalDragStart: (_) => panel._dragStart(),
     onVerticalDragUpdate: (d) => panel._dragBy(-d.delta.dy),
     onVerticalDragEnd: (d) => panel._dragEnd(-d.velocity.pixelsPerSecond.dy),

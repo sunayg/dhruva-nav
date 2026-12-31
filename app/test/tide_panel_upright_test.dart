@@ -89,22 +89,22 @@ void main() {
   /// Screen, size, text, system bar: the panel's top, the curve's top and
   /// foot.
   const cases = <(double, UiSize, double, double, double, double, double)>[
-    (731, UiSize.comfortable, 1, 24, 223.18, 498.18, 659),
-    (731, UiSize.comfortable, 1, 48, 199.18, 474.18, 635),
-    (731, UiSize.comfortable, 2, 24, 44, 548, 668),
-    (731, UiSize.comfortable, 2, 48, 44, 548, 668),
-    (731, UiSize.compact, 1, 24, 291, 507, 667),
-    (731, UiSize.compact, 1, 48, 267, 483, 643),
-    (731, UiSize.compact, 2, 24, 61, 507, 667),
-    (731, UiSize.compact, 2, 48, 37, 494, 654),
-    (914, UiSize.comfortable, 1, 24, 365.92, 640.92, 842),
-    (914, UiSize.comfortable, 1, 48, 341.92, 616.92, 818),
-    (914, UiSize.comfortable, 2, 24, 140.92, 640.92, 842),
-    (914, UiSize.comfortable, 2, 48, 116.92, 616.92, 818),
-    (914, UiSize.compact, 1, 24, 457, 673, 833),
-    (914, UiSize.compact, 1, 48, 450, 666, 826),
-    (914, UiSize.compact, 2, 24, 244, 690, 850),
-    (914, UiSize.compact, 2, 48, 220, 666, 826),
+    (731, UiSize.comfortable, 1, 24, 255.18, 498.18, 659),
+    (731, UiSize.comfortable, 1, 48, 231.18, 474.18, 635),
+    (731, UiSize.comfortable, 2, 24, 44, 516, 663),
+    (731, UiSize.comfortable, 2, 48, 44, 516, 639),
+    (731, UiSize.compact, 1, 24, 315, 507, 667),
+    (731, UiSize.compact, 1, 48, 291, 483, 643),
+    (731, UiSize.compact, 2, 24, 85, 507, 667),
+    (731, UiSize.compact, 2, 48, 61, 483, 643),
+    (914, UiSize.comfortable, 1, 24, 397.92, 640.92, 842),
+    (914, UiSize.comfortable, 1, 48, 373.92, 616.92, 818),
+    (914, UiSize.comfortable, 2, 24, 172.92, 640.92, 842),
+    (914, UiSize.comfortable, 2, 48, 148.92, 616.92, 818),
+    (914, UiSize.compact, 1, 24, 457, 649, 809),
+    (914, UiSize.compact, 1, 48, 457, 649, 809),
+    (914, UiSize.compact, 2, 24, 268, 690, 850),
+    (914, UiSize.compact, 2, 48, 244, 666, 826),
   ];
 
   for (final (h, ui, text, bar, panelTop, top, foot) in cases) {

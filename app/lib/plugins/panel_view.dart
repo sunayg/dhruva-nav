@@ -721,7 +721,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     final Widget header = Padding(
       padding: EdgeInsets.fromLTRB(
         sizes.gap,
-        sizes.gapSmall,
+        // Under the panel's handle there is room enough already.
+        panel == null ? sizes.gapSmall : 0,
         sizes.gapSmall,
         0,
       ),
@@ -762,7 +763,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
           final buttons =
               (subPage ? sizes.tapFloor + sizes.pageHeaderPad : 0) +
               (more.isNotEmpty && !form ? sizes.tapFloor : 0) +
-              (showMob ? sizes.mobButton + sizes.gapSmall : 0) +
+              (showMob
+                  ? sizes.mobButton + (overChart ? sizes.gap : sizes.gapSmall)
+                  : 0) +
               (widget.onClose != null ? sizes.tapFloor : 0);
           // Too narrow for the buttons and a title one can read: the title
           // goes under them, so that MOB is never what is pushed out.
@@ -772,6 +775,18 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                   MediaQuery.textScalerOf(context)
                       .clamp(maxScaleFactor: 1.5)
                       .scale(sizes.tapFloor);
+          final close = widget.onClose == null
+              ? null
+              : IconButton(
+                  key: const Key('pluginPanelClose'),
+                  tooltip: 'Close',
+                  constraints: BoxConstraints(
+                    minWidth: sizes.tapFloor,
+                    minHeight: sizes.tapFloor,
+                  ),
+                  icon: const Icon(Icons.close),
+                  onPressed: widget.onClose,
+                );
           final row = Row(
             children: [
               if (subPage) ...[
@@ -795,21 +810,20 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                 settings,
                 SizedBox(width: sizes.gapSmall),
               ],
-              if (showMob) ...[
-                MobHeaderButton(key: _mobKey),
-                SizedBox(width: sizes.gapSmall),
+              // Over the chart MOB is at the edge, as in every panel.
+              if (overChart) ...[
+                ?close,
+                if (showMob) ...[
+                  SizedBox(width: sizes.gap),
+                  MobHeaderButton(key: _mobKey),
+                ],
+              ] else ...[
+                if (showMob) ...[
+                  MobHeaderButton(key: _mobKey),
+                  SizedBox(width: sizes.gapSmall),
+                ],
+                ?close,
               ],
-              if (widget.onClose != null)
-                IconButton(
-                  key: const Key('pluginPanelClose'),
-                  tooltip: 'Close',
-                  constraints: BoxConstraints(
-                    minWidth: sizes.tapFloor,
-                    minHeight: sizes.tapFloor,
-                  ),
-                  icon: const Icon(Icons.close),
-                  onPressed: widget.onClose,
-                ),
             ],
           );
           if (!under && (settings == null || beside)) return row;
@@ -909,9 +923,15 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                         Expanded(
                           child: _held(
                             low,
+                            // A list fades its own end, above what it pins.
                             listed
                                 ? body
-                                : ChartPanelContent(whole: false, child: body),
+                                : FadeEdge(
+                                    child: ChartPanelContent(
+                                      whole: false,
+                                      child: body,
+                                    ),
+                                  ),
                           ),
                         ),
                         // Never more than there is, also the frame before the
@@ -993,10 +1013,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
             offstage: low,
             child: ExcludeFocus(
               excluding: low,
-              child: TickerMode(
-                enabled: !low,
-                child: FadeEdge(child: body),
-              ),
+              child: TickerMode(enabled: !low, child: body),
             ),
           ),
         ),
@@ -1092,35 +1109,38 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         // Over the chart a short page is laid out whole, so that the panel
         // is no taller than it.
         final whole = inPanel && !_long;
+        Widget faded(Widget list) => inPanel ? FadeEdge(child: list) : list;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
-              child: _GoesOn(
-                onDragged: () => _pinInView = false,
-                // The panel over the chart fades its own edge.
-                fade: !inPanel,
-                child: ListView.builder(
-                  controller: _scroll,
-                  padding: whole ? EdgeInsets.zero : padding,
-                  itemCount: whole ? 1 : count,
-                  itemBuilder: (context, i) => !inPanel
-                      ? row(i)
-                      : ChartPanelContent(
-                          whole: whole,
-                          child: whole
-                              ? Padding(
-                                  padding: padding,
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      for (var j = 0; j < count; j++) row(j),
-                                    ],
-                                  ),
-                                )
-                              : row(i),
-                        ),
+              child: faded(
+                _GoesOn(
+                  onDragged: () => _pinInView = false,
+                  // The panel over the chart fades its own edge.
+                  fade: !inPanel,
+                  child: ListView.builder(
+                    controller: _scroll,
+                    padding: whole ? EdgeInsets.zero : padding,
+                    itemCount: whole ? 1 : count,
+                    itemBuilder: (context, i) => !inPanel
+                        ? row(i)
+                        : ChartPanelContent(
+                            whole: whole,
+                            child: whole
+                                ? Padding(
+                                    padding: padding,
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        for (var j = 0; j < count; j++) row(j),
+                                      ],
+                                    ),
+                                  )
+                                : row(i),
+                          ),
+                  ),
                 ),
               ),
             ),

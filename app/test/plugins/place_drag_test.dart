@@ -603,7 +603,7 @@ void main() {
                 final chart = tester.getRect(find.byType(FlutterMap));
                 final at = Offset(
                   chart.center.dx,
-                  low ? chart.bottom - 150 : chart.top + 150,
+                  low ? chart.bottom - 100 : chart.top + 150,
                 );
                 final picked = placeAt(tester, at);
                 final before = camera(tester).center;

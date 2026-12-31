@@ -39,7 +39,15 @@ class MobHeaderButton extends StatelessWidget {
     if (scope == null || SidebarScope.maybeOf(context) != null) {
       return const SizedBox.shrink();
     }
-    final button = MobButton(onPressed: scope.onPress);
+    Widget button = MobButton(onPressed: scope.onPress);
+    // The panel's header takes taps: not one let go on MOB.
+    if (ChartPanelScope.maybeOf(context) != null) {
+      button = GestureDetector(
+        excludeFromSemantics: true,
+        onTap: () {},
+        child: button,
+      );
+    }
     final link = SidebarMobLinkScope.maybeOf(context);
     if (link == null) return button;
     // On the chart page's own route (not on a page or sheet over it): the
