@@ -17,10 +17,14 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/chart_panel.dart';
 import '../layout/places.dart';
+import '../layout/wide.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
+import '../widgets/fade_edge.dart';
+import '../widgets/label_fit.dart';
 import 'tide_layer.dart' show formatHeight, heightFactor;
 import 'tide_prefs.dart';
 
@@ -80,8 +84,9 @@ String _until(int ms) {
 
 String _kn(double v) => '${v.abs().toStringAsFixed(1)} kn';
 
-/// Opens the panel for [id]: in Compact [openSide] puts it beside the
-/// chart; in Comfortable it is a bottom sheet. The sheet is never taller
+/// Opens the panel for [id]. On a narrow window it is the panel over the
+/// live chart. On a wide one without the sidebar, in Compact [openSide] puts
+/// it beside the chart and in Comfortable it is a bottom sheet, never taller
 /// than `sheetMaxScreenFraction` of the screen, like the other sheets, so
 /// the strips and the SIMULATOR banner at the top stay in view. It is
 /// draggable, so it cannot use `showDhruvaSheet`; its header carries the
@@ -103,18 +108,42 @@ Future<void> showTidePanel(
       stationId: id,
       prefs: prefs,
       at: at,
-      onClose: () => Navigator.of(sheet).pop(),
+      onBack: () => Navigator.of(sheet).maybePop(),
     ),
-    bodyScrolls: true,
+    // The arrow goes in the panel's own header, beside the name.
+    ownHeader: true,
   );
   if (inSidebar != null) return inSidebar;
+  final inPanel = openSheetInChartPanel<void>(
+    context,
+    (sheet) => TidePanel(
+      api: api,
+      stationId: id,
+      prefs: prefs,
+      at: at,
+      inChartPanel: true,
+      mobInHeader: true,
+      onClose: () => Navigator.of(sheet).pop(),
+    ),
+    ownHeader: true,
+    bodyScrolls: true,
+    // Beside the chart: room for the value and the curve side by side.
+    sideWidth: DhruvaSizes.of(context).tideColumnsMin,
+  );
+  if (inPanel != null) return inPanel;
   final sizes = DhruvaSizes.of(context);
   if (sizes.isCompact) {
     openSide(id);
     return Future.value();
   }
-  final maxHeight =
-      MediaQuery.sizeOf(context).height * sizes.sheetMaxScreenFraction;
+  final media = MediaQuery.of(context);
+  // On its side, with the strips beside it, the sheet may take all the
+  // height under the status bar. With large text it opens as high as it goes.
+  final side = isOnItsSide(context) && stripsBeside(context);
+  final big = media.textScaler.scale(10) > 13;
+  final maxHeight = side
+      ? media.size.height - media.padding.top
+      : media.size.height * sizes.sheetMaxScreenFraction;
   return showBesideStrips<void>(
     context: context,
     isScrollControlled: true,
@@ -122,8 +151,10 @@ Future<void> showTidePanel(
     constraints: BoxConstraints(maxHeight: maxHeight),
     builder: (sheet) => DraggableScrollableSheet(
       expand: false,
-      initialChildSize: 0.75,
-      minChildSize: 0.4,
+      initialChildSize: side || big ? 1 : 0.75,
+      // Its least height is the same however high it may go.
+      minChildSize:
+          0.4 * media.size.height * sizes.sheetMaxScreenFraction / maxHeight,
       maxChildSize: 1,
       builder: (context, scroll) => SheetCovers(
         onCovers: onCovers,
@@ -248,8 +279,10 @@ class TidePanel extends StatefulWidget {
     required this.stationId,
     required this.prefs,
     this.onClose,
+    this.onBack,
     this.scrollController,
     this.mobInHeader = false,
+    this.inChartPanel = false,
     this.now,
     this.deviceOffset,
     this.at,
@@ -259,12 +292,19 @@ class TidePanel extends StatefulWidget {
   final String stationId;
   final TidePrefsController prefs;
   final VoidCallback? onClose;
+
+  /// In the sidebar: a back arrow beside the name, which is then shown in
+  /// full. There is no close button there.
+  final VoidCallback? onBack;
   final ScrollController? scrollController;
 
   /// Put the MOB hold button in the header, as `showDhruvaSheet` does for
   /// every other sheet. Only for the bottom sheet: the side panel sits
   /// beside the chart, whose own button stays in view.
   final bool mobInHeader;
+
+  /// In the panel over the live chart: the header drags it.
+  final bool inChartPanel;
 
   /// The clock; tests set it. UTC.
   final DateTime Function()? now;
@@ -313,6 +353,14 @@ class _TidePanelState extends State<TidePanel> {
   bool _unfolded = false;
   Timer? _minute;
   late final AppLifecycleListener _lifecycle;
+
+  /// What the panel over the chart opens high enough to show: down to the
+  /// foot of the curve.
+  final _first = GlobalKey();
+
+  /// The curve's height as built, and what [_first] holds besides it.
+  double _curve = 0;
+  double _aboveCurve = 0;
 
   DateTime _nowUtc() => (widget.now ?? () => DateTime.now().toUtc())();
 
@@ -584,10 +632,40 @@ class _TidePanelState extends State<TidePanel> {
     }
   }
 
+  /// Asks the chart panel for the height of [_first], once it is laid out.
+  /// More below fades the last row, so that goes on top of it.
+  void _keepFirst() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final box = _first.currentContext?.findRenderObject();
+      if (!mounted || box is! RenderBox || !box.hasSize) return;
+      final above = box.size.height - _curve;
+      if (_result != null && !_loading && above != _aboveCurve) {
+        setState(() => _aboveCurve = above);
+      }
+      ChartPanelScope.keep(
+        context,
+        box.size.height + DhruvaSizes.of(context).tapFloor,
+      );
+    });
+  }
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: _panel);
+
+  Widget _panel(BuildContext context, BoxConstraints box) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
+    // Wide and low (a sheet on a phone on its side): the value on the left,
+    // the day and its curve on the right. From the box given, not the screen.
+    // Beside the chart the panel is as wide as was asked, less its handle.
+    final sideways =
+        box.maxHeight < sizes.shortScreen &&
+        (widget.inChartPanel
+            ? isOnItsSide(context) &&
+                  box.maxWidth >= sizes.tideColumnsMin - sizes.tapFloor
+            : box.maxWidth >= sizes.tideColumnsMin &&
+                  box.maxWidth >= box.maxHeight * 1.5);
+    final panel = widget.inChartPanel ? ChartPanelScope.maybeOf(context) : null;
     final colors = theme.extension<DhruvaColors>()!;
     final prefs = widget.prefs.value;
     final p = _result;
@@ -718,13 +796,18 @@ class _TidePanelState extends State<TidePanel> {
             '${chosen ? '$wait later' : 'in $wait'}';
       }
       return [
-        SizedBox(height: sizes.gap),
+        SizedBox(height: widget.inChartPanel ? sizes.gapSmall : sizes.gap),
         Wrap(
           spacing: sizes.sectionGap,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text.rich(
               key: const Key('tideNowValue'),
+              // Huge already: in the sheet it stops growing with a title, to
+              // leave room for the curve.
+              textScaler: widget.mobInHeader
+                  ? MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5)
+                  : null,
               TextSpan(
                 text: number.substring(0, space),
                 style: theme.textTheme.displayMedium?.copyWith(
@@ -839,11 +922,24 @@ class _TidePanelState extends State<TidePanel> {
       }
     }
 
-    Widget graphOrMessage() {
+    Widget graphOrMessage([double? given]) {
+      var height = given ?? sizes.tideGraphHeight;
+      if (given == null && panel != null) {
+        // Lower where even a full panel would not hold it above the fade.
+        final room = panel.fullRoom - _aboveCurve - sizes.tapFloor;
+        height = math.max(
+          sizes.tideGraphMin,
+          math.min(
+            math.min(height, room),
+            MediaQuery.sizeOf(context).height * sizes.tideGraphShare,
+          ),
+        );
+        _curve = height;
+      }
       if (_loading) {
         // Never the old curve under the new date.
         return SizedBox(
-          height: sizes.tideGraphHeight,
+          height: height,
           child: const Center(child: CircularProgressIndicator()),
         );
       }
@@ -877,7 +973,7 @@ class _TidePanelState extends State<TidePanel> {
       final chosen = _chosen;
       return SizedBox(
         key: const Key('tideGraph'),
-        height: sizes.tideGraphHeight,
+        height: height,
         width: double.infinity,
         child: CustomPaint(
           painter: TideGraphPainter(
@@ -921,13 +1017,54 @@ class _TidePanelState extends State<TidePanel> {
         ? '${dist.toStringAsFixed(1)} nm, ${_deg(bearing)} from the boat'
         : 'Distance needs GPS';
 
+    final back = widget.onBack;
+    final showMob = widget.mobInHeader && MobScope.maybeOf(context) != null;
+    final close = widget.onClose == null
+        ? null
+        : iconBtn(
+            const Key('tidePanelClose'),
+            Icons.close,
+            'Close',
+            widget.onClose!,
+          );
     Widget header = Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      padding: back == null
+          ? EdgeInsets.fromLTRB(
+              16,
+              // Under the panel's handle there is room enough already.
+              widget.inChartPanel
+                  ? 0
+                  : sideways || (big && widget.mobInHeader)
+                  ? sizes.gapSmall
+                  : 16,
+              // MOB at the same place as in every panel.
+              widget.inChartPanel ? sizes.gapSmall : 16,
+              0,
+            )
+          : EdgeInsets.fromLTRB(
+              sizes.pageHeaderPad,
+              widget.inChartPanel ? 0 : sizes.pageHeaderPad,
+              widget.inChartPanel ? sizes.gapSmall : sizes.pagePad,
+              0,
+            ),
       child: Row(
-        crossAxisAlignment: big
+        crossAxisAlignment: big || back != null
             ? CrossAxisAlignment.start
             : CrossAxisAlignment.center,
         children: [
+          if (back != null) ...[
+            IconButton(
+              key: const Key('backButton'),
+              tooltip: 'Back',
+              constraints: BoxConstraints.tightFor(
+                width: sizes.button,
+                height: sizes.button,
+              ),
+              onPressed: back,
+              icon: const Icon(Icons.chevron_left),
+            ),
+            SizedBox(width: sizes.gapSmall),
+          ],
           Expanded(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -936,58 +1073,88 @@ class _TidePanelState extends State<TidePanel> {
                 // Big text: one line of the name, and the distance scrolls,
                 // so the pinned header leaves the sheet some room even at
                 // its least size.
-                Text(
-                  info?.name ?? 'Tide or current station',
-                  maxLines: big ? 1 : 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleLarge,
-                ),
+                // In the sidebar the whole name; its text grows less,
+                // as a sheet's title does, so it cannot fill the sidebar.
+                if (back == null && !widget.mobInHeader)
+                  Text(
+                    info?.name ?? 'Tide or current station',
+                    maxLines: big ? 1 : 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleLarge,
+                  )
+                else if (back == null)
+                  // The sheet: two lines beside MOB and ✕, its text growing
+                  // no more than a sheet's title.
+                  MediaQuery.withClampedTextScaling(
+                    maxScaleFactor: 1.5,
+                    child: Text(
+                      info?.name ?? 'Tide or current station',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleLarge,
+                    ),
+                  )
+                else
+                  MediaQuery.withClampedTextScaling(
+                    maxScaleFactor: 1.5,
+                    child: Text(
+                      info?.name ?? 'Tide or current station',
+                      style: theme.textTheme.titleLarge,
+                    ),
+                  ),
                 if (away != null && !big) Text(away, style: small),
               ],
             ),
           ),
-          if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
-            SizedBox(width: sizes.gapSmall),
-            const MobHeaderButton(),
-            SizedBox(width: sizes.gapSmall),
+          // Over the chart MOB is at the edge, as in every panel.
+          if (widget.inChartPanel) ...[
+            ?close,
+            if (showMob) ...[
+              SizedBox(width: sizes.gap),
+              const MobHeaderButton(),
+            ],
+          ] else ...[
+            if (showMob) ...[
+              SizedBox(width: sizes.gapSmall),
+              const MobHeaderButton(),
+              SizedBox(width: sizes.gapSmall),
+            ],
+            ?close,
           ],
-          if (widget.onClose != null)
-            iconBtn(
-              const Key('tidePanelClose'),
-              Icons.close,
-              'Close',
-              widget.onClose!,
-            ),
         ],
       ),
     );
     // The header stays while the rest scrolls, so MOB never scrolls away.
     // It is part of the scroll view: the sheet drags by it.
     final sheet = theme.bottomSheetTheme;
-    header = PinnedHeaderSliver(
-      child: Material(
-        key: const Key('tideHeader'),
-        color: widget.mobInHeader
-            ? sheet.modalBackgroundColor ??
-                  sheet.backgroundColor ??
-                  theme.colorScheme.surfaceContainerLow
-            : theme.colorScheme.surface,
-        // The sheet's own top corners.
-        borderRadius: widget.mobInHeader
-            ? const BorderRadius.vertical(top: Radius.circular(28))
-            : null,
-        child: Padding(
-          padding: EdgeInsets.only(bottom: sizes.gapSmall),
-          child: header,
-        ),
+    final Widget ground = Material(
+      key: const Key('tideHeader'),
+      color: widget.inChartPanel
+          ? colors.panel.withValues(alpha: 1)
+          : widget.mobInHeader
+          ? sheet.modalBackgroundColor ??
+                sheet.backgroundColor ??
+                theme.colorScheme.surfaceContainerLow
+          : theme.colorScheme.surface,
+      // The sheet's own top corners.
+      borderRadius: widget.mobInHeader && !widget.inChartPanel
+          ? const BorderRadius.vertical(top: Radius.circular(28))
+          : null,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: sizes.gapSmall),
+        child: header,
       ),
     );
+    // Outside the chart panel the handle is just the header.
+    header = PinnedHeaderSliver(child: ChartPanelHandle(child: ground));
 
+    // Today goes under the date where the two do not fit beside it.
+    final todayUnder = big || (widget.inChartPanel && sideways);
     final today = Visibility(
       visible: !isToday,
-      maintainSize: !big,
-      maintainAnimation: !big,
-      maintainState: !big,
+      maintainSize: !todayUnder,
+      maintainAnimation: !todayUnder,
+      maintainState: !todayUnder,
       child: choice(const Key('tideToday'), 'Today', false, _today),
     );
     final present = [
@@ -1001,12 +1168,13 @@ class _TidePanelState extends State<TidePanel> {
 
     void set(TidePrefs next) => widget.prefs.value = next;
 
-    final rest = <Widget>[
+    final value = <Widget>[
       if (away != null && big) Text(away, style: small),
       ...nowBlock(),
       if (zoneUnknown)
         Text('Station time zone unknown: times are UTC', style: strong),
-      SizedBox(height: sizes.gap),
+    ];
+    final dayRows = <Widget>[
       Row(
         children: [
           iconBtn(
@@ -1028,11 +1196,67 @@ class _TidePanelState extends State<TidePanel> {
             'Next day',
             () => _moveDay(1),
           ),
-          if (!big) ...[SizedBox(width: sizes.gapSmall), today],
+          if (!todayUnder) ...[SizedBox(width: sizes.gapSmall), today],
         ],
       ),
-      if (big) Align(alignment: Alignment.center, child: today),
+      if (todayUnder) Align(alignment: Alignment.center, child: today),
+    ];
+
+    /// The first view of [sideways]: the two columns, filling [height].
+    Widget columns(double height) => Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: value,
+          ),
+        ),
+        SizedBox(width: sizes.gapLarge),
+        Expanded(
+          child: SizedBox(
+            height: height,
+            child: Column(
+              children: [
+                ...dayRows,
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, room) =>
+                        ClipRect(child: graphOrMessage(room.maxHeight)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+
+    final upright = <Widget>[
+      ...value,
+      SizedBox(
+        height: widget.inChartPanel
+            ? sizes.gapSmall
+            : big
+            ? sizes.shortGap
+            : sizes.gap,
+      ),
+      ...dayRows,
       graphOrMessage(),
+    ];
+    if (widget.inChartPanel && !sideways) _keepFirst();
+    final rest = <Widget>[
+      if (!sideways)
+        // One box in the chart panel, so that its height can be read.
+        if (widget.inChartPanel)
+          Column(
+            key: _first,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: upright,
+          )
+        else
+          ...upright,
       SizedBox(height: sizes.gapSmall),
       ...events,
       SizedBox(height: sizes.gap),
@@ -1123,16 +1347,42 @@ class _TidePanelState extends State<TidePanel> {
       ),
     ];
 
-    return CustomScrollView(
+    final list = CustomScrollView(
       controller: widget.scrollController,
       slivers: [
         header,
+        if (sideways)
+          SliverLayoutBuilder(
+            builder: (context, c) => SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverToBoxAdapter(
+                child: columns(
+                  // All that is left under the pinned header.
+                  math.max(
+                    sizes.anchorDrawingMin,
+                    c.viewportMainAxisExtent -
+                        c.precedingScrollExtent -
+                        sizes.gapSmall,
+                  ),
+                ),
+              ),
+            ),
+          ),
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          // Under a ‹ it is a page: the words keep a page's margin.
+          padding: EdgeInsets.fromLTRB(
+            widget.onBack == null ? 16 : sizes.pagePad,
+            0,
+            widget.onBack == null ? 16 : sizes.pagePad,
+            16,
+          ),
           sliver: SliverList.list(children: rest),
         ),
       ],
     );
+    if (!widget.inChartPanel) return list;
+    // Not while low: the header is all that shows, and it must not fade.
+    return FadeEdge(on: !(panel?.isLow ?? false), child: list);
   }
 }
 
@@ -1314,6 +1564,7 @@ class TideGraphPainter extends CustomPainter {
     final axis = Paint()
       ..color = axisColor
       ..strokeWidth = math.max(1, unit);
+    final hours = <(double, TextPainter)>[];
     for (var t = fromMs; t <= toMs; t += _tickEveryH * _msPerHour) {
       final tx = x(t);
       canvas.drawLine(Offset(tx, plotH), Offset(tx, plotH + 4 * unit), axis);
@@ -1322,7 +1573,13 @@ class TideGraphPainter extends CustomPainter {
         math.max(0.0, tx - tp.width / 2),
         math.max(0.0, size.width - tp.width),
       );
-      tp.paint(canvas, Offset(lx, plotH + 4 * unit));
+      hours.add((lx, tp));
+    }
+    // A narrow curve names fewer hours, so that no two touch.
+    for (final i in labelsThatFit([
+      for (final (lx, tp) in hours) (lx, tp.width),
+    ], 4 * unit)) {
+      hours[i].$2.paint(canvas, Offset(hours[i].$1, plotH + 4 * unit));
     }
     canvas.drawLine(Offset(left, plotH), Offset(size.width, plotH), axis);
 

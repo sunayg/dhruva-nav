@@ -124,6 +124,43 @@ void main() {
   NavigatorState sidebarNav(WidgetTester tester) =>
       tester.state<NavigatorState>(find.byKey(const Key('sidebarNavigator')));
 
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
+      testWidgets('menu_fades_and_covers_no_row_${ui.name}_${mode.name}', (
+        tester,
+      ) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await pump(tester, size: const Size(900, 500), ui: ui, mode: mode);
+        final fade = find.byKey(const Key('moreBelowFade'));
+        expect(fade, findsOneWidget);
+        expect(
+          find.descendant(
+            of: _sidebar,
+            matching: find.byKey(const Key('moreBelowCue')),
+          ),
+          findsNothing,
+        );
+        final box = tester.widget<DecoratedBox>(fade).decoration;
+        final colors =
+            ((box as BoxDecoration).gradient! as LinearGradient).colors;
+        expect(colors.first.a, 0);
+        expect(colors.last.a, 1);
+        if (mode == ColourModeDto.night) {
+          for (final c in colors) {
+            expect(c.r + c.g + c.b, 0);
+          }
+        }
+        // A tap goes through it to whatever is under it.
+        final hit = tester.hitTestOnBinding(tester.getCenter(fade));
+        expect(
+          hit.path.map((e) => e.target),
+          isNot(contains(tester.renderObject(fade))),
+        );
+      });
+    }
+  }
+
   // Whole-window runs: both densities, and as Linux.
   for (final ui in [UiSize.comfortable, UiSize.compact]) {
     for (final linux in [false, true]) {
@@ -158,7 +195,14 @@ void main() {
         );
         expect(find.byKey(const Key('menuPlace_charts')), findsOneWidget);
         expect(find.byKey(const Key('menuPlace_settings')), findsOneWidget);
-        expect(find.text('Hide'), findsOneWidget);
+        expect(find.byTooltip('Fold the menu'), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('sidebarFold')),
+            matching: find.text('Menu'),
+          ),
+          findsOneWidget,
+        );
         expect(find.byKey(const Key('sidebarNavigator')), findsOneWidget);
         // Nothing but the sidebar at the chart's right edge: it is at the
         // window's edge, full height of the page.
@@ -172,6 +216,17 @@ void main() {
         expect(api.mobCalls, ['markMob']);
       });
 
+      // Fold is at the bottom in an ordinary small window too.
+      testWidgets('fold_at_the_bottom_at_900x600_$where', (tester) async {
+        await pump(tester, size: const Size(900, 600), ui: ui, linux: linux);
+        final fold = tester.getRect(find.byKey(const Key('sidebarFold')));
+        final menu = tester.getRect(find.byKey(const Key('sidebarNavigator')));
+        expect(fold.top, greaterThanOrEqualTo(menu.bottom));
+        await tester.tap(find.byKey(const Key('sidebarFold')));
+        await tester.pumpAndSettle();
+        expect(find.byTooltip('Open the menu'), findsOneWidget);
+      });
+
       testWidgets('narrow_keeps_floating_buttons_$where', (tester) async {
         await pump(tester, size: const Size(800, 600), ui: ui, linux: linux);
         expect(_sidebar, findsNothing);
@@ -179,7 +234,7 @@ void main() {
         expect(find.byKey(const Key('menuButton')), findsOneWidget);
         expect(find.byKey(const Key('groupButton')), findsOneWidget);
         expect(_mob, findsOneWidget);
-        expect(find.text('Hide'), findsNothing);
+        expect(find.byKey(const Key('sidebarFold')), findsNothing);
       });
 
       testWidgets('one_mob_with_dialog_open_$where', (tester) async {
@@ -360,7 +415,7 @@ void main() {
         final s = sizes(tester);
         expect(tester.getSize(_sidebar).width, s.sidebarFoldedWidth);
         expect(find.byKey(const Key('menuPlace_charts')), findsNothing);
-        expect(find.text('Hide'), findsNothing);
+        expect(find.byKey(const Key('sidebarFold')), findsNothing);
         expect(_mob.hitTestable(), findsOneWidget);
         expect(tester.getSize(_mob).width, s.mobButton);
         expect(_mob.hitTestable(), findsOneWidget);

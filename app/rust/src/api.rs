@@ -6,7 +6,7 @@
 //! plus optional fields so the Dart side needs no code generator of its own.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -2222,6 +2222,18 @@ impl From<SourceEntry> for SourceEntryDto {
     }
 }
 
+/// What an import gave, for its end page (see `Engine::import_report`).
+pub struct ImportReportDto {
+    /// Charts this import added or changed.
+    pub charts: u32,
+    /// Imported files that can't be read.
+    pub unreadable: u32,
+    /// The file name of the first of them.
+    pub first_unreadable: Option<String>,
+    /// Imported charts their maker has withdrawn.
+    pub cancelled: u32,
+}
+
 /// What an import will do; nothing is written yet.
 #[derive(Debug, Clone)]
 pub struct ImportPlanDto {
@@ -2639,6 +2651,9 @@ pub struct DoneCountsDto {
     pub added: u64,
     /// Files in the archive that are not chart files.
     pub skipped: u64,
+    /// The names of the cells their producer has cancelled: left out, and
+    /// in neither count above.
+    pub cancelled: Vec<String>,
     /// Files the scan could not read.
     pub unreadable: u64,
     /// The first of those, as `file: why`.
@@ -2652,6 +2667,7 @@ impl From<DoneCounts> for DoneCountsDto {
         DoneCountsDto {
             added: c.added,
             skipped: c.skipped,
+            cancelled: c.cancelled,
             unreadable: c.unreadable,
             unreadable_files: c.unreadable_files,
             bytes: c.bytes,
@@ -3260,6 +3276,16 @@ impl DhruvaEngine {
             .collect()
     }
 
+    /// The place of each chart of `folder` that has one, by the chart's
+    /// path. Not sync: looking places up takes a moment.
+    pub fn chart_places(&self, folder: String) -> HashMap<String, String> {
+        self.engine
+            .chart_places(Path::new(&folder))
+            .into_iter()
+            .map(|(p, place)| (p.to_string_lossy().into_owned(), place))
+            .collect()
+    }
+
     /// The charts drawn but seen nowhere in the view, each with the folder
     /// that covers most of it. Not sync: it may decode tiles.
     #[allow(clippy::too_many_arguments)]
@@ -3723,6 +3749,19 @@ impl DhruvaEngine {
             .engine
             .import_files_plan(&PathBuf::from(root), entries)?
             .into())
+    }
+
+    /// What import `id` gave; `None` unless it is the latest import that
+    /// was moved into place.
+    #[frb(sync)]
+    pub fn import_report(&self, id: String) -> Option<ImportReportDto> {
+        let n = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+        self.engine.import_report(&id).map(|r| ImportReportDto {
+            charts: n(r.charts),
+            unreadable: n(r.unreadable),
+            first_unreadable: r.first_unreadable,
+            cancelled: n(r.cancelled),
+        })
     }
 
     /// Start the copy of the open plan `id` as a job that outlives the
@@ -6809,6 +6848,16 @@ impl DhruvaEngine {
             .plugin_press_place(&plugin, &command, at.into(), name)?)
     }
 
+    /// The box round what `plugin` has drawn in `layer`; `west > east`
+    /// crosses 180 degrees. None for a layer that is empty, unknown,
+    /// switched off or not drawn.
+    #[frb(sync)]
+    pub fn plugin_layer_bounds(&self, plugin: String, layer: String) -> Option<BoundsDto> {
+        self.engine
+            .plugin_layer_bounds(&plugin, &layer)
+            .map(Into::into)
+    }
+
     /// The row of a plugin's list that a tap at `at` means: the nearest
     /// feature of the layer the list names, within `radius_px` at `zoom`.
     pub fn plugin_pick_at(&self, at: LatLonDto, zoom: f64, radius_px: f64) -> Option<PanelPickDto> {
@@ -9385,6 +9434,7 @@ mod tests {
         done.counts = Some(dhruva_engine::DoneCounts {
             added: 300,
             skipped: 2,
+            cancelled: vec!["US2EC03M".into()],
             unreadable: 1,
             unreadable_files: vec!["L16-8-16_16.kap: bad header".into()],
             bytes: 1_600_000_000,
@@ -9393,6 +9443,7 @@ mod tests {
         assert_eq!((c.added, c.skipped, c.unreadable), (300, 2, 1));
         assert_eq!(c.unreadable_files, ["L16-8-16_16.kap: bad header"]);
         assert_eq!(c.bytes, 1_600_000_000);
+        assert_eq!(c.cancelled, ["US2EC03M"]);
 
         for (p, want) in [
             (JobPhase::Queued, JobPhaseDto::Queued),

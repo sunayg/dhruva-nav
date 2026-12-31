@@ -55,10 +55,12 @@ DoneCountsDto counts({
   int added = 300,
   int skipped = 0,
   List<String> unreadable = const ['L16-8-16_16.kap: bad header'],
+  List<String> cancelled = const [],
   num bytes = 1600,
 }) => DoneCountsDto(
   added: BigInt.from(added),
   skipped: BigInt.from(skipped),
+  cancelled: cancelled,
   unreadable: BigInt.from(unreadable.length),
   unreadableFiles: unreadable,
   bytes: mb(bytes),

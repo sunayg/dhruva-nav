@@ -83,6 +83,10 @@ class ChartImportResult {
   const ChartImportResult({
     this.files = 0,
     this.bytes = 0,
+    this.charts,
+    this.unreadable = 0,
+    this.firstUnreadable,
+    this.cancelled = 0,
     this.failedFiles = const [],
     this.message,
   });
@@ -90,6 +94,13 @@ class ChartImportResult {
   /// Files and bytes added (done only).
   final int files;
   final int bytes;
+
+  /// What the files gave (done only). [charts] is null when the engine has
+  /// no report: then nothing is known of the three others either.
+  final int? charts;
+  final int unreadable;
+  final String? firstUnreadable;
+  final int cancelled;
 
   /// The files that could not be copied, by their path in the folder.
   final List<String> failedFiles;
@@ -800,7 +811,7 @@ class ChartImportController extends ChangeNotifier {
     if (id != _runningId) return;
     _runningId = null;
     if (done) {
-      _result = ChartImportResult(files: _filesTotal, bytes: _bytesTotal);
+      _result = _doneResult(id);
       _bytesDone = _bytesTotal;
       _set(ChartImportState.done);
       unawaited(_releaseGrants());
@@ -819,6 +830,25 @@ class ChartImportController extends ChangeNotifier {
       _result = ChartImportResult(message: why);
       _set(ChartImportState.stopped);
     }
+  }
+
+  /// How import [id] ended, with what its files gave where the engine
+  /// says. The engine has it before either "ended" is sent.
+  ChartImportResult _doneResult(String id) {
+    ImportReportDto? report;
+    try {
+      report = api.importReport(id);
+    } catch (e) {
+      debugPrint('Dhruva: could not read what the import gave: $e');
+    }
+    return ChartImportResult(
+      files: _filesTotal,
+      bytes: _bytesTotal,
+      charts: report?.charts,
+      unreadable: report?.unreadable ?? 0,
+      firstUnreadable: report?.firstUnreadable,
+      cancelled: report?.cancelled ?? 0,
+    );
   }
 
   void _fail(String message) {

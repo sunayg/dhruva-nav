@@ -11,6 +11,7 @@ import 'package:dhruva/theme.dart';
 import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:dhruva_fakes/fake_notice_sound.dart';
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
@@ -75,6 +76,12 @@ UiNodeDto _position({LatLonDto? at = _from, String? off, bool hint = true}) =>
       off: off,
       hint: hint,
     );
+
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
+);
 
 void main() {
   late FakeEngineApi api;
@@ -556,9 +563,9 @@ void main() {
           await tester.pumpAndSettle();
         }
 
-        for (final (how, open, sheet) in [
-          ('menu', openFromMenu, const Key('pluginPanelSheet')),
-          ('button', openFromButton, const Key('shortSheet')),
+        for (final (how, open) in [
+          ('menu', openFromMenu),
+          ('button', openFromButton),
         ]) {
           for (final low in [true, false]) {
             both(
@@ -596,14 +603,14 @@ void main() {
                 final chart = tester.getRect(find.byType(FlutterMap));
                 final at = Offset(
                   chart.center.dx,
-                  low ? chart.bottom - 150 : chart.top + 150,
+                  low ? chart.bottom - 100 : chart.top + 150,
                 );
                 final picked = placeAt(tester, at);
                 final before = camera(tester).center;
                 await tester.tapAt(at);
                 await tester.pump(const Duration(milliseconds: 400));
                 await tester.pumpAndSettle();
-                final top = tester.getRect(find.byKey(sheet)).top;
+                final top = tester.getRect(_pluginPanel).top;
                 final now = screenOf(
                   tester,
                   LatLonDto(lat: picked.latitude, lon: picked.longitude),

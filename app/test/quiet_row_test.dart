@@ -306,4 +306,46 @@ void main() {
       );
     });
   }
+
+  for (final density in [UiDensity.comfortable, UiDensity.compact]) {
+    testWidgets(
+      'a row opened at the bottom shows its buttons (${density.name})',
+      (tester) async {
+        var open = false;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (context, set) => ListView(
+                  children: [
+                    // The row's first line stands just above the bottom.
+                    SizedBox(height: 600 - DhruvaSizes.of(context).sheetRow),
+                    QuietRow(
+                      key: const Key('row'),
+                      title: 'Rock',
+                      detail: 'd',
+                      open: open,
+                      onTap: () => set(() => open = !open),
+                      actions: [
+                        QuietAction(
+                          key: const Key('show'),
+                          label: 'Show',
+                          onPressed: () {},
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Rock'));
+        await tester.pumpAndSettle();
+        expect(tester.getRect(find.byKey(const Key('row'))).bottom, 600);
+        expect(find.byKey(const Key('show')).hitTestable(), findsOneWidget);
+      },
+    );
+  }
 }

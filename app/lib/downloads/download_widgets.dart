@@ -76,7 +76,9 @@ class Notice extends StatelessWidget {
         borderRadius: BorderRadius.circular(sizes.noticeRadius),
       ),
       child: DefaultTextStyle.merge(
-        style: theme.textTheme.bodyLarge?.copyWith(color: colour),
+        style: DhruvaSizes.of(context)
+            .rowDetail(theme.textTheme)
+            ?.copyWith(color: colour),
         child: child,
       ),
     );
@@ -100,14 +102,16 @@ class KvRow extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(child: Text(label, style: theme.textTheme.bodyLarge)),
+          Expanded(child: Text(label, style: sizes.rowDetail(theme.textTheme))),
           SizedBox(width: sizes.gap),
           Flexible(
             child: Text(
               value,
               key: valueKey,
               textAlign: TextAlign.end,
-              style: theme.textTheme.titleMedium,
+              style: sizes
+                  .rowDetail(theme.textTheme)
+                  ?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
         ],

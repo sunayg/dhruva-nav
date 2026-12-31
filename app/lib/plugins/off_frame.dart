@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /// How a panel shows a control the plugin has greyed out: a dashed border
-/// (so it reads at Night too, not only by a paler colour) and the reason.
+/// (so it reads at Night too, not only by a paler colour) and the reason. A
+/// button that is off needs no border: see [panelButton].
 library;
 
 import 'package:material_ui/material_ui.dart';

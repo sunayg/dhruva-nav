@@ -5,6 +5,7 @@
 // Both sizes, Linux and Android targets, the colour modes and large text.
 
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
@@ -12,7 +13,9 @@ import 'package:dhruva/downloads/downloads_controller.dart';
 import 'package:dhruva/downloads/pack_credit.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_import_controller.dart';
+import 'package:dhruva/settings/chart_import_platform.dart';
 import 'package:dhruva/settings/my_charts_page.dart';
+import 'package:dhruva/settings/problem_files_page.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/app_text.dart';
@@ -457,6 +460,61 @@ void main() {
     ]);
   });
 
+  for (final density in UiDensity.values) {
+    testWidgets('the end of an import opens Problem files ${density.name}', (
+      tester,
+    ) async {
+      importPlatform.files = const [
+        PickedFile(
+          relPath: 'broken.kap',
+          docUri: 'doc://b',
+          size: 1,
+          modifiedMs: 1,
+        ),
+      ];
+      api.nextPlan = ImportPlanDto(
+        id: 'imp1',
+        dest: '/data/Charts/Imported files',
+        files: [
+          SourceEntryDto(
+            relPath: 'broken.kap',
+            size: 1,
+            modifiedMs: 1,
+            docUri: 'doc://b',
+          ),
+        ],
+        sources: Uint32List.fromList([0]),
+        skipped: 0,
+        bytes: BigInt.one,
+        totalBytes: BigInt.one,
+        doneFiles: 0,
+        freeBytes: BigInt.from(1000000000),
+        needsBytes: BigInt.zero,
+        fits: true,
+        update: false,
+      );
+      api.report = const ImportReportDto(
+        charts: 0,
+        unreadable: 1,
+        firstUnreadable: 'broken.kap',
+        cancelled: 0,
+      );
+      await pump(tester, density, android: true);
+      await tapKey(tester, 'addFilesButton');
+      await tapKey(tester, 'importFilesButton');
+      await tapKey(tester, 'importButton');
+      api.emitImportEnded('imp1', done: true);
+      await settle(tester);
+      expect(find.text('No charts added'), findsOneWidget);
+      await tapKey(tester, 'importProblemsButton');
+      expect(find.byType(ProblemFilesPage), findsOneWidget);
+      await tester.tap(k('backButton').last);
+      await settle(tester);
+      expect(find.byType(ProblemFilesPage), findsNothing);
+      expect(find.text('broken.kap can’t be read.'), findsOneWidget);
+    });
+  }
+
   testWidgets('cards_follow_the_downloads', (tester) async {
     await pump(tester, UiDensity.comfortable);
     expect(k('card_j1'), findsNothing);
@@ -477,6 +535,20 @@ void main() {
     expect(find.text('2 problem files'), findsOneWidget);
     await tapKey(tester, 'problemFilesRow');
     expect(k('problemFilesPage'), findsOneWidget);
+  });
+
+  testWidgets('a cancelled chart is no problem file', (tester) async {
+    api.chartErrorList = [
+      problem('/c/a.kap'),
+      const ChartErrorDto(
+        path: '/c/US2EC03M.001',
+        message: 'chart cancelled: x',
+        noAccess: false,
+        kind: ChartProblemDto.cancelled,
+      ),
+    ];
+    await pump(tester, UiDensity.comfortable);
+    expect(find.text('1 problem file'), findsOneWidget);
   });
 
   testWidgets('a_change_in_the_charts_shows', (tester) async {

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /// The app half of a plugin's file pick. The engine sends a `pickFile`
-/// event; nothing opens by itself. A strip, in the drafts strip's place,
+/// event; nothing opens by itself. Right after a person's press in that
+/// plugin's panel or on its button, the picker opens at once, one for each
+/// press. Any other time a strip, in the drafts strip's place,
 /// says "`Plugin name` asks for a file · Choose"; the app's own picker (the
 /// same seam as GPX import and plugin packages) opens only when a person
 /// taps Choose, with the plugin's name in the title, and the engine is told
@@ -42,6 +44,7 @@ class PluginFilePicks extends ChangeNotifier {
     required this.alarmSounding,
     required Listenable alarmChanges,
     required this.say,
+    this.takePress,
   }) : _alarmChanges = alarmChanges {
     _wasSounding = alarmSounding();
     alarmChanges.addListener(_alarmChanged);
@@ -51,6 +54,10 @@ class PluginFilePicks extends ChangeNotifier {
   final SettingsPlatform platform;
   final bool Function() alarmSounding;
   final void Function(String message) say;
+
+  /// Whether a person has just pressed something of this plugin's; the press
+  /// is used up. Null: never.
+  final bool Function(String plugin)? takePress;
   final Listenable _alarmChanges;
   bool _wasSounding = false;
   bool _disposed = false;
@@ -80,12 +87,14 @@ class PluginFilePicks extends ChangeNotifier {
     _wasSounding = now;
   }
 
-  /// Handle a `pickFile` event: only ever queues a request.
+  /// Handle a `pickFile` event: opens the picker for a person's press, else
+  /// queues a request.
   Future<void> handle(PluginEventDto e) async {
     final req = e.req;
     final plugin = e.plugin;
     if (req == null || plugin == null) return;
     final id = req.toInt();
+    final asked = takePress?.call(plugin) ?? false;
     if (alarmSounding()) {
       await _answer(id, null);
       return;
@@ -100,16 +109,19 @@ class PluginFilePicks extends ChangeNotifier {
     for (final r in earlier) {
       unawaited(_answer(r.req, null));
     }
-    _pending.add(
-      PluginFileRequest(
-        plugin: plugin,
-        pluginName: name,
-        req: id,
-        title: e.title ?? 'Choose a file',
-        extensions: e.extensions,
-      ),
+    final request = PluginFileRequest(
+      plugin: plugin,
+      pluginName: name,
+      req: id,
+      title: e.title ?? 'Choose a file',
+      extensions: e.extensions,
     );
-    _changed();
+    _pending.add(request);
+    if (asked && !picking) {
+      await choose(request);
+    } else {
+      _changed();
+    }
   }
 
   /// A person said no.

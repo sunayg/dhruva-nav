@@ -2846,11 +2846,74 @@ mod vectors {
     }
 
     #[test]
-    fn pack_view_leaves_a_pack_with_an_overview_chart() {
+    fn pack_view_passes_over_an_overview_reaching_far_beyond_the_pack() {
+        // The Rhode Island pack: a chart of the whole area, detail in it and
+        // a general chart of half a coast. The general one holds the area's
+        // chart back to a closer zoom, and may itself draw nothing here.
         let (kaps, area) = detailed();
-        let over = ("set/over.kap", square(49.0, 9.0, 3.0), 700_000);
-        let (f, e) = pack_fixture(&[kaps[0], kaps[1], over]);
+        let whole = ("set/whole.kap", area, 350_000);
+        let over = ("set/over.kap", square(45.0, 5.0, 10.0), 1_200_000);
+        let (f, e) = pack_fixture(&[kaps[0], kaps[1], whole, over]);
+        let (at, z) = e.pack_view(&f.charts.join("set"), area, 9).unwrap();
+        assert_eq!(z, 11);
+        assert!((at.lat - 50.05).abs() < 1e-9 && (at.lon - 10.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pack_view_stays_on_a_general_chart_of_the_pack_itself() {
+        let (kaps, area) = detailed();
+        let whole = ("set/whole.kap", area, 350_000);
+        let (f, e) = pack_fixture(&[kaps[0], kaps[1], whole]);
         assert_eq!(e.pack_view(&f.charts.join("set"), area, 10), None);
+    }
+
+    #[test]
+    fn pack_view_leaves_a_folder_of_only_an_overview() {
+        let area = square(50.0, 10.0, 0.5);
+        let over = ("set/over.kap", square(45.0, 5.0, 10.0), 1_200_000);
+        let (f, e) = pack_fixture(&[over]);
+        assert_eq!(e.pack_view(&f.charts.join("set"), area, 10), None);
+    }
+
+    #[test]
+    fn pack_view_wants_a_chart_drawn_in_the_middle() {
+        // One chart draws early, off to a side; the one in the middle later.
+        let area = square(50.0, 10.0, 0.5);
+        let side = ("set/side.kap", square(50.0, 10.0, 0.1), 350_000);
+        let mid = ("set/mid.kap", square(50.2, 10.2, 0.1), 4_550);
+        let (f, e) = pack_fixture(&[side, mid]);
+        let (at, z) = e.pack_view(&f.charts.join("set"), area, 9).unwrap();
+        assert_eq!(z, 13);
+        assert!((at.lat - 50.25).abs() < 1e-9 && (at.lon - 10.25).abs() < 1e-9);
+    }
+
+    #[test]
+    fn pack_view_leaves_a_gap_without_zooming_out() {
+        let (kaps, area) = detailed();
+        let (f, e) = pack_fixture(&kaps);
+        let area = Bounds {
+            west: 10.02,
+            ..area
+        };
+        let (at, z) = e.pack_view(&f.charts.join("set"), area, 16).unwrap();
+        assert_eq!(z, 16);
+        assert!((at.lon - 10.45).abs() < 1e-3, "{at:?}");
+    }
+
+    #[test]
+    fn pack_view_does_not_panic_on_odd_bounds() {
+        let (kaps, _) = detailed();
+        let (f, e) = pack_fixture(&kaps);
+        let set = f.charts.join("set");
+        for v in [f64::NAN, f64::INFINITY, 0.0, -1e300] {
+            let odd = Bounds {
+                south: v,
+                west: v,
+                north: v,
+                east: v,
+            };
+            let _ = e.pack_view(&set, odd, 10);
+        }
     }
 
     #[test]
@@ -3564,6 +3627,13 @@ mod vectors {
         assert_eq!(place("cowes.kap").as_deref(), Some("Cowes"));
         assert_eq!(place("sea.kap"), None);
         assert_eq!(place("ocean.kap"), None);
+        // The same for a whole folder, wherever the map is: only charts
+        // with a place are given.
+        let places = e.chart_places(&f.charts);
+        let of = |n: &str| places.iter().find(|p| p.0 == f.charts.join(n));
+        assert_eq!(of("cowes.kap").map(|p| p.1.as_str()), Some("Cowes"));
+        assert!(of("sea.kap").is_none() && of("ocean.kap").is_none());
+        assert!(e.chart_places(&f.charts.join("elsewhere")).is_empty());
     }
 
     #[test]
@@ -4474,11 +4544,21 @@ mod vectors {
     }
 
     #[test]
-    fn objects_at_warns_of_cancelled_cell() {
-        assert_eq!(
-            warning_with_update(0).as_deref(),
-            Some("This chart has been cancelled by its producer and should not be used.")
+    fn objects_at_reads_nothing_of_a_cancelled_cell() {
+        let f = fixture((0.0, 5.0));
+        write_update(
+            &f.charts.join("DH5TEST1.001"),
+            &UpdateSpec {
+                name: "DH5TEST1".into(),
+                edition: 0,
+                update: 1,
+                records: Vec::new(),
+            },
         );
+        let e = open(config(&f.root, &f.clock));
+        assert_eq!(e.set_chart_dirs(vec![f.charts.clone()]).len(), 1);
+        let o = objects(&e, BUOY.0, BUOY.1, 17.0);
+        assert!(o.cell.is_none() && o.objects.is_empty(), "{o:?}");
     }
 
     #[test]

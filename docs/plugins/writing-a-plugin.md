@@ -285,21 +285,31 @@ sent. The app knows these:
 | `on-chart` = `while-open` | the root node of a panel | Your drawing shows only while your panel is open (see below) |
 | `area` = `view` | an `Area` | The chart's view chooses the box. Your fields are not drawn and the time bar steps aside while the panel is open |
 | `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
-| `look` = `quiet` | a normal `Button` | Draws it as plain text, for a lesser action |
+| `look` = `quiet` | a normal `Button` | A lesser action: an outlined button at its own width, at the left |
+| `look` = `done` | a `Button` that is off | Not a button: a tick and the label, for what has been done |
+| `look` = `facts` | a `Rows` | The rows only tell: a touch or the mouse does nothing |
+| `nav` = `back` | a `Button` | Marks the way back of a page other than a panel's first. The app does not draw it in the page: the header gets a back arrow, and the button's label is its title (a leading `‹ ` is left off, so the button still reads as a way back in an older app). The arrow, Escape and the system's Back press it |
+| `nav` = `more` | a `Button` or `Toggle` | Behind ⋯ in the panel's header, for what is seldom pressed. A switch has a tick there, a `Danger` button red words |
 | `saves` = `route` | a panel `Button` whose label's first word is "Save" | A route you propose while you hear of the press is saved at once, with Undo (see "Proposing a trip") |
+| `closes` = `job` | a `Button` | When the job its press starts first gives a known fraction, the app closes the panel, and the chip on the chart follows the job from there. A job that ends before that, or another press in the panel, leaves it open, so say what went wrong beside the button |
 | `opens` = `more` | a `Rows` | Ends each row with an arrow, for a list that opens something; the picked row has no tick |
 | `look` = `big` | a `Rows` | Puts the rows side by side as figures: small title, large value |
 | `columns` = `1`, `2` or `3` | a `Rows` | Lines up that many first detail cells in columns, the value last; the rest go on a second line |
 | `heads` = words split by `\|` | a `Rows` with `columns` | Heads the columns |
+| `look` = `board` | a `Rows` with `columns` | Large figures to compare. The picked row is tinted with an edge. Cells past the columns stand under the figures with " · " between; in a row with the level `Warning` only the last of them is marked, so put what is wrong there. A time on the same day as the cell before it shows no day |
+| `words` = words split by `\|` | a `Rows` with `look` = `board` | What stands before each figure when the columns do not fit (large text, a narrow phone): "Leave Fri 06:00". The headings are used without it; an empty word leaves the figure alone |
+| `look` = `field` | a `Rows` | Lines of a form: the title small, the cells larger under it, as a `Position` with `look` = `row`. In a row with the level `Warning` the cells after the first stand apart, marked |
+| `look` = `add` | a `Position` with no place yet | A button with a + and the label, for one more place |
 | `chart` = a layer's id | a `Rows` | A tap on a feature of that layer with a row's id picks the row, and opens the panel if it is closed |
 | `chart` = a layer's id | a `Position` | While that layer shows, the place can be dragged on the chart |
-| `look` = `row` | a `Position` or `DateTime` | Draws it as a list row; the whole row picks |
+| `fit` = a layer's id | a `Rows` with `look` = `big` | On a phone it moves the chart once so that all of that layer is in the part the panel leaves free, when a node with a new id first shows; not when the person has moved the chart since they pressed. Give each new result a new node id |
+| `look` = `row` | a `Position` or `DateTime` | Draws it as a list row, its label small and its value larger under it; the whole row picks |
 | `look` = `time` | a `DateTime` | Asks only the time; the day stays |
 | `look` = `when` | a `DateTime` | Draws the whole choice of a time: a day, a time, any date |
 | `now` = `yes` or `no` | a `DateTime` with `look` = `when` | Adds "Now" and "Pick a time" above; `yes` picks Now |
 | `first` = `HH:MM` | a `DateTime` with `now` | "Pick a time" starts at this time tomorrow (06:00 without it) |
 | `until` = UTC milliseconds | a `DateTime` with `look` = `when` | No day button after this moment's day |
-| `look` = `chips` | a `Choice` | Shows chips that wrap, for any number of options |
+| `look` = `chips` | a `Choice` | Nothing now: every `Choice` follows the one rule below |
 
 A `DateTime` may have both `look` = `row` and `look` = `time`.
 
@@ -346,7 +356,12 @@ greyed-out control cannot be dragged, and no place can be dragged during a
 route or area edit, a pick, an alarm or man overboard.
 
 A panel has one title: its own, or your plugin's name if it has none. A
-`Choice` of 2 to 5 short options is a row of buttons, else a drop-down.
+`Choice` of 2 to 5 short options is a row of buttons, else a list with a
+tick.
+
+**Buttons.** `Primary` is filled (a thick line at Night), `Normal` is
+outlined and `Danger`, for deleting, is outlined in red. A button that is off
+is plain grey with its reason above it.
 
 ### Buttons on the chart
 
@@ -418,7 +433,8 @@ pick; a pick of a row that has gone is dropped.
 **Panels out of the Menu, and opening them.** `PanelInfo { menu: false }`
 keeps a panel out of the app's Menu: it is reached from a button or a row.
 `ui::open_panel(id)` opens one of your panels and `ui::close_panel()` closes
-the open one. Both work only in `on_ui` (`not-allowed` elsewhere).
+the open one. Both work only in `on_ui` (`not-allowed` elsewhere, also in a job: to close
+a form once its job is on its way, use the hint `closes` = `job`).
 
 The sample `plugins/chart-buttons/` uses all of this.
 
@@ -471,6 +487,14 @@ Without the permission the event is never sent, and nothing tells you.
 `SettingsChanged` is always sent.
 
 Units follow the project: `_nm`, `_kn`, `_deg` (true), `_m` in names.
+
+**The settings form.** It opens inside your panel and has no Save button: a
+switch or a choice is kept as it is picked, a box when it is left, on Enter
+or with − and +. A value outside `minimum` and `maximum` is said, and the
+last good one stays. A number's unit is its `x-unit`; a unit the engine does
+not know goes at the end of the title, as in `"Keep up to (MB)"` (`MB`, `GB`,
+`KB`, `s`, `min`, `h`, `days`, `%`, `L` and the `x-unit` ones), and the form
+shows it after the number.
 
 **Bad data.** The host refuses a call that carries bad data with
 `invalid-input`; nothing else happens to your plugin (no strike), so send it

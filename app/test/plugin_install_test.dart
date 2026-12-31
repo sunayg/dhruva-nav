@@ -16,10 +16,10 @@ import 'plugin_ui_support.dart';
 
 const _warningTitle = 'Not signed. Maker unknown.';
 const _otherMakerTitle = 'Maker unknown.';
-const _warningBody = 'Install only if you trust where it came from. It can:';
+const _warningBody = 'Install only if you trust where it came from.';
 const _differentBody =
     'Signed by a different author than your version. Install only if you '
-    'trust it. It can:';
+    'trust it.';
 // A permission's title says what it may do; the plugin says what for.
 const _permissionTitles = {
   PermissionDto.chartQuery: 'Check your charts',
@@ -82,6 +82,14 @@ void main() {
   }
 
   double y(WidgetTester tester, Finder f) => tester.getTopLeft(f).dy;
+
+  Future<void> openDetails(WidgetTester tester) async {
+    final details = find.byKey(const Key('installDetails'));
+    await tester.ensureVisible(details);
+    await tester.pumpAndSettle();
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+  }
 
   eachVariant('new_permissions_shown_and_grantable on the install screen', (
     tester,
@@ -147,7 +155,14 @@ void main() {
       y(tester, find.text('See your position')),
       lessThan(y(tester, install)),
     );
-    expect(find.text('Not signed'), findsOneWidget);
+    // Said once, by the warning.
+    expect(find.text('Not signed'), findsNothing);
+    // The button is in view from the start, the warning over it.
+    expect(tester.getRect(install).bottom, lessThanOrEqualTo(phone.height));
+    expect(
+      tester.getRect(find.text(_warningTitle)).bottom,
+      lessThanOrEqualTo(tester.getRect(install).top),
+    );
 
     expect(tester.takeException(), isNull);
     expectFloor(tester, v.floor, 'unsigned install');
@@ -187,6 +202,7 @@ void main() {
     await show(tester, v, offer);
     expect(find.text(_warningTitle), findsNothing);
     expect(find.text(_warningBody), findsNothing);
+    await openDetails(tester);
     expect(find.textContaining(_fingerprint), findsOneWidget);
     expect(find.text('Range rings'), findsWidgets);
     expect(find.textContaining('1.2.0'), findsWidgets);
@@ -281,6 +297,7 @@ void main() {
     await show(tester, v, offerOf());
     expect(find.textContaining('Memory:'), findsNothing);
     expect(find.textContaining('Storage:'), findsNothing);
+    await openDetails(tester);
     expect(
       find.text('Asks for up to 67 MB of memory and 17 MB of storage.'),
       findsOneWidget,
@@ -288,7 +305,7 @@ void main() {
     expect(find.textContaining('MiB'), findsNothing);
   });
 
-  eachVariant('update with nothing new says so', (tester, v) async {
+  eachVariant('update with nothing new leaves the list out', (tester, v) async {
     final offer = offerOf(
       signed: true,
       fingerprint: _fingerprint,
@@ -298,8 +315,10 @@ void main() {
       positionAndNetwork: false,
     );
     await show(tester, v, offer);
-    expect(find.text('No new permissions.'), findsOneWidget);
+    expect(find.text('New in this version:'), findsNothing);
+    expect(find.textContaining('permissions'), findsNothing);
     expect(find.text('See your position'), findsNothing);
+    expect(find.widgetWithText(FilledButton, 'Update'), findsOneWidget);
   });
 
   eachVariant('unsigned update gets the same warning', (tester, v) async {
@@ -336,6 +355,7 @@ void main() {
       expect(find.text(_differentBody), findsOneWidget);
       expect(find.text(_warningBody), findsNothing);
       expect(find.textContaining('not signed'), findsNothing);
+      await openDetails(tester);
       expect(find.textContaining(_fingerprint), findsOneWidget);
       expect(
         api.installs,
@@ -381,11 +401,10 @@ void main() {
       find.text("It can send your boat's position to: api.example.org"),
       findsOneWidget,
     );
-    final install = find.byKey(const Key('installButton'));
-    await tester.scrollUntilVisible(install, 200);
+    // The button is pinned at the foot: the list is before what follows it.
     expect(
-      tester.getTopLeft(find.text('See your position')).dy,
-      lessThan(tester.getTopLeft(install).dy),
+      y(tester, find.text('See your position')),
+      lessThan(y(tester, find.byKey(const Key('turnOnNowSwitch')))),
     );
     expectFloor(tester, v.floor, 'different key, all permissions');
     await expectNoWhite(tester, v);
@@ -483,5 +502,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(result, InstallResult.again);
     expect(api.installs, hasLength(1));
+  });
+
+  eachVariant('double text: the button stays in view, no overflow', (
+    tester,
+    v,
+  ) async {
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await show(tester, v, offerOf());
+    expect(tester.takeException(), isNull);
+    final install = find.byKey(const Key('installButton'));
+    expect(tester.getRect(install).bottom, lessThanOrEqualTo(phone.height));
   });
 }

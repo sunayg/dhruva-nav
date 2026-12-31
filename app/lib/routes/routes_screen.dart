@@ -231,7 +231,11 @@ class _RoutesScreenState extends State<RoutesScreen> {
   Widget _legs(TextTheme text, {required bool following}) {
     final pts = _openRoute?.points ?? const <WaypointDto>[];
     if (pts.length < 2) {
-      return Text('No legs', key: const Key('noLegs'), style: text.titleMedium);
+      return Text(
+        'No legs',
+        key: const Key('noLegs'),
+        style: DhruvaSizes.of(context).rowDetail(text),
+      );
     }
     // Night has no dimmer red that still reads: there the weight alone says it.
     final grey = Theme.of(context).extension<DhruvaColors>()?.stale;
@@ -262,7 +266,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
                 } catch (_) {
                   line = 'Leg ${i + 1}: no reading';
                 }
-                var style = text.titleMedium;
+                var style = DhruvaSizes.of(context).rowDetail(text);
                 if (next != null) {
                   style = style?.copyWith(
                     color: i < done ? grey : null,
@@ -530,7 +534,7 @@ class _RoutesScreenState extends State<RoutesScreen> {
         if (_error != null && !_down)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-            child: Text(_error!, style: text.titleMedium),
+            child: Text(_error!, style: sizes.rowDetail(text)),
           ),
       ],
     );
@@ -555,12 +559,12 @@ class _RoutesScreenState extends State<RoutesScreen> {
         top: top,
         empty: Text(
           _down ? notAvailable : 'No routes yet',
-          style: text.titleLarge,
+          style: sizes.rowTitle(text),
         ),
         controller: _scroll,
-        padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+        padding: QuietRow.listPadding(sizes),
         itemCount: _down ? 0 : rows.length,
-        separatorBuilder: (_, _) => const Divider(),
+        separatorBuilder: (_, _) => QuietRow.separator(sizes),
         itemBuilder: (context, i) {
           final r = rows[i];
           final active = r.id == _activeId;

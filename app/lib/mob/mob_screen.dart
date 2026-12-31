@@ -2,20 +2,23 @@
 
 /// The full-screen man-overboard screen, over every page, as the anchor
 /// alarm screen is. It is red on black at night (no white) and light on red
-/// by day. Silence is full size; Clear MOB is small, away from it, and needs
-/// a hold and a confirm.
+/// by day. Silence is full size; Clear MOB comes only after it, and needs a
+/// hold and a confirm. On a phone it is pinned at the foot beside Chart.
 library;
 
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../gps/gps_off.dart';
 import '../engine/engine_api.dart';
+import '../layout/wide.dart';
 import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart' show confirmDelete, failedText;
+import '../widgets/side_strips.dart' show ScrollWithCue;
 import '../widgets/simulator_banner.dart';
 import 'hold_detector.dart';
 import 'mob_button.dart';
@@ -32,6 +35,7 @@ class MobOverlay extends StatefulWidget {
     this.bearings,
     this.onPlaceByHand,
     this.onChart,
+    this.navigatorKey,
     this.gpsOff,
   });
 
@@ -47,6 +51,9 @@ class MobOverlay extends StatefulWidget {
   /// The Chart button: bring the chart into view; [MobWatch.showChart] when
   /// null.
   final VoidCallback? onChart;
+
+  /// For the screen's own Navigator, so system Back can reach it.
+  final GlobalKey<NavigatorState>? navigatorKey;
 
   @override
   State<MobOverlay> createState() => _MobOverlayState();
@@ -91,6 +98,7 @@ class _MobOverlayState extends State<MobOverlay> {
         // Navigator is below this overlay.
         return HeroControllerScope.none(
           child: Navigator(
+            key: widget.navigatorKey,
             onGenerateRoute: (_) => PageRouteBuilder<void>(
               transitionDuration: Duration.zero,
               reverseTransitionDuration: Duration.zero,
@@ -128,34 +136,46 @@ class _MobOverlayState extends State<MobOverlay> {
 
 /// The colours of an alarm screen, from the theme.
 class _Look {
-  _Look(BuildContext context)
-    : colors = Theme.of(context).extension<DhruvaColors>()!,
+  _Look(BuildContext context, {this.scale = 1, this.calm = false})
+    : theme = Theme.of(context),
+      colors = Theme.of(context).extension<DhruvaColors>()!,
       sizes = DhruvaSizes.of(context),
       text = Theme.of(context).textTheme;
 
+  /// Not an alarm: the theme's own ground and text.
+  final bool calm;
+  final ThemeData theme;
   final DhruvaColors colors;
   final DhruvaSizes sizes;
   final TextTheme text;
 
-  Color get bg => colors.alarmBackground;
-  Color get fg => colors.alarmText;
+  /// How much the title and figures grow in a large window. The buttons and
+  /// the alarm block do not.
+  final double scale;
 
-  TextStyle get title =>
-      text.headlineMedium!.copyWith(color: fg, fontWeight: FontWeight.w900);
-  TextStyle get body => text.titleLarge!.copyWith(color: fg);
+  TextStyle _grown(TextStyle s) =>
+      scale == 1 ? s : s.copyWith(fontSize: s.fontSize! * scale);
+
+  Color get bg => calm ? theme.scaffoldBackgroundColor : colors.alarmBackground;
+  Color get fg => calm ? theme.colorScheme.onSurface : colors.alarmText;
+
+  TextStyle get title => _grown(
+    text.headlineMedium!.copyWith(color: fg, fontWeight: FontWeight.w900),
+  );
+  TextStyle get body => _grown(text.titleLarge!.copyWith(color: fg));
   TextStyle get notice =>
       text.titleLarge!.copyWith(color: fg, fontWeight: FontWeight.w900);
-  TextStyle get label => text.titleMedium!.copyWith(color: fg);
+  TextStyle get label => _grown(text.titleMedium!.copyWith(color: fg));
   TextStyle get blockTitle =>
       text.headlineSmall!.copyWith(color: fg, fontWeight: FontWeight.w900);
   TextStyle get figure => TextStyle(
     color: fg,
-    fontSize: sizes.mobFigure,
+    fontSize: sizes.mobFigure * scale,
     fontWeight: FontWeight.w900,
     height: 1.1,
   );
-  TextStyle get number => figure.copyWith(fontSize: sizes.mobNumeral);
-  TextStyle get word => blockTitle;
+  TextStyle get number => figure.copyWith(fontSize: sizes.mobNumeral * scale);
+  TextStyle get word => _grown(blockTitle);
 
   /// Silence and Resume: filled, so it is the one thing that stands out.
   ButtonStyle get silenceButton => FilledButton.styleFrom(
@@ -208,6 +228,10 @@ class _Frame extends StatelessWidget {
     this.corner,
     this.pinned,
     this.wide = false,
+    this.large = false,
+    this.calm = false,
+    this.cue = false,
+    this.snug = false,
   });
 
   final EngineApi api;
@@ -223,23 +247,60 @@ class _Frame extends StatelessWidget {
   final Widget? pinned;
   final bool wide;
 
+  /// A large window: the title and the body sit in the middle.
+  final bool large;
+
+  /// Not an alarm: ordinary colours and no frame round the screen.
+  final bool calm;
+
+  /// Say so when there is more of the body below.
+  final bool cue;
+
+  /// [wide]: less room under [pinned], which has more in it.
+  final bool snug;
+
   @override
   Widget build(BuildContext context) {
-    final look = _Look(context);
+    final look = _Look(context, calm: calm);
     final edge = look.sizes.gapLarge;
     // A Column, not a lazy list: a keyed child keeps its state (a hold
     // under way) when a notice comes or goes above it.
     Widget body() => Expanded(
-      child: SingleChildScrollView(
-        key: const Key('mobBody'),
-        padding: EdgeInsets.symmetric(
-          horizontal: edge,
-          vertical: look.sizes.gapSmall,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: children,
-        ),
+      child: LayoutBuilder(
+        builder: (context, area) {
+          final padding = EdgeInsets.symmetric(
+            horizontal: edge,
+            vertical: look.sizes.gapSmall,
+          );
+          final height = math.max(0.0, area.maxHeight - padding.vertical);
+          final column = ConstrainedBox(
+            constraints: BoxConstraints(minHeight: large ? height : 0),
+            child: _BodyHeight(
+              height: height,
+              child: Column(
+                mainAxisAlignment: large
+                    ? MainAxisAlignment.center
+                    : MainAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: children,
+              ),
+            ),
+          );
+          return cue
+              ? KeyedSubtree(
+                  key: const Key('mobBody'),
+                  child: ScrollWithCue(
+                    background: look.fg,
+                    foreground: look.bg,
+                    child: Padding(padding: padding, child: column),
+                  ),
+                )
+              : SingleChildScrollView(
+                  key: const Key('mobBody'),
+                  padding: padding,
+                  child: column,
+                );
+        },
       ),
     );
     final Widget content;
@@ -272,7 +333,7 @@ class _Frame extends StatelessWidget {
                 0,
                 look.sizes.gapLarge,
                 edge,
-                look.sizes.gapLarge,
+                snug ? look.sizes.gapSmall : look.sizes.gapLarge,
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -310,7 +371,16 @@ class _Frame extends StatelessWidget {
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Expanded(child: header ?? const SizedBox.shrink()),
+                    // As wide as the MOB button, so the title is centred.
+                    if (large && corner != null)
+                      SizedBox(
+                        width: look.sizes.mobButton + look.sizes.gapLarge,
+                      ),
+                    Expanded(
+                      child: large
+                          ? Center(child: header)
+                          : header ?? const SizedBox.shrink(),
+                    ),
                     if (corner case final c?) ...[
                       SizedBox(width: look.sizes.gapLarge),
                       c,
@@ -347,12 +417,14 @@ class _Frame extends StatelessWidget {
                 top: !simulating,
                 child: Container(
                   margin: EdgeInsets.all(look.sizes.gapSmall),
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                      color: look.fg,
-                      width: look.sizes.noteBorder * 2,
-                    ),
-                  ),
+                  decoration: calm
+                      ? null
+                      : BoxDecoration(
+                          border: Border.all(
+                            color: look.fg,
+                            width: look.sizes.noteBorder * 2,
+                          ),
+                        ),
                   child: content,
                 ),
               ),
@@ -428,18 +500,46 @@ class _MobScreenState extends State<MobScreen> {
     // A sound that may still be on keeps Silence on the screen.
     final sounding = cause != null || mob.soundMayBeOn;
     final wide = _isWideFrame(context);
-    final title = Text('MAN OVERBOARD', style: look.title);
+    final large = isLargeWindow(context);
+    final grown = _Look(context, scale: alarmScale(context));
+    Widget title = Text(
+      'MAN OVERBOARD',
+      style: grown.title,
+      textAlign: large ? TextAlign.center : null,
+    );
     // The hold button for a second mark: at the top, far from Silence,
     // Chart and Clear, and it never scrolls away.
     final corner = MobButton(onPressed: mob.press);
+    // On a phone, silenced: Clear is pinned with Chart, and the drawing
+    // shrinks before a figure is scrolled out of view.
+    final phone = !sounding && !isLargeWindow(context);
+    // On its side huge text would break inside OVERBOARD and take the
+    // figures' height: one line, scaled to fit.
+    if (phone && wide) {
+      title = FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: title,
+      );
+    }
     return _Frame(
       key: const Key('mobScreen'),
       api: mob.api,
       wide: wide,
+      large: large,
       header: title,
       corner: corner,
-      pinned: sounding ? _alarmBlock(look, cause) : _foot(look),
-      children: _children(look, sounding: sounding, cause: cause),
+      cue: phone,
+      snug: phone,
+      pinned: sounding ? _alarmBlock(look, cause) : _foot(look, phone: phone),
+      children: _children(
+        look,
+        grown,
+        sounding: sounding,
+        cause: cause,
+        phone: phone,
+        beside: wide,
+      ),
     );
   }
 
@@ -448,8 +548,8 @@ class _MobScreenState extends State<MobScreen> {
       mobNeedsPlacing(widget.mob.state) ? mobTarget(widget.mob.state) : null;
 
   /// Pinned once the alarm is silenced: Chart, and above it, with no
-  /// position, Place mark.
-  Widget _foot(_Look look) {
+  /// position, Place mark. On a [phone] Clear MOB is here too, beside Chart.
+  Widget _foot(_Look look, {required bool phone}) {
     final target = _toPlace;
     final place = widget.onPlaceByHand;
     Widget button(
@@ -461,32 +561,71 @@ class _MobScreenState extends State<MobScreen> {
       height: look.sizes.alarmButton,
       child: FilledButton(
         key: key,
-        style: style,
+        // Half the column on a phone: the label needs the room.
+        style: phone
+            ? style.copyWith(
+                padding: WidgetStatePropertyAll(
+                  EdgeInsets.symmetric(horizontal: look.sizes.gapSmall),
+                ),
+              )
+            : style,
         onPressed: onPressed,
-        child: Text(label),
+        child: FittedBox(fit: BoxFit.scaleDown, child: Text(label)),
       ),
     );
-    return Column(
+    final side = phone && _isWideFrame(context);
+    final chart = button(
+      const Key('mobChartButton'),
+      'Chart',
+      look.chartButton,
+      widget.onChart ?? widget.mob.showChart,
+    );
+    final placing = [
+      if (target != null && place != null) ...[
+        button(
+          const Key('mobPlaceButton'),
+          'Place mark',
+          look.silenceButton,
+          () => place(target.id),
+        ),
+        // On its side the hint's line keeps them apart: no height to spare.
+        if (!side) SizedBox(height: look.sizes.gap),
+      ],
+    ];
+    Widget column(List<Widget> children) => Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [...placing, ...children],
+    );
+    if (!phone) return column([chart]);
+    // On its side there is little height: huge text grows this line less.
+    final hold = MediaQuery.withClampedTextScaling(
+      maxScaleFactor: side ? mobSideHintMaxScale : double.infinity,
+      child: Text(
+        'Hold 1 s',
+        textAlign: TextAlign.center,
+        style: look.label.copyWith(height: side ? 1 : 1.1),
+      ),
+    );
+    final clear = _ClearButton(
+      look: look,
+      busy: widget.mob.clearing,
+      onHold: _askClear,
+      fill: true,
+    );
+    Widget pair(Widget left, Widget right) => Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
       children: [
-        if (target != null && place != null) ...[
-          button(
-            const Key('mobPlaceButton'),
-            'Place mark',
-            look.silenceButton,
-            () => place(target.id),
-          ),
-          SizedBox(height: look.sizes.gap),
-        ],
-        button(
-          const Key('mobChartButton'),
-          'Chart',
-          look.chartButton,
-          widget.onChart ?? widget.mob.showChart,
-        ),
+        Expanded(child: left),
+        SizedBox(width: look.sizes.gapLarge),
+        Expanded(child: right),
       ],
     );
+    return column([
+      pair(hold, const SizedBox.shrink()),
+      // Keyed, so a hold on Clear outlives Place mark coming and going.
+      KeyedSubtree(key: const ValueKey('mobClear'), child: pair(clear, chart)),
+    ]);
   }
 
   /// The cause, what it means, and Silence under it.
@@ -525,11 +664,14 @@ class _MobScreenState extends State<MobScreen> {
   }
 
   /// Notices, then why there is no position, what guides, and once
-  /// silenced the target chooser and Clear MOB.
+  /// silenced the target chooser. In a large window Clear MOB ends it.
   List<Widget> _children(
-    _Look look, {
+    _Look look,
+    _Look grown, {
     required bool sounding,
     required MobAlarmCause? cause,
+    required bool phone,
+    required bool beside,
   }) {
     final mob = widget.mob;
     final s = mob.state;
@@ -537,6 +679,7 @@ class _MobScreenState extends State<MobScreen> {
     final size = MediaQuery.sizeOf(context);
     final large =
         size.width >= mobLargeMinWidth && size.height >= mobLargeMinHeight;
+    final centred = isLargeWindow(context);
     // With the simulator on, the device's GPS being off is not why.
     final gpsOff = mob.api.simulating.value && !s.simulatorNote
         ? null
@@ -555,9 +698,11 @@ class _MobScreenState extends State<MobScreen> {
           note(n == mobWaitingForGpsText ? mobNoGpsText(gpsOff) : n),
     ];
     final toPlace = _toPlace;
-    final aim = _aim(look, sounding: sounding, large: large);
-    final figures = _figures(look, sounding: sounding, large: large);
-    return [
+    final fit = phone && !large;
+    final aim = fit ? null : _aim(grown, sounding: sounding, large: large);
+    final parts = fit ? _aimParts(grown) : null;
+    final figures = _figures(grown, sounding: sounding, large: large);
+    final head = [
       // While it sounds the failed call is what matters first.
       ...sounding ? error : notices,
       ...sounding ? notices : error,
@@ -588,6 +733,26 @@ class _MobScreenState extends State<MobScreen> {
           ),
         ),
       ],
+    ];
+    // On a phone with something to draw, one layout: it must know how much
+    // the notices take.
+    if (parts != null) {
+      return [
+        _FitDrawing(
+          key: const ValueKey('mobGuide'),
+          beside: beside,
+          head: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: head,
+          ),
+          picture: parts.picture,
+          words: parts.words,
+          figures: figures,
+        ),
+      ];
+    }
+    return [
+      ...head,
       if (large && aim != null)
         Row(
           key: const ValueKey('mobGuide'),
@@ -599,9 +764,9 @@ class _MobScreenState extends State<MobScreen> {
         )
       else ...[
         ?aim,
-        if (target != null) figures,
+        if (target != null) centred ? Center(child: figures) : figures,
       ],
-      if (!sounding) ...[
+      if (!sounding && !phone) ...[
         // Keyed, so a hold on it outlives notices coming and going above.
         KeyedSubtree(
           key: const ValueKey('mobClear'),
@@ -666,11 +831,19 @@ class _MobScreenState extends State<MobScreen> {
     final s = widget.mob.state;
     final arrow = mobArrow(s.guidance);
     if (arrow == null || _toPlace != null) return null;
-    final atMark = _atMark;
-    final size = large
+    var size = large
         ? look.sizes.mobArrowLarge
         : (sounding ? look.sizes.mobArrowSounding : look.sizes.mobArrow) +
               look.sizes.gapLarge;
+    if (large && isLargeWindow(context)) {
+      size = math.max(
+        size,
+        math.min(
+          size * look.scale,
+          MediaQuery.sizeOf(context).height * alarmDrawingShare,
+        ),
+      );
+    }
     return Padding(
       key: const ValueKey('mobAim'),
       padding: EdgeInsets.only(bottom: look.sizes.shortGap),
@@ -680,27 +853,76 @@ class _MobScreenState extends State<MobScreen> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            atMark
-                ? MobAtMarkRings(size: size)
-                : MobArrow(
-                    angleDeg: arrow.angleDeg,
-                    northUp: arrow.northUp,
-                    size: size,
-                  ),
+            _picture(look, arrow, size),
             SizedBox(height: look.sizes.shortGap),
-            Text(
-              atMark
-                  ? 'You are at the mark'
-                  : mobDirectionWords(arrow.angleDeg, northUp: arrow.northUp),
-              key: const Key('mobDirection'),
-              textAlign: TextAlign.center,
-              style: look.word,
-            ),
+            _words(look, arrow),
           ],
         ),
       ),
     );
   }
+
+  /// [_aim] for a phone, in two parts, so the picture can take the height
+  /// the words and figures leave, and go when that is too little.
+  ({Widget picture, Widget words})? _aimParts(_Look look) {
+    final s = widget.mob.state;
+    final arrow = mobArrow(s.guidance);
+    if (arrow == null || _toPlace != null) return null;
+    final dim = mobGpsLost(s) ? mobDimOpacity : 1.0;
+    final want = look.sizes.mobArrow + look.sizes.gapLarge;
+    // Its label grows with the text and would cover a small ring.
+    final floor = MediaQuery.textScalerOf(context)
+        .scale(look.sizes.mobDrawingFloor);
+    return (
+      picture: LayoutBuilder(
+        builder: (context, box) {
+          // Under the ring, room for its label and the gap to the words.
+          final size = math.min(
+            want,
+            math.min(
+              box.maxWidth,
+              box.maxHeight - look.sizes.gapSmall - look.sizes.shortGap,
+            ),
+          );
+          if (size < math.min(floor, want)) return const SizedBox.shrink();
+          return Padding(
+            padding: EdgeInsets.only(bottom: look.sizes.shortGap),
+            child: Opacity(
+              key: const Key('mobArrowDim'),
+              opacity: dim,
+              child: Center(
+                heightFactor: 1,
+                child: _picture(look, arrow, size),
+              ),
+            ),
+          );
+        },
+      ),
+      words: Opacity(opacity: dim, child: _words(look, arrow)),
+    );
+  }
+
+  Widget _picture(
+    _Look look,
+    ({double angleDeg, bool northUp}) arrow,
+    double size,
+  ) => _atMark
+      ? MobAtMarkRings(size: size)
+      : MobArrow(
+          angleDeg: arrow.angleDeg,
+          northUp: arrow.northUp,
+          size: size,
+          scale: look.scale,
+        );
+
+  Widget _words(_Look look, ({double angleDeg, bool northUp}) arrow) => Text(
+    _atMark
+        ? 'You are at the mark'
+        : mobDirectionWords(arrow.angleDeg, northUp: arrow.northUp),
+    key: const Key('mobDirection'),
+    textAlign: TextAlign.center,
+    style: look.word,
+  );
 
   /// Label above number, in two columns: Bearing and Distance (none
   /// without guidance), then the time and the position.
@@ -777,6 +999,163 @@ class _MobScreenState extends State<MobScreen> {
   }
 }
 
+/// The height the body of [_Frame] shows without scrolling.
+class _BodyHeight extends InheritedWidget {
+  const _BodyHeight({required this.height, required super.child});
+
+  final double height;
+
+  @override
+  bool updateShouldNotify(_BodyHeight old) => height != old.height;
+}
+
+/// The drawing's picture and words with the figures, under them or [beside]
+/// them where there is width for both, below [head]. The picture is laid out
+/// last and gets what is left of the body's height, so it shrinks before a
+/// figure is pushed out of view.
+class _FitDrawing extends StatelessWidget {
+  const _FitDrawing({
+    super.key,
+    required this.beside,
+    required this.head,
+    required this.picture,
+    required this.words,
+    required this.figures,
+  });
+
+  final bool beside;
+  final Widget head;
+  final Widget picture;
+  final Widget words;
+  final Widget figures;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return _Fit(
+      height: context.dependOnInheritedWidgetOfExactType<_BodyHeight>()!.height,
+      beside: beside,
+      figuresWidth: MediaQuery.textScalerOf(context)
+          .scale(sizes.mobFiguresWidth),
+      leastDrawingWidth: sizes.mobDrawingFloor * 2,
+      gap: sizes.gapLarge,
+      cue: sizes.tapFloor,
+      children: [head, picture, words, figures],
+    );
+  }
+}
+
+class _Fit extends MultiChildRenderObjectWidget {
+  const _Fit({
+    required this.height,
+    required this.beside,
+    required this.figuresWidth,
+    required this.leastDrawingWidth,
+    required this.gap,
+    required this.cue,
+    required super.children,
+  });
+
+  final double height;
+  final bool beside;
+  final double figuresWidth;
+  final double leastDrawingWidth;
+  final double gap;
+
+  /// The height of the "More below" bar.
+  final double cue;
+
+  @override
+  _RenderFit createRenderObject(BuildContext context) => _RenderFit()
+    ..height = height
+    ..beside = beside
+    ..figuresWidth = figuresWidth
+    ..leastDrawingWidth = leastDrawingWidth
+    ..gap = gap
+    ..cue = cue;
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderFit object) => object
+    ..height = height
+    ..beside = beside
+    ..figuresWidth = figuresWidth
+    ..leastDrawingWidth = leastDrawingWidth
+    ..gap = gap
+    ..cue = cue
+    ..markNeedsLayout();
+}
+
+class _FitData extends ContainerBoxParentData<RenderBox> {}
+
+class _RenderFit extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _FitData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _FitData> {
+  double height = 0;
+  bool beside = false;
+  double figuresWidth = 0;
+  double leastDrawingWidth = 0;
+  double gap = 0;
+  double cue = 0;
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _FitData) child.parentData = _FitData();
+  }
+
+  @override
+  void performLayout() {
+    final head = firstChild!;
+    final picture = childAfter(head)!;
+    final words = childAfter(picture)!;
+    final figures = childAfter(words)!;
+    final width = constraints.maxWidth;
+    void place(RenderBox child, double x, double y) =>
+        (child.parentData! as _FitData).offset = Offset(x, y);
+    double lay(RenderBox child, double w) {
+      child.layout(BoxConstraints.tightFor(width: w), parentUsesSize: true);
+      return child.size.height;
+    }
+
+    final top = lay(head, width);
+    place(head, 0, 0);
+    final side = beside && width - gap - figuresWidth >= leastDrawingWidth;
+    final left = side ? width - gap - figuresWidth : width;
+    final wordsHeight = lay(words, left);
+    final figuresHeight = lay(figures, side ? figuresWidth : width);
+    // Beside figures that scroll, the words end above the "More below" bar.
+    final bar = side && top + figuresHeight > height ? cue : 0;
+    final free = height - top - wordsHeight - (side ? bar : figuresHeight);
+    picture.layout(
+      BoxConstraints(
+        minWidth: left,
+        maxWidth: left,
+        maxHeight: math.max(0, free),
+      ),
+      parentUsesSize: true,
+    );
+    place(picture, 0, top);
+    place(words, 0, top + picture.size.height);
+    final drawing = picture.size.height + wordsHeight;
+    place(figures, side ? left + gap : 0, top + (side ? 0 : drawing));
+    size = constraints.constrain(
+      Size(
+        width,
+        top +
+            (side ? math.max(drawing, figuresHeight) : drawing + figuresHeight),
+      ),
+    );
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+}
+
 /// Two figures side by side, the second starting at the middle. One too
 /// wide for its half takes the room it needs, or its own line: never cut.
 class _FigurePair extends StatelessWidget {
@@ -838,39 +1217,51 @@ class _ClearButton extends StatelessWidget {
     required this.look,
     required this.onHold,
     required this.busy,
+    this.fill = false,
   });
 
   final _Look look;
   final VoidCallback onHold;
 
+  /// Pinned at the foot: the height of Chart and the width it is given.
+  /// Otherwise small, only as wide as its words.
+  final bool fill;
+
   /// A clear is under way: the button is off, so it cannot be used twice.
   final bool busy;
 
-  Widget _box(double fill, String label) => Container(
-    key: const Key('mobClearButton'),
-    constraints: BoxConstraints(
-      minWidth: look.sizes.buttonMinWidth * 2,
-      minHeight: look.sizes.smallButton,
-    ),
-    padding: EdgeInsets.symmetric(horizontal: look.sizes.gapLarge),
-    decoration: BoxDecoration(
-      border: Border.all(color: look.fg, width: look.sizes.noteBorder),
-      gradient: LinearGradient(
-        colors: [look.fg.withValues(alpha: 0.4), look.bg],
-        stops: [fill, fill],
+  Widget _box(double done, String label) {
+    final style = look.text.titleMedium!.copyWith(color: look.fg);
+    return Container(
+      key: const Key('mobClearButton'),
+      height: fill ? look.sizes.alarmButton : null,
+      constraints: BoxConstraints(
+        minWidth: look.sizes.buttonMinWidth * 2,
+        minHeight: look.sizes.smallButton,
       ),
-    ),
-    // Only as wide as its words (and its floor): small, away from a
-    // panicked hand.
-    child: Center(
-      widthFactor: 1,
-      heightFactor: 1,
-      child: Text(
-        label,
-        style: look.text.titleMedium!.copyWith(color: look.fg),
+      padding: EdgeInsets.symmetric(
+        horizontal: fill ? look.sizes.gapSmall : look.sizes.gapLarge,
       ),
-    ),
-  );
+      decoration: ShapeDecoration(
+        shape: StadiumBorder(
+          side: BorderSide(color: look.fg, width: look.sizes.noteBorder),
+        ),
+        gradient: LinearGradient(
+          colors: [look.fg.withValues(alpha: 0.4), look.bg],
+          stops: [done, done],
+        ),
+      ),
+      // Not filling: only as wide as its words (and its floor), away from a
+      // panicked hand.
+      child: fill
+          ? _FitLabel(label, style: style)
+          : Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Text(label, maxLines: 1, softWrap: false, style: style),
+            ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -897,6 +1288,59 @@ class _ClearButton extends StatelessWidget {
       ),
     );
   }
+}
+
+/// [label] as large as its box allows, up to its own size: on one line, or
+/// with a word under the other when that draws it larger. Never cut.
+class _FitLabel extends StatelessWidget {
+  const _FitLabel(this.label, {required this.style});
+
+  final String label;
+  final TextStyle style;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, box) {
+      final own = DefaultTextStyle.of(context).style
+          .merge(style)
+          .copyWith(height: 1.05);
+      final scaler = MediaQuery.textScalerOf(context);
+      Size measure(String text) {
+        final painter = TextPainter(
+          text: TextSpan(text: text, style: own),
+          textDirection: TextDirection.ltr,
+          textScaler: scaler,
+        )..layout();
+        final size = painter.size;
+        painter.dispose();
+        return size;
+      }
+
+      double fit(Size s) => math.min(
+        1,
+        math.min(box.maxWidth / s.width, box.maxHeight / s.height),
+      );
+      final one = measure(label);
+      final words = measure(label.replaceAll(' ', '\n'));
+      final two = label.contains(' ') && fit(words) > fit(one);
+      return Center(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: SizedBox(
+            // As wide as the longest word, the text wraps between the words.
+            width: (two ? words : one).width.ceilToDouble(),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              maxLines: two ? 2 : 1,
+              softWrap: two,
+              style: own,
+            ),
+          ),
+        ),
+      );
+    },
+  );
 }
 
 /// After a clear that worked: say what became of the MOB track and what
@@ -932,10 +1376,20 @@ class _ClearedPanelState extends State<_ClearedPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final look = _Look(context);
-    final api = widget.mob.api;
+    final mob = widget.mob;
+    final api = mob.api;
     final route = widget.report.resumeRouteName;
     final skipped = widget.report.skipped;
+    // Cleared and silent, with nothing failed, it is an ordinary page. While
+    // anything still sounds or did not work it stays red.
+    final calm =
+        !mob.sounding &&
+        !mob.soundMayBeOn &&
+        mob.soundError == null &&
+        _error == null &&
+        skipped.isEmpty &&
+        widget.report.track != MobClearTrackDto.notYet;
+    final look = _Look(context, calm: calm);
     final track = switch (widget.report.track) {
       MobClearTrackDto.none => null,
       MobClearTrackDto.saved => 'Track saved',
@@ -946,66 +1400,117 @@ class _ClearedPanelState extends State<_ClearedPanel> {
       String label,
       VoidCallback onPressed, {
       ButtonStyle? style,
-    }) => Padding(
-      padding: EdgeInsets.only(top: look.sizes.gapLarge),
-      child: SizedBox(
-        height: look.sizes.alarmButton,
-        child: FilledButton(
+      bool main = true,
+    }) {
+      final size = Size(look.sizes.buttonMinWidth, look.sizes.alarmButton);
+      final Widget child;
+      if (!calm) {
+        child = FilledButton(
           key: key,
           style: style ?? look.button(look.sizes.alarmButton),
           onPressed: onPressed,
           child: Text(label),
+        );
+      } else if (main) {
+        // Filled at night too, to stand apart from Not now.
+        child = FilledButton(
+          key: key,
+          style: FilledButton.styleFrom(minimumSize: size),
+          onPressed: onPressed,
+          child: Text(label),
+        );
+      } else {
+        child = OutlinedButton(
+          key: key,
+          style: OutlinedButton.styleFrom(minimumSize: size),
+          onPressed: onPressed,
+          child: Text(label),
+        );
+      }
+      return Padding(
+        padding: EdgeInsets.only(top: look.sizes.gapLarge),
+        // Calm: no wider than a panel, however wide the window.
+        child: Align(
+          alignment: Alignment.centerLeft,
+          heightFactor: 1,
+          child: SizedBox(
+            width: calm && !isLargeWindow(context)
+                ? look.sizes.panelWidth
+                : double.infinity,
+            height: look.sizes.alarmButton,
+            child: child,
+          ),
         ),
-      ),
-    );
+      );
+    }
+
+    // As after an anchor alarm: one column in the middle of a large window.
+    final middle = calm && isLargeWindow(context);
+    final header = Text('MOB cleared', style: look.title);
+    final children = [
+      if (track != null)
+        Padding(
+          padding: EdgeInsets.only(top: look.sizes.gapLarge),
+          child: Text(track, style: look.notice),
+        ),
+      if (skipped.isNotEmpty)
+        Padding(
+          padding: EdgeInsets.only(top: look.sizes.gapLarge),
+          child: Text(
+            'MOB ${skipped.join(', ')} had no position and was not saved.',
+            style: look.notice,
+          ),
+        ),
+      if (route != null) ...[
+        Padding(
+          padding: EdgeInsets.only(top: look.sizes.gapLarge),
+          child: Text('Resume $route?', style: look.title),
+        ),
+        if (_error != null)
+          Padding(
+            padding: EdgeInsets.only(top: look.sizes.gapLarge),
+            child: Text(_error!, style: look.notice),
+          ),
+        button(
+          const Key('resumeRouteButton'),
+          'Resume',
+          () => _answer(api.resumeSuspendedRoute, 'resume the route'),
+          // Filled at night too, to stand apart from Not now.
+          style: look.silenceButton,
+        ),
+        button(
+          const Key('notNowButton'),
+          'Not now',
+          () => _answer(api.discardSuspendedRoute, 'drop the route'),
+          style: look.chartButton,
+          main: false,
+        ),
+      ] else
+        button(const Key('mobClearedOk'), 'OK', widget.onDone),
+    ];
     return _Frame(
       key: const Key('mobClearedPanel'),
       api: api,
+      calm: calm,
+      large: middle,
       wide: _isWideFrame(context),
-      header: Text('MOB cleared', style: look.title),
+      header: middle ? null : header,
       // The next man overboard needs no answer first. Where the MOB screen
       // has it. No tooltip: there is no Overlay above this panel.
       corner: MobButton(onPressed: widget.mob.press, tooltip: false),
-      children: [
-        if (track != null)
-          Padding(
-            padding: EdgeInsets.only(top: look.sizes.gapLarge),
-            child: Text(track, style: look.notice),
-          ),
-        if (skipped.isNotEmpty)
-          Padding(
-            padding: EdgeInsets.only(top: look.sizes.gapLarge),
-            child: Text(
-              'MOB ${skipped.join(', ')} had no position and was not saved.',
-              style: look.notice,
-            ),
-          ),
-        if (route != null) ...[
-          Padding(
-            padding: EdgeInsets.only(top: look.sizes.gapLarge),
-            child: Text('Resume $route?', style: look.title),
-          ),
-          if (_error != null)
-            Padding(
-              padding: EdgeInsets.only(top: look.sizes.gapLarge),
-              child: Text(_error!, style: look.notice),
-            ),
-          button(
-            const Key('resumeRouteButton'),
-            'Resume',
-            () => _answer(api.resumeSuspendedRoute, 'resume the route'),
-            // Filled at night too, to stand apart from Not now.
-            style: look.silenceButton,
-          ),
-          button(
-            const Key('notNowButton'),
-            'Not now',
-            () => _answer(api.discardSuspendedRoute, 'drop the route'),
-            style: look.chartButton,
-          ),
-        ] else
-          button(const Key('mobClearedOk'), 'OK', widget.onDone),
-      ],
+      children: middle
+          ? [
+              Center(
+                child: SizedBox(
+                  width: look.sizes.choiceColumn,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [header, ...children],
+                  ),
+                ),
+              ),
+            ]
+          : children,
     );
   }
 }
@@ -1050,6 +1555,7 @@ class MobArrow extends StatelessWidget {
     required this.angleDeg,
     required this.northUp,
     required this.size,
+    this.scale = 1,
   });
 
   /// Clockwise from straight up, in degrees.
@@ -1061,9 +1567,12 @@ class MobArrow extends StatelessWidget {
   /// The ring's diameter.
   final double size;
 
+  /// How much the word at the ring's top grows.
+  final double scale;
+
   @override
   Widget build(BuildContext context) {
-    final look = _Look(context);
+    final look = _Look(context, scale: scale);
     final half = look.sizes.gapSmall;
     return Semantics(
       label: 'Arrow to the mark',

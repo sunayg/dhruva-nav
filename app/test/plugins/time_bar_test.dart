@@ -9,11 +9,13 @@ import 'dart:async';
 import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/layout/wide.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
 import 'package:dhruva/plugins/time_bar.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/instrument_strip.dart';
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -24,6 +26,12 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 import '../plugin_ui_support.dart';
 import 'weather_support.dart' as w;
 import '../helpers/menu_pages.dart';
+
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
+);
 
 void main() {
   late FakeEngineApi api;
@@ -365,6 +373,57 @@ void main() {
       expect(api.chartTime().isNow, isTrue, reason: 'no forecast left behind');
     });
 
+    for (final density in UiDensity.values) {
+      for (final (where, size, wide) in const [
+        ('wide', Size(1366, 768), true),
+        ('phone', Size(412, 915), false),
+      ]) {
+        testWidgets('the arrows and Play by the line, $where ${density.name}', (
+          tester,
+        ) async {
+          tester.view.physicalSize = size;
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          addTearDown(controller.dispose);
+          await controller.refresh();
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: DhruvaTheme.of(ColourModeDto.day, density: density),
+              home: WideScope(
+                child: Scaffold(
+                  body: Align(
+                    alignment: Alignment.bottomCenter,
+                    child: TimeBar(controller: controller, units: w.units),
+                  ),
+                ),
+              ),
+            ),
+          );
+          final sizes = DhruvaSizes.forDensity(density);
+          final slider = find.byKey(const Key('timeSlider'));
+          final box = tester.getRect(slider);
+          final line = wide
+              ? sizes.timeBarButton / 2
+              : sizes.timeBarButton * 0.36;
+          expect(
+            find.descendant(of: slider, matching: find.byType(CustomPaint)),
+            paints..line(p1: Offset(0, line), p2: Offset(box.width, line)),
+          );
+          for (final k in ['timeBarPrevious', 'timeBarNext', 'timeBarPlay']) {
+            final button = tester.getRect(find.byKey(Key(k)));
+            expect(button.height, sizes.timeBarButton);
+            // Wide: on the line. A phone: as before.
+            expect(
+              button.center.dy - box.top,
+              closeTo(wide ? line : sizes.timeBarButton / 2, 0.5),
+              reason: k,
+            );
+          }
+          if (!wide) expect(box.height, sizes.timeBarButton);
+        });
+      }
+    }
+
     eachVariant('buttons_meet_tap_floor_in_both_sizes', (tester, v) async {
       await pumpBar(tester, v);
       controller.seek(w.nowMs + 12 * w.hourMs);
@@ -411,7 +470,7 @@ void main() {
         Size(1000, 600),
         Size(640, 360),
       ]) {
-        testWidgets('edit_keeps_the_bar_and_stops_play '
+        testWidgets('edit_hides_the_bar_and_stops_play '
             '[${density.name} ${size.width.toInt()}x${size.height.toInt()}]', (
           tester,
         ) async {
@@ -445,11 +504,10 @@ void main() {
           await tester.pump(const Duration(seconds: 2));
           expect(api.chartTimeMs, at);
           expect(find.byIcon(Icons.pause), findsNothing);
-          // The bar still says not now, with Now, and the edit bar is
-          // whole on the screen with it.
-          expect(find.byKey(const Key('timeBar')), findsOneWidget);
+          // The bar is away; the edit bar says not now, and is whole on
+          // the screen.
+          expect(find.byKey(const Key('timeBar')), findsNothing);
           expect(find.textContaining('not now'), findsOneWidget);
-          expect(find.byKey(const Key('timeBarNow')), findsOneWidget);
           final screen = Offset.zero & size;
           for (final k in const ['doneButton', 'cancelEditButton']) {
             final r = tester.getRect(find.byKey(Key(k)));
@@ -780,7 +838,7 @@ void main() {
       expect(arrow, findsOneWidget);
       await tester.tap(line);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('pluginPanelSheet')), findsOneWidget);
+      expect(_pluginPanel, findsOneWidget);
     });
 
     eachVariant('with data there is no line', (tester, v) async {

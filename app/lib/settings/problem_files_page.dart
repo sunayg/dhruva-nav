@@ -20,7 +20,10 @@ List<ChartErrorDto> problemsOf(EngineApi api, {required bool android}) {
       : const <String>{};
   return [
     for (final e in api.chartErrors())
-      if (!(e.noAccess && rows.contains(normPath(e.path)))) e,
+      // A cancelled chart is left out on purpose: its folder says so.
+      if (e.kind != ChartProblemDto.cancelled &&
+          !(e.noAccess && rows.contains(normPath(e.path))))
+        e,
   ];
 }
 
@@ -38,10 +41,6 @@ const _groups = <ChartProblemDto, (String, String)>{
   ChartProblemDto.unsupported: (
     'Not supported',
     'Not shown: Dhruva can’t read this kind.',
-  ),
-  ChartProblemDto.cancelled: (
-    'Withdrawn',
-    'Not shown: cancelled by the maker. Get the new ones.',
   ),
   ChartProblemDto.updateIgnored: (
     'Update not used',
@@ -133,7 +132,7 @@ class _ProblemFilesPageState extends State<ProblemFilesPage> {
     final theme = Theme.of(context);
     final colours = theme.extension<DhruvaColors>();
     final text = theme.textTheme;
-    final side = EdgeInsets.symmetric(horizontal: sizes.pagePad + 8);
+    final side = EdgeInsets.symmetric(horizontal: sizes.pagePad);
     final byKind = <ChartProblemDto, List<ChartErrorDto>>{};
     for (final e in _problems) {
       final kind = e.noAccess ? ChartProblemDto.noAccess : e.kind;
@@ -157,7 +156,10 @@ class _ProblemFilesPageState extends State<ProblemFilesPage> {
                   SliverPadding(
                     padding: side.add(EdgeInsets.only(top: sizes.gap)),
                     sliver: SliverToBoxAdapter(
-                      child: Text('No problems found.', style: text.bodyLarge),
+                      child: Text(
+                        'No problems found.',
+                        style: sizes.rowDetail(text),
+                      ),
                     ),
                   ),
                 for (final MapEntry(:key, value: (title, what))
@@ -167,13 +169,8 @@ class _ProblemFilesPageState extends State<ProblemFilesPage> {
                       padding: side.add(EdgeInsets.only(top: sizes.sectionGap)),
                       sliver: SliverList.list(
                         children: [
-                          Text(
-                            title,
-                            style: text.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w800,
-                            ),
-                          ),
-                          Text(what, style: text.bodyLarge),
+                          Text(title, style: sizes.sectionTitle(text)),
+                          Text(what, style: sizes.rowDetail(text)),
                         ],
                       ),
                     ),
@@ -217,7 +214,7 @@ class _ProblemFilesPageState extends State<ProblemFilesPage> {
                               e.path.isEmpty
                                   ? e.message
                                   : '${e.path}\n${e.message}',
-                              style: text.bodyMedium,
+                              style: sizes.rowDetail(text),
                             ),
                           );
                         },
@@ -248,7 +245,7 @@ class _ProblemFilesPageState extends State<ProblemFilesPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (_reading)
-                    Text('Reading charts…', style: text.titleMedium),
+                    Text('Reading charts…', style: sizes.rowDetail(text)),
                   SizedBox(height: sizes.gapSmall),
                   // Night has no filled buttons but MOB.
                   (colours?.filledButtons ?? true)

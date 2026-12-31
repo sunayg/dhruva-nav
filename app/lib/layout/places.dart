@@ -9,7 +9,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
+import 'chart_panel.dart';
 import 'sidebar.dart';
+import 'wide.dart';
 
 /// A place's route. Remembers what built it, so that when the window
 /// crosses the width cut-off the same place can be opened on the other side.
@@ -17,11 +19,14 @@ class PlaceRoute<T> extends MaterialPageRoute<T> {
   PlaceRoute({
     required this.place,
     this.sheet = false,
+    bool ownHeader = false,
     bool bodyScrolls = false,
     String? title,
     this.instant = false,
   }) : super(
-         builder: sheet
+         builder: sheet && ownHeader
+             ? (c) => Material(color: Colors.transparent, child: place(c))
+             : sheet
              ? (c) => SidebarSheetFrame(
                  title: title,
                  bodyScrolls: bodyScrolls,
@@ -205,6 +210,7 @@ Future<T?>? openSheetInSidebar<T>(
   WidgetBuilder builder, {
   String? title,
   bool bodyScrolls = false,
+  bool ownHeader = false,
 }) {
   final side = _sidebarFor(context);
   if (side == null) return null;
@@ -214,8 +220,52 @@ Future<T?>? openSheetInSidebar<T>(
       sheet: true,
       title: title,
       bodyScrolls: bodyScrolls,
+      ownHeader: ownHeader,
     ),
   );
+}
+
+/// The panel over the live chart, for the chart page below it: sheets opened
+/// from there on a narrow window go in it (see [openSheetInChartPanel]).
+class ChartPanelHost extends InheritedWidget {
+  const ChartPanelHost({
+    super.key,
+    required this.controller,
+    required super.child,
+  });
+
+  final ChartPanelController controller;
+
+  @override
+  bool updateShouldNotify(ChartPanelHost old) => controller != old.controller;
+}
+
+/// Opens a sheet's content in the panel over the chart; null (and nothing
+/// opened) when a sheet from [context] is not for it. From the chart page it
+/// takes the panel; from a page of the panel it goes on top.
+Future<T?>? openSheetInChartPanel<T>(
+  BuildContext context,
+  WidgetBuilder builder, {
+  String? title,
+  bool bodyScrolls = false,
+  bool ownHeader = false,
+  double sideWidth = 0,
+}) {
+  if (isWide(context)) return null;
+  final entry = ChartPanelEntry<T>(
+    builder: builder,
+    title: title,
+    bodyScrolls: bodyScrolls,
+    ownHeader: ownHeader,
+    sideWidth: sideWidth,
+  );
+  final inside = ChartPanelScope.maybeOf(context);
+  if (inside != null) return inside.controller.open(entry, over: true);
+  final host = context.getInheritedWidgetOfExactType<ChartPanelHost>();
+  if (host == null) return null;
+  final route = ModalRoute.of(context);
+  if (route == null || !route.isFirst || !route.isCurrent) return null;
+  return host.controller.open(entry);
 }
 
 /// The ‹ header over a sheet's content in the sidebar, with its title.

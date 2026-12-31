@@ -29,7 +29,11 @@ class MapButtons extends StatelessWidget {
     required this.onMob,
     this.placing = false,
     this.lift = 0,
+    this.showMob = true,
   });
+
+  /// False while the panel over the chart carries MOB in its header.
+  final bool showMob;
 
   /// A MOB mark is being placed by hand: the other buttons step aside, and
   /// MOB stays where it was.
@@ -295,8 +299,7 @@ class MapButtons extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.end,
           children: [
-            mob,
-            SizedBox(height: spacing),
+            if (showMob) ...[mob, SizedBox(height: spacing)],
             Flexible(
               child: _ScrollColumn(spacing: spacing, children: rest),
             ),
@@ -306,7 +309,10 @@ class MapButtons extends StatelessWidget {
     }
     return Align(
       alignment: Alignment.bottomRight,
-      child: column(sizes.isCompact ? gap : spacing, [mob, ...rest]),
+      child: column(sizes.isCompact ? gap : spacing, [
+        if (showMob) mob,
+        ...rest,
+      ]),
     );
   }
 }

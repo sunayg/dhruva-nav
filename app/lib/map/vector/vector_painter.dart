@@ -368,7 +368,7 @@ class _Text extends _Op {
     if (p != null && identical(_colours, style.colours)) return p;
     dispose();
     final outline = style.textOutline;
-    if (outline != null) {
+    if (outline != null && !style.textPlates) {
       _under = _build(
         ui.TextStyle(
           foreground: Paint()
@@ -387,7 +387,10 @@ class _Text extends _Op {
       ui.TextStyle(
         color: style.colour(item.colour),
         fontFamily: kChartFontFamily,
-        fontSize: item.sizePx,
+        fontSize: style.textPlates
+            ? item.sizePx * _plateTextScale
+            : item.sizePx,
+        fontWeight: style.textPlates ? ui.FontWeight.w700 : null,
         fontFeatures: const [ui.FontFeature.disable('kern')],
       ),
     );
@@ -418,6 +421,12 @@ class _Text extends _Op {
 
 /// The outline of a field's text, on each side (the wind look design §3).
 const _outlinePx = 1.3;
+
+/// A text on a label (see [VectorStyle.textPlates]): how much larger it is,
+/// and the label's edge around it.
+const _plateTextScale = 7 / 6;
+const _plateX = 4.0;
+const _plateY = 1.0;
 
 /// Paints the visible tiles: first every tile's areas and lines, each
 /// clipped to its tile, then every tile's symbols and text, unclipped by
@@ -926,7 +935,7 @@ class VectorPainter extends CustomPainter {
     final x = ax + it.offsetX, y = ay + it.offsetY;
     // Far off screen: no paragraph is made for it. A glyph is at most
     // about one em wide.
-    final reach = it.sizePx * (it.text.length + 1);
+    final reach = it.sizePx * (it.text.length + 1) * _plateTextScale;
     if (x + reach < 0 ||
         x - reach > size.width ||
         y + reach < 0 ||
@@ -952,8 +961,18 @@ class VectorPainter extends CustomPainter {
       return;
     }
     // Ruling R33: a text over one already drawn this frame is left out.
-    if (_overlapsText(left, top, left + w, top + h)) return;
-    _addText(left, top, left + w, top + h);
+    final plate = style.textPlates ? style.textOutline : null;
+    final px = plate == null ? 0.0 : _plateX,
+        py = plate == null ? 0.0 : _plateY;
+    final (l, t, r, b) = (left - px, top - py, left + w + px, top + h + py);
+    if (_overlapsText(l, t, r, b)) return;
+    _addText(l, t, r, b);
+    if (plate != null) {
+      canvas.drawRRect(
+        RRect.fromLTRBR(l, t, r, b, const Radius.circular(4)),
+        Paint()..color = style.colour(plate),
+      );
+    }
     if (op.under case final under?) {
       canvas.drawParagraph(under, Offset(left, top));
     }

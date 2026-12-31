@@ -313,6 +313,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
       api: _api,
       controller: _deps.chartImport!,
       request: request,
+      onProblemFiles: _openProblemFiles,
     ),
   );
 
@@ -341,6 +342,9 @@ class _MyChartsPageState extends State<MyChartsPage> {
     await openPlace<void>(context, (_) => page());
     if (mounted) await _load();
   }
+
+  void _openProblemFiles() =>
+      unawaited(_open(() => ProblemFilesPage(deps: _deps)));
 
   void _getCharts() => openGetCharts(
     context,
@@ -377,7 +381,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
     final text = theme.textTheme;
     final sizes = DhruvaSizes.of(context);
     final warning = theme.extension<DhruvaColors>()?.warning;
-    final side = EdgeInsets.symmetric(horizontal: sizes.pagePad + 8);
+    final side = EdgeInsets.symmetric(horizontal: sizes.pagePad);
     final downloads = _deps.downloads;
     final charts = _sets.any((s) => s.charts.isNotEmpty);
     final importLine = _importLine();
@@ -399,7 +403,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
                 child: Text(
                   'No charts yet. The world map is too rough to sail by.',
                   key: const Key('noChartsText'),
-                  style: text.bodyLarge,
+                  style: sizes.rowDetail(text),
                 ),
               ),
             Padding(
@@ -464,6 +468,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
                   () => ChartImportProgressScreen(
                     api: _api,
                     controller: _deps.chartImport!,
+                    onProblemFiles: _openProblemFiles,
                   ),
                 ),
                 child: ConstrainedBox(
@@ -472,7 +477,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
                     padding: side,
                     child: Align(
                       alignment: Alignment.centerLeft,
-                      child: Text(importLine, style: text.titleMedium),
+                      child: Text(importLine, style: sizes.rowTitle(text)),
                     ),
                   ),
                 ),
@@ -483,7 +488,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
                 child: Text(
                   'Reading charts…',
                   key: const Key('readingCharts'),
-                  style: text.bodyLarge,
+                  style: sizes.rowDetail(text),
                 ),
               ),
             if (_problems > 0)
@@ -494,7 +499,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
                     ? '1 problem file'
                     : '$_problems problem files',
                 line: const Text('Your other charts work'),
-                onTap: () => _open(() => ProblemFilesPage(deps: _deps)),
+                onTap: _openProblemFiles,
               ),
             if (rows) ...[
               UpdatesSection(
@@ -542,18 +547,15 @@ class _MyChartsPageState extends State<MyChartsPage> {
     return Padding(
       key: const Key('chartCredits'),
       padding: EdgeInsets.fromLTRB(
-        sizes.pagePad + 8,
+        sizes.pagePad,
         sizes.sectionGap,
-        sizes.pagePad + 8,
+        sizes.pagePad,
         0,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'Chart credits',
-            style: text.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-          ),
+          Text('Chart credits', style: sizes.sectionTitle(text)),
           for (final line in [
             ..._credits,
             if (_credits.any((c) => c.contains('OpenStreetMap')))
@@ -562,7 +564,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
           ])
             Padding(
               padding: EdgeInsets.only(top: sizes.gapSmall),
-              child: Text(line, style: text.bodySmall),
+              child: Text(line, style: sizes.rowDetail(text)),
             ),
         ],
       ),

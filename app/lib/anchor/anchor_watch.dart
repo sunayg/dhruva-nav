@@ -337,10 +337,21 @@ class AnchorWatch extends ChangeNotifier {
     return switch (state.kind) {
       AnchorStateKind.disarmed => 'Anchor watch off',
       _ when state.distanceM == null => 'Waiting for GPS…',
-      _ =>
-        'Watching — boat ${_metres(state.distanceM)} from anchor'
-            '${_bearing(state.bearingDeg)}',
+      _ => _watchingLine(),
     };
+  }
+
+  /// On the anchor itself there is no direction to it.
+  String _watchingLine() {
+    final distance = _metres(state.distanceM);
+    final bearing = distance == '0 m' ? '' : _bearing(state.bearingDeg);
+    return 'Watching — boat $distance from anchor$bearing';
+  }
+
+  /// The distance as a figure: "12 m", or "—" before the first good fix.
+  String get distanceText {
+    final m = state.distanceM;
+    return m == null || !m.isFinite ? '—' : _metres(m);
   }
 
   /// Subscribe to engine events FIRST, then read the state (there is no

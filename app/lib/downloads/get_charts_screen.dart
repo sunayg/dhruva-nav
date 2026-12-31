@@ -20,6 +20,8 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../layout/sidebar.dart';
+import '../layout/wide.dart';
+import '../mob/mob_scope.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
@@ -250,6 +252,11 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   final _installed = <String>{};
   final _search = TextEditingController();
   final _scroll = ScrollController();
+  final _searchFocus = FocusNode();
+
+  /// The search field moves between the page and its low-screen layout: the
+  /// same element, so its text, cursor and keyboard stay.
+  final _searchKey = GlobalKey();
 
   /// The text the places were last asked for.
   String _asked = '';
@@ -281,6 +288,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     super.initState();
     _openedOn; // Read now, before the chart moves on.
     widget.controller.addListener(_changed);
+    _searchFocus.addListener(_focusMoved);
     widget.view?.addListener(_viewMoved);
     unawaited(widget.controller.load());
     unawaited(_loadLocal());
@@ -324,6 +332,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     _ownMode?.dispose();
     _search.dispose();
     _scroll.dispose();
+    _searchFocus.dispose();
     if (_counted) {
       _live--;
       final report = widget.onOutlines;
@@ -335,6 +344,10 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       }
     }
     super.dispose();
+  }
+
+  void _focusMoved() {
+    if (mounted) setState(() {});
   }
 
   void _viewMoved() {
@@ -531,9 +544,14 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       MediaQuery.sizeOf(context).height * 0.3,
     ].reduce((a, b) => a < b ? a : b);
 
+    // Typing with little room above the keyboard: the field, Back and MOB
+    // share a row and the results start right under it.
+    final low = !_side && _searchFocus.hasFocus && isLowFree(context);
+
     return DhruvaPage(
       api: widget.api,
       title: 'Get charts',
+      bare: low,
       // The width of the map, so the first frame lists what it will show.
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -550,7 +568,13 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
               Size(constraints.maxWidth, mapHeight),
             );
           }
-          return _body(context, view, found, mapHeight);
+          return _body(
+            context,
+            view,
+            found,
+            mapHeight,
+            low ? constraints.maxHeight : null,
+          );
         },
       ),
     );
@@ -561,6 +585,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     LatLngBounds view,
     _Found? found,
     double mapHeight,
+    double? lowRoom,
   ) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
@@ -575,18 +600,17 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
         horizontal: sizes.pagePad,
         vertical: sizes.gap,
       ),
-      child: Text(text, key: key, style: theme.textTheme.bodyLarge),
+      child: Text(text, key: key, style: sizes.rowDetail(theme.textTheme)),
     );
-    final bold = theme.textTheme.titleSmall?.copyWith(
-      fontWeight: FontWeight.w800,
-    );
+    final bold = sizes.sectionTitle(theme.textTheme);
     Widget heading(String text) => Padding(
       padding: EdgeInsets.fromLTRB(sizes.pagePad, sizes.gap, sizes.pagePad, 0),
       child: Text(text, style: bold),
     );
-    Widget row(ChartRegion r) {
+    Widget row(ChartRegion r, {bool tight = false}) {
       final job = _activeOf(r);
       return _RegionTile(
+        tight: tight,
         key: Key('region_${r.key}'),
         region: r,
         onDevice: _onDevice(r),
@@ -601,30 +625,35 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     ];
 
     /// The title of the mode, a quiet line under it and the other mode.
-    Widget header(
-      String title,
-      Key? lineKey,
-      String? line,
-      Widget other,
-    ) => Padding(
-      padding: EdgeInsets.fromLTRB(sizes.pagePad, sizes.gap, sizes.pagePad, 0),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: bold),
-                if (line != null)
-                  Text(line, key: lineKey, style: theme.textTheme.bodyMedium),
-              ],
-            ),
+    Widget header(String title, Key? lineKey, String? line, Widget other) =>
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            sizes.pagePad,
+            sizes.gap,
+            sizes.pagePad,
+            0,
           ),
-          SizedBox(width: sizes.gapSmall),
-          other,
-        ],
-      ),
-    );
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: bold),
+                    if (line != null)
+                      Text(
+                        line,
+                        key: lineKey,
+                        style: sizes.rowDetail(theme.textTheme),
+                      ),
+                  ],
+                ),
+              ),
+              SizedBox(width: sizes.gapSmall),
+              other,
+            ],
+          ),
+        );
     Widget modeButton(Key key, String text, {required bool all}) => TextButton(
       key: key,
       style: TextButton.styleFrom(
@@ -789,10 +818,43 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           child: Text(
             _refreshNote!,
             key: const Key('refreshNote'),
-            style: theme.textTheme.bodyMedium,
+            style: sizes.rowDetail(theme.textTheme),
           ),
         ),
     ];
+
+    final field = KeyedSubtree(
+      key: _searchKey,
+      child: TextField(
+        key: const Key('searchPlace'),
+        focusNode: _searchFocus,
+        controller: _search,
+        onChanged: (_) {
+          unawaited(_askPlaces());
+          setState(() {});
+        },
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          hintText: 'Search a place',
+          prefixIcon: const Icon(Icons.search),
+          // Every bit of height counts over a keyboard.
+          isDense: lowRoom != null,
+          contentPadding: lowRoom == null
+              ? null
+              : EdgeInsets.all(sizes.gapSmall),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(sizes.noticeRadius),
+          ),
+          constraints: BoxConstraints(minHeight: sizes.button),
+        ),
+      ),
+    );
+    if (lowRoom != null) {
+      return _lowBody(context, lowRoom, field, [
+        for (final r in rows) row(r, tight: true),
+        if (rows.isEmpty) ...listed,
+      ]);
+    }
 
     final top = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -804,23 +866,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
             sizes.pagePad,
             sizes.gapSmall,
           ),
-          child: TextField(
-            key: const Key('searchPlace'),
-            controller: _search,
-            onChanged: (_) {
-              unawaited(_askPlaces());
-              setState(() {});
-            },
-            textInputAction: TextInputAction.search,
-            decoration: InputDecoration(
-              hintText: 'Search a place',
-              prefixIcon: const Icon(Icons.search),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(sizes.noticeRadius),
-              ),
-              constraints: BoxConstraints(minHeight: sizes.button),
-            ),
-          ),
+          child: field,
         ),
         // A search is over all places, so the map would only be in the way.
         if (!_side && found == null)
@@ -851,6 +897,56 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     );
   }
 
+  /// Back, the search field and MOB in one row, the [results] under it; or
+  /// beside the field where not one row of them fits below.
+  Widget _lowBody(
+    BuildContext context,
+    double room,
+    Widget field,
+    List<Widget> results,
+  ) {
+    final sizes = DhruvaSizes.of(context);
+    final text = MediaQuery.textScalerOf(context);
+    // A tight row and the dense field, at this text size.
+    final line = math.max(sizes.tapFloor, text.scale(16) * 1.5);
+    final header = [
+      sizes.mobButton,
+      sizes.button,
+      text.scale(16) * 1.5 + 2 * sizes.gapSmall,
+    ].reduce(math.max);
+    final beside = room - header < line;
+    final list = ListView(
+      key: const Key('lowResults'),
+      padding: EdgeInsets.zero,
+      children: results,
+    );
+    final top = Row(
+      crossAxisAlignment: beside
+          ? CrossAxisAlignment.stretch
+          : CrossAxisAlignment.center,
+      children: [
+        const Center(widthFactor: 1, heightFactor: 1, child: PageBackButton()),
+        Expanded(child: Center(heightFactor: 1, child: field)),
+        if (beside) Expanded(child: list) else SizedBox(width: sizes.gapSmall),
+        const Align(
+          alignment: Alignment.topCenter,
+          widthFactor: 1,
+          heightFactor: 1,
+          child: MobHeaderButton(),
+        ),
+        SizedBox(width: sizes.pageHeaderPad),
+      ],
+    );
+    if (beside) return top;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        top,
+        Expanded(child: list),
+      ],
+    );
+  }
+
   /// The list's date and "Refresh".
   Widget _foot(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
@@ -869,7 +965,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
                 : Text(
                     'Updated ${formatEdition(date)}',
                     key: const Key('listDate'),
-                    style: theme.textTheme.bodyMedium,
+                    style: sizes.rowDetail(theme.textTheme),
                   ),
           ),
           TextButton(
@@ -913,9 +1009,12 @@ class _PlaceRow extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(place.name, style: theme.textTheme.titleMedium),
+                    Text(place.name, style: sizes.rowTitle(theme.textTheme)),
                     if (place.within.isNotEmpty)
-                      Text(place.within, style: theme.textTheme.bodyMedium),
+                      Text(
+                        place.within,
+                        style: sizes.rowDetail(theme.textTheme),
+                      ),
                   ],
                 ),
               ),
@@ -939,7 +1038,11 @@ class _RegionTile extends StatelessWidget {
     required this.job,
     required this.metered,
     required this.onTap,
+    this.tight = false,
   });
+
+  /// One line, for the little room above a keyboard.
+  final bool tight;
 
   final ChartRegion region;
   final bool onDevice;
@@ -955,7 +1058,6 @@ class _RegionTile extends StatelessWidget {
     final theme = Theme.of(context);
     final warning =
         theme.extension<DhruvaColors>()?.warning ?? theme.colorScheme.error;
-    final source = region.source;
     final j = job;
     final status = j != null
         ? _short(j)
@@ -966,60 +1068,91 @@ class _RegionTile extends StatelessWidget {
       key: Key('rowName_${region.key}'),
       onTap: onTap,
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: sizes.tile),
+        constraints: BoxConstraints(
+          minHeight: tight ? sizes.tapFloor : sizes.tile,
+        ),
         child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: sizes.pagePad,
-            vertical: sizes.rowPadV,
+            vertical: tight ? 0 : sizes.rowPadV,
           ),
           child: LayoutBuilder(
-            builder: (context, room) => Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(region.title, style: theme.textTheme.titleMedium),
-                      Text(
-                        source.planningOnly
-                            ? 'Planning only'
-                            : sourceLine(source),
-                        style: theme.textTheme.bodyMedium,
+            builder: (context, room) {
+              // A tight narrow column has room for the name only.
+              final nameOnly = tight && room.maxWidth < sizes.chartCardRowWidth;
+              return Row(
+                children: [
+                  Expanded(child: _names(context, nameOnly: nameOnly)),
+                  SizedBox(width: sizes.gap),
+                  if (!nameOnly)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: room.maxWidth * 0.4,
                       ),
-                    ],
-                  ),
-                ),
-                SizedBox(width: sizes.gap),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: room.maxWidth * 0.4),
-                  child: status == null
-                      ? Text(
-                          formatBytes(region.bytes.toInt()),
-                          textAlign: TextAlign.end,
-                          style: theme.textTheme.bodyMedium,
-                        )
-                      : Text(
-                          status,
-                          key: Key('rowStatus_${region.key}'),
-                          textAlign: TextAlign.end,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: j != null && jobInTrouble(j)
-                                ? warning
-                                : null,
-                          ),
-                        ),
-                ),
-                if (j == null && onDevice)
-                  Icon(Icons.check, size: sizes.icon)
-                else
-                  Icon(Icons.chevron_right, size: sizes.icon),
-              ],
-            ),
+                      child: status == null
+                          ? Text(
+                              formatBytes(region.bytes.toInt()),
+                              textAlign: TextAlign.end,
+                              style: sizes.rowDetail(theme.textTheme),
+                            )
+                          : Text(
+                              status,
+                              key: Key('rowStatus_${region.key}'),
+                              textAlign: TextAlign.end,
+                              style: sizes
+                                  .rowDetail(theme.textTheme)
+                                  ?.copyWith(
+                                    color: j != null && jobInTrouble(j)
+                                        ? warning
+                                        : null,
+                                  ),
+                            ),
+                    ),
+                  if (j == null && onDevice)
+                    Icon(Icons.check, size: sizes.icon)
+                  else
+                    Icon(Icons.chevron_right, size: sizes.icon),
+                ],
+              );
+            },
           ),
         ),
       ),
     );
+  }
+
+  /// The pack's name and who makes it: two lines, or one when [tight].
+  Widget _names(BuildContext context, {required bool nameOnly}) {
+    final sizes = DhruvaSizes.of(context);
+    final text = Theme.of(context).textTheme;
+    final maxLines = tight ? 1 : null;
+    final overflow = tight ? TextOverflow.ellipsis : null;
+    final title = Text(
+      region.title,
+      maxLines: maxLines,
+      overflow: overflow,
+      style: tight ? text.titleMedium : sizes.rowTitle(text),
+    );
+    if (nameOnly) return title;
+    final by = Text(
+      region.source.planningOnly ? 'Planning only' : sourceLine(region.source),
+      maxLines: maxLines,
+      overflow: overflow,
+      style: sizes.rowDetail(text),
+    );
+    return tight
+        ? Row(
+            children: [
+              Flexible(child: title),
+              SizedBox(width: sizes.gap),
+              Flexible(child: by),
+            ],
+          )
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [title, by],
+          );
   }
 
   /// The job in a few words.

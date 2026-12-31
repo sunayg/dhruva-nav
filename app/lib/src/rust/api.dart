@@ -84,6 +84,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The chart folders in the order they draw, top first.
   List<String> chartFolderOrder();
 
+  /// The place of each chart of `folder` that has one, by the chart's
+  /// path. Not sync: looking places up takes a moment.
+  Future<Map<String, String>> chartPlaces({required String folder});
+
   /// The chart sources: a newer list saved by "Refresh list", else the
   /// built-in one. No network.
   Future<List<SourceDto>> chartSources();
@@ -359,6 +363,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required List<SourceEntryDto> entries,
   });
 
+  /// What import `id` gave; `None` unless it is the latest import that
+  /// was moved into place.
+  ImportReportDto? importReport({required String id});
+
   /// Plan the rest of the stopped import `id` from a new listing of its
   /// source. Files already copied (same size and time) are `done`; files
   /// the listing no longer has are left out. Start it with
@@ -601,6 +609,11 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The jobs people started in plugin panels, at most one a plugin: those
   /// that wait or run first, then the newest.
   List<PluginJobDto> pluginJobs();
+
+  /// The box round what `plugin` has drawn in `layer`; `west > east`
+  /// crosses 180 degrees. None for a layer that is empty, unknown,
+  /// switched off or not drawn.
+  BoundsDto? pluginLayerBounds({required String plugin, required String layer});
 
   /// One tile of a plugin layer as a draw list whose colour ids index
   /// `plugin_palette`; none when the tile has nothing, the layer is off,
@@ -1937,6 +1950,10 @@ class DoneCountsDto {
   /// Files in the archive that are not chart files.
   final BigInt skipped;
 
+  /// The names of the cells their producer has cancelled: left out, and
+  /// in neither count above.
+  final List<String> cancelled;
+
   /// Files the scan could not read.
   final BigInt unreadable;
 
@@ -1949,6 +1966,7 @@ class DoneCountsDto {
   const DoneCountsDto({
     required this.added,
     required this.skipped,
+    required this.cancelled,
     required this.unreadable,
     required this.unreadableFiles,
     required this.bytes,
@@ -1958,6 +1976,7 @@ class DoneCountsDto {
   int get hashCode =>
       added.hashCode ^
       skipped.hashCode ^
+      cancelled.hashCode ^
       unreadable.hashCode ^
       unreadableFiles.hashCode ^
       bytes.hashCode;
@@ -1969,6 +1988,7 @@ class DoneCountsDto {
           runtimeType == other.runtimeType &&
           added == other.added &&
           skipped == other.skipped &&
+          cancelled == other.cancelled &&
           unreadable == other.unreadable &&
           unreadableFiles == other.unreadableFiles &&
           bytes == other.bytes;
@@ -3139,6 +3159,45 @@ class ImportProgressDto {
           id == other.id &&
           bytesDone == other.bytesDone &&
           bytesTotal == other.bytesTotal;
+}
+
+/// What an import gave, for its end page (see `Engine::import_report`).
+class ImportReportDto {
+  /// Charts this import added or changed.
+  final int charts;
+
+  /// Imported files that can't be read.
+  final int unreadable;
+
+  /// The file name of the first of them.
+  final String? firstUnreadable;
+
+  /// Imported charts their maker has withdrawn.
+  final int cancelled;
+
+  const ImportReportDto({
+    required this.charts,
+    required this.unreadable,
+    this.firstUnreadable,
+    required this.cancelled,
+  });
+
+  @override
+  int get hashCode =>
+      charts.hashCode ^
+      unreadable.hashCode ^
+      firstUnreadable.hashCode ^
+      cancelled.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImportReportDto &&
+          runtimeType == other.runtimeType &&
+          charts == other.charts &&
+          unreadable == other.unreadable &&
+          firstUnreadable == other.firstUnreadable &&
+          cancelled == other.cancelled;
 }
 
 /// The import that is running now or waits to resume. One at a time.

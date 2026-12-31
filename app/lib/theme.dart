@@ -221,6 +221,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.smallButton,
     required this.bigButton,
     required this.shortScreen,
+    required this.lowFreeHeight,
     required this.stripMin,
     required this.bannerMin,
     required this.stripTextMax,
@@ -232,11 +233,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.treeIndent,
     required this.chartListItem,
     required this.sheetRow,
+    required this.sheetWidth,
     required this.draftMarker,
     required this.mapButtonGap,
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
-    required this.viewAreaSheetFraction,
     required this.chartCardMaxWidth,
     required this.chartCardRowWidth,
     required this.chartCardMinWidth,
@@ -266,13 +267,18 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mobArrowSounding,
     required this.mobArrowLarge,
     required this.mobFigure,
+    required this.mobDrawingFloor,
+    required this.mobFiguresWidth,
     required this.mobStripMaxHeight,
     required this.tideMarker,
     required this.tideGraphHeight,
+    required this.tideGraphMin,
+    required this.tideGraphShare,
     required this.tideEventText,
     required this.tideNowText,
     required this.tideNowUnit,
     required this.tidePanelWidth,
+    required this.tideColumnsMin,
     required this.pagePad,
     required this.sectionGap,
     required this.noticePad,
@@ -313,6 +319,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.dashOff,
     required this.editCancelWidth,
     required this.editDoneWidth,
+    required this.editSideWidth,
     required this.editTextMaxScreenFraction,
     required this.legendSwatchGap,
     required this.legendBarWidth,
@@ -334,9 +341,16 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.anchorDrawingMin,
     required this.anchorColumnsMin,
     required this.anchorPickBeside,
+    required this.choiceColumn,
     required this.anchorText,
     required this.anchorSmallText,
     required this.soundStripMin,
+    required this.sliderThumbRadius,
+    required this.chartPanelMinWidth,
+    required this.chartPanelTopGap,
+    required this.chartPanelGrip,
+    required this.stripBesideMin,
+    required this.chartLeastHeight,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -350,6 +364,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     smallButton: 48,
     bigButton: 64,
     shortScreen: 480,
+    lowFreeHeight: 320,
     stripMin: 56,
     bannerMin: 48,
     stripTextMax: 220,
@@ -361,11 +376,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 24,
     chartListItem: 96,
     sheetRow: 56,
+    sheetWidth: 640,
     draftMarker: 16,
     mapButtonGap: 16,
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
-    viewAreaSheetFraction: 0.5,
     chartCardMaxWidth: 440,
     chartCardRowWidth: 360,
     chartCardMinWidth: 160,
@@ -395,13 +410,18 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobArrowSounding: 112,
     mobArrowLarge: 320,
     mobFigure: 48,
+    mobDrawingFloor: 64,
+    mobFiguresWidth: 300,
     mobStripMaxHeight: 280,
     tideMarker: 48,
     tideGraphHeight: 220,
+    tideGraphMin: 120,
+    tideGraphShare: 0.22,
     tideEventText: 22,
     tideNowText: 46,
     tideNowUnit: 20,
     tidePanelWidth: 420,
+    tideColumnsMin: 480,
     pagePad: 16,
     sectionGap: 24,
     noticePad: 16,
@@ -428,7 +448,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 560,
     sideChartMin: 280,
     sideChartFloor: 160,
-    sidebarShortBelow: 560,
+    sidebarShortBelow: 360,
     instrumentFloor: 80,
     followLineWidth: 360,
     panelWidth: 420,
@@ -442,6 +462,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     dashOff: 8,
     editCancelWidth: 110,
     editDoneWidth: 140,
+    editSideWidth: 144,
     editTextMaxScreenFraction: 0.13,
     legendSwatchGap: 4,
     legendBarWidth: 190,
@@ -463,9 +484,16 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorDrawingMin: 96,
     anchorColumnsMin: 600,
     anchorPickBeside: 300,
+    choiceColumn: 480,
     anchorText: 20,
     anchorSmallText: 16,
     soundStripMin: 72,
+    sliderThumbRadius: 10,
+    chartPanelMinWidth: 320,
+    chartPanelTopGap: 44,
+    chartPanelGrip: 24,
+    stripBesideMin: 240,
+    chartLeastHeight: 96,
   );
 
   static const compact = DhruvaSizes._(
@@ -479,6 +507,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     smallButton: 40,
     bigButton: 48,
     shortScreen: 480,
+    lowFreeHeight: 320,
     stripMin: 40,
     bannerMin: 40,
     stripTextMax: 200,
@@ -490,11 +519,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 16,
     chartListItem: 72,
     sheetRow: 44,
+    sheetWidth: 640,
     draftMarker: 12,
     mapButtonGap: 8,
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
-    viewAreaSheetFraction: 0.5,
     chartCardMaxWidth: 400,
     chartCardRowWidth: 320,
     chartCardMinWidth: 140,
@@ -524,13 +553,18 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobArrowSounding: 96,
     mobArrowLarge: 280,
     mobFigure: 40,
+    mobDrawingFloor: 56,
+    mobFiguresWidth: 260,
     mobStripMaxHeight: 200,
     tideMarker: 40,
     tideGraphHeight: 160,
+    tideGraphMin: 120,
+    tideGraphShare: 0.22,
     tideEventText: 16,
     tideNowText: 40,
     tideNowUnit: 18,
     tidePanelWidth: 360,
+    tideColumnsMin: 480,
     pagePad: 12,
     sectionGap: 16,
     noticePad: 12,
@@ -557,7 +591,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 480,
     sideChartMin: 240,
     sideChartFloor: 128,
-    sidebarShortBelow: 480,
+    sidebarShortBelow: 300,
     instrumentFloor: 72,
     followLineWidth: 300,
     panelWidth: 360,
@@ -571,6 +605,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     dashOff: 6,
     editCancelWidth: 110,
     editDoneWidth: 140,
+    editSideWidth: 128,
     editTextMaxScreenFraction: 0.13,
     legendSwatchGap: 4,
     legendBarWidth: 190,
@@ -592,9 +627,16 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorDrawingMin: 96,
     anchorColumnsMin: 600,
     anchorPickBeside: 300,
+    choiceColumn: 480,
     anchorText: 18,
     anchorSmallText: 14,
     soundStripMin: 72,
+    sliderThumbRadius: 10,
+    chartPanelMinWidth: 300,
+    chartPanelTopGap: 32,
+    chartPanelGrip: 20,
+    stripBesideMin: 240,
+    chartLeastHeight: 96,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -628,6 +670,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// puts the place rows first, so they are in view.
   final double shortScreen;
 
+  /// Less height than this left above the keyboard is low (see
+  /// `isLowFree`): a phone on its side, typing.
+  final double lowFreeHeight;
+
   /// Minimum heights of the anchor strip and the GPS-off banner.
   final double stripMin;
   final double bannerMin;
@@ -653,6 +699,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// A row of a choice sheet (the chart sheet).
   final double sheetRow;
 
+  /// The widest a bottom sheet grows, as Material's own.
+  final double sheetWidth;
+
   /// The circle that marks a point of a plugin's draft on the chart.
   final double draftMarker;
 
@@ -667,10 +716,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// screen height, so the strips and the SIMULATOR banner above it stay
   /// in view; a longer list scrolls inside it.
   final double sheetMaxScreenFraction;
-
-  /// How much of the chart the panel that picks an area from the view
-  /// covers.
-  final double viewAreaSheetFraction;
 
   /// The "No charts yet" card on the chart: its widest, the width from which
   /// its words and buttons share a row (grows with the text size), the
@@ -741,6 +786,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// The bearing and distance numbers on the MOB screen.
   final double mobFigure;
 
+  /// The MOB screen's drawing shrinks to make room for the figures; below
+  /// this it is left out and only its words stay. Grows with the text.
+  final double mobDrawingFloor;
+
+  /// The room the MOB figures need to stand beside the drawing, at text 100 %.
+  final double mobFiguresWidth;
+
   /// The tallest the MOB strip grows; more lines scroll inside it, so the
   /// strip never pushes the chart or the MOB button off a short screen.
   final double mobStripMaxHeight;
@@ -749,12 +801,21 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// list's text and the side panel's width.
   final double tideMarker;
   final double tideGraphHeight;
+
+  /// In the panel over the chart the curve takes no more of the screen's
+  /// height than this share, so that some chart stays; never under the least.
+  final double tideGraphMin;
+  final double tideGraphShare;
   final double tideEventText;
 
   /// The height or speed now, large, and its unit, in the tide sheet.
   final double tideNowText;
   final double tideNowUnit;
   final double tidePanelWidth;
+
+  /// The least width of a low tide panel with the value and the curve side
+  /// by side.
+  final double tideColumnsMin;
 
   /// Settings-style pages (Tide data): the page's padding, the gap between
   /// sections, and a notice box's padding, border and corner radius; the
@@ -821,8 +882,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sideChartMin;
   final double sideChartFloor;
 
-  /// A sidebar shorter than this (a tablet on its side) puts Fold beside
-  /// MOB and Centre, to leave the place the room.
+  /// A sidebar shorter than this has no room for Fold at the bottom under
+  /// the place: it goes beside MOB and Centre.
   final double sidebarShortBelow;
 
   /// The least height the instrument strip keeps (its first row of
@@ -860,6 +921,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// minimum widths.
   final double editCancelWidth;
   final double editDoneWidth;
+
+  /// The least width of the route edit bar down the side of a phone on its
+  /// side; longer labels widen it.
+  final double editSideWidth;
 
   /// The most of the screen's height the edit bar's text above those
   /// buttons takes, but never under [bigButton] and [gap]; more (large text) scrolls,
@@ -906,6 +971,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double anchorColumnsMin;
   final double anchorPickBeside;
 
+  /// The widest the column of choices after an anchor alarm grows in a wide
+  /// window.
+  final double choiceColumn;
+
   /// The least height of the "sound may still be on" strip: its Stop is
   /// full size in every size.
   final double soundStripMin;
@@ -913,6 +982,35 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// That screen's lines and buttons, and its smaller words.
   final double anchorText;
   final double anchorSmallText;
+
+  /// A slider's knob, from its middle to its edge: the padding that puts
+  /// the knob on the page's margin at the ends.
+  final double sliderThumbRadius;
+
+  /// The panel over the chart on a narrow window: its least width beside the
+  /// chart, and the chart left above it at its tallest.
+  final double chartPanelMinWidth;
+  final double chartPanelTopGap;
+
+  /// The height of the handle's own strip on an upright phone. A tap or a
+  /// drag on the header under it does the same, so the target is larger.
+  final double chartPanelGrip;
+
+  /// The least width the figures are laid out in beside a side panel. In
+  /// less than this (a very wide panel on a small phone) they keep the whole
+  /// width, and the panel lies over part of them.
+  final double stripBesideMin;
+
+  /// The height of chart that stays in view, where there is room for it,
+  /// under the safety strips on a phone on its side with a panel open. The
+  /// time bar goes first, then all but the first row of the figures.
+  final double chartLeastHeight;
+
+  /// The least a panel beside the chart is wide: its handle, and the fullest
+  /// header's buttons (a plugin page's: Back, ⋯, MOB and Close) with their
+  /// gaps.
+  double get chartPanelHeaderWidth =>
+      4 * tapFloor + pageHeaderPad + 2 * gap + gapSmall + mobButton;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
@@ -924,6 +1022,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   TextStyle? pageTitle(TextTheme t) =>
       isCompact ? t.titleLarge : t.headlineMedium;
+
+  /// The heading over a part of a page: bold, between the page's title and
+  /// a row, the same on every page.
+  TextStyle? sectionTitle(TextTheme t) =>
+      (isCompact ? t.titleMedium?.copyWith(fontSize: 18) : t.headlineSmall)
+          ?.copyWith(fontWeight: FontWeight.w800);
 
   /// The main line of a list row (a chart group, a chart).
   TextStyle? rowTitle(TextTheme t) => isCompact ? t.titleMedium : t.titleLarge;
@@ -1242,6 +1346,23 @@ abstract final class DhruvaTheme {
 /// figures at the right, both large.
 const double mobLargeMinWidth = 700;
 const double mobLargeMinHeight = 600;
+
+/// The most the MOB screen's "Hold 1 s" grows with the text on a phone on
+/// its side, where the foot has little height.
+const double mobSideHintMaxScale = 1.2;
+
+/// The alarm and MOB screens' drawing and figures grow with a large window
+/// (see [alarmScale]): they are at their normal size in a window of this
+/// size, and at most this many times it.
+const double alarmScaleWidth = 850;
+const double alarmScaleHeight = 540;
+const double alarmScaleMost = 2.2;
+
+/// The share of the window's height the grown drawing or arrow may take.
+const double alarmDrawingShare = 0.45;
+
+/// Text scaled beyond this is large: list rows give a name a second line.
+const largeTextScale = 1.3;
 
 /// Below this screen height every safety strip uses compact type and gaps,
 /// so they all fit with room left for the chart.

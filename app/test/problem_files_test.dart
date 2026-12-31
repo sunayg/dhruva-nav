@@ -90,7 +90,6 @@ void main() {
           'you sail by them.',
       'Can’t be read': 'Not shown: damaged. Copy or download them again.',
       'Not supported': 'Not shown: Dhruva can’t read this kind.',
-      'Withdrawn': 'Not shown: cancelled by the maker. Get the new ones.',
       'Update not used':
           'The chart shows, but without this update. Get a new copy.',
       'Not found': 'If they are on a memory card, put the card back in.',
@@ -105,7 +104,10 @@ void main() {
       above = y;
     }
     expect(find.text('unreadable.000'), findsOneWidget);
-    expect(find.text('In Harbour'), findsNWidgets(8));
+    expect(find.text('In Harbour'), findsNWidgets(7));
+    // A cancelled chart is left out, which is no problem.
+    expect(find.text('Withdrawn'), findsNothing);
+    expect(find.text('cancelled.000'), findsNothing);
   });
 
   testWidgets('paths and engine words are only under Details', (tester) async {

@@ -72,6 +72,10 @@ abstract class EngineApi {
   /// Forget a plan that was never started. Never touches a running or a
   /// stopped import.
   Future<void> importAbort(String id);
+
+  /// What import [id] gave; null unless it is the latest import that was
+  /// moved into place.
+  ImportReportDto? importReport(String id);
   Future<List<LibrarySetDto>> librarySets();
   Future<int> removeLibrarySet(String path);
 
@@ -331,6 +335,9 @@ abstract class EngineApi {
     double east,
     int z,
   );
+
+  /// The place of each chart of [folder] that has one, by the chart's path.
+  Future<Map<String, String>> chartPlaces(String folder);
 
   /// Whether any `type=overlay` pack is selected.
   bool overlayPacksOn();
@@ -805,6 +812,11 @@ abstract class EngineApi {
     String? name,
   );
 
+  /// The box round what [plugin] has drawn in [layer]; `west > east`
+  /// crosses 180 degrees. Null for a layer that is empty, unknown, switched
+  /// off or not drawn.
+  BoundsDto? pluginLayerBounds(String plugin, String layer);
+
   /// The row of a plugin's list that a tap at [at] means: the nearest
   /// feature of the layer the list names, within [radiusPx] at [zoom].
   Future<PanelPickDto?> pluginPickAt(
@@ -1017,6 +1029,8 @@ class BridgeEngineApi extends EngineApi {
       (await _engine.importDiscard(id: id)).toInt();
   @override
   Future<void> importAbort(String id) => _engine.importAbort(id: id);
+  @override
+  ImportReportDto? importReport(String id) => _engine.importReport(id: id);
   @override
   Future<List<LibrarySetDto>> librarySets() => _engine.librarySets();
   @override
@@ -1286,6 +1300,9 @@ class BridgeEngineApi extends EngineApi {
     east: east,
     z: z,
   );
+  @override
+  Future<Map<String, String>> chartPlaces(String folder) =>
+      _engine.chartPlaces(folder: folder);
   @override
   bool overlayPacksOn() => _engine.overlayPacksOn();
   @override
@@ -1811,6 +1828,10 @@ class BridgeEngineApi extends EngineApi {
     at: at,
     name: name,
   );
+
+  @override
+  BoundsDto? pluginLayerBounds(String plugin, String layer) =>
+      _engine.pluginLayerBounds(plugin: plugin, layer: layer);
 
   @override
   Future<PanelPickDto?> pluginPickAt(

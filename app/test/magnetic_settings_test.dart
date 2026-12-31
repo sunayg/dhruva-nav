@@ -89,7 +89,7 @@ void main() {
       expect(magneticNote(var_(manual: true)), 'Manual variation');
       expect(
         magneticNote(var_(zone: MagZoneDto.caution)),
-        '⚠ Compass may be unreliable here',
+        'Compass may be unreliable here',
       );
     });
     test('uses_the_model_dates_when_given', () {

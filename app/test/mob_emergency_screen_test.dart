@@ -381,19 +381,19 @@ void main() {
       );
     });
 
-    check('a_phone_is_one_column', (tester) async {
-      await app(tester, view: const Size(360, 640));
-      await show(tester, _state());
-      expect(
-        tester.getRect(find.byKey(const Key('mobArrow'))).bottom,
-        lessThan(tester.getRect(onScreen('247°T')).top),
-      );
-    });
-
     group('real widths ($name)', () {
       setUpAll(_loadRoboto);
 
-      check('clear_is_small_with_hold_beside_it', (tester) async {
+      check('a_phone_is_one_column', (tester) async {
+        await app(tester, view: const Size(360, 640));
+        await show(tester, _state());
+        expect(
+          tester.getRect(find.byKey(const Key('mobArrow'))).bottom,
+          lessThan(tester.getRect(onScreen('247°T')).top),
+        );
+      });
+
+      check('clear_is_beside_chart_with_hold_over_it', (tester) async {
         await app(tester, view: const Size(360, 640));
         await show(tester, _state());
         await tester.ensureVisible(clear);
@@ -401,8 +401,9 @@ void main() {
         final button = tester.getRect(clear);
         final hint = tester.getRect(onScreen('Hold 1 s'));
         expect(button.width, lessThan(200));
-        expect(hint.left, greaterThan(button.right));
-        expect(hint.center.dy, closeTo(button.center.dy, 2));
+        expect(hint.bottom, lessThanOrEqualTo(button.top));
+        expect(hint.center.dx, closeTo(button.center.dx, 2));
+        expect(button.right, lessThan(tester.getRect(chart).left));
       });
 
       check('the_strip_is_one_row_of_numbers_on_a_phone', (tester) async {

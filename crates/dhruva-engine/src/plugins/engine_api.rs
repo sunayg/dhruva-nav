@@ -590,6 +590,22 @@ impl Engine {
             .collect()
     }
 
+    /// The box round what a plugin has drawn in one of its layers, whatever
+    /// the time; `west > east` crosses 180°. `None` for a layer that is
+    /// empty, unknown, switched off or not drawn.
+    pub fn plugin_layer_bounds(&self, plugin: &str, layer: &str) -> Option<dhruva_core::Bounds> {
+        let m = self.plugin_manager()?;
+        let drawn = m.fields().draws(plugin)
+            && m.store()
+                .map(|s| s.layer_pref(plugin, layer))
+                .unwrap_or_default()
+                .on;
+        if !drawn {
+            return None;
+        }
+        m.shared.layers.bounds(plugin, layer)
+    }
+
     /// The person picked a file for a plugin that asked (`PluginEvent::
     /// PickFile`, `req`), or cancelled (`path` is `None`). The engine opens
     /// that one file read-only (never through a link, only a plain file) and

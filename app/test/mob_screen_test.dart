@@ -9,6 +9,7 @@ import 'package:dhruva/anchor/alarm_service.dart' show alarmLimitationShort;
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/layout/wide.dart';
 import 'package:dhruva/map/chart_screen.dart';
 import 'package:dhruva/mob/mob_button.dart';
 import 'package:dhruva/mob/mob_screen.dart';
@@ -411,12 +412,16 @@ void main() {
           expect(screen, findsOneWidget, reason: 'silence keeps the screen');
           expect(api.mob.sounding, isFalse);
           expect(silence, findsNothing, reason: 'Silence has done its job');
-          // Clear MOB is small and away from Chart.
+          // Clear MOB is beside Chart, a gap apart and no bigger than it.
           final s = tester.getRect(chart);
           final c = tester.getRect(clearHold);
           expect(c.height, lessThan(s.height + 1));
-          final apart = math.max(c.top - s.bottom, s.top - c.bottom);
-          expect(apart, greaterThanOrEqualTo(48), reason: '$c vs $s');
+          final sizes = DhruvaSizes.of(tester.element(screen));
+          expect(
+            s.left - c.right,
+            greaterThanOrEqualTo(sizes.gapLarge - 0.01),
+            reason: '$c vs $s',
+          );
           expect(
             c.height,
             greaterThanOrEqualTo(run == _Run.comfortable ? 48 : 40),
@@ -603,29 +608,12 @@ void main() {
           expect(screen, findsNothing);
           expect(find.text('Resume Harbour run?'), findsOneWidget);
           expect(api.mobCalls, ['clearMob']);
-          // Resume is filled, Not now outlined, both as tall.
+          // Resume is filled, Not now outlined, both as tall. Cleared and
+          // silent, the page wears the theme's own colours.
           final yes = find.byKey(const Key('resumeRouteButton'));
           final no = find.byKey(const Key('notNowButton'));
-          Color bg(Finder f) => tester
-              .widget<FilledButton>(f)
-              .style!
-              .backgroundColor!
-              .resolve({})!;
-          final theme = Theme.of(tester.element(yes));
-          final colors = theme.extension<DhruvaColors>()!;
-          expect(bg(yes), colors.alarmSilenceBackground);
-          expect(bg(no), colors.alarmBackground);
-          expect(bg(yes), isNot(bg(no)));
-          final side = tester
-              .widget<FilledButton>(no)
-              .style!
-              .side!
-              .resolve({})!;
-          expect(side.color, colors.alarmText);
-          expect(
-            tester.widget<FilledButton>(no).style!.foregroundColor!.resolve({}),
-            colors.alarmText,
-          );
+          expect(tester.widget(yes), isA<FilledButton>());
+          expect(tester.widget(no), isA<OutlinedButton>());
           expect(tester.getSize(yes).height, tester.getSize(no).height);
           await tester.tap(find.text('Resume'));
           await tester.pumpAndSettle();
@@ -668,6 +656,34 @@ void main() {
             await tester.tap(find.byKey(const Key('mobClearedOk')));
             await tester.pumpAndSettle();
             expect(find.text(line), findsNothing);
+          });
+        }
+
+        // Cleared and silent is an ordinary page; a failure stays red.
+        for (final (track, calm) in [
+          (MobClearTrackDto.saved, true),
+          (MobClearTrackDto.notYet, false),
+        ]) {
+          testWidgets('cleared_page_colour_${track.name}', (tester) async {
+            await app(tester);
+            await raiseQuiet(tester, _state());
+            api.clearMobTrack = track;
+            await holdClear(tester);
+            await tester.tap(find.text('Clear'));
+            await tester.pumpAndSettle();
+            final panel = find.byKey(const Key('mobClearedPanel'));
+            final theme = Theme.of(tester.element(panel));
+            final ground = tester.widget<Material>(
+              find.descendant(of: panel, matching: find.byType(Material)).first,
+            );
+            expect(
+              ground.color,
+              calm
+                  ? theme.scaffoldBackgroundColor
+                  : theme.extension<DhruvaColors>()!.alarmBackground,
+            );
+            expect(find.text('MOB cleared'), findsOneWidget);
+            expect(find.byKey(const Key('mobClearedOk')), findsOneWidget);
           });
         }
 
@@ -2000,7 +2016,9 @@ void main() {
             await tester.pump(const Duration(milliseconds: 100));
             await tester.tap(find.byKey(const Key('mobMark_m1')));
             await tester.pumpAndSettle();
-            found = _coloursUnder(tester.element(find.byType(BottomSheet)));
+            found = _coloursUnder(
+              tester.element(find.byKey(const Key('chartPanel'))),
+            );
             expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: 'sheet: $found');
             // The pick mode.
@@ -3521,7 +3539,7 @@ void main() {
         expectSafetyLinesVisible(tester, phone);
       });
 
-      testWidgets('clear_is_far_from_chart_when_scrolled_to_the_end', (
+      testWidgets('clear_stays_apart_from_chart_when_scrolled_to_the_end', (
         tester,
       ) async {
         await pumpApp(tester, run, view: view, bearings: BearingMode.both);
@@ -3542,7 +3560,16 @@ void main() {
         }
         final c = tester.getRect(clearHold);
         final s = tester.getRect(chart);
-        expect(s.top - c.bottom, greaterThanOrEqualTo(48), reason: '$c $s');
+        final sizes = DhruvaSizes.of(tester.element(screen));
+        // A large window keeps Clear in the body, far above Chart. Else
+        // they are pinned side by side, or one over the other.
+        final large = isLargeWindow(tester.element(screen));
+        final apart = math.max(s.top - c.bottom, s.left - c.right);
+        expect(
+          apart,
+          greaterThanOrEqualTo(large ? 48 : sizes.gapLarge - 0.01),
+          reason: '$c $s',
+        );
       });
     });
   }
