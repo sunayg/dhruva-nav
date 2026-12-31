@@ -463,6 +463,22 @@ void main() {
     expect(page.panel.height, PanelHeight.half);
   });
 
+  eachVariant('a_pull_down_on_a_held_panel_keeps_its_height', (
+    tester,
+    v,
+  ) async {
+    final page = await _pump(tester, v);
+    await _to(tester, page, PanelHeight.full);
+    page.panel.holdLow();
+    await tester.pumpAndSettle();
+    await tester.drag(find.byKey(_handle), const Offset(0, 40));
+    await tester.pumpAndSettle();
+    await _to(tester, page, PanelHeight.low);
+    page.panel.release();
+    await tester.pumpAndSettle();
+    expect(page.panel.height, PanelHeight.full);
+  });
+
   eachVariant('lowest_holds', (tester, v) async {
     final page = await _pump(
       tester,

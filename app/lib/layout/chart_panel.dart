@@ -131,7 +131,9 @@ class ChartPanelController extends ChangeNotifier {
     final top = _top;
     if (top == null) return;
     final to = _atLeast(h, top.lowest);
-    if (!_held && to == top.height) return;
+    // A held panel is at its lowest already: a small pull down is not a
+    // choice, and the height it had is kept.
+    if (_held ? to == top.lowest : to == top.height) return;
     // A height chosen during a pick is the one to keep.
     _held = false;
     top.height = to;
