@@ -8,8 +8,8 @@ pressure change the real water. Predictions, not for primary navigation.
 
 ## On the chart
 
-Tap the chart group button and turn on **Tides** under **Layers**.
-Stations appear on the chart:
+Open **Menu → Settings → Tides** and turn on **Tides on the chart**, the
+first row. Stations appear on the chart:
 
 - a **tide** station is a small bar filled to the current level, with an
   up or down mark for rising or falling;
@@ -53,6 +53,7 @@ the sheet says so.
 
 **Menu → Settings → Tides**:
 
+- **Tides on the chart**: shows or hides the stations.
 - **Tide files.** Two sets are built in, XTide and TICON, each with a
   switch.
 - **+ Add tide files** (then **Choose files** or **Type a path**) adds

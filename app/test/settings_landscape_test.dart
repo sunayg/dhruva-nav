@@ -7,6 +7,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:dhruva/mob/mob_button.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_import_controller.dart';
@@ -136,27 +137,33 @@ void main() {
         await check(tester, view, 'list');
       });
 
-      testWidgets('settings_charts_depths_page_reaches_its_end_$at', (
-        tester,
-      ) async {
+      testWidgets('chart_settings_reaches_its_end_$at', (tester) async {
         await up(tester, view, linux: linux);
-        await openSettingsRow(tester, 'charts');
-        final depths = find.byKey(const Key('depthsRow'));
+        final row = find.byKey(const Key('settingsRow_chartLook'));
+        await tester.ensureVisible(row);
+        await tester.pumpAndSettle();
+        await tester.tap(row);
+        await tester.pumpAndSettle();
+        final panel = find.byKey(const Key('chartLookPanel'));
+        expect(panel, findsOneWidget);
+        expect(tester.takeException(), isNull);
+        final end = find.text('As you zoom in.');
         await tester.scrollUntilVisible(
-          depths,
+          end,
           100,
           scrollable: find
-              .descendant(
-                of: find.byType(Scaffold).last,
-                matching: find.byType(Scrollable),
-              )
+              .descendant(of: panel, matching: find.byType(Scrollable))
               .first,
         );
         await tester.pumpAndSettle();
-        await tester.tap(depths);
-        await tester.pumpAndSettle();
-        expect(find.byKey(const Key('depthsPage')), findsOneWidget);
-        await check(tester, view, 'depths');
+        expect(end.hitTestable(), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        // Behind the sheet, but not under it.
+        expect(
+          tester.getRect(find.byType(SimulatorBanner).first).bottom,
+          lessThanOrEqualTo(tester.getRect(panel).top),
+        );
+        expect(find.byType(MobButton).hitTestable(), findsOneWidget);
       });
 
       testWidgets('settings_gps_page_with_simulator_reaches_its_end_$at', (
@@ -241,7 +248,17 @@ void main() {
         ];
         await up(tester, view, linux: linux);
         await openSettingsRow(tester, 'tides');
-        expect(find.byKey(const Key('tideMenu_/t/b.tcd')), findsOneWidget);
+        // Below "Tides on the chart" the files may start under the fold.
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('tideMenu_/t/b.tcd')),
+          100,
+          scrollable: find
+              .descendant(
+                of: find.byType(Scaffold).last,
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
         await check(tester, view, 'tides with files');
       });
 
@@ -330,12 +347,7 @@ void main() {
               matching: find.byType(Scrollable),
             )
             .first;
-        for (final k in [
-          'addFilesButton',
-          'setRow0',
-          'depthsRow',
-          'detailRow',
-        ]) {
+        for (final k in ['addFilesButton', 'setRow0']) {
           await tester.scrollUntilVisible(
             find.byKey(Key(k)),
             100,

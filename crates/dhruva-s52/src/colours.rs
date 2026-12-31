@@ -22,9 +22,12 @@ const NIGHT_WHITE_MAX: u8 = 120;
 /// ones. The S-52 table gives the depths, land and drying areas near blacks
 /// that look the same on a dimmed screen. Here the water goes from near
 /// black (deep) to dark blue (shallow), drying is dark green and land dark
-/// brown. Day and Dusk keep the S-52 colours. The tests keep any two of the
-/// first six at least 7 apart (CIE76).
-const NIGHT_AREAS: [(&str, [u8; 3]); 8] = [
+/// brown. Places with no depth data are a neutral grey: unknown must not look
+/// like deep water. Day and Dusk keep the S-52 colours. The tests keep any
+/// two of no-data, the four depths, drying and land at least 7 apart (CIE76),
+/// and no-data at least 10 from the other six.
+const NIGHT_AREAS: [(&str, [u8; 3]); 9] = [
+    ("NODTA", [35, 36, 38]), // no depth data: a neutral grey, as by Day
     ("DEPDW", [4, 5, 7]),    // deep water
     ("DEPMD", [7, 16, 26]),  // medium deep
     ("DEPMS", [10, 27, 47]), // medium shallow

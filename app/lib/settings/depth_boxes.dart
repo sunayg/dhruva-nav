@@ -5,10 +5,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
-import '../widgets/dhruva_page.dart';
-import 'depth_picture.dart';
 import 's52_settings_store.dart';
-import 'settings_deps.dart';
 import 'settings_summary.dart';
 
 /// Where − (below 0) or + (above 0) takes [depthM]: the next multiple of
@@ -30,35 +27,6 @@ double? _number(String text) {
   return v != null && v.isFinite ? v : null;
 }
 
-/// A warning in a box, with its sign.
-class WarningNote extends StatelessWidget {
-  const WarningNote(this.text, {super.key});
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final sizes = DhruvaSizes.of(context);
-    final colour = theme.extension<DhruvaColors>()!.warning;
-    return Container(
-      margin: EdgeInsets.symmetric(vertical: sizes.gapSmall),
-      padding: EdgeInsets.all(sizes.noticePad),
-      decoration: BoxDecoration(
-        border: Border.all(color: colour, width: sizes.noticeBorder),
-        borderRadius: BorderRadius.circular(sizes.noticeRadius),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.warning_amber, color: colour),
-          SizedBox(width: sizes.gap),
-          Expanded(child: Text(text, style: theme.textTheme.titleMedium)),
-        ],
-      ),
-    );
-  }
-}
-
 /// A box for one depth.
 class _Box {
   final text = TextEditingController();
@@ -78,38 +46,40 @@ class _Box {
   }
 }
 
-/// Settings › Charts › Depths: the three depths of vector charts.
+/// The three depths of vector charts, each with −, a box to type in and +.
 ///
 /// A depth saves on its own: with − or +, or when its box is left. A depth
 /// that can't be saved is never kept in the box: the box goes back to what
-/// is in force and says why. Leaving the page then says "Not saved".
-class DepthsPage extends StatefulWidget {
-  const DepthsPage({super.key, required this.deps});
+/// is in force and says why. Taking the boxes down then says "Not saved".
+/// Keep them in a list that is not lazy: a box scrolled out of one would be
+/// taken down.
+class DepthBoxes extends StatefulWidget {
+  const DepthBoxes({super.key, required this.store});
 
-  final SettingsDeps deps;
+  final S52SettingsStore store;
 
   @override
-  State<DepthsPage> createState() => _DepthsPageState();
+  State<DepthBoxes> createState() => _DepthBoxesState();
 }
 
-class _DepthsPageState extends State<DepthsPage> {
-  late final S52SettingsStore _store;
+class _DepthBoxesState extends State<DepthBoxes> {
   final _boxes = {for (final d in Depth.values) d: _Box()};
 
   /// The depth last refused, and why.
   (Depth, String)? _refused;
 
-  /// Says "Not saved" after the page is gone.
+  /// Says "Not saved" after the boxes are gone.
   ScaffoldMessengerState? _messenger;
 
   @override
   void initState() {
     super.initState();
-    _store = S52SettingsStore(widget.deps.api)..addListener(_follow);
+    widget.store.addListener(_follow);
     _boxes.forEach((which, box) {
       box.focus.addListener(() {
         // Leaving a box as it is confirms the defaults.
-        if (!box.focus.hasFocus && (box.typed || _store.restoreError != null)) {
+        if (!box.focus.hasFocus &&
+            (box.typed || widget.store.restoreError != null)) {
           _commit(which);
         }
       });
@@ -125,7 +95,7 @@ class _DepthsPageState extends State<DepthsPage> {
 
   /// Puts the depths in force into the boxes; typed ones are kept.
   void _follow() {
-    final saved = _store.saved;
+    final saved = widget.store.saved;
     if (saved != null) {
       _boxes.forEach((which, box) {
         if (!box.typed) box.show(depthText(saved.depthM(which)));
@@ -141,12 +111,12 @@ class _DepthsPageState extends State<DepthsPage> {
     final text = box.text.text;
     // Now, so that Enter and the focus loss that follows save once.
     box.shown = text;
-    final reason = await _store.setDepth(which, (inForce) {
+    final reason = await widget.store.setDepth(which, (inForce) {
       final base = typed ? _number(text) : inForce;
       if (base == null || step == 0) return base;
       return _stepped(base, step);
     });
-    final saved = _store.saved;
+    final saved = widget.store.saved;
     if (!mounted) {
       if (reason != null) _sayNotSaved(which, reason);
       return;
@@ -173,7 +143,7 @@ class _DepthsPageState extends State<DepthsPage> {
   }
 
   String _why(Depth which, String reason) {
-    final saved = _store.saved;
+    final saved = widget.store.saved;
     if (saved == null) return reason;
     final dot = reason.endsWith('.') ? '' : '.';
     return '$reason$dot Still ${depthText(saved.depthM(which))} m.';
@@ -195,6 +165,7 @@ class _DepthsPageState extends State<DepthsPage> {
 
   @override
   void dispose() {
+    widget.store.removeListener(_follow);
     final refused = _refused;
     if (refused != null && !_boxes[refused.$1]!.typed) {
       _sayNotSaved(refused.$1, refused.$2);
@@ -204,71 +175,30 @@ class _DepthsPageState extends State<DepthsPage> {
       if (box.typed) _commit(which);
       box.dispose();
     }
-    _store.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final sizes = DhruvaSizes.of(context);
-    final shore = theme.extension<DhruvaColors>()!.shore;
-    final saved = _store.saved;
-    return DhruvaPage(
-      key: const Key('depthsPage'),
-      api: widget.deps.api,
-      title: 'Depths',
-      // Not a lazy list: a box scrolled out of one would be taken down.
-      child: SingleChildScrollView(
-        padding: EdgeInsets.all(sizes.pagePad),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_store.restoreError != null)
-              const WarningNote(
-                'Your saved depths could not be read. These are the defaults. '
-                'Check all three.',
-                key: Key('s52RestoreNotice'),
-              ),
-            if (_store.error case final e?)
-              WarningNote(e, key: const Key('vectorError')),
-            if (saved != null) ...[
-              DepthPicture(
-                shallowM: saved.shallowM,
-                safetyM: saved.safetyM,
-                deepM: saved.deepM,
-              ),
-              SizedBox(height: sizes.gap),
-            ],
-            _row(
-              Depth.safety,
-              'Safety',
-              shore.mediumShallow,
-              "The bold line. Set it to your boat's draught plus a margin. "
-                  'The line follows the next depth line on your chart, so it can '
-                  'sit a little deeper.',
-            ),
-            _row(
-              Depth.shallow,
-              'Shallow',
-              shore.veryShallow,
-              'The water right by the shore.',
-            ),
-            _row(
-              Depth.deep,
-              'Deep',
-              shore.deep,
-              'Open water, from this depth on.',
-            ),
-            SizedBox(height: sizes.gapSmall),
-            Text(
-              'For charts that hold depth data. Picture charts keep their own '
-              'colours.',
-              style: theme.textTheme.bodyLarge,
-            ),
-          ],
+    final shore = Theme.of(context).extension<DhruvaColors>()!.shore;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _row(
+          Depth.safety,
+          'Safety',
+          shore.mediumShallow,
+          'Your draught plus a margin. The bold line. The line follows the '
+              'next depth line on your chart, so it can sit a little deeper.',
         ),
-      ),
+        _row(
+          Depth.shallow,
+          'Shallow',
+          shore.veryShallow,
+          'The water right by the shore.',
+        ),
+        _row(Depth.deep, 'Deep', shore.deep, 'Open water, from this depth on.'),
+      ],
     );
   }
 
@@ -396,7 +326,7 @@ class _DepthsPageState extends State<DepthsPage> {
             if (_refused?.$1 == which) setState(() => _refused = null);
           },
           onSubmitted: (_) {
-            if (box.typed || _store.restoreError != null) _commit(which);
+            if (box.typed || widget.store.restoreError != null) _commit(which);
           },
           decoration: InputDecoration(
             isDense: true,

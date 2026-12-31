@@ -308,12 +308,12 @@ void main() {
           }
         }
 
-        testWidgets('from_chart_settings_$at', (tester) async {
+        testWidgets('from_my_charts_$at', (tester) async {
           platform();
           api.card = ChartCardKind.noCharts;
           await pump(tester, size: wide, ui: ui);
-          await tapKey(tester, 'menuPlace_charts');
-          await tapKey(tester, 'chartSettingsRow');
+          await tapKey(tester, 'menuPlace_settings');
+          await tapKey(tester, 'settingsRow_charts');
           expect(_card, findsOneWidget);
           await tapKey(tester, 'getChartsButton');
           expect(find.byType(GetChartsScreen), findsOneWidget);
@@ -369,71 +369,6 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       expect(tester.takeException(), isNull);
-    });
-  });
-
-  group('one notice, not two', () {
-    setUp(() {
-      api.groups.add(
-        const ChartGroupDto(id: 'sat', name: 'Satellite', elements: []),
-      );
-      api.coverage = coverageOf(ViewCoverageKind.nothing);
-      api.chartList = const [
-        ChartInfoDto(
-          path: '/c/sat/a.kap',
-          name: 'a',
-          kind: ChartKindDto.bsb,
-          south: 18,
-          west: 72,
-          north: 20,
-          east: 74,
-          scale: 50000,
-        ),
-      ];
-    });
-
-    Future<void> switchGroup(WidgetTester tester) async {
-      await tester.tap(find.byKey(const Key('groupButton')));
-      await tester.pumpAndSettle();
-      final row = find.byKey(const Key('showingRow'));
-      await tester.ensureVisible(row);
-      await tester.pumpAndSettle();
-      await tester.tap(row);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('groupChoice_sat')));
-      await settle(tester);
-    }
-
-    final message = find.text('No charts in Satellite cover this area');
-
-    testWidgets('the_card_replaces_the_no_charts_message', (tester) async {
-      api.card = ChartCardKind.noChartHere;
-      await pump(tester);
-      await switchGroup(tester);
-      expect(_card, findsOneWidget);
-      expect(message, findsNothing);
-    });
-
-    testWidgets('closed_the_message_still_answers_a_group_switch', (
-      tester,
-    ) async {
-      api.card = ChartCardKind.noChartHere;
-      await pump(tester);
-      await tester.tap(_close);
-      await settle(tester);
-      await switchGroup(tester);
-      expect(message, findsOneWidget);
-    });
-
-    testWidgets('switched_off_charts_keep_their_own_message', (tester) async {
-      api.coverage = coverageOf(
-        ViewCoverageKind.off,
-        offFolders: const [ChartFolderDto(path: '/c/s', name: 'Satellite')],
-      );
-      await pump(tester);
-      await switchGroup(tester);
-      expect(_card, findsNothing);
-      expect(find.text('Your charts here are switched off'), findsOneWidget);
     });
   });
 

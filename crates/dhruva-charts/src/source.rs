@@ -49,6 +49,11 @@ pub trait ChartSource: Send + Sync {
         None
     }
 
+    /// Roughly how many images drawing one tile of zoom `z` decodes.
+    fn decode_cost(&self, _z: u8) -> u32 {
+        1
+    }
+
     /// Whether the pack is an overlay (metadata `type` is `overlay`), not
     /// a base layer.
     fn is_overlay_pack(&self) -> bool {

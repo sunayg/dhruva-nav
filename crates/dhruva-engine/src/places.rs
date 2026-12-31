@@ -5,6 +5,7 @@
 //! line, packed with zlib and built into the engine. It is unpacked on the
 //! first search. No network.
 
+use dhruva_core::{LatLon, distance_nm};
 use std::collections::HashMap;
 use std::io::Read;
 use std::sync::OnceLock;
@@ -415,6 +416,60 @@ impl Index {
     }
 }
 
+/// The towns by one-degree cell (row, column): latitude, longitude, name.
+type Towns = HashMap<(i16, i16), Vec<(f32, f32, Box<str>)>>;
+
+fn towns() -> &'static Towns {
+    static TOWNS: OnceLock<Towns> = OnceLock::new();
+    TOWNS.get_or_init(|| {
+        let mut towns = Towns::new();
+        for row in unpack().lines().filter_map(parse) {
+            let (Kind::Town, Some([lon, lat, _, _])) = (row.kind, row.area) else {
+                continue;
+            };
+            let cell = (lat.floor() as i16, lon.floor() as i16);
+            towns
+                .entry(cell)
+                .or_default()
+                .push((lat as f32, lon as f32, row.name.into()));
+        }
+        towns
+    })
+}
+
+/// Read the towns now, so that the first [`nearest_town`] does not wait.
+pub fn warm() {
+    towns();
+}
+
+/// The name of the town nearest to `at`, at most `within_nm` away. `None`
+/// when there is none, or `at` is not a place on earth. No network.
+pub fn nearest_town(at: LatLon, within_nm: f64) -> Option<&'static str> {
+    if !(at.lat.abs() <= 90.0 && at.lon.abs() <= 180.0) {
+        return None;
+    }
+    let rows = within_nm / 60.0;
+    // Degrees of longitude grow near the poles.
+    let cols = (rows / at.lat.to_radians().cos().max(0.05)).min(180.0);
+    let mut best: Option<(f64, &str)> = None;
+    for row in (at.lat - rows).floor() as i16..=(at.lat + rows).floor() as i16 {
+        for col in (at.lon - cols).floor() as i32..=(at.lon + cols).floor() as i32 {
+            let col = ((col + 180).rem_euclid(360) - 180) as i16;
+            for (lat, lon, name) in towns().get(&(row, col)).into_iter().flatten() {
+                let town = LatLon {
+                    lat: f64::from(*lat),
+                    lon: f64::from(*lon),
+                };
+                let nm = distance_nm(at, town);
+                if nm <= within_nm && best.is_none_or(|(d, _)| nm < d) {
+                    best = Some((nm, name));
+                }
+            }
+        }
+    }
+    best.map(|(_, name)| name)
+}
+
 /// At most `limit` places for what the user typed, best first. Words after a
 /// comma narrow by what the place is in ("newport, wales"). No network.
 pub fn search(query: &str, limit: usize) -> Vec<Place> {
@@ -465,6 +520,15 @@ mod tests {
 
     fn pair(name: &str, within: &str) -> (String, String) {
         (name.into(), within.into())
+    }
+
+    #[test]
+    fn the_nearest_town() {
+        let at = |lat, lon| LatLon { lat, lon };
+        assert_eq!(nearest_town(at(50.763, -1.298), 10.0), Some("Cowes"));
+        assert_eq!(nearest_town(at(45.0, -30.0), 10.0), None);
+        assert_eq!(nearest_town(at(f64::NAN, 0.0), 10.0), None);
+        assert_eq!(nearest_town(at(89.9, 180.0), 10.0), None);
     }
 
     #[test]

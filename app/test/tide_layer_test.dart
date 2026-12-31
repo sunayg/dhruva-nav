@@ -27,6 +27,8 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'plugins/weather_support.dart' as w;
 
+import 'helpers/open_settings_row.dart';
+
 TideStationStateDto station(
   String id,
   double lat,
@@ -874,19 +876,23 @@ void main() {
       expect(find.byKey(const Key('tide_t1')), findsOneWidget);
     });
 
-    testWidgets('sheet_switch_hides_layer_and_is_saved', (tester) async {
+    testWidgets('settings_switch_hides_layer_and_is_saved', (tester) async {
       final store = _MemStore();
       final prefs = TidePrefsController(store: store);
       await pumpApp(tester, prefs: prefs);
-      await tester.tap(find.byKey(const Key('groupButton')));
+      await tester.tap(find.byKey(const Key('menuButton')));
       await tester.pumpAndSettle();
-      final sw = find.byKey(const Key('tidesLayerSwitch'));
-      expect(sw, findsOneWidget);
-      await tester.tap(sw);
+      await tester.tap(find.byKey(const Key('menuPlace_settings')));
+      await tester.pumpAndSettle();
+      await openSettingsRow(tester, 'tides');
+      await tester.tap(find.byKey(const Key('tidesLayerSwitch')));
       await tester.pumpAndSettle();
       expect(prefs.value.layerOn, isFalse);
       expect(store.saved.single.layerOn, isFalse);
-      await tester.tapAt(const Offset(5, 100)); // close the sheet
+      // Back to the chart: it took effect at once.
+      tester
+          .state<NavigatorState>(find.byType(Navigator).first)
+          .popUntil((r) => r.isFirst);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('tide_t1')), findsNothing);
     });

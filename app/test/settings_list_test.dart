@@ -20,10 +20,9 @@ import 'helpers/open_settings_row.dart';
 
 void main() {
   test('chartsSummary', () {
-    expect(chartsSummary(folders: 3, groups: 2), '3 folders · 2 groups');
-    expect(chartsSummary(folders: 1, groups: 1), '1 folder · 1 group');
-    expect(chartsSummary(folders: 0, groups: 0), 'No folders');
-    expect(chartsSummary(folders: 2, groups: 0), '2 folders');
+    expect(chartsSummary(folders: 3), '3 folders');
+    expect(chartsSummary(folders: 1), '1 folder');
+    expect(chartsSummary(folders: 0), 'No folders');
   });
 
   test('gpsSummary', () {
@@ -54,9 +53,8 @@ void main() {
   });
 
   test('tidesSummary', () {
-    expect(tidesSummary(files: 2, feet: false), '2 tide files · metres');
-    expect(tidesSummary(files: 1, feet: true), '1 tide file · feet');
-    expect(tidesSummary(files: 0, feet: false), 'No tide files · metres');
+    expect(tidesSummary(on: true), 'On');
+    expect(tidesSummary(on: false), 'Off');
   });
 
   late FakeEngineApi api;
@@ -96,16 +94,33 @@ void main() {
           onSizeChanged: (_) {},
           mapCentre: () => const LatLng(10.5, 70.25),
           platform: FakeSettingsPlatform(),
+          onChartSettings: (_) async {},
         ),
       ),
     );
     await tester.pump(const Duration(milliseconds: 100));
   }
 
-  const rows = ['charts', 'gps', 'display', 'tides', 'plugins', 'about'];
-  const titles = ['Charts', 'GPS', 'Display', 'Tides', 'Plugins', 'About'];
+  const rows = [
+    'chartLook',
+    'charts',
+    'gps',
+    'display',
+    'tides',
+    'plugins',
+    'about',
+  ];
+  const titles = [
+    'Chart settings',
+    'My charts',
+    'GPS',
+    'Display',
+    'Tides',
+    'Plugins',
+    'About',
+  ];
 
-  testWidgets('settings_list_has_six_rows', (tester) async {
+  testWidgets('settings_list_has_seven_rows', (tester) async {
     await pumpList(tester);
     final tops = <double>[];
     for (var i = 0; i < rows.length; i++) {
@@ -126,7 +141,8 @@ void main() {
 
   testWidgets('each_row_opens_its_page', (tester) async {
     await pumpList(tester);
-    for (final row in rows) {
+    // Chart settings is no page: it closes the pages (chart_look_panel).
+    for (final row in rows.skip(1)) {
       await openSettingsRow(tester, row);
       await tester.tap(find.byKey(const Key('backButton')));
       await tester.pumpAndSettle();
@@ -156,7 +172,7 @@ void main() {
     expect(line('charts'), startsWith('2 folders'));
     expect(line('gps'), 'Boat GPS');
     expect(line('display'), 'Compact · True bearings');
-    expect(line('tides'), contains('metres'));
+    expect(line('tides'), 'On');
     expect(line('plugins'), 'No plugins');
     expect(line('about'), startsWith('Version'));
   });

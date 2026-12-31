@@ -141,7 +141,8 @@ black, medium and very shallow water another, and land nearly as dark, so
 they cannot be told apart on a dimmed screen. Dhruva has its own Night
 colours for the four depths, drying areas, land, built-up areas and land
 features: water from near black (deep) to dark blue (shallow), drying dark
-green, land dark brown. Day and Dusk keep the S-52 colours, and
+green, land dark brown. Areas with no depth data are a neutral dark grey, so
+unknown does not look like deep water. Day and Dusk keep the S-52 colours, and
 `chartsymbols.xml` is unchanged. The lighter shallows lower the contrast of
 marks, so the Night gains went up by 1.25 times, within the same limits;
 area boundaries and the depth contour stay as bright as before. Marks reach

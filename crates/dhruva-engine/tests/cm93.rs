@@ -956,3 +956,39 @@ fn a_route_check_answers_the_same_with_a_rough_kap() {
     };
     assert_eq!(check(true), check(false));
 }
+
+/// A CM93 set added as a chart folder of its own is one row in the Charts
+/// panel, under its own name, and its switch works.
+#[test]
+fn a_cm93_folder_added_itself_can_be_hidden() {
+    let f = home_fixture(false);
+    let e = Engine::open(config(&f)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    assert!(e.set_chart_dirs(vec![f.set.clone()]).is_empty());
+    let at = buoy_at(home_index());
+    let view = dhruva_engine::ViewArea {
+        centre: at,
+        bounds: dhruva_core::Bounds {
+            south: at.lat - 0.01,
+            west: at.lon - 0.01,
+            north: at.lat + 0.01,
+            east: at.lon + 0.01,
+        },
+        z: Z,
+    };
+    let rows = e.charts_here(view);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].folder, f.set);
+    assert_eq!(rows[0].folder_name, "cm93");
+    assert_eq!(rows[0].folder_total, 1);
+    e.set_folder_on(&rows[0].folder, false).unwrap();
+    assert_eq!(
+        e.charts_here(view)[0].state,
+        dhruva_engine::ChartHereState::Off
+    );
+    e.set_folder_on(&rows[0].folder, true).unwrap();
+    assert_eq!(
+        e.charts_here(view)[0].state,
+        dhruva_engine::ChartHereState::On
+    );
+}

@@ -140,3 +140,66 @@ class NoChartCard extends StatelessWidget {
     );
   }
 }
+
+/// What the panel and the map say when nothing here is switched on.
+const allHiddenText = 'All charts here are hidden';
+
+/// The card on the map while every chart here is hidden, with "Show".
+class HiddenChartsCard extends StatelessWidget {
+  const HiddenChartsCard({
+    super.key,
+    required this.maxHeight,
+    required this.onShow,
+  });
+
+  /// The room the chart has for it.
+  final double maxHeight;
+  final VoidCallback onShow;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
+    return ConstrainedBox(
+      constraints: BoxConstraints(
+        maxWidth: sizes.chartCardMaxWidth,
+        maxHeight: math.max(0, maxHeight),
+      ),
+      child: Material(
+        key: const Key('hiddenChartsCard'),
+        color: theme.colorScheme.surface,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(sizes.chartCardRadius),
+          side: BorderSide(
+            color: theme.colorScheme.outline,
+            width: sizes.chartCardBorder,
+          ),
+        ),
+        child: SingleChildScrollView(
+          padding: EdgeInsets.all(sizes.gapSmall),
+          // The button drops below the words when there is no room beside.
+          child: Wrap(
+            spacing: sizes.gap,
+            runSpacing: sizes.gapSmall,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                allHiddenText,
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              MainButton(
+                key: const Key('hiddenChartsShow'),
+                minimumSize: Size(sizes.buttonMinWidth, sizes.button),
+                onPressed: onShow,
+                label: const Text('Show'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

@@ -31,6 +31,7 @@ SettingsDeps settingsDeps({
   DownloadsController? downloads,
   NetworkState? network,
   void Function(PackBoxDto area, String? folder)? onShowOnChart,
+  void Function(PackBoxDto area, String folder)? onShowFolder,
 }) {
   final ownBearings = ValueNotifier(BearingMode.trueOnly);
   return SettingsDeps(
@@ -48,5 +49,6 @@ SettingsDeps settingsDeps({
     downloads: downloads,
     network: network,
     onShowOnChart: onShowOnChart,
+    onShowFolder: onShowFolder,
   );
 }

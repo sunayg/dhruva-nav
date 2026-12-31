@@ -253,9 +253,12 @@ abstract class EngineApi {
   /// Why the active auto group was dropped; returned once.
   GroupNoticeDto? takeGroupNotice();
 
-  /// Switches a chart on or off, saved; lat/lon is the map centre. The
-  /// last chart on at the centre cannot go off (invalidInput).
-  Future<void> setChartOn(String path, bool on, double lat, double lon);
+  /// What clearing the old chart orders and groups has to say, one at a
+  /// time, each once.
+  ChartNoticeDto? takeChartNotice();
+
+  /// Switches a chart on or off, saved.
+  Future<void> setChartOn(String path, bool on);
 
   /// The chart folders in the order they draw, top first.
   List<String> chartFolderOrder();
@@ -290,7 +293,7 @@ abstract class EngineApi {
   );
 
   /// Switches every chart in [folder] on or off, saved, as [setChartOn].
-  Future<void> setFolderOn(String folder, bool on, double lat, double lon);
+  Future<void> setFolderOn(String folder, bool on);
 
   /// Names a chart folder, saved; a blank name goes back to its own. The
   /// name is used in the sheet, the messages and its automatic group.
@@ -301,7 +304,25 @@ abstract class EngineApi {
 
   /// Whether any chart is switched off (the group button's mark).
   bool anyChartSwitched();
+
+  /// The charts switched off (those hidden in Settings aside). Cheap.
+  List<String> switchedOffCharts();
+
+  /// Every chart touching the view, top drawn first, the charts of a folder
+  /// together.
   List<ChartHereDto> chartsHere(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  );
+
+  /// The charts drawn but seen nowhere in the view (chart path to the folder
+  /// that covers most of it). Sampled; empty when it cannot be told cheaply.
+  Future<Map<String, String>> chartsUnder(
     double lat,
     double lon,
     double south,
@@ -328,9 +349,17 @@ abstract class EngineApi {
   /// point; an unknown id covers nothing.
   Future<bool> groupCovers(String? id, double lat, double lon);
 
-  /// Why the map may show no chart at the point, at tile zoom [z], in the
-  /// active group.
-  Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z);
+  /// Why the map may show no chart in the view (at its centre and tile zoom
+  /// [z]), in the active group.
+  Future<ViewCoverageDto> viewCoverage(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  );
 
   /// Where to look instead when none of [folder]'s charts would draw in
   /// [area] at tile zoom [z]; null to stay.
@@ -1193,11 +1222,13 @@ class BridgeEngineApi extends EngineApi {
   @override
   GroupNoticeDto? takeGroupNotice() => _engine.takeGroupNotice();
   @override
-  Future<void> setChartOn(String path, bool on, double lat, double lon) =>
-      _engine.setChartOn(path: path, on_: on, lat: lat, lon: lon);
+  ChartNoticeDto? takeChartNotice() => _engine.takeChartNotice();
   @override
-  Future<void> setFolderOn(String folder, bool on, double lat, double lon) =>
-      _engine.setFolderOn(folder: folder, on_: on, lat: lat, lon: lon);
+  Future<void> setChartOn(String path, bool on) =>
+      _engine.setChartOn(path: path, on_: on);
+  @override
+  Future<void> setFolderOn(String folder, bool on) =>
+      _engine.setFolderOn(folder: folder, on_: on);
   @override
   Future<void> renameChartFolder(String folder, String name) =>
       _engine.renameChartFolder(folder: folder, name: name);
@@ -1208,6 +1239,8 @@ class BridgeEngineApi extends EngineApi {
   @override
   bool anyChartSwitched() => _engine.anyChartSwitched();
   @override
+  List<String> switchedOffCharts() => _engine.switchedOffCharts();
+  @override
   List<ChartHereDto> chartsHere(
     double lat,
     double lon,
@@ -1217,6 +1250,24 @@ class BridgeEngineApi extends EngineApi {
     double east,
     int z,
   ) => _engine.chartsHere(
+    lat: lat,
+    lon: lon,
+    south: south,
+    west: west,
+    north: north,
+    east: east,
+    z: z,
+  );
+  @override
+  Future<Map<String, String>> chartsUnder(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  ) => _engine.chartsUnder(
     lat: lat,
     lon: lon,
     south: south,
@@ -1254,8 +1305,23 @@ class BridgeEngineApi extends EngineApi {
   Future<bool> groupCovers(String? id, double lat, double lon) =>
       _engine.groupCovers(id: id, lat: lat, lon: lon);
   @override
-  Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) =>
-      _engine.viewCoverage(lat: lat, lon: lon, z: z);
+  Future<ViewCoverageDto> viewCoverage(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  ) => _engine.viewCoverage(
+    lat: lat,
+    lon: lon,
+    south: south,
+    west: west,
+    north: north,
+    east: east,
+    z: z,
+  );
   @override
   Future<PackViewDto?> packView(String folder, PackBoxDto area, int z) =>
       _engine.packView(folder: folder, area: area, z: z);

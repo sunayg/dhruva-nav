@@ -493,6 +493,10 @@ impl ChartSource for ListedChart {
         self.chart().and_then(|c| c.tile_count())
     }
 
+    fn decode_cost(&self, z: u8) -> u32 {
+        self.chart().map_or(1, |c| c.decode_cost(z))
+    }
+
     fn is_overlay_pack(&self) -> bool {
         self.record.overlay
     }

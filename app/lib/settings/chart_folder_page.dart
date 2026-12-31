@@ -10,7 +10,6 @@ import '../layout/places.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_dirs.dart';
-import 'chart_group_edit_screen.dart' show normPath;
 import 'chart_import_controller.dart';
 import 'chart_import_screen.dart';
 import 'chart_set.dart';
@@ -21,9 +20,9 @@ import 'settings_widgets.dart';
 /// More charts than this get a search field.
 const _searchOver = 12;
 
-/// One folder of charts: where it is from, a switch for each chart, and
-/// Show, Import again, Rename and Remove. It closes itself when the folder
-/// is gone.
+/// One folder of charts: where it is from, Show, Import again, Rename and
+/// Remove, and the list of its charts. Hiding is done in "Charts on screen".
+/// It closes itself when the folder is gone.
 class ChartFolderPage extends StatefulWidget {
   const ChartFolderPage({super.key, required this.deps, required this.path});
 
@@ -43,7 +42,6 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
   List<SourceDto> _sources = const [];
   ChartSet? _set;
   bool _twin = false;
-  Set<String> _hidden = const {};
   String _query = '';
   String? _error;
   bool _removing = false;
@@ -97,7 +95,12 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
   }
 
   void _read() {
-    final all = chartSetsOf(_api, sets: _library, sources: _sources);
+    final all = chartSetsOf(
+      _api,
+      sets: _library,
+      sources: _sources,
+      withHidden: false,
+    );
     final set = all.where((s) => s.path == _path).firstOrNull;
     if (set == null) {
       _close();
@@ -106,7 +109,6 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
     setState(() {
       _set = set;
       _twin = all.any((s) => s.path != _path && s.name == set.name);
-      _hidden = {for (final p in _api.hiddenCharts()) normPath(p)};
     });
   }
 
@@ -192,9 +194,6 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
     if (mounted) await _load();
   }
 
-  Future<void> _setShown(ChartInfoDto c, bool shown) =>
-      _try(() => _api.setChartHidden(c.path, !shown));
-
   @override
   Widget build(BuildContext context) {
     final set = _set;
@@ -240,14 +239,8 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
             for (final c in set.charts)
               if (c.name.toLowerCase().contains(query)) c,
           ];
-    final box = chartsBox(set.charts, set.path);
-    final show = _deps.onShowOnChart;
     final side = EdgeInsets.symmetric(horizontal: sizes.pagePad + 8);
-    // Under a long list the buttons would be thousands of rows away.
-    final actions = Padding(
-      padding: side.add(EdgeInsets.symmetric(vertical: sizes.gap)),
-      child: _actions(context, set),
-    );
+    final n = set.charts.length;
     return CustomScrollView(
       slivers: [
         SliverPadding(
@@ -268,30 +261,11 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                   key: const Key('folderPath'),
                   style: text.bodyMedium,
                 ),
-              if (show != null && box != null)
-                Padding(
-                  padding: EdgeInsets.only(top: sizes.gap),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: settingsSmallButton(
-                      context,
-                      key: const Key('showSet'),
-                      label: 'Show',
-                      onPressed: () => show(box, set.path),
-                    ),
-                  ),
-                ),
-            ],
-          ),
-        ),
-        if (many) SliverToBoxAdapter(child: actions),
-        SliverPadding(
-          padding: side,
-          sliver: SliverList.list(
-            children: [
+              SizedBox(height: sizes.gap),
+              _actions(context, set),
               SizedBox(height: sizes.sectionGap),
               Text(
-                'Shown on the chart',
+                n == 1 ? '1 chart' : '$n charts',
                 style: text.titleMedium?.copyWith(fontWeight: FontWeight.w800),
               ),
               if (many)
@@ -316,24 +290,20 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
           ),
         ),
         SliverPadding(
-          padding: side,
+          padding: side.add(EdgeInsets.only(bottom: sizes.pagePad)),
           sliver: SliverList.builder(
             itemCount: shown.length,
             itemBuilder: (context, i) {
               final c = shown[i];
-              final on = !_hidden.contains(normPath(c.path));
-              return SwitchListTile(
-                key: Key('show_${c.path}'),
+              return ListTile(
+                key: Key('chart_${c.path}'),
                 contentPadding: EdgeInsets.zero,
                 title: Text(c.name, style: sizes.rowTitle(text)),
                 subtitle: Text(_line(c), style: sizes.rowDetail(text)),
-                value: on,
-                onChanged: (v) => _setShown(c, v),
               );
             },
           ),
         ),
-        if (!many) SliverToBoxAdapter(child: actions),
       ],
     );
   }
@@ -350,10 +320,19 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
         library?.source != null &&
         set.sourceId == null;
     final listed = _api.chartDirs().any((d) => normPath(d) == set.path);
+    final box = chartsBox(set.charts, set.path);
+    final show = _deps.onShowFolder;
     return Wrap(
       spacing: sizes.gap,
       runSpacing: sizes.gapSmall,
       children: [
+        if (show != null && box != null)
+          settingsSmallButton(
+            context,
+            key: const Key('showSet'),
+            label: 'Show',
+            onPressed: () => show(box, set.path),
+          ),
         if (importAgain)
           TextButton(
             key: const Key('importAgain'),
