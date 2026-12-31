@@ -2137,7 +2137,9 @@ class _ChartScreenState extends State<ChartScreen> {
         final alone = credit ? _creditMark() : const SizedBox.shrink();
         if (_chartButtonsHidden) return alone;
         final t = _chartTime.time.utcMs;
-        final shaded = low
+        // Not even one button and its gaps: nothing extra.
+        final tiny = height < sizes.button + 2 * sizes.gapSmall;
+        final shaded = tiny
             ? null
             : _chartTime.fields
                   .where((l) => l.on_ && l.wash && fieldInRange(l, t))
@@ -2145,14 +2147,21 @@ class _ChartScreenState extends State<ChartScreen> {
         // Asked once a plugin. Its button goes with what it draws, but
         // one that has to be seen stays.
         final inView = <String, bool>{};
-        final buttons = [
+        final drawn = [
           for (final b in _chartButtons)
             if ((!b.outsideOnly || _midOutside(b.plugin)) &&
                 (ChartButtons.mustBeSeen(b) ||
-                    (!low && (inView[b.plugin] ??= _drawsInView(b.plugin)))))
+                    (!tiny && (inView[b.plugin] ??= _drawsInView(b.plugin)))))
               b,
         ];
-        if (low && buttons.isEmpty) return alone;
+        // A low chart shows only those; the rest, and the colour key, are
+        // behind one small button.
+        final buttons = low
+            ? drawn.where(ChartButtons.mustBeSeen).toList()
+            : drawn;
+        final hidden = low && !tiny
+            ? drawn.where((b) => !ChartButtons.mustBeSeen(b)).toList()
+            : const <ChartButtonDto>[];
         final scale = shaded == null
             ? null
             : FieldScale(
@@ -2161,6 +2170,9 @@ class _ChartScreenState extends State<ChartScreen> {
                 mode: widget.mode,
                 units: PanelUnits.fromPrefs(_tidePrefs.value),
               );
+        if (low && buttons.isEmpty && hidden.isEmpty && scale == null) {
+          return alone;
+        }
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2176,13 +2188,15 @@ class _ChartScreenState extends State<ChartScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (scale != null) ...[
+                    if (scale != null && !low) ...[
                       scale,
                       SizedBox(height: sizes.gapSmall),
                     ],
                     _withBearings(
                       (mode) => ChartButtons(
                         buttons: buttons,
+                        hidden: hidden,
+                        colours: low ? scale : null,
                         width: width,
                         cells: (plugin) => _buttonCells(plugin, mode),
                         onPress: (b) => unawaited(_pressChartButton(b)),
