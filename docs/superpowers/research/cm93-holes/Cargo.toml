@@ -7,11 +7,13 @@ license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
+dhruva-charts = { path = "../../../../crates/dhruva-charts" }
 dhruva-core = { path = "../../../../crates/dhruva-core" }
 dhruva-cm93 = { path = "../../../../crates/dhruva-cm93" }
 dhruva-s52 = { path = "../../../../crates/dhruva-s52" }
 dhruva-s57 = { path = "../../../../crates/dhruva-s57" }
 rayon = "1"
+tiny-skia = "0.11"
 
 # On its own: not part of Dhruva's workspace.
 [workspace]

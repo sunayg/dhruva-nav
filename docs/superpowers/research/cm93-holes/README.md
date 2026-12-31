@@ -7,7 +7,7 @@ over a whole CM93 set, with Dhruva's own reader and drawing rules. It only
 reads.
 
 ```bash
-cargo run --release --manifest-path docs/superpowers/research/cm93-holes/Cargo.toml -- "$DHRUVA_TEST_CM93" standard
+cargo run --release --manifest-path docs/superpowers/research/cm93-holes/Cargo.toml --bin cm93-holes -- "$DHRUVA_TEST_CM93" standard
 ```
 
 Use `all` in place of `standard` for the detail All.
@@ -38,7 +38,7 @@ counted as a fill, so these counts show what would be grey.
 ## Do dangers vanish when zoomed in?
 
 ```bash
-cargo run --release --manifest-path docs/superpowers/research/cm93-holes/Cargo.toml -- "$DHRUVA_TEST_CM93" vanish
+cargo run --release --manifest-path docs/superpowers/research/cm93-holes/Cargo.toml --bin cm93-holes -- "$DHRUVA_TEST_CM93" vanish
 ```
 
 For every danger area of levels D, E and F, each finer level (E to G) is
@@ -56,6 +56,18 @@ near a point or line danger (within 100 m), water under 3 m (or with no
 Each count is by level pair, and again for dangers with `VALSOU` of 3 m or
 less. Up to 20 places of the worst kind are printed. Keep them out of the
 repository.
+
+## Pictures
+
+`cm93-view` draws a place as Dhruva does, 1280 × 900 at desktop density,
+drawn 2x:
+
+```bash
+cargo run --release --manifest-path docs/superpowers/research/cm93-holes/Cargo.toml --bin cm93-view -- "$DHRUVA_TEST_CM93" <lat> <lon> <zoom> <standard|all> <day|dusk|night> out.png
+```
+
+It uses only what `main` had before the fix, so this folder copied into a
+checkout of `main` draws the "before" picture.
 
 ## Counts on 2026-12-31 before the fix, a 2015 CM93 set
 
