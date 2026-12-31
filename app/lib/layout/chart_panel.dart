@@ -344,6 +344,10 @@ class _ChartPanelState extends State<ChartPanel> {
   Rect? _covered;
   _Open<Object?>? _coveredFor;
 
+  /// Keeps MOB's state, and so a hold on it, when the header is another
+  /// page's.
+  final _mobKey = GlobalKey();
+
   /// The height under the finger; null when no finger is on the panel.
   double? _drag;
   _Open<Object?>? _dragged;
@@ -748,43 +752,69 @@ class _ChartPanelState extends State<ChartPanel> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (_panel.canGoBack)
-                  IconButton(
-                    key: const Key('chartPanelBack'),
-                    tooltip: 'Back',
-                    constraints: button,
-                    padding: EdgeInsets.zero,
-                    onPressed: _panel.back,
-                    icon: const Icon(Icons.chevron_left),
-                  )
-                else
-                  SizedBox(width: sizes.gapSmall),
-                Expanded(
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: sizes.button),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      heightFactor: 1,
-                      child: SheetTitle(top.entry.title ?? ''),
-                    ),
+            LayoutBuilder(
+              builder: (context, box) {
+                final back = _panel.canGoBack
+                    ? IconButton(
+                        key: const Key('chartPanelBack'),
+                        tooltip: 'Back',
+                        constraints: button,
+                        padding: EdgeInsets.zero,
+                        onPressed: _panel.back,
+                        icon: const Icon(Icons.chevron_left),
+                      )
+                    : SizedBox(width: sizes.gapSmall);
+                final title = ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: sizes.button),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    heightFactor: 1,
+                    child: SheetTitle(top.entry.title ?? ''),
                   ),
-                ),
-                IconButton(
+                );
+                final close = IconButton(
                   key: const Key('chartPanelClose'),
                   tooltip: 'Close',
                   constraints: button,
                   padding: EdgeInsets.zero,
                   onPressed: _panel.close,
                   icon: const Icon(Icons.close),
-                ),
-                if (mob) ...[
-                  SizedBox(width: sizes.gap),
-                  const MobHeaderButton(),
-                ],
-              ],
+                );
+                final buttons =
+                    (_panel.canGoBack ? sizes.button : sizes.gapSmall) +
+                    sizes.button +
+                    (mob ? sizes.gap + sizes.mobButton : 0);
+                // The title grows with the text, to the size it stops at.
+                final least = MediaQuery.textScalerOf(context)
+                    .clamp(maxScaleFactor: 1.5)
+                    .scale(sizes.tapFloor);
+                // Too narrow for both: the title goes under the buttons,
+                // so that MOB is never what is pushed out.
+                final under = box.maxWidth - buttons < least;
+                final row = Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    back,
+                    if (under) const Spacer() else Expanded(child: title),
+                    close,
+                    if (mob) ...[
+                      SizedBox(width: sizes.gap),
+                      MobHeaderButton(key: _mobKey),
+                    ],
+                  ],
+                );
+                if (!under) return row;
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    row,
+                    Padding(
+                      padding: EdgeInsets.only(left: sizes.gapSmall),
+                      child: title,
+                    ),
+                  ],
+                );
+              },
             ),
             if (top.entry.summary case final summary? when low)
               Padding(

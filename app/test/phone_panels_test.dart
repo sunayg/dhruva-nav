@@ -789,6 +789,151 @@ void main() {
       await settle(tester);
     }
 
+    // A small phone on its side, a warning strip up: the side panel is at its
+    // narrowest, and MOB is the last thing in its header.
+    Future<void> narrow(
+      WidgetTester tester,
+      Size view,
+      double navBar,
+      double scale,
+    ) async {
+      tester.view.padding = FakeViewPadding(right: navBar);
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await start(
+        tester,
+        size,
+        view: view,
+        gpsOff: ValueNotifier(GpsOff.locationOff),
+      );
+    }
+
+    Future<void> mobRaises(WidgetTester tester) async {
+      expect(tester.takeException(), isNull);
+      final mob = find.descendant(of: _panel, matching: _mob);
+      expect(mob, findsOneWidget);
+      final at = tester.getRect(mob);
+      final box = tester.getRect(_panel);
+      expect(at.size, Size.square(sizes.mobButton));
+      expect(box.expandToInclude(at), box, reason: '$at outside $box');
+      final g = await tester.startGesture(at.center);
+      await tester.pump(mobHoldDuration);
+      await tester.pump(const Duration(milliseconds: 100));
+      await g.up();
+      await settle(tester);
+      expect(api.mobState().active, isTrue);
+    }
+
+    for (final (view, navBar) in [
+      (const Size(640, 360), 48.0),
+      (const Size(640, 360), 0.0),
+      (const Size(568, 320), 0.0),
+      (const Size(667, 375), 48.0),
+    ]) {
+      for (final scale in [1.0, 2.0]) {
+        final what = '${view.width.toInt()}_${navBar.toInt()}_${scale}_$n';
+
+        testWidgets('mob_whole_in_a_narrow_side_panel_$what', (tester) async {
+          api.fix = _fix;
+          api.objectsAtResult = _water;
+          await narrow(tester, view, navBar, scale);
+          await hold(tester, tester.getCenter(find.byType(FlutterMap)));
+          await tester.ensureVisible(find.byKey(const Key('placeInfo')));
+          await settle(tester);
+          await tester.tap(find.byKey(const Key('placeInfo')));
+          await settle(tester);
+          expect(_back, findsOneWidget);
+          expect(_title.hitTestable(), findsOneWidget);
+          await mobRaises(tester);
+        });
+
+        testWidgets('mob_whole_in_a_narrow_plugin_panel_$what', (tester) async {
+          await plugins();
+          // The fullest header: a way back and the ⋯ menu as well.
+          api.panels[(_plugin, 'main')] = _node(
+            'root',
+            UiKindDto.column,
+            children: [
+              _node(
+                'back',
+                UiKindDto.button,
+                label: 'Deeper page',
+                hints: const [UiHintDto(name: 'nav', value: 'back')],
+              ),
+              _node(
+                'extra',
+                UiKindDto.button,
+                label: 'Extra',
+                hints: const [UiHintDto(name: 'nav', value: 'more')],
+              ),
+            ],
+          );
+          api.fix = _fix;
+          await narrow(tester, view, navBar, scale);
+          await openPlugin(tester);
+          // A title one can read, on its own line if need be.
+          expect(
+            tester.getSize(find.byKey(const Key('pluginPanelName'))).width,
+            greaterThanOrEqualTo(sizes.tapFloor),
+          );
+          for (final key in ['pluginPanelBack', 'pluginPanelClose']) {
+            expect(find.byKey(Key(key)).hitTestable(), findsOneWidget);
+          }
+          await mobRaises(tester);
+        });
+      }
+    }
+
+    testWidgets('a_mob_hold_outlives_a_new_page_$n', (tester) async {
+      api.fix = _fix;
+      await start(tester, size);
+      await addMark(tester, by: const Offset(0, -200));
+      await tapMark(tester);
+      final g = await tester.startGesture(tester.getCenter(_mob));
+      await tester.pump(const Duration(milliseconds: 500));
+      unawaited(
+        panel(tester).open<void>(
+          ChartPanelEntry(title: 'Another', builder: (_) => const SizedBox()),
+          over: true,
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(title(tester), 'Another');
+      await tester.pump(const Duration(milliseconds: 500));
+      await g.up();
+      await settle(tester);
+      expect(api.mobState().active, isTrue);
+    });
+
+    testWidgets('a_mob_hold_outlives_a_new_plugin_page_$n', (tester) async {
+      await plugins();
+      api.fix = _fix;
+      await start(tester, size, view: const Size(360, 700));
+      await openPlugin(tester);
+      final g = await tester.startGesture(tester.getCenter(_mob));
+      await tester.pump(const Duration(milliseconds: 500));
+      // The same panel, now a page of the plugin's with a way back.
+      api.panels[(_plugin, 'main')] = _node(
+        'root',
+        UiKindDto.column,
+        children: [
+          _node(
+            'back',
+            UiKindDto.button,
+            label: 'Deeper',
+            hints: const [UiHintDto(name: 'nav', value: 'back')],
+          ),
+        ],
+      );
+      api.emitPluginEvent(_event(PluginEventKind.panelChanged, _plugin));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.byKey(const Key('pluginPanelBack')), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 500));
+      await g.up();
+      await settle(tester);
+      expect(api.mobState().active, isTrue);
+    });
+
     testWidgets('a_message_over_the_panel_turns_to_night_$n', (tester) async {
       await plugins();
       await start(tester, size);

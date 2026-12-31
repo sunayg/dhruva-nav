@@ -187,6 +187,10 @@ class _PluginPanelViewState extends State<PluginPanelView> {
 
   final _scroll = ScrollController();
 
+  /// Keeps MOB's state, and so a hold on it, when the header's layout
+  /// changes.
+  final _mobKey = GlobalKey();
+
   /// The body's height when last in view: a low panel keeps it laid out so,
   /// so that the list stays where it was.
   double? _bodyHeight;
@@ -732,6 +736,42 @@ class _PluginPanelViewState extends State<PluginPanelView> {
           final beside =
               box.maxWidth - taken >=
               MediaQuery.textScalerOf(context).scale(sizes.panelWidth - 40);
+          final overChart = ChartPanelScope.maybeOf(context) != null;
+          final showMob =
+              widget.mobInHeader && MobScope.maybeOf(context) != null;
+          // Over the chart the largest text stops growing, as in the
+          // panel's own titles, so no word is broken beside MOB.
+          final title = MediaQuery.withClampedTextScaling(
+            maxScaleFactor: ChartPanelScope.maybeOf(context) != null
+                ? 1.5
+                : double.infinity,
+            child: IconTitle(
+              icon: subPage ? null : pluginIcon(widget.icon),
+              // Over the chart MOB takes width; the icon stays.
+              mayWrap: ChartPanelScope.maybeOf(context) != null,
+              title: heading,
+              titleKey: const Key('pluginPanelName'),
+              semanticsLabel: heading == name ? name : '$heading, $name',
+              // Large text in a narrow panel: a size down, so
+              // the header leaves the page its room.
+              style: beside
+                  ? sizes.pageTitle(theme.textTheme)
+                  : sizes.rowTitle(theme.textTheme),
+            ),
+          );
+          final buttons =
+              (subPage ? sizes.tapFloor + sizes.pageHeaderPad : 0) +
+              (more.isNotEmpty && !form ? sizes.tapFloor : 0) +
+              (showMob ? sizes.mobButton + sizes.gapSmall : 0) +
+              (widget.onClose != null ? sizes.tapFloor : 0);
+          // Too narrow for the buttons and a title one can read: the title
+          // goes under them, so that MOB is never what is pushed out.
+          final under =
+              overChart &&
+              box.maxWidth - buttons <
+                  MediaQuery.textScalerOf(context)
+                      .clamp(maxScaleFactor: 1.5)
+                      .scale(sizes.tapFloor);
           final row = Row(
             children: [
               if (subPage) ...[
@@ -747,28 +787,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                 ),
                 SizedBox(width: sizes.pageHeaderPad),
               ],
-              Expanded(
-                // Over the chart the largest text stops growing, as in the
-                // panel's own titles, so no word is broken beside MOB.
-                child: MediaQuery.withClampedTextScaling(
-                  maxScaleFactor: ChartPanelScope.maybeOf(context) != null
-                      ? 1.5
-                      : double.infinity,
-                  child: IconTitle(
-                    icon: subPage ? null : pluginIcon(widget.icon),
-                    // Over the chart MOB takes width; the icon stays.
-                    mayWrap: ChartPanelScope.maybeOf(context) != null,
-                    title: heading,
-                    titleKey: const Key('pluginPanelName'),
-                    semanticsLabel: heading == name ? name : '$heading, $name',
-                    // Large text in a narrow panel: a size down, so
-                    // the header leaves the page its room.
-                    style: beside
-                        ? sizes.pageTitle(theme.textTheme)
-                        : sizes.rowTitle(theme.textTheme),
-                  ),
-                ),
-              ),
+              if (under) const Spacer() else Expanded(child: title),
               if (more.isNotEmpty && !form) _moreButton(more),
               if (settings != null && beside) ...[
                 if (ChartPanelScope.maybeOf(context) != null)
@@ -776,8 +795,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                 settings,
                 SizedBox(width: sizes.gapSmall),
               ],
-              if (widget.mobInHeader && MobScope.maybeOf(context) != null) ...[
-                const MobHeaderButton(),
+              if (showMob) ...[
+                MobHeaderButton(key: _mobKey),
                 SizedBox(width: sizes.gapSmall),
               ],
               if (widget.onClose != null)
@@ -793,15 +812,17 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                 ),
             ],
           );
-          if (settings == null || beside) return row;
+          if (!under && (settings == null || beside)) return row;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               row,
-              // Never touching the title.
-              if (ChartPanelScope.maybeOf(context) != null)
-                SizedBox(height: sizes.gapSmall),
-              settings,
+              if (under) title,
+              if (settings != null && !beside) ...[
+                // Never touching the title.
+                if (overChart) SizedBox(height: sizes.gapSmall),
+                settings,
+              ],
             ],
           );
         },

@@ -57,7 +57,28 @@ void main() {
         expect(of(const Size(731, 411)).side, isTrue);
         expect(of(const Size(731, 411)).width, closeTo(336.26, 0.001));
         expect(of(const Size(592, 320)).width, minWidth);
-        expect(of(const Size(480, 300)).width, 288);
+        // The share's cap gives way to the header's own width.
+        expect(
+          of(const Size(480, 300)).width,
+          math.max(288, sizes.chartPanelHeaderWidth),
+        );
+      });
+
+      test('side_width_always_fits_the_header', () {
+        // Back, the title, close and MOB, beside the grip.
+        final header =
+            sizes.tapFloor +
+            2 * sizes.gapSmall +
+            2 * sizes.button +
+            sizes.gap +
+            sizes.mobButton;
+        for (final w in [568.0, 480.0, 420.0]) {
+          final width = of(Size(w, 320)).width;
+          expect(width, greaterThanOrEqualTo(header), reason: '$w');
+          expect(width, lessThanOrEqualTo(w), reason: '$w');
+        }
+        // Never past the page.
+        expect(of(const Size(200, 160)).width, 200);
       });
 
       test('side_width_asked_for', () {

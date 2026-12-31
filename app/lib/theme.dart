@@ -983,6 +983,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double chartPanelMinWidth;
   final double chartPanelTopGap;
 
+  /// The least a panel beside the chart is wide: its handle, and the fullest
+  /// header's buttons (a plugin page's: Back, ⋯, MOB and Close) with their
+  /// gaps.
+  double get chartPanelHeaderWidth =>
+      4 * tapFloor + pageHeaderPad + gap + 2 * gapSmall + mobButton;
+
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
 

@@ -87,12 +87,13 @@ class ChartPanelSize {
     return ChartPanelSize(
       side: side,
       width: side
+          // The header's own width is a hard minimum: MOB is in it.
           ? math.max(
               math.min(
                 math.max(_sideShare * beside, sizes.chartPanelMinWidth),
                 _sideMostShare * beside,
               ),
-              math.min(sideWidth, room),
+              math.min(math.max(sideWidth, sizes.chartPanelHeaderWidth), room),
             )
           : room,
       low: low,
