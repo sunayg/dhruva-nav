@@ -186,6 +186,7 @@ use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
 use crate::gps_rate::{FixIntervalMeter, GpsRequest, gps_request};
 use crate::import::{self, ImportPlan, SourceEntry, StoppedImport};
 use crate::import_job::{self, JobEnd, JobObserver, JobSnapshot};
+use crate::import_report::ImportReport;
 use crate::mob::{
     LastKnown, MOB_FIX_MAX_AGE, MobMark, MobState, MobWatch, PressContext, SavedMob, merge_marks,
 };
@@ -2121,6 +2122,9 @@ pub(crate) struct Inner {
     /// starts, the process-wide job (`crate::import_job`) owns it. Held only
     /// for a moment.
     import: Mutex<Option<OpenImport>>,
+    /// The latest import moved into place, by id (see
+    /// `Engine::import_report`). A leaf lock.
+    import_report: Mutex<Option<(String, ImportReport)>>,
     /// Deletes of aborted new imports (see `Inner::delete_aborted`).
     import_deletes: Arc<ImportDeletes>,
     /// Held for a whole load or remove of the magnetic model file, so the
@@ -3084,6 +3088,7 @@ impl Engine {
             downloads,
             stale_staging: Mutex::new(stale_staging),
             import: Mutex::new(None),
+            import_report: Mutex::new(None),
             import_deletes: Arc::new(ImportDeletes::default()),
             model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
@@ -4252,6 +4257,15 @@ impl Engine {
     /// other end keeps staging for a resume. Always sends `ImportEnded`.
     pub fn import_finish(&self, id: &str) -> Result<JobEnd> {
         Ok(self.inner.job(id)?.finish())
+    }
+
+    /// What import `id` gave. Kept for the latest import that was moved into
+    /// place only; `None` for any other id.
+    pub fn import_report(&self, id: &str) -> Option<ImportReport> {
+        let last = lock(&self.inner.import_report);
+        last.as_ref()
+            .filter(|(of, _)| of == id)
+            .map(|(_, report)| report.clone())
     }
 
     /// Ask job `id` to stop, keeping what is copied. Workers end at their
@@ -6875,6 +6889,23 @@ pub enum ImportState {
     Stopped(StoppedImport),
 }
 
+impl Inner {
+    /// Work out what the import of `plan` gave, after its rescan.
+    fn keep_import_report(&self, plan: &ImportPlan) {
+        let (catalog, errors) = {
+            let c = lock(&self.charts);
+            (c.catalog.clone(), c.errors.clone())
+        };
+        let report = crate::import_report::import_report(
+            &plan.dest,
+            plan.copy.iter().map(|e| e.rel_path.as_str()),
+            catalog.charts().into_iter().map(|c| c.path.as_path()),
+            &errors,
+        );
+        *lock(&self.import_report) = Some((plan.id.clone(), report));
+    }
+}
+
 impl JobObserver for Inner {
     fn progress(&self, id: &str, bytes_done: u64, bytes_total: u64) {
         self.emit(EngineEvent::ImportProgress {
@@ -6895,6 +6926,7 @@ impl JobObserver for Inner {
         };
         if res.is_ok() {
             self.rescan_library();
+            self.keep_import_report(plan);
         }
         res
     }

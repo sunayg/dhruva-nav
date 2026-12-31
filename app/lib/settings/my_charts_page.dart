@@ -313,6 +313,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
       api: _api,
       controller: _deps.chartImport!,
       request: request,
+      onProblemFiles: _openProblemFiles,
     ),
   );
 
@@ -341,6 +342,9 @@ class _MyChartsPageState extends State<MyChartsPage> {
     await openPlace<void>(context, (_) => page());
     if (mounted) await _load();
   }
+
+  void _openProblemFiles() =>
+      unawaited(_open(() => ProblemFilesPage(deps: _deps)));
 
   void _getCharts() => openGetCharts(
     context,
@@ -464,6 +468,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
                   () => ChartImportProgressScreen(
                     api: _api,
                     controller: _deps.chartImport!,
+                    onProblemFiles: _openProblemFiles,
                   ),
                 ),
                 child: ConstrainedBox(
@@ -494,7 +499,7 @@ class _MyChartsPageState extends State<MyChartsPage> {
                     ? '1 problem file'
                     : '$_problems problem files',
                 line: const Text('Your other charts work'),
-                onTap: () => _open(() => ProblemFilesPage(deps: _deps)),
+                onTap: _openProblemFiles,
               ),
             if (rows) ...[
               UpdatesSection(

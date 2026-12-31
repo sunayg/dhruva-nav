@@ -477,6 +477,267 @@ void main() {
     },
   );
 
+  group('the end says what the import gave', () {
+    var opened = 0;
+    setUp(() => opened = 0);
+
+    Future<void> done(
+      WidgetTester tester, {
+      required ImportReportDto? report,
+      int files = 3,
+      UiDensity density = UiDensity.comfortable,
+      ColourModeDto mode = ColourModeDto.day,
+      bool withButton = true,
+    }) async {
+      api.nextPlan = _plan(files: files, bytes: files * 20000000);
+      api.report = report;
+      await controller.prepare(const ImportFolder());
+      await controller.begin();
+      api.emitImportEnded('imp1', done: true);
+      await pumpHome(
+        tester,
+        density,
+        mode,
+        (_) => ChartImportProgressScreen(
+          api: api,
+          controller: controller,
+          onProblemFiles: withButton ? () => opened++ : null,
+        ),
+      );
+    }
+
+    ImportReportDto report({
+      int charts = 0,
+      int unreadable = 0,
+      String? first,
+      int cancelled = 0,
+    }) => ImportReportDto(
+      charts: charts,
+      unreadable: unreadable,
+      firstUnreadable: first,
+      cancelled: cancelled,
+    );
+
+    String? textOf(String key) {
+      final f = find.byKey(Key(key));
+      return f.evaluate().isEmpty
+          ? null
+          : (f.evaluate().single.widget as Text).data;
+    }
+
+    void expectPage(
+      String heading, {
+      String? result,
+      String? noCharts,
+      String? unreadable,
+      String? cancelled,
+    }) {
+      expect(find.text(heading), findsOneWidget);
+      expect(textOf('importResult'), result);
+      expect(textOf('importNoCharts'), noCharts);
+      expect(textOf('importUnreadable'), unreadable);
+      expect(textOf('importCancelledCharts'), cancelled);
+      expect(
+        find.byKey(const Key('importProblemsButton')),
+        unreadable == null && cancelled == null ? findsNothing : findsOneWidget,
+      );
+      expect(find.byKey(const Key('importDoneButton')), findsOneWidget);
+    }
+
+    for (final density in UiDensity.values) {
+      group(density.name, () {
+        testWidgets('charts added', (tester) async {
+          await done(tester, density: density, report: report(charts: 12));
+          expectPage('Import done', result: '12 charts, 60 MB added');
+        });
+
+        testWidgets('one chart added', (tester) async {
+          await done(tester, density: density, report: report(charts: 1));
+          expectPage('Import done', result: '1 chart, 60 MB added');
+        });
+
+        testWidgets('one damaged file', (tester) async {
+          await done(
+            tester,
+            density: density,
+            files: 1,
+            report: report(unreadable: 1, first: 'broken.kap'),
+          );
+          expectPage(
+            'No charts added',
+            unreadable: 'broken.kap can’t be read.',
+          );
+        });
+
+        testWidgets('some added, some unreadable', (tester) async {
+          await done(
+            tester,
+            density: density,
+            report: report(charts: 2, unreadable: 3, first: 'a.kap'),
+          );
+          expectPage(
+            'Import done',
+            result: '2 charts, 60 MB added',
+            unreadable: '3 files can’t be read.',
+          );
+        });
+
+        testWidgets('files with no chart', (tester) async {
+          await done(tester, density: density, report: report());
+          expectPage(
+            'No charts added',
+            noCharts: 'There are no charts in these files.',
+          );
+        });
+
+        testWidgets('one file with no chart', (tester) async {
+          await done(tester, density: density, files: 1, report: report());
+          expectPage(
+            'No charts added',
+            noCharts: 'There is no chart in this file.',
+          );
+        });
+
+        testWidgets('one withdrawn chart', (tester) async {
+          await done(
+            tester,
+            density: density,
+            report: report(charts: 1, cancelled: 1),
+          );
+          expectPage(
+            'Import done',
+            result: '1 chart, 60 MB added',
+            cancelled: '1 chart is withdrawn by its maker.',
+          );
+        });
+
+        testWidgets('two withdrawn charts', (tester) async {
+          await done(
+            tester,
+            density: density,
+            report: report(charts: 2, cancelled: 2),
+          );
+          expectPage(
+            'Import done',
+            result: '2 charts, 60 MB added',
+            cancelled: '2 charts are withdrawn by their makers.',
+          );
+        });
+
+        testWidgets('no report', (tester) async {
+          await done(tester, density: density, report: null);
+          expectPage('Import done', result: '3 files, 60 MB added');
+        });
+
+        testWidgets('Problem files opens and keeps the result', (tester) async {
+          await done(
+            tester,
+            density: density,
+            report: report(unreadable: 2, first: 'a.kap'),
+          );
+          await tester.tap(find.byKey(const Key('importProblemsButton')));
+          await tester.pumpAndSettle();
+          expect(opened, 1);
+          expect(controller.state, ChartImportState.done);
+        });
+
+        testWidgets('no way to Problem files, no button', (tester) async {
+          await done(
+            tester,
+            density: density,
+            report: report(unreadable: 2, first: 'a.kap'),
+            withButton: false,
+          );
+          expect(find.byKey(const Key('importProblemsButton')), findsNothing);
+          expect(find.text('2 files can’t be read.'), findsOneWidget);
+        });
+
+        testWidgets('a long name fits a narrow phone with large text', (
+          tester,
+        ) async {
+          tester.platformDispatcher.textScaleFactorTestValue = 2;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          final name = '${'A_very_long_chart_name_' * 6}.kap';
+          await done(
+            tester,
+            density: density,
+            report: report(unreadable: 1, first: name),
+          );
+          tester.view.physicalSize = const Size(360, 640);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          final line = find.byKey(const Key('importUnreadable'));
+          expect(tester.getRect(line).right, lessThanOrEqualTo(360));
+          await tester.ensureVisible(find.byKey(const Key('importDoneButton')));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+        });
+
+        testWidgets('tap targets as Linux', (tester) async {
+          debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          addTearDown(() => debugDefaultTargetPlatformOverride = null);
+          final semantics = tester.ensureSemantics();
+          await done(
+            tester,
+            density: density,
+            report: report(unreadable: 2, first: 'a.kap'),
+          );
+          final floor = density == UiDensity.comfortable ? 48.0 : 40.0;
+          await expectLater(
+            tester,
+            meetsGuideline(
+              MinimumTapTargetGuideline(
+                size: Size(floor, floor),
+                link: 'CLAUDE.md: tap targets',
+              ),
+            ),
+          );
+          for (final k in const ['importProblemsButton', 'importDoneButton']) {
+            expect(
+              tester.getSize(find.byKey(Key(k))).height,
+              greaterThanOrEqualTo(floor),
+            );
+          }
+          semantics.dispose();
+        });
+
+        testWidgets('no white at night', (tester) async {
+          await done(
+            tester,
+            density: density,
+            mode: ColourModeDto.night,
+            report: report(charts: 1, unreadable: 1, first: 'a.kap'),
+          );
+          await expectNoWhite(tester);
+        });
+      });
+    }
+
+    testWidgets('the check screen hands the way on to the progress', (
+      tester,
+    ) async {
+      api.report = report(unreadable: 1, first: 'f0.kap');
+      await pumpHome(
+        tester,
+        UiDensity.comfortable,
+        ColourModeDto.day,
+        (_) => ChartImportCheckScreen(
+          api: api,
+          controller: controller,
+          request: const ImportFolder(),
+          onProblemFiles: () => opened++,
+        ),
+      );
+      await tester.tap(find.byKey(const Key('importButton')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      api.emitImportEnded('imp1', done: true);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('importProblemsButton')));
+      expect(opened, 1);
+    });
+  });
+
   for (final (density, floor) in const [
     (UiDensity.comfortable, 48.0),
     (UiDensity.compact, 40.0),
