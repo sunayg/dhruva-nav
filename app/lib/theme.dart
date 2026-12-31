@@ -221,6 +221,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.smallButton,
     required this.bigButton,
     required this.shortScreen,
+    required this.lowFreeHeight,
     required this.stripMin,
     required this.bannerMin,
     required this.stripTextMax,
@@ -232,6 +233,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.treeIndent,
     required this.chartListItem,
     required this.sheetRow,
+    required this.sheetWidth,
     required this.draftMarker,
     required this.mapButtonGap,
     required this.pickRadius,
@@ -275,6 +277,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.tideNowText,
     required this.tideNowUnit,
     required this.tidePanelWidth,
+    required this.tideColumnsMin,
     required this.pagePad,
     required this.sectionGap,
     required this.noticePad,
@@ -355,6 +358,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     smallButton: 48,
     bigButton: 64,
     shortScreen: 480,
+    lowFreeHeight: 320,
     stripMin: 56,
     bannerMin: 48,
     stripTextMax: 220,
@@ -366,6 +370,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 24,
     chartListItem: 96,
     sheetRow: 56,
+    sheetWidth: 640,
     draftMarker: 16,
     mapButtonGap: 16,
     pickRadius: 24,
@@ -409,6 +414,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     tideNowText: 46,
     tideNowUnit: 20,
     tidePanelWidth: 420,
+    tideColumnsMin: 480,
     pagePad: 16,
     sectionGap: 24,
     noticePad: 16,
@@ -489,6 +495,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     smallButton: 40,
     bigButton: 48,
     shortScreen: 480,
+    lowFreeHeight: 320,
     stripMin: 40,
     bannerMin: 40,
     stripTextMax: 200,
@@ -500,6 +507,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 16,
     chartListItem: 72,
     sheetRow: 44,
+    sheetWidth: 640,
     draftMarker: 12,
     mapButtonGap: 8,
     pickRadius: 20,
@@ -543,6 +551,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     tideNowText: 40,
     tideNowUnit: 18,
     tidePanelWidth: 360,
+    tideColumnsMin: 480,
     pagePad: 12,
     sectionGap: 16,
     noticePad: 12,
@@ -643,6 +652,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// puts the place rows first, so they are in view.
   final double shortScreen;
 
+  /// Less height than this left above the keyboard is low (see
+  /// `isLowFree`): a phone on its side, typing.
+  final double lowFreeHeight;
+
   /// Minimum heights of the anchor strip and the GPS-off banner.
   final double stripMin;
   final double bannerMin;
@@ -667,6 +680,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// A row of a choice sheet (the chart sheet).
   final double sheetRow;
+
+  /// The widest a bottom sheet grows, as Material's own.
+  final double sheetWidth;
 
   /// The circle that marks a point of a plugin's draft on the chart.
   final double draftMarker;
@@ -777,6 +793,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double tideNowText;
   final double tideNowUnit;
   final double tidePanelWidth;
+
+  /// The least width of a low tide panel with the value and the curve side
+  /// by side.
+  final double tideColumnsMin;
 
   /// Settings-style pages (Tide data): the page's padding, the gap between
   /// sections, and a notice box's padding, border and corner radius; the
@@ -1292,6 +1312,9 @@ const double alarmScaleMost = 2.2;
 
 /// The share of the window's height the grown drawing or arrow may take.
 const double alarmDrawingShare = 0.45;
+
+/// Text scaled beyond this is large: list rows give a name a second line.
+const largeTextScale = 1.3;
 
 /// Below this screen height every safety strip uses compact type and gaps,
 /// so they all fit with room left for the chart.

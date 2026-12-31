@@ -23,6 +23,7 @@ class DhruvaPage extends StatelessWidget {
     required this.child,
     this.actions = const [],
     this.icon,
+    this.bare = false,
   });
 
   final EngineApi api;
@@ -32,6 +33,10 @@ class DhruvaPage extends StatelessWidget {
 
   /// Decoration before the title, shown where the title has room for it.
   final IconData? icon;
+
+  /// A full page without its header row, for a [child] that lays out the
+  /// [PageBackButton] and the MOB button itself. They must stay in reach.
+  final bool bare;
 
   @override
   Widget build(BuildContext context) {
@@ -105,39 +110,31 @@ class DhruvaPage extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    _backInset(DhruvaSizes.of(context)),
-                    DhruvaSizes.of(context).pageHeaderPad,
-                    DhruvaSizes.of(context).pageHeaderPad,
-                    0,
-                  ),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        key: const Key('backButton'),
-                        tooltip: 'Back',
-                        constraints: BoxConstraints.tightFor(
-                          width: DhruvaSizes.of(context).button,
-                          height: DhruvaSizes.of(context).button,
+                if (!bare)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      _backInset(DhruvaSizes.of(context)),
+                      DhruvaSizes.of(context).pageHeaderPad,
+                      DhruvaSizes.of(context).pageHeaderPad,
+                      0,
+                    ),
+                    child: Row(
+                      children: [
+                        const PageBackButton(),
+                        SizedBox(width: DhruvaSizes.of(context).pageHeaderPad),
+                        Expanded(
+                          child: IconTitle(
+                            icon: icon,
+                            title: title,
+                            style: DhruvaSizes.of(context)
+                                .pageTitle(Theme.of(context).textTheme),
+                          ),
                         ),
-                        onPressed: () => Navigator.of(context).maybePop(),
-                        icon: const Icon(Icons.arrow_back),
-                      ),
-                      SizedBox(width: DhruvaSizes.of(context).pageHeaderPad),
-                      Expanded(
-                        child: IconTitle(
-                          icon: icon,
-                          title: title,
-                          style: DhruvaSizes.of(context)
-                              .pageTitle(Theme.of(context).textTheme),
-                        ),
-                      ),
-                      ...actions,
-                      const MobHeaderButton(),
-                    ],
+                        ...actions,
+                        const MobHeaderButton(),
+                      ],
+                    ),
                   ),
-                ),
                 Expanded(child: child),
               ],
             ),
@@ -146,6 +143,26 @@ class DhruvaPage extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// The Back button of a full page.
+class PageBackButton extends StatelessWidget {
+  const PageBackButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return IconButton(
+      key: const Key('backButton'),
+      tooltip: 'Back',
+      constraints: BoxConstraints.tightFor(
+        width: sizes.button,
+        height: sizes.button,
+      ),
+      onPressed: () => Navigator.of(context).maybePop(),
+      icon: const Icon(Icons.arrow_back),
+    );
+  }
 }
 
 /// A failed engine call in words (a BridgeError's message, or anything
@@ -325,35 +342,68 @@ class _AskTextDialogState extends State<_AskTextDialog> {
     super.dispose();
   }
 
+  /// The field goes from the dialog's low shape to its tall one and back as
+  /// the same element, keeping its text and cursor.
+  final _fieldKey = GlobalKey();
+
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    scrollable: true,
-    title: Text(widget.title),
-    content: TextField(
-      key: const Key('nameField'),
-      controller: _controller,
-      autofocus: true,
-      style: Theme.of(context).textTheme.titleLarge,
-      onSubmitted: (v) => Navigator.of(context).pop(v),
-    ),
-    actions: [
-      TextButton(
-        style: TextButton.styleFrom(
-          minimumSize: DhruvaSizes.of(context).dialogButton,
+  Widget build(BuildContext context) => LayoutBuilder(builder: _dialog);
+
+  Widget _dialog(BuildContext context, BoxConstraints room) {
+    final sizes = DhruvaSizes.of(context);
+    // Too little height left (a phone on its side with the keyboard up) for
+    // a title, a field and a row of buttons: they share one row.
+    final low =
+        room.maxHeight - MediaQuery.viewInsetsOf(context).vertical <
+        sizes.dialogLeastHeight;
+    final field = Semantics(
+      key: _fieldKey,
+      label: low ? widget.title : null,
+      child: TextField(
+        key: const Key('nameField'),
+        controller: _controller,
+        autofocus: true,
+        style: Theme.of(context).textTheme.titleLarge,
+        decoration: InputDecoration(
+          isDense: low,
+          constraints: low ? BoxConstraints(minHeight: sizes.button) : null,
         ),
+        onSubmitted: (v) => Navigator.of(context).pop(v),
+      ),
+    );
+    final buttons = [
+      TextButton(
+        style: TextButton.styleFrom(minimumSize: sizes.dialogButton),
         onPressed: () => Navigator.of(context).pop(),
         child: const Text('Cancel'),
       ),
       TextButton(
         key: const Key('okButton'),
-        style: TextButton.styleFrom(
-          minimumSize: DhruvaSizes.of(context).dialogButton,
-        ),
+        style: TextButton.styleFrom(minimumSize: sizes.dialogButton),
         onPressed: () => Navigator.of(context).pop(_controller.text),
         child: const Text('Save'),
       ),
-    ],
-  );
+    ];
+    return AlertDialog(
+      scrollable: true,
+      title: low ? null : Text(widget.title),
+      insetPadding: low ? EdgeInsets.all(sizes.gapSmall) : null,
+      contentPadding: low ? EdgeInsets.all(sizes.gap) : null,
+      content: low
+          ? SizedBox(
+              width: sizes.dialogMaxWidth,
+              child: Row(
+                children: [
+                  Expanded(child: field),
+                  SizedBox(width: sizes.gapSmall),
+                  ...buttons,
+                ],
+              ),
+            )
+          : field,
+      actions: low ? null : buttons,
+    );
+  }
 }
 
 /// A page body of a top part (buttons, search) over a list. In the sidebar

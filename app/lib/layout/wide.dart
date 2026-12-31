@@ -61,6 +61,23 @@ class _WideInherited extends InheritedWidget {
 bool isWide(BuildContext context) =>
     context.dependOnInheritedWidgetOfExactType<_WideInherited>()?.wide ?? false;
 
+/// Little height is left above the keyboard, and the window is not wide: a
+/// phone on its side. Ask above any Scaffold, which takes the keyboard out
+/// of its body's insets.
+bool isLowFree(BuildContext context) =>
+    !isWide(context) &&
+    MediaQuery.sizeOf(context).height -
+            MediaQuery.viewInsetsOf(context).bottom <
+        DhruvaSizes.of(context).lowFreeHeight;
+
+/// A phone on its side: a low screen that is not a wide window.
+bool isOnItsSide(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return !isWide(context) &&
+      size.width > size.height &&
+      size.height < DhruvaSizes.of(context).shortScreen;
+}
+
 /// A wide window with height to spare: a laptop or a large screen.
 bool isLargeWindow(BuildContext context) =>
     isWide(context) && MediaQuery.sizeOf(context).height >= mobLargeMinHeight;

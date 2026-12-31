@@ -41,7 +41,6 @@ class QuietRow extends StatelessWidget {
     this.body,
     this.actions = const [],
     this.more = const [],
-    this.fullWhenOpen = false,
   }) : super(key: key);
 
   /// The padding of a list of quiet rows: a row's own words then stand on
@@ -71,9 +70,6 @@ class QuietRow extends StatelessWidget {
   final List<QuietAction> actions;
   final List<QuietAction> more;
 
-  /// The open row shows its title on two lines if it needs them.
-  final bool fullWhenOpen;
-
   Widget _detail(TextStyle? style, ColorScheme scheme) {
     final lead = detailLead;
     if (lead == null) return Text(detail, style: style);
@@ -100,6 +96,8 @@ class QuietRow extends StatelessWidget {
     final text = theme.textTheme;
     final scheme = theme.colorScheme;
     final sizes = DhruvaSizes.of(context);
+    final large =
+        MediaQuery.textScalerOf(context).scale(10) > 10 * largeTextScale;
     final header = Semantics(
       button: true,
       expanded: open,
@@ -125,8 +123,9 @@ class QuietRow extends StatelessWidget {
                             child: Text(
                               title,
                               style: sizes.rowTitle(text),
-                              maxLines: open && fullWhenOpen ? 2 : 1,
-                              overflow: TextOverflow.ellipsis,
+                              // Open, the whole name.
+                              maxLines: open ? null : (large ? 2 : 1),
+                              overflow: open ? null : TextOverflow.ellipsis,
                             ),
                           ),
                           if (tag != null) ...[
