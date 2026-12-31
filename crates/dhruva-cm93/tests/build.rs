@@ -700,6 +700,31 @@ fn a_danger_strokes_a_flagged_edge_that_no_shore_line_draws() {
     }
 }
 
+/// Two dangers that touch: the edge they share is dotted once.
+#[test]
+fn a_danger_leaves_a_flagged_edge_to_the_danger_that_draws_it() {
+    let d = edge_dict();
+    let mut w = e_cell();
+    covr(&mut w, 100, 100, 60000, 60000);
+    let shared = w.edge(&[(9000, 1000), (9000, 9000)]);
+    let left = w.edge(&[(9000, 9000), (1000, 9000), (1000, 1000), (9000, 1000)]);
+    let right = w.edge(&[(9000, 1000), (17000, 1000), (17000, 9000), (9000, 9000)]);
+    w.object(OBSTRN, 4, &area_payload(&[shared | 1 << 13, left]), &[]);
+    w.object(WRECKS, 4, &area_payload(&[right, shared | 1 << 15]), &[]);
+    let none = |_: &str| (0.0, 0.0);
+    let ctx = ReadContext {
+        dict: &d,
+        level: Level::E,
+        cell_index: E_INDEX,
+        subcell: 'A',
+        set_id: "set",
+        offsets: &none,
+    };
+    let c = read_cell(&w.raw(), &ctx).unwrap().cell;
+    assert_eq!(run_lengths(&c, "OBSTRN"), Some(vec![4]));
+    assert_eq!(run_lengths(&c, "WRECKS"), None);
+}
+
 #[test]
 fn other_areas_leave_every_flagged_edge() {
     let c = flagged_area(LNDARE, &[1, 3], &[(DEPARE, 4, 3)]);
