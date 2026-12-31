@@ -16,6 +16,13 @@ const _held = Duration(milliseconds: 1100);
 /// The longest wait for the layer to be drawn.
 const _longest = Duration(seconds: 3);
 
+/// The panel has settled when its size is the same for this many frames
+/// after the one it was first seen in.
+const _still = 2;
+
+/// Then the fit runs anyway: a panel that keeps changing must not hold it.
+const _mostFrames = 30;
+
 ({String node, String layer})? _fitOf(UiNodeDto n) {
   if (n.kind == UiKindDto.rows &&
       n.hints.any((h) => h.name == 'look' && h.value == 'big')) {
@@ -34,10 +41,13 @@ typedef _Key = (String, String);
 /// Watches the open panel's tree and its layers, and says when to fit.
 /// Anything the person does to the chart or the panel calls it off.
 class PanelFit {
-  PanelFit({required this.bounds, required this.fit});
+  PanelFit({required this.bounds, required this.panelSize, required this.fit});
 
   final BoundsDto? Function(String plugin, String layer) bounds;
   final void Function(String plugin, String panel, BoundsDto box) fit;
+
+  /// The panel's size as last reported.
+  final Object? Function() panelSize;
 
   /// The last answer seen in each panel.
   final _seen = <_Key, String>{};
@@ -115,16 +125,34 @@ class PanelFit {
     final box = bounds(w.layer.$1, w.layer.$2);
     if (box == null) return false;
     cancel();
-    // The answer changes the panel's height, which is known two frames on.
+    // The answer changes the panel's height, which is reported frames later.
+    _onceSettled(() => fit(w.panel.$1, w.panel.$2, box));
+    return true;
+  }
+
+  /// Runs [then] once the panel's size stops changing, unless called off.
+  void _onceSettled(VoidCallback then) {
     final turn = _turn;
     final frames = WidgetsBinding.instance;
-    frames.addPostFrameCallback((_) {
-      frames.addPostFrameCallback((_) {
-        if (turn == _turn) fit(w.panel.$1, w.panel.$2, box);
-      });
+    var last = panelSize();
+    var still = 0;
+    var count = 0;
+    void look(Duration _) {
+      if (turn != _turn) return;
+      final now = panelSize();
+      still = now == last ? still + 1 : 0;
+      last = now;
+      // The first frame may end before the new content is measured.
+      if ((still >= _still && count >= _still) || count >= _mostFrames) {
+        then();
+        return;
+      }
+      count++;
+      frames.addPostFrameCallback(look);
       frames.scheduleFrame();
-    });
+    }
+
+    frames.addPostFrameCallback(look);
     frames.scheduleFrame();
-    return true;
   }
 }

@@ -88,6 +88,17 @@ UiNodeDto _tree([String? id]) => _node(
   ],
 );
 
+/// A short form: one button, so the panel at half is only as tall as it
+/// needs; the answer [id] makes it taller.
+UiNodeDto _short([String? id]) {
+  final long = _tree(id).children;
+  return _node(
+    'root',
+    UiKindDto.column,
+    children: long.take(id == null ? 1 : 12).toList(),
+  );
+}
+
 const _route = BoundsDto(south: 19.5, west: 73, north: 20.5, east: 74);
 
 PluginEventDto _event(PluginEventKind kind, {String? layer}) => PluginEventDto(
@@ -272,6 +283,60 @@ void main() {
         }
       });
     }
+
+    // The answer grows the panel: the route is fitted above where it ends.
+    for (final order in ['tree_first', 'layer_first', 'layer_long_before']) {
+      testWidgets('a_short_form_that_grows_${order}_$n', (tester) async {
+        await start(tester, size, tree: _short());
+        final low = tester.getRect(_panel).top;
+        await press(tester);
+        void tree() {
+          api.panels[(_plugin, 'main')] = _short('a1');
+          api.emitPluginEvent(_event(PluginEventKind.panelChanged));
+        }
+
+        switch (order) {
+          case 'tree_first':
+            tree();
+            await tester.pump(const Duration(milliseconds: 50));
+            layer(_route);
+          case 'layer_first':
+            layer(_route);
+            tree();
+          case 'layer_long_before':
+            layer(_route);
+            await tester.pump(const Duration(milliseconds: 1500));
+            tree();
+        }
+        await longAfter(tester);
+        expect(tester.getRect(_panel).top, lessThan(low - 40));
+        fills(box(tester, _route), above(tester), sizes.gapLarge);
+      });
+    }
+
+    testWidgets('centre_pressed_before_the_answer_$n', (tester) async {
+      api.fix = _boat;
+      await start(tester, size);
+      await press(tester);
+      // Off, then on again: the chart is on the boat and follows it.
+      final centre = find.byKey(const Key('centreButton')).hitTestable();
+      await tester.tap(centre);
+      await settle(tester);
+      await tester.tap(centre);
+      await settle(tester);
+      final there = view();
+      await answer(tester, 'a1');
+      expect(view(), there);
+      api.emitFix(
+        const PositionFixDto(
+          pos: LatLonDto(lat: 18.93, lon: 72.84),
+          timeMs: 1000,
+          source: FixSourceDto.device,
+        ),
+      );
+      await settle(tester);
+      expect(view().$1.latitude, closeTo(18.93, 0.02));
+    });
 
     testWidgets('waits_for_the_new_layer_$n', (tester) async {
       await start(tester, size);
