@@ -339,6 +339,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.anchorSmallText,
     required this.soundStripMin,
     required this.sliderThumbRadius,
+    required this.chartPanelMinWidth,
+    required this.chartPanelTopGap,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -470,6 +472,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorSmallText: 16,
     soundStripMin: 72,
     sliderThumbRadius: 10,
+    chartPanelMinWidth: 320,
+    chartPanelTopGap: 44,
   );
 
   static const compact = DhruvaSizes._(
@@ -601,6 +605,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorSmallText: 14,
     soundStripMin: 72,
     sliderThumbRadius: 10,
+    chartPanelMinWidth: 300,
+    chartPanelTopGap: 32,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -927,6 +933,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// A slider's knob, from its middle to its edge: the padding that puts
   /// the knob on the page's margin at the ends.
   final double sliderThumbRadius;
+
+  /// The panel over the chart on a narrow window: its least width beside the
+  /// chart, and the chart left above it at its tallest.
+  final double chartPanelMinWidth;
+  final double chartPanelTopGap;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
