@@ -221,7 +221,7 @@ void main() {
     expect(update.arguments['title'], 'OpenSeaMap Baltic');
     expect(
       update.arguments['text'],
-      'Waiting for the chart scan · 1 more waiting',
+      'Waiting for charts to load · 1 more waiting',
     );
     api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
     await settle();

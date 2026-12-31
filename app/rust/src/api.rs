@@ -9518,7 +9518,7 @@ mod tests {
         let e = b(EngineError::MeteredUpdate);
         assert_eq!(e.kind, BridgeErrorKind::MeteredUpdate);
         assert_eq!(e.message, "Updates download on Wi-Fi only.");
-        for m in ["Already installing", "This pack is already in Downloads."] {
+        for m in ["Already installing", "Already in Downloads."] {
             let e = b(EngineError::Busy(m.into()));
             assert_eq!(e.kind, BridgeErrorKind::Busy);
             assert_eq!(e.message, m);

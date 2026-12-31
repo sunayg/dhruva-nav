@@ -175,11 +175,11 @@ void main() {
   testWidgets('busy_is_shown_as_it_is', (tester) async {
     api.downloadErrors['checkPack'] = const BridgeError(
       kind: BridgeErrorKind.busy,
-      message: 'Another check with the server is still running.',
+      message: 'Still checking. Try again soon.',
     );
     await pump(tester);
     expect(
-      find.textContaining('Another check with the server is still running.'),
+      find.textContaining('Still checking. Try again soon.'),
       findsOneWidget,
     );
     expect(find.byKey(const Key('tryAgainButton')), findsOneWidget);
@@ -214,12 +214,7 @@ void main() {
             await details(tester);
             expect(find.text('KAP'), findsOneWidget);
             expect(find.text('MBTiles'), findsOneWidget);
-            expect(
-              find.text(
-                'KAP is the smaller download. MBTiles is one big file.',
-              ),
-              findsOneWidget,
-            );
+            expect(find.text('KAP is the smaller download.'), findsOneWidget);
             expect(text(tester, 'edition'), '25 May 2026');
             expect(text(tester, 'licence'), 'CC BY-SA 2.0 · ODbL');
             expect(text(tester, 'savedTo'), 'Charts / OpenSeaMap Baltic');
@@ -583,6 +578,12 @@ void main() {
             await tester.tap(find.byKey(const Key('downloadButton')));
             await tester.pumpAndSettle();
             expect(find.text('Replace OpenSeaMap Baltic?'), findsOneWidget);
+            expect(
+              find.text(
+                'The old charts stay in use until the new ones are ready.',
+              ),
+              findsOneWidget,
+            );
             expect(
               api.downloadCalls.where((c) => c.startsWith('downloadPack')),
               isEmpty,

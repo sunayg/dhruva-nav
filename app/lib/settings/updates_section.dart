@@ -22,8 +22,7 @@ import 'settings_widgets.dart';
 const updatesWaitLine = 'Updates wait for Wi-Fi.';
 
 const unknownNetworkLine =
-    "Updates are for Wi-Fi, and Dhruva can't tell the network type. Update "
-    'only if you are not on mobile data.';
+    "Can't tell if this is Wi-Fi. Don't update on mobile data.";
 
 class UpdatesSection extends StatefulWidget {
   const UpdatesSection({
