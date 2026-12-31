@@ -6,6 +6,7 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/panel_rows.dart';
 import 'package:dhruva/plugins/panel_view.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -117,6 +118,47 @@ void main() {
     expect(r.bottom, lessThan(done.top), reason: label);
     expect(find.text(label).hitTestable(), findsOneWidget, reason: label);
   }
+
+  eachVariant('a tap on the words of a number opens it', (tester, v) async {
+    api.panels[(_id, 'list')] = _page(above: 0, fields: true);
+    await pumpPage(tester, v, view());
+    bool typing(String id) => tester
+        .widget<TextField>(find.byKey(Key('panelNumber_$id')))
+        .focusNode!
+        .hasFocus;
+    expect(typing('speed'), isFalse);
+    await tester.tap(find.text('Speed'));
+    await tester.pump();
+    expect(typing('speed'), isTrue);
+    await tester.tap(find.text('Direction'));
+    await tester.pump();
+    expect((typing('speed'), typing('from')), (false, true));
+    // As large as a switch's words.
+    final context = tester.element(find.text('Speed'));
+    expect(
+      tester.widget<Text>(find.text('Speed')).style,
+      DhruvaSizes.of(context).rowTitle(Theme.of(context).textTheme),
+    );
+  });
+
+  eachVariant('a list that goes on has a soft edge until its end', (
+    tester,
+    v,
+  ) async {
+    final edge = find.byKey(const Key('moreBelowFade'));
+    api.panels[(_id, 'list')] = _page();
+    await pumpPage(tester, v, view());
+    await tester.pumpAndSettle();
+    expect(edge, findsOneWidget);
+    // Twice: the list learns its length on the way.
+    for (var i = 0; i < 2; i++) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -3000));
+      await tester.pumpAndSettle();
+    }
+    expect(edge, findsNothing);
+    await change(tester, _page(above: 1, below: 0));
+    expect(edge, findsNothing);
+  });
 
   eachVariant('new fields come into view after a press', (tester, v) async {
     api.panels[(_id, 'list')] = _page();

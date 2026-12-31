@@ -20,6 +20,7 @@ import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../widgets/icon_title.dart';
+import '../widgets/side_strips.dart' show MoreBelowFade;
 import 'off_frame.dart';
 import 'panel_rows.dart';
 import 'panel_units.dart';
@@ -762,15 +763,17 @@ class _PluginPanelViewState extends State<PluginPanelView> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
-              child: ListView.builder(
-                controller: _scroll,
-                padding: padding,
-                itemCount: list.length + (_goesWithPanel && subPage ? 0 : 1),
-                itemBuilder: (context, i) => _goesWithPanel
-                    ? (i < list.length ? item(list[i]) : _lead)
-                    : i == 0
-                    ? _lead
-                    : item(list[i - 1]),
+              child: _GoesOn(
+                child: ListView.builder(
+                  controller: _scroll,
+                  padding: padding,
+                  itemCount: list.length + (_goesWithPanel && subPage ? 0 : 1),
+                  itemBuilder: (context, i) => _goesWithPanel
+                      ? (i < list.length ? item(list[i]) : _lead)
+                      : i == 0
+                      ? _lead
+                      : item(list[i - 1]),
+                ),
               ),
             ),
             if (pinned)
@@ -791,6 +794,71 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && height != _pinHeight) setState(() => _pinHeight = height);
     });
+  }
+}
+
+/// A soft edge and a thin line under a list while it goes on below, so that a
+/// row cut there is not taken for the last one.
+class _GoesOn extends StatefulWidget {
+  const _GoesOn({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_GoesOn> createState() => _GoesOnState();
+}
+
+class _GoesOnState extends State<_GoesOn> {
+  bool _more = false;
+
+  /// What the list last said; shown on the next frame.
+  bool _said = false;
+
+  bool _see(ScrollMetrics m, int depth) {
+    // Not a list of its own inside a row.
+    if (depth != 0 || m.axis != Axis.vertical) return false;
+    _said = m.extentAfter > 0.5;
+    if (_said != _more) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _said != _more) setState(() => _more = _said);
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    }
+    return false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: (n) => _see(n.metrics, n.depth),
+      child: NotificationListener<ScrollNotification>(
+        onNotification: (n) => _see(n.metrics, n.depth),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            if (_more) ...[
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: DhruvaSizes.of(context).tapFloor / 2,
+                child: MoreBelowFade(background: scheme.surface),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: IgnorePointer(
+                  child: Divider(height: 1, color: scheme.outlineVariant),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
   }
 }
 
