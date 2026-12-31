@@ -1033,17 +1033,26 @@ class ChartPanelPinned extends StatelessWidget {
 /// scroll view, and the panel is no taller than the content needs. Outside
 /// the panel it is just [child].
 class ChartPanelContent extends StatelessWidget {
-  const ChartPanelContent({super.key, required this.child});
+  const ChartPanelContent({super.key, required this.child, this.whole = true});
 
   final Widget child;
+
+  /// False for a list built as it scrolls: how long it is is not known.
+  final bool whole;
 
   @override
   Widget build(BuildContext context) {
     final panel = ChartPanelScope.maybeOf(context)?._panel;
     final page = _PageScope.maybeOf(context);
     if (panel == null || page == null) return child;
+    if (!whole && page.content != null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => panel._measured(page, () => page.content = null),
+      );
+    }
     return _Measure(
-      onHeight: (h) => panel._measured(page, () => page.content = h),
+      onHeight: (h) =>
+          panel._measured(page, () => page.content = whole ? h : null),
       child: child,
     );
   }

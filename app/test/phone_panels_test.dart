@@ -1418,6 +1418,32 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('a_short_panel_is_no_taller_than_it_needs_$n', (tester) async {
+      await plugins();
+      api.panels[(_plugin, 'main')] = _node(
+        'root',
+        UiKindDto.column,
+        children: [_node('a', UiKindDto.text, text: 'Only line')],
+      );
+      await start(tester, size);
+      await openPlugin(tester);
+      final short = tester.getRect(_panel);
+      expect(short.height, lessThan(_upright.height / 2 - 40));
+      expect(find.text('Only line').hitTestable(), findsOneWidget);
+      expect(
+        tester.getRect(find.text('Only line')).bottom,
+        lessThanOrEqualTo(short.bottom),
+      );
+      await to(tester, PanelHeight.full);
+      expect(tester.getRect(_panel).height, short.height);
+      // It grows past the lazy limit: half of the page again.
+      api.panels[(_plugin, 'main')] = _answer();
+      await send(tester, PluginEventKind.panelChanged);
+      await to(tester, PanelHeight.half);
+      expect(tester.getRect(_panel).height, greaterThan(short.height + 40));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('one_mob_under_a_dialog_$n', (tester) async {
       await plugins();
       await start(tester, size);

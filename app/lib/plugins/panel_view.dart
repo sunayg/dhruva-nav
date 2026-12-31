@@ -193,6 +193,11 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   /// a page is known by its first item.
   String? _page;
 
+  /// A page this long stays built as it scrolls, so it never loses what its
+  /// widgets hold by getting shorter and longer.
+  static const _shortItems = 20;
+  bool _long = false;
+
   /// The answer's figures, to measure how far down they reach.
   final _figures = GlobalKey();
   double _figuresEnd = 0;
@@ -305,6 +310,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         '${widget.plugin}/${widget.panel}/${back?.label}/${first.node!.id}';
     final turned = _page != null && _page != page;
     _page = page;
+    if (turned) _long = false;
     if (!turned) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
@@ -663,6 +669,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
             ],
           )
         : _body(items, ctx, subPage);
+    // Only the list says how tall it is; anything else gets half.
+    final listed = _stopped == null && !form && _tree != null;
     final page = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: panel == null
@@ -685,7 +693,14 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                   builder: (context, box) => Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(child: _held(low, body)),
+                      Expanded(
+                        child: _held(
+                          low,
+                          listed
+                              ? body
+                              : ChartPanelContent(whole: false, child: body),
+                        ),
+                      ),
                       // Never more than there is, also the frame before the
                       // panel has made room for it.
                       ConstrainedBox(
@@ -842,19 +857,41 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                   if (i != pin) i,
               ]
             : items;
+        final count = list.length + (_goesWithPanel && subPage ? 0 : 1);
+        Widget row(int i) => _goesWithPanel
+            ? (i < list.length ? item(list[i]) : _lead)
+            : i == 0
+            ? _lead
+            : item(list[i - 1]);
+        _long = _long || count > _shortItems;
+        // Over the chart a short page is laid out whole, so that the panel
+        // is no taller than it.
+        final whole = inPanel && !_long;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Expanded(
               child: ListView.builder(
                 controller: _scroll,
-                padding: padding,
-                itemCount: list.length + (_goesWithPanel && subPage ? 0 : 1),
-                itemBuilder: (context, i) => _goesWithPanel
-                    ? (i < list.length ? item(list[i]) : _lead)
-                    : i == 0
-                    ? _lead
-                    : item(list[i - 1]),
+                padding: whole ? EdgeInsets.zero : padding,
+                itemCount: whole ? 1 : count,
+                itemBuilder: (context, i) => !inPanel
+                    ? row(i)
+                    : ChartPanelContent(
+                        whole: whole,
+                        child: whole
+                            ? Padding(
+                                padding: padding,
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    for (var j = 0; j < count; j++) row(j),
+                                  ],
+                                ),
+                              )
+                            : row(i),
+                      ),
               ),
             ),
             if (pinned)
