@@ -1345,8 +1345,6 @@ class PanelFieldRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final sizes = DhruvaSizes.of(context);
     return MergeSemantics(
       child: Semantics(
         button: true,
@@ -1356,30 +1354,10 @@ class PanelFieldRow extends StatelessWidget {
           child: InkWell(
             key: tapKey,
             onTap: onTap,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: sizes.tile),
-              child: Padding(
-                padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
-                child: Row(
-                  children: [
-                    // One width, so the values of a list line up.
-                    SizedBox(
-                      width: MediaQuery.textScalerOf(context).scale(sizes.tile),
-                      child: Text(label, style: theme.textTheme.bodyMedium),
-                    ),
-                    SizedBox(width: sizes.gap),
-                    Expanded(
-                      child: Text(
-                        value,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                    if (onTap != null) const Icon(Icons.chevron_right),
-                  ],
-                ),
-              ),
+            child: PanelField(
+              label: label,
+              value: TextSpan(text: value),
+              more: onTap != null,
             ),
           ),
         ),
@@ -1653,6 +1631,21 @@ class _PositionNode extends StatelessWidget {
             );
           };
     final key = Key('panelPosition_${node.id}');
+    if (at == null && hasHint(node, 'look', 'add')) {
+      return panelPad(
+        context,
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: panelButton(
+            context,
+            key: key,
+            label: '+ ${node.label ?? ''}',
+            minimumSize: sizes.dialogButton,
+            onPressed: open,
+          ),
+        ),
+      );
+    }
     if (hasHint(node, 'look', 'row')) {
       return PanelFieldRow(
         tapKey: key,

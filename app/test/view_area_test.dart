@@ -852,6 +852,9 @@ void main() {
       tester,
     ) async {
       await open(tester, size: const Size(1400, 800));
+      // The sidebar folded for the panel.
+      await tester.tap(find.byKey(const Key('sidebarOpen')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('menuExtra_$_plugin/main')));
       await tester.pumpAndSettle();
       final before = sent().length;

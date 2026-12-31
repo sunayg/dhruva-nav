@@ -75,6 +75,12 @@ void main() {
   tearDown(() => api.close());
 
   Future<void> tapInMenu(WidgetTester tester, Key key) async {
+    // A plugin's panel beside the chart folds the sidebar.
+    final folded = find.byKey(const Key('sidebarOpen')).hitTestable();
+    if (folded.evaluate().isNotEmpty) {
+      await tester.tap(folded);
+      await tester.pumpAndSettle();
+    }
     final menu = find.byKey(const Key('menuButton')).hitTestable();
     if (menu.evaluate().isNotEmpty) {
       await tester.tap(menu);

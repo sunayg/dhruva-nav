@@ -285,7 +285,8 @@ String? hereCaption(CellContext ctx, Iterable<UiCellDto> cells) {
 
 /// A plugin's rows: a title, a line under it, a value at the right. A tap
 /// sends the row's id. The hint `look` = `big` draws them side by side as
-/// figures, and `columns` (with `heads`) lines their first cells up.
+/// figures, `columns` (with `heads`) lines their first cells up, `board`
+/// makes those figures to compare, and `field` lines of a form.
 class PanelRows extends StatelessWidget {
   const PanelRows({
     super.key,
@@ -328,6 +329,8 @@ class PanelRows extends StatelessWidget {
           ),
         if (hasHint(node, 'look', 'big'))
           _figures(context, caution)
+        else if (hasHint(node, 'look', 'field'))
+          for (final r in node.pickRows) _fieldRow(context, r, caution)
         else if (_columns case final n?)
           LayoutBuilder(
             builder: (context, box) {
@@ -335,12 +338,19 @@ class PanelRows extends StatelessWidget {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: table == null
-                    ? [for (final r in node.pickRows) _row(context, r, caution)]
+                    ? [
+                        for (final r in node.pickRows)
+                          _board
+                              ? _boardWords(context, n, r, caution)
+                              : _row(context, r, caution),
+                      ]
                     : [
                         if (table.heads.any((h) => h.isNotEmpty))
                           _headings(context, table),
                         for (final r in node.pickRows)
-                          _tableRow(context, table, r, caution),
+                          _board
+                              ? _boardRow(context, table, r, caution)
+                              : _tableRow(context, table, r, caution),
                       ],
               );
             },
@@ -356,6 +366,11 @@ class PanelRows extends StatelessWidget {
 
   /// Rows that only tell (`look` = `facts`): nothing to press or point at.
   bool get _facts => hasHint(node, 'look', 'facts');
+
+  /// Columns of large figures to compare (`look` = `board`): the picked row
+  /// is tinted with an edge, and where the columns do not fit each figure
+  /// follows its own words.
+  bool get _board => hasHint(node, 'look', 'board');
 
   /// How many detail cells stand in columns; null without a good hint.
   int? get _columns =>
@@ -482,7 +497,11 @@ class PanelRows extends StatelessWidget {
     final heads = [
       for (var i = 0; i < count; i++) i < words.length ? words[i].trim() : '',
     ];
-    final lead = _opens || _facts ? 0.0 : sizes.gapLarge * 2;
+    final lead = _board
+        ? _boardLead(sizes)
+        : _opens || _facts
+        ? 0.0
+        : sizes.gapLarge * 2;
     final trail = _opens ? IconTheme.of(context).size ?? sizes.icon : 0.0;
     final base = DefaultTextStyle.of(context).style;
     final bold = MediaQuery.boldTextOf(context);
@@ -503,7 +522,14 @@ class PanelRows extends StatelessWidget {
 
     // The usual list text, else one size down.
     for (final style in [
-      sizes.rowDetail(theme.textTheme),
+      if (_board)
+        for (final t in [
+          sizes.rowTitle(theme.textTheme),
+          theme.textTheme.titleMedium,
+        ])
+          t?.copyWith(fontWeight: FontWeight.w600)
+      else
+        sizes.rowDetail(theme.textTheme),
       theme.textTheme.bodyMedium,
     ]) {
       final titleStyle = style?.copyWith(fontWeight: FontWeight.w600);
@@ -516,7 +542,10 @@ class PanelRows extends StatelessWidget {
         for (var i = 0; i < count; i++) {
           final c = _cellAt(r, n, i);
           if (c != null) {
-            widths[i] = math.max(widths[i], measure(ctx.rowText(c), style));
+            widths[i] = math.max(
+              widths[i],
+              measure(_columnText(r, n, i), style),
+            );
           }
         }
       }
@@ -546,6 +575,228 @@ class PanelRows extends StatelessWidget {
   /// Column [i] of [r]: a detail cell, or after the [n] of those the value.
   static UiCellDto? _cellAt(UiRowDto r, int n, int i) =>
       i == n ? r.value : r.detail.elementAtOrNull(i);
+
+  /// What column [i] of [r] says. On a board a time on the same day as the
+  /// one before it needs no day.
+  String _columnText(UiRowDto r, int n, int i) {
+    final c = _cellAt(r, n, i)!;
+    final text = ctx.rowText(c);
+    if (!_board || i == 0) return text;
+    final before = _cellAt(r, n, i - 1);
+    final (ms, first) = (c.utcMs, before?.utcMs);
+    if (c.kind != UiCellKind.time ||
+        before?.kind != UiCellKind.time ||
+        ms == null ||
+        first == null) {
+      return text;
+    }
+    final (a, b) = (ctx.units.dateTime(first), ctx.units.dateTime(ms));
+    final sameDay = a.split(' ').first == b.split(' ').first;
+    return sameDay ? ctx.units.timeOfDay(ms) : text;
+  }
+
+  double _boardLead(DhruvaSizes sizes) => sizes.gapSmall + _edge;
+
+  /// The picked row's edge.
+  static const _edge = 4.0;
+
+  /// A board's row: tinted, with an edge, when it is the picked one.
+  Widget _boardFrame(BuildContext context, UiRowDto r, Widget child) {
+    final sizes = DhruvaSizes.of(context);
+    final ink = Theme.of(context).colorScheme.primary;
+    final picked = r.id == node.pickedRow;
+    return MergeSemantics(
+      child: _tappable(
+        r,
+        DecoratedBox(
+          key: picked ? Key('pickedRow_${r.id}') : null,
+          decoration: BoxDecoration(
+            color: picked ? ink.withValues(alpha: 0.14) : null,
+            border: Border(
+              left: BorderSide(
+                width: _edge,
+                color: picked ? ink : const Color(0x00000000),
+              ),
+            ),
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: sizes.tile),
+            child: Padding(
+              padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// What a board's row says under its figures: " · " between, and the last
+  /// words of a warning row marked and in [caution].
+  InlineSpan _boardRest(List<UiCellDto> rest, bool warning, Color caution) {
+    if (!warning || rest.isEmpty) return ctx.line(rest, caution);
+    final last = ctx.rowText(rest.last);
+    return TextSpan(
+      children: [
+        if (rest.length > 1) ...[
+          ctx.line(rest.sublist(0, rest.length - 1), caution),
+          const TextSpan(text: ' · '),
+        ],
+        TextSpan(
+          text: '⚠ $last',
+          semanticsLabel: 'Warning: $last',
+          style: TextStyle(color: caution, fontWeight: FontWeight.w600),
+        ),
+      ],
+    );
+  }
+
+  Widget _boardRow(BuildContext context, _Table t, UiRowDto r, Color caution) {
+    final sizes = DhruvaSizes.of(context);
+    final warning = r.level == PluginLevelDto.warning;
+    final rest = r.detail.skip(t.detail).toList();
+    Widget cell(int i) {
+      final c = _cellAt(r, t.detail, i);
+      if (c == null) return const SizedBox.shrink();
+      final text = _columnText(r, t.detail, i);
+      return Text(
+        text,
+        semanticsLabel: t.heads[i].isEmpty ? null : '${t.heads[i]} $text',
+        textAlign: i == t.detail ? TextAlign.end : TextAlign.start,
+        style: t.style?.copyWith(
+          color: ctx.isOld(c) ? caution : null,
+          fontWeight: i == t.detail ? FontWeight.w400 : null,
+        ),
+      );
+    }
+
+    return _boardFrame(
+      context,
+      r,
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(width: t.lead),
+          SizedBox(
+            width: t.title,
+            child: Text(r.title, style: t.titleStyle),
+          ),
+          SizedBox(width: sizes.gapSmall),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    for (var i = 0; i < t.widths.length; i++) ...[
+                      if (i > 0) SizedBox(width: sizes.gapSmall),
+                      SizedBox(width: t.widths[i], child: cell(i)),
+                    ],
+                  ],
+                ),
+                if (rest.isNotEmpty)
+                  Text.rich(
+                    _boardRest(rest, warning, caution),
+                    style: sizes.rowDetail(Theme.of(context).textTheme),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// A board's row where its columns do not fit: the title, the first
+  /// figure and at the end the last detail one; the others under them. Each
+  /// follows its words (hint `words`, else its heading).
+  Widget _boardWords(BuildContext context, int n, UiRowDto r, Color caution) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    List<String> split(String name) => [
+      for (final h in node.hints)
+        if (h.name == name)
+          for (final w in h.value.split('|')) w.trim(),
+    ];
+    final own = split('words');
+    final words = own.isEmpty ? split('heads') : own;
+    String? say(int i) {
+      if (_cellAt(r, n, i) == null) return null;
+      final word = words.elementAtOrNull(i) ?? '';
+      final text = _columnText(r, n, i);
+      return word.isEmpty ? text : '$word $text';
+    }
+
+    final warning = r.level == PluginLevelDto.warning;
+    final rest = r.detail.skip(n).toList();
+    final under = [
+      for (var i = 1; i <= n; i++)
+        if (i != n - 1) ?say(i),
+    ].join(', ');
+    final figure = sizes
+        .rowTitle(theme.textTheme)
+        ?.copyWith(fontWeight: FontWeight.w600);
+    return _boardFrame(
+      context,
+      r,
+      Padding(
+        padding: EdgeInsets.only(
+          left: _boardLead(sizes),
+          right: sizes.gapSmall,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: sizes.gap,
+              children: [
+                Text([r.title, ?say(0)].join('  '), style: figure),
+                if (n > 1)
+                  if (say(n - 1) case final last?) Text(last, style: figure),
+              ],
+            ),
+            if (under.isNotEmpty || rest.isNotEmpty)
+              Text.rich(
+                TextSpan(
+                  children: [
+                    if (under.isNotEmpty) TextSpan(text: under),
+                    if (under.isNotEmpty && rest.isNotEmpty)
+                      const TextSpan(text: ' · '),
+                    if (rest.isNotEmpty) _boardRest(rest, warning, caution),
+                  ],
+                ),
+                style: sizes.rowDetail(theme.textTheme),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// A row as a field of a form (`look` = `field`): its name, and larger
+  /// under it what it is set to. The rest of a warning row stands apart.
+  Widget _fieldRow(BuildContext context, UiRowDto r, Color caution) {
+    final theme = Theme.of(context);
+    final warning = r.level == PluginLevelDto.warning && r.detail.length > 1;
+    final cells = warning ? r.detail.sublist(0, 1) : [...r.detail, ?r.value];
+    return _tappable(
+      r,
+      PanelField(
+        label: r.title,
+        value: ctx.rowLine(cells, caution),
+        more: _opens,
+        under: warning
+            ? Text.rich(
+                ctx.rowLine(r.detail.sublist(1), caution),
+                style: DhruvaSizes.of(context)
+                    .rowDetail(theme.textTheme)
+                    ?.copyWith(color: caution, fontWeight: FontWeight.w600),
+              )
+            : null,
+      ),
+    );
+  }
 
   /// The headings. A screen reader hears each with its cell instead.
   Widget _headings(BuildContext context, _Table t) {
@@ -704,6 +955,53 @@ class PanelRows extends StatelessWidget {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One line of a form: a small name, its value larger under it, and an
+/// arrow where it opens something. The same for a place, a time and a row,
+/// so a page of them has one shape.
+class PanelField extends StatelessWidget {
+  const PanelField({
+    super.key,
+    required this.label,
+    required this.value,
+    required this.more,
+    this.under,
+  });
+
+  final String label;
+  final InlineSpan value;
+  final bool more;
+  final Widget? under;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return ConstrainedBox(
+      constraints: BoxConstraints(minHeight: sizes.tile),
+      child: Padding(
+        padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (label.isNotEmpty)
+                    Text(label, style: sizes.rowDetail(theme.textTheme)),
+                  Text.rich(value, style: sizes.rowTitle(theme.textTheme)),
+                  ?under,
+                ],
+              ),
+            ),
+            if (more) const Icon(Icons.chevron_right),
+          ],
         ),
       ),
     );

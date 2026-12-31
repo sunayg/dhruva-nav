@@ -277,6 +277,12 @@ class _ChartScreenState extends State<ChartScreen> {
   /// a tide panel).
   ({String plugin, String panel})? _pluginSide;
 
+  /// The person opened the menu again beside [_pluginSide]'s panel.
+  bool _menuBesidePanel = false;
+
+  /// The sidebar is on screen and not folded, as last laid out.
+  bool _sidebarOpen = false;
+
   /// Whether that panel is really beside the chart (there may be no room),
   /// and the plugin whose panel is up as a sheet.
   final _sideShown = ValueNotifier<bool>(false);
@@ -1935,6 +1941,42 @@ class _ChartScreenState extends State<ChartScreen> {
     plugin: plugin,
   );
 
+  /// The chart page's own width: a strips column beside the chart is not
+  /// room for a panel.
+  double get _pageWidth =>
+      _bodyKey.currentContext?.size?.width ?? MediaQuery.sizeOf(context).width;
+
+  /// Whether a plugin's panel goes beside the chart when the chart page is
+  /// [pageWidth] wide: what the open sidebar takes counts as room, because
+  /// it folds for the panel.
+  bool _panelHasRoom(double pageWidth) {
+    final sizes = DhruvaSizes.of(context);
+    return panelBesideChart(
+      context,
+      pageWidth +
+          (_sidebarOpen ? sizes.sidebarWidth - sizes.sidebarFoldedWidth : 0),
+    );
+  }
+
+  /// The sidebar is folded: by the person ([saved]), or because a plugin's
+  /// panel is beside the chart (not saved: it comes back when that closes).
+  bool _menuFolded(bool saved) =>
+      saved || (_pluginSide != null && !_menuBesidePanel);
+
+  /// [folded], as the sidebar's own buttons and Esc ask for it.
+  void _foldMenu(bool folded) {
+    if (_pluginSide != null) setState(() => _menuBesidePanel = !folded);
+    // Beside a panel, folding is for the panel only.
+    if (folded && _pluginSide != null) return;
+    (widget.onSetSidebarFolded ?? (v) => _ownSidebarFolded.value = v)(folded);
+  }
+
+  void _setPluginSide(String plugin, String panel) {
+    // Another page of the same plugin leaves the menu as the person has it.
+    if (_pluginSide?.plugin != plugin) _menuBesidePanel = false;
+    _pluginSide = (plugin: plugin, panel: panel);
+  }
+
   void _openButtonPanel(String plugin, String panel) {
     _closedByPerson.remove(plugin);
     _finishPlace(null, reopen: false);
@@ -1942,15 +1984,12 @@ class _ChartScreenState extends State<ChartScreen> {
     final info = _pluginPanels
         .where((p) => p.plugin == plugin && p.panel == panel)
         .firstOrNull;
-    final pageWidth =
-        _bodyKey.currentContext?.size?.width ??
-        MediaQuery.sizeOf(context).width;
-    final beside = panelBesideChart(context, pageWidth);
+    final beside = _panelHasRoom(_pageWidth);
     final wants = info != null && _wantsViewArea(info);
     setState(() {
       if (beside) {
         _tidePanelId = null;
-        _pluginSide = (plugin: plugin, panel: panel);
+        _setPluginSide(plugin, panel);
         _sideFromButton = true;
         _short = null;
       } else {
@@ -4569,16 +4608,11 @@ class _ChartScreenState extends State<ChartScreen> {
     _finishPlace(null, reopen: false);
     _closeViewArea();
     final name = _pluginNames[p.plugin] ?? p.plugin;
-    // The chart page's own width: a strips column beside the chart is not
-    // room for a panel.
-    final pageWidth =
-        _bodyKey.currentContext?.size?.width ??
-        MediaQuery.sizeOf(context).width;
-    if (panelBesideChart(context, pageWidth)) {
+    if (_panelHasRoom(_pageWidth)) {
       final wants = _wantsViewArea(p);
       setState(() {
         _tidePanelId = null;
-        _pluginSide = (plugin: p.plugin, panel: p.panel);
+        _setPluginSide(p.plugin, p.panel);
         _sideFromButton = false;
         _short = null;
       });
@@ -5329,7 +5363,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final side = _pluginSide;
     // No room (strips came up beside the chart): the chart wins, and the
     // panel waits until there is.
-    final shown = side != null && panelBesideChart(context, pageWidth);
+    final shown = side != null && _panelHasRoom(pageWidth);
     if (shown != _sideShown.value) {
       // This runs while the page is laid out: told after the frame.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -5876,7 +5910,7 @@ class _ChartScreenState extends State<ChartScreen> {
                           builder: (context, folded, _) {
                             final credit =
                                 !wide ||
-                                (folded && _edit == null) ||
+                                (_menuFolded(folded) && _edit == null) ||
                                 _sidebarTooNarrow;
                             return Positioned.fill(
                               child: LayoutBuilder(
@@ -6120,7 +6154,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// [DhruvaSizes.sideChartFloor] (the strips' column is already out of this
   /// width); that fold is not saved. Narrow: the chart alone, as ever.
   Widget _withSidebar(bool wide, Widget chart) {
-    if (!wide) return chart;
+    if (!wide) {
+      _sidebarOpen = false;
+      return chart;
+    }
     final sizes = DhruvaSizes.of(context);
     final foldedListenable =
         widget.sidebarFoldedListenable ?? _ownSidebarFolded;
@@ -6139,12 +6176,11 @@ class _ChartScreenState extends State<ChartScreen> {
         if (places != null) {
           places.editing = editing;
           places.tooNarrow = tooNarrow;
-          places.foldedNow = () => foldedListenable.value;
-          places.unfold = () =>
-              (widget.onSetSidebarFolded ?? (v) => _ownSidebarFolded.value = v)(
-                false,
-              );
+          places.foldedNow = () => _menuFolded(foldedListenable.value);
+          places.unfold = () => _foldMenu(false);
         }
+        _sidebarOpen =
+            editing || !(_menuFolded(foldedListenable.value) || tooNarrow);
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -6161,11 +6197,11 @@ class _ChartScreenState extends State<ChartScreen> {
                 menu: _menu(choose: (then) => then(), showCharts: true),
                 // Editing a route shows the sidebar, folded or not (that is
                 // not saved).
-                folded: (foldedListenable.value && !editing) || tooNarrow,
+                folded:
+                    (_menuFolded(foldedListenable.value) && !editing) ||
+                    tooNarrow,
                 editing: editing ? _editBar(sidebar: true) : null,
-                onFolded: (f) =>
-                    (widget.onSetSidebarFolded ??
-                    (v) => _ownSidebarFolded.value = v)(f),
+                onFolded: _foldMenu,
                 credit: switch (_credit.value) {
                   final text? => '$text · $notForNavigation',
                   null => null,

@@ -259,6 +259,12 @@ const panelRowKey = Key('menuExtra_$ringsId/$_panel');
 /// Taps [key] in the chart's menu: in the sheet the Menu button opens
 /// (narrow windows) or in the sidebar, where the menu always is (wide).
 Future<void> tapInMenu(WidgetTester tester, Key key) async {
+  // A plugin's panel beside the chart folds the sidebar.
+  final folded = find.byKey(const Key('sidebarOpen')).hitTestable();
+  if (folded.evaluate().isNotEmpty) {
+    await tester.tap(folded);
+    await tester.pumpAndSettle();
+  }
   final menu = find.byKey(const Key('menuButton')).hitTestable();
   if (menu.evaluate().isNotEmpty) {
     await tester.tap(menu);
@@ -1446,12 +1452,40 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginSidePanel')), findsOneWidget);
       expect(find.text('Panel body'), findsOneWidget);
-      // The chart is still there beside it, and the menu stays in the
-      // sidebar.
-      expect(find.byKey(panelRowKey).hitTestable(), findsOneWidget);
+      // The menu folds for it, and MOB stays.
+      expect(find.byKey(const Key('sidebarOpen')), findsOneWidget);
+      expect(find.byKey(panelRowKey).hitTestable(), findsNothing);
+      expect(find.byKey(const Key('mobButton')).hitTestable(), findsOneWidget);
       await tester.tap(find.byKey(const Key('pluginPanelClose')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
+      // Closing the plugin brings the menu back.
+      expect(find.byKey(panelRowKey).hitTestable(), findsOneWidget);
+    });
+
+    testWidgets('a small wide window: the panel beside the folded menu, and '
+        'the menu opens beside the panel', (tester) async {
+      await pumpChart(tester, const Size(900, 600), UiSize.compact);
+      await tester.ensureVisible(find.byKey(panelRowKey));
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+      final panel = find.byKey(const Key('pluginSidePanel'));
+      expect(panel, findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('sidebarOpen')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(panel, findsOneWidget);
+      expect(find.byKey(const Key('sidebarFold')), findsOneWidget);
+      // Folding it again is for this panel only.
+      await tester.tap(find.byKey(const Key('sidebarFold')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('sidebarOpen')), findsOneWidget);
+      expect(panel, findsOneWidget);
+      await tester.tap(find.byKey(const Key('pluginPanelClose')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('sidebarFold')), findsOneWidget);
     });
 
     for (final ui in [UiSize.compact, UiSize.comfortable]) {

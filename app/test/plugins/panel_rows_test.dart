@@ -26,12 +26,13 @@ UiRowDto _row(
   String? title,
   List<String> detail = const [],
   String? value,
+  PluginLevelDto level = PluginLevelDto.info,
 }) => UiRowDto(
   id: id,
   title: title ?? id,
   detail: [for (final d in detail) _cell(d)],
   value: value == null ? null : _cell(value),
-  level: PluginLevelDto.info,
+  level: level,
 );
 
 UiCellDto _cell(String text) =>
@@ -254,5 +255,144 @@ void main() {
       );
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  });
+
+  final routes = [
+    _row('A', detail: ['6:00', '6:50', '47m', 'Quickest'], value: '13kn'),
+    _row(
+      'B',
+      detail: ['9:00', '9:50', '48m', 'Arrives first', 'In the dark'],
+      value: '14kn',
+      level: PluginLevelDto.warning,
+    ),
+  ];
+  const board = {
+    'look': 'board',
+    'columns': '3',
+    'heads': 'Leave|Arrive|Time|Wind',
+    'words': 'Leave|Arrive about||top wind',
+  };
+
+  each('a board: large figures in columns, the picked row has an edge', (
+    tester,
+    v,
+  ) async {
+    await open(tester, v, routes, hints: board, picked: 'B');
+    double left(String text) => tester.getRect(find.text(text)).left;
+    expect(left('9:00'), left('6:00'));
+    expect(left('Arrive'), left('6:50'));
+    expect(find.byKey(const Key('pickedRow_B')), findsOneWidget);
+    expect(find.byKey(const Key('pickedRow_A')), findsNothing);
+    expect(find.byIcon(Icons.check), findsNothing);
+    expect(find.text('Quickest', findRichText: true), findsOneWidget);
+    // Only what is wrong is marked (⚠, read as "Warning"), and it is last.
+    expect(
+      find.text('Arrives first · Warning: In the dark', findRichText: true),
+      findsOneWidget,
+    );
+    expect(tester.getSize(rowOf('A')).height, greaterThanOrEqualTo(v.floor));
+    await tester.tap(rowOf('A'));
+    await tester.pump();
+    expect(api.uiActions.single.action.text, 'A');
+    expectInside(tester);
+    await expectNoWhite(tester, v);
+  });
+
+  each('a board at 200 % text says each figure in words', (tester, v) async {
+    final long = [
+      routes.first,
+      _row(
+        'B',
+        detail: [
+          'Fri 09:00',
+          '09:50',
+          '48 min',
+          'Arrives first',
+          'In the dark',
+        ],
+        value: '14 kn',
+        level: PluginLevelDto.warning,
+      ),
+    ];
+    await open(tester, v, long, hints: board, picked: 'B', textScale: 2);
+    expect(find.text('Arrive'), findsNothing);
+    expect(find.text('B  Leave Fri 09:00'), findsOneWidget);
+    expect(find.text('48 min'), findsOneWidget);
+    expect(
+      find.text(
+        'Arrive about 09:50, top wind 14 kn · Arrives first · Warning: In the dark',
+        findRichText: true,
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const Key('pickedRow_B')), findsOneWidget);
+    expectInside(tester);
+  });
+
+  each('a board gives a second time of the same day without its day', (
+    tester,
+    v,
+  ) async {
+    UiCellDto time(int h) => UiCellDto(
+      kind: UiCellKind.time,
+      utcMs: DateTime.utc(2026, 1, 7, h).millisecondsSinceEpoch,
+      fieldIds: const [],
+    );
+    await open(
+      tester,
+      v,
+      [
+        UiRowDto(
+          id: 'A',
+          title: 'A',
+          detail: [time(9), time(10)],
+          level: PluginLevelDto.info,
+        ),
+      ],
+      hints: {'look': 'board', 'columns': '2'},
+    );
+    final texts = [
+      for (final t in tester.widgetList<Text>(find.byType(Text))) ?t.data,
+    ].join('|');
+    expect(RegExp('2026-01-07').allMatches(texts), hasLength(1));
+    expectInside(tester);
+  });
+
+  each('field rows: a small name, its value larger under it', (
+    tester,
+    v,
+  ) async {
+    await open(
+      tester,
+      v,
+      [
+        _row('wind', title: 'Wind', detail: ['GFS', 'ends Sat']),
+        _row(
+          'stop',
+          title: 'Pass here',
+          detail: ['Buoy 3', 'On land. Move it'],
+          level: PluginLevelDto.warning,
+        ),
+      ],
+      hints: {'look': 'field', 'opens': 'more'},
+    );
+    final value = find.text('GFS, ends Sat', findRichText: true);
+    expect(
+      tester.getRect(value).top,
+      greaterThanOrEqualTo(tester.getRect(find.text('Wind')).bottom),
+    );
+    expect(
+      tester.getSize(value).height,
+      greaterThan(tester.getSize(find.text('Wind')).height),
+    );
+    expect(find.text('Buoy 3', findRichText: true), findsOneWidget);
+    expect(find.text('On land. Move it', findRichText: true), findsOneWidget);
+    expect(find.byIcon(Icons.chevron_right), findsNWidgets(2));
+    expect(tester.getSize(rowOf('wind')).height, greaterThanOrEqualTo(v.floor));
+    await tester.tap(rowOf('wind'));
+    await tester.pump();
+    expect(api.uiActions.single.action.text, 'wind');
+    expectInside(tester);
+    await expectNoWhite(tester, v);
   });
 }

@@ -64,6 +64,13 @@ bool _isBack(PanelItem i) =>
     i.node!.kind == UiKindDto.button &&
     hasHint(i.node!, 'nav', 'back');
 
+/// A button or a switch the plugin puts behind the header's ⋯ (hint `nav` =
+/// `more`).
+bool _isMore(PanelItem i) =>
+    i.node != null &&
+    (i.node!.kind == UiKindDto.button || i.node!.kind == UiKindDto.toggle) &&
+    hasHint(i.node!, 'nav', 'more');
+
 /// The page's title: the back button's label, less the arrow a plugin puts
 /// there for an app that draws the button in the page.
 String _pageTitle(UiNodeDto back) =>
@@ -329,14 +336,67 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
   }
 
-  /// What stands first in the plugin's own screen, and scrolls with it.
-  /// Always one item, so the rows below keep their places.
+  /// The page's lesser actions, behind the header's ⋯.
+  Widget _moreButton(List<PanelItem> more) {
+    final sizes = DhruvaSizes.of(context);
+    final colors = Theme.of(context).extension<DhruvaColors>()!;
+    return PopupMenuButton<UiNodeDto>(
+      key: const Key('pluginPanelMore'),
+      tooltip: 'More',
+      icon: const Icon(Icons.more_horiz),
+      style: IconButton.styleFrom(minimumSize: Size.square(sizes.tapFloor)),
+      onSelected: (n) => unawaited(
+        _act(
+          n.id,
+          n.kind == UiKindDto.toggle
+              ? UiActionDto(kind: UiActionKind.setBool, on_: !(n.on_ ?? false))
+              : const UiActionDto(kind: UiActionKind.press),
+        ),
+      ),
+      itemBuilder: (_) => [
+        for (final i in more)
+          if (i.node case final n?)
+            if (n.kind == UiKindDto.toggle)
+              CheckedPopupMenuItem(
+                key: Key('panelMore_${n.id}'),
+                value: n,
+                height: sizes.tapFloor,
+                enabled: !i.off && n.off == null,
+                checked: n.on_ ?? false,
+                child: Text(n.label ?? ''),
+              )
+            else
+              PopupMenuItem(
+                key: Key('panelMore_${n.id}'),
+                value: n,
+                height: sizes.tapFloor,
+                enabled: !i.off && n.off == null,
+                child: Text(
+                  n.label ?? '',
+                  style: n.buttonStyle == ButtonStyleDto.danger
+                      ? TextStyle(color: colors.mob)
+                      : null,
+                ),
+              ),
+      ],
+    );
+  }
+
+  /// What the person sets about the plugin's drawing, in the plugin's own
+  /// screen, and scrolls with it. Always one item, so the rows keep their
+  /// places. First on every page; for a drawing that goes with the panel
+  /// only its layers are left to set, and they stand last on the first page.
   Widget get _lead => _KeptAlive(
     key: const Key('pluginPanelLead'),
     child: _menuPanel
         ? PluginChartControls(api: widget.api, plugin: widget.plugin)
         : const SizedBox.shrink(),
   );
+
+  bool get _goesWithPanel {
+    final t = _tree;
+    return t != null && hasHint(t, 'on-chart', 'while-open');
+  }
 
   /// In place of the panel while its plugin is stopped. Nothing of the
   /// plugin's to press.
@@ -399,8 +459,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     final back = _items.where(_isBack).firstOrNull;
     final items = [
       for (final i in _items)
-        if (!_isBack(i)) i,
+        if (!_isBack(i) && !_isMore(i)) i,
     ];
+    final more = _items.where(_isMore).toList();
     final form = _settings && _stopped == null;
     final VoidCallback? goBack = form
         ? () => setState(() => _settings = false)
@@ -475,6 +536,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                           : sizes.rowTitle(theme.textTheme),
                     ),
                   ),
+                  if (more.isNotEmpty && !form) _moreButton(more),
                   if (settings != null && beside) ...[
                     settings,
                     SizedBox(width: sizes.gapSmall),
@@ -536,7 +598,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                     ),
                   ],
                 )
-              : _body(items, ctx),
+              : _body(items, ctx, subPage),
         ),
       ],
     );
@@ -553,7 +615,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   /// The panel's items in a lazy list, but for the one the plugin pins
   /// (hint `pin` = `bottom`), which sits under it while that leaves the list
   /// at least half the room.
-  Widget _body(List<PanelItem> items, PanelContext ctx) {
+  Widget _body(List<PanelItem> items, PanelContext ctx, bool subPage) {
     final sizes = DhruvaSizes.of(context);
     final padding = EdgeInsets.symmetric(horizontal: sizes.gap);
     final pin = items
@@ -594,8 +656,12 @@ class _PluginPanelViewState extends State<PluginPanelView> {
               child: ListView.builder(
                 controller: _scroll,
                 padding: padding,
-                itemCount: list.length + 1,
-                itemBuilder: (context, i) => i == 0 ? _lead : item(list[i - 1]),
+                itemCount: list.length + (_goesWithPanel && subPage ? 0 : 1),
+                itemBuilder: (context, i) => _goesWithPanel
+                    ? (i < list.length ? item(list[i]) : _lead)
+                    : i == 0
+                    ? _lead
+                    : item(list[i - 1]),
               ),
             ),
             if (pinned)

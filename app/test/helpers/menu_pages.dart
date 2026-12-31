@@ -8,6 +8,12 @@ import 'package:material_ui/material_ui.dart';
 
 /// Opens the menu if it is not showing, and the page of the row [place].
 Future<void> openPlaceFromMenu(WidgetTester tester, String place) async {
+  // A plugin's panel beside the chart folds the sidebar.
+  final folded = find.byKey(const Key('sidebarOpen')).hitTestable();
+  if (folded.evaluate().isNotEmpty) {
+    await tester.tap(folded);
+    await tester.pumpAndSettle();
+  }
   final menu = find.byKey(const Key('menuButton')).hitTestable();
   if (menu.evaluate().isNotEmpty) {
     await tester.tap(menu);

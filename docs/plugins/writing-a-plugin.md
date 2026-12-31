@@ -289,14 +289,19 @@ sent. The app knows these:
 | `look` = `done` | a `Button` that is off | Not a button: a tick and the label, for what has been done |
 | `look` = `facts` | a `Rows` | The rows only tell: a touch or the mouse does nothing |
 | `nav` = `back` | a `Button` | Marks the way back of a page other than a panel's first. The app does not draw it in the page: the header gets a back arrow, and the button's label is its title (a leading `‹ ` is left off, so the button still reads as a way back in an older app). The arrow, Escape and the system's Back press it |
+| `nav` = `more` | a `Button` or `Toggle` | Behind ⋯ in the panel's header, for what is seldom pressed. A switch has a tick there, a `Danger` button red words |
 | `saves` = `route` | a panel `Button` whose label's first word is "Save" | A route you propose while you hear of the press is saved at once, with Undo (see "Proposing a trip") |
 | `opens` = `more` | a `Rows` | Ends each row with an arrow, for a list that opens something; the picked row has no tick |
 | `look` = `big` | a `Rows` | Puts the rows side by side as figures: small title, large value |
 | `columns` = `1`, `2` or `3` | a `Rows` | Lines up that many first detail cells in columns, the value last; the rest go on a second line |
 | `heads` = words split by `\|` | a `Rows` with `columns` | Heads the columns |
+| `look` = `board` | a `Rows` with `columns` | Large figures to compare. The picked row is tinted with an edge. Cells past the columns stand under the figures with " · " between; in a row with the level `Warning` only the last of them is marked, so put what is wrong there. A time on the same day as the cell before it shows no day |
+| `words` = words split by `\|` | a `Rows` with `look` = `board` | What stands before each figure when the columns do not fit (large text, a narrow phone): "Leave Fri 06:00". The headings are used without it; an empty word leaves the figure alone |
+| `look` = `field` | a `Rows` | Lines of a form: the title small, the cells larger under it, as a `Position` with `look` = `row`. In a row with the level `Warning` the cells after the first stand apart, marked |
+| `look` = `add` | a `Position` with no place yet | A button with a + and the label, for one more place |
 | `chart` = a layer's id | a `Rows` | A tap on a feature of that layer with a row's id picks the row, and opens the panel if it is closed |
 | `chart` = a layer's id | a `Position` | While that layer shows, the place can be dragged on the chart |
-| `look` = `row` | a `Position` or `DateTime` | Draws it as a list row; the whole row picks |
+| `look` = `row` | a `Position` or `DateTime` | Draws it as a list row, its label small and its value larger under it; the whole row picks |
 | `look` = `time` | a `DateTime` | Asks only the time; the day stays |
 | `look` = `when` | a `DateTime` | Draws the whole choice of a time: a day, a time, any date |
 | `now` = `yes` or `no` | a `DateTime` with `look` = `when` | Adds "Now" and "Pick a time" above; `yes` picks Now |

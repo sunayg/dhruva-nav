@@ -201,7 +201,11 @@ fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
         ("area", "view") => matches!(n.kind, UiKind::Area { .. }),
         ("pin", "bottom") => true,
         ("nav", "back") | ("look", "done") => matches!(n.kind, UiKind::Button { .. }),
-        ("look", "facts") => rows,
+        ("nav", "more") => matches!(n.kind, UiKind::Button { .. } | UiKind::Toggle { .. }),
+        ("look", "facts" | "field") => rows,
+        // Figures to compare, so in columns.
+        ("look", "board") => rows && n.hints.iter().any(|(k, _)| k == "columns"),
+        ("look", "add") => matches!(n.kind, UiKind::Position { .. }),
         // Only a button that says Save is honoured (writing-a-plugin.md).
         ("saves", "route") => matches!(
             &n.kind,
@@ -217,6 +221,9 @@ fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
         ("opens", "more") | ("look", "big") | ("columns", "1" | "2" | "3") => rows,
         // Headings need columns to stand over.
         ("heads", words) => rows && !words.is_empty() && with("columns"),
+        ("words", words) => {
+            rows && !words.is_empty() && n.hints.iter().any(|(k, v)| k == "look" && v == "board")
+        }
         ("chart", layer) => {
             (rows || matches!(n.kind, UiKind::Position { .. })) && !layer.is_empty()
         }
@@ -355,6 +362,32 @@ mod tests {
         assert_eq!(count(rows(), "look", "facts"), 0);
         assert_eq!(count(rows(), "nav", "back"), 1);
         assert_eq!(count(button(), "look", "facts"), 1);
+        assert_eq!(count(button(), "nav", "more"), 0);
+        assert_eq!(count(rows(), "nav", "more"), 1);
+        assert_eq!(count(rows(), "look", "field"), 0);
+        assert_eq!(count(button(), "look", "field"), 1);
+        assert_eq!(count(button(), "look", "add"), 1);
+    }
+
+    #[test]
+    fn a_board_has_columns_and_may_have_words() {
+        let warned = |hints: &[(&str, &str)]| {
+            let kind = UiKind::Rows {
+                label: String::new(),
+                rows: vec![],
+                selected: None,
+            };
+            let mut n = UiNode::new("a", kind, vec![]);
+            n.hints = hints
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            unknown_hints("main", &n).len()
+        };
+        let (board, columns) = (("look", "board"), ("columns", "3"));
+        assert_eq!(warned(&[board, columns, ("words", "Out|In")]), 0);
+        assert_eq!(warned(&[board]), 1);
+        assert_eq!(warned(&[columns, ("words", "Out|In")]), 1);
     }
 
     #[test]
