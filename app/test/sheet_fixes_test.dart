@@ -427,17 +427,12 @@ void main() {
       );
       await tester.pumpAndSettle(const Duration(milliseconds: 600));
       final marker = find.byKey(const Key('tide_s1'));
-      final before = map.camera.center;
       await tester.tap(marker);
       await tester.pumpAndSettle();
-      if (size == UiSize.compact) {
-        // A panel beside the chart, not a sheet over it.
-        expect(find.byType(TidePanel), findsOneWidget);
-        expect(map.camera.center, before);
-        return;
-      }
-      final sheet = tester.getRect(find.byType(BottomSheet));
-      expect(tester.getRect(marker).bottom, lessThanOrEqualTo(sheet.top));
+      // Narrow: both sizes have the panel over the chart.
+      expect(find.byType(TidePanel), findsOneWidget);
+      final panel = tester.getRect(find.byKey(const Key('chartPanel')));
+      expect(tester.getRect(marker).bottom, lessThanOrEqualTo(panel.top));
     });
   }
 }
