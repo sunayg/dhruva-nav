@@ -3354,6 +3354,7 @@ class _ChartScreenState extends State<ChartScreen> {
       for (final b in _placeButtons())
         PlaceAction(
           key: Key('placeButton_${b.plugin}_${b.command}'),
+          icon: pluginIcon(_pluginIcons[b.plugin]),
           label: b.title,
           onPressed: () => then(() => unawaited(_pressPlace(b, place))),
         ),
@@ -3361,6 +3362,7 @@ class _ChartScreenState extends State<ChartScreen> {
         if (b.outsideOnly && _outside(b.plugin, menu.spot.at))
           PlaceAction(
             key: Key('outsideButton_${b.plugin}_${b.id}'),
+            icon: pluginIcon(_pluginIcons[b.plugin]),
             onPressed: () => then(() => unawaited(_pressChartButton(b))),
             child: _withBearings(
               (mode) => Builder(

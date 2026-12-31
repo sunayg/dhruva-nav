@@ -19,6 +19,8 @@ import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/dhruva_page.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -299,6 +301,37 @@ void main() {
         expect(inPanel(Icons.extension), findsOneWidget);
       });
     }
+  }
+
+  // The menu of a place: the plugin's row lines up with Dhruva's own.
+  for (final ui in [UiSize.compact, UiSize.comfortable]) {
+    testWidgets('a place button in the menu of a place has the plugin\'s '
+        'icon [${ui.name}]', (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await install('wind');
+      api.placeButtonList = [
+        const PlaceButtonDto(plugin: ringsId, command: 'go', title: 'Go there'),
+      ];
+      await tester.pumpWidget(DhruvaApp(api: api, initialSize: ui));
+      await tester.pumpAndSettle();
+      await tester.tapAt(
+        tester.getCenter(find.byType(FlutterMap)),
+        buttons: kSecondaryButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+
+      final row = find.byKey(const Key('placeButton_${ringsId}_go'));
+      final icon = find.descendant(of: row, matching: find.byIcon(Icons.air));
+      expect(icon, findsOneWidget);
+      final own = find.descendant(
+        of: find.byKey(const Key('placeInfo')),
+        matching: find.byType(Icon),
+      );
+      expect(tester.getRect(icon).left, tester.getRect(own).left);
+    });
   }
 
   // The narrowest phone with text twice the size: the title and the buttons
