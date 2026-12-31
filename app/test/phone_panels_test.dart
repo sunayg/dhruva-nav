@@ -15,7 +15,6 @@ import 'package:dhruva/layout/places.dart';
 import 'package:dhruva/map/chart_sheet.dart';
 import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
 import 'package:dhruva/plugins/panel_view.dart';
-import 'package:dhruva/plugins/time_bar.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
@@ -1089,6 +1088,56 @@ void main() {
         expect(view(), before);
       }
       expect(tester.takeException(), isNull);
+    });
+
+    for (final v in [_upright, _side]) {
+      final where = v == _upright ? 'upright' : 'on_its_side';
+      testWidgets('a_message_stays_in_use_${where}_$n', (tester) async {
+        await plugins();
+        await start(tester, size, view: v);
+        await hold(tester, tester.getCenter(find.byType(FlutterMap)));
+        await tester.tap(find.byKey(const Key('placeAddMark')));
+        await settle(tester);
+        expect(api.waypoints, hasLength(1));
+        final undo = find.byKey(const Key('messageAction')).hitTestable();
+        expect(undo, findsOneWidget);
+        // Already on screen when the panel opens, then when it grows.
+        await openPlugin(tester);
+        for (final h in PanelHeight.values) {
+          await to(tester, h);
+          expect(undo, findsOneWidget, reason: '$h');
+          final at = tester.getRect(undo);
+          expect(at.bottom, lessThanOrEqualTo(v.height + 0.5));
+          expect(at.overlaps(tester.getRect(_pluginClose)), isFalse);
+          expect(at.overlaps(tester.getRect(_mob)), isFalse);
+          expect(at.shortestSide, greaterThanOrEqualTo(sizes.tapFloor));
+        }
+        await tester.tap(undo);
+        await settle(tester);
+        expect(api.waypoints, isEmpty);
+        expect(find.byKey(const Key('panelMessage')), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('a_message_said_at_full_is_readable_$n', (tester) async {
+      await plugins();
+      await start(tester, size, hintSeen: false);
+      await openPlugin(tester);
+      await to(tester, PanelHeight.full);
+      // The hint for a tap that found nothing, said by the chart.
+      api.objectsAtResult = _water;
+      tester.widget<FlutterMap>(find.byType(FlutterMap)).options.onTap!(
+        const TapPosition(Offset.zero, Offset.zero),
+        const LatLng(18.92, 72.83),
+      );
+      await settle(tester);
+      final words = find.text('Hold for more').hitTestable();
+      expect(words, findsOneWidget);
+      expect(
+        tester.getRect(words).top,
+        greaterThan(tester.getRect(_pluginClose).bottom),
+      );
     });
 
     testWidgets('one_mob_under_a_dialog_$n', (tester) async {

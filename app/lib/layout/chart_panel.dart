@@ -246,6 +246,15 @@ class _PageScope extends InheritedWidget {
   bool updateShouldNotify(_PageScope old) => page != old.page;
 }
 
+/// A message of the chart page, which lies under the panel: how high it is
+/// above the page's foot, and how far from its right edge.
+typedef ChartNotice = ({
+  Widget child,
+  double bottom,
+  double height,
+  double right,
+});
+
 /// The panel, in the chart page's own Stack. It fills the Stack and takes no
 /// pointers outside itself.
 class ChartPanel extends StatefulWidget {
@@ -256,6 +265,7 @@ class ChartPanel extends StatefulWidget {
     required this.onSize,
     this.rider,
     this.riderFoot = 0,
+    this.notice,
   });
 
   final ChartPanelController controller;
@@ -265,6 +275,9 @@ class ChartPanel extends StatefulWidget {
   /// beside the chart.
   final Widget? rider;
   final double riderFoot;
+
+  /// Shown again over the page while the panel lies on it.
+  final ChartNotice? notice;
 
   /// The height of the time bar and the figures at the foot of the page,
   /// which stay in view under a low panel.
@@ -392,9 +405,50 @@ class _ChartPanelState extends State<ChartPanel> {
               rect: rect,
               child: _surface(context, top, size, rect, chrome, low),
             ),
+            if (widget.notice case final notice?)
+              ?_notice(context, notice, size, rect, low),
           ],
         );
       },
+    );
+  }
+
+  /// The message where it can be read and its button pressed: beside the
+  /// panel, above it, or over its foot, clear of the header and MOB. None
+  /// while the panel is not on the one on the page.
+  Widget? _notice(
+    BuildContext context,
+    ChartNotice notice,
+    ChartPanelSize size,
+    Rect rect,
+    bool low,
+  ) {
+    final page = size.page;
+    final gap = DhruvaSizes.of(context).gapSmall;
+    final rider = low || size.side || widget.rider == null ? 0.0 : _riderHeight;
+    final top = page.height - rect.top + rider;
+    final covered = size.side
+        ? rect.left < page.width - notice.right - 0.5
+        : notice.bottom < top - 0.5 &&
+              notice.bottom + notice.height > page.height - rect.bottom + 0.5;
+    if (!covered) return null;
+    var right = gap;
+    double bottom;
+    if (size.side) {
+      // Left of the panel, over the time bar.
+      right = page.width - rect.left + gap;
+      bottom = math.max(0, widget.riderFoot) + _riderHeight + gap;
+    } else if (top + notice.height + gap <= page.height) {
+      bottom = top + gap;
+      right = math.max(gap, notice.right);
+    } else {
+      bottom = math.max(page.height - rect.bottom, size.safe.bottom) + gap;
+    }
+    return Positioned(
+      left: size.safe.left + gap,
+      right: right,
+      bottom: bottom,
+      child: notice.child,
     );
   }
 

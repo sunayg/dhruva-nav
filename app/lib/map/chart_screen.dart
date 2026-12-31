@@ -1437,6 +1437,17 @@ class _ChartScreenState extends State<ChartScreen> {
     final sizes = DhruvaSizes.of(context);
     final place = _messagePlace(message, action?.label);
     final padding = MessageLine.barPadding(sizes, action: action != null);
+    final act = action == null
+        ? null
+        : (
+            label: action.label,
+            onPressed: () {
+              messenger.hideCurrentSnackBar(
+                reason: SnackBarClosedReason.action,
+              );
+              action.onPressed();
+            },
+          );
     final shown = messenger.showSnackBar(
       SnackBar(
         margin: place?.margin,
@@ -1444,30 +1455,60 @@ class _ChartScreenState extends State<ChartScreen> {
         content: MessageLine(
           text: message,
           maxHeight: place?.maxHeight ?? double.infinity,
-          action: action == null
-              ? null
-              : (
-                  label: action.label,
-                  onPressed: () {
-                    messenger.hideCurrentSnackBar(
-                      reason: SnackBarClosedReason.action,
-                    );
-                    action.onPressed();
-                  },
-                ),
+          action: act,
         ),
         duration: duration ?? const Duration(seconds: 4),
       ),
     );
     _messageUp = shown;
+    _notice.value = place == null
+        ? null
+        : (
+            child: _noticeCopy(message, act, place.maxHeight),
+            bottom: place.margin.bottom + _instrumentsHeight,
+            height: place.height,
+            right: place.margin.right,
+          );
     unawaited(
       shown.closed.then((_) {
         if (!mounted || !identical(_messageUp, shown)) return;
+        _notice.value = null;
         _messageUp = null;
         _sayColoursSoon();
       }),
     );
     return shown;
+  }
+
+  /// The message as the page's own bar draws it.
+  Widget _noticeCopy(
+    String message,
+    ({String label, VoidCallback onPressed})? action,
+    double maxHeight,
+  ) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return Semantics(
+      key: const Key('panelMessage'),
+      container: true,
+      liveRegion: true,
+      child: Material(
+        color: theme.snackBarTheme.backgroundColor,
+        elevation: theme.snackBarTheme.elevation ?? 6,
+        borderRadius: BorderRadius.circular(sizes.gapSmall),
+        child: Padding(
+          padding: MessageLine.barPadding(sizes, action: action != null),
+          child: DefaultTextStyle(
+            style: theme.snackBarTheme.contentTextStyle!,
+            child: MessageLine(
+              text: message,
+              maxHeight: maxHeight,
+              action: action,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   void _closePanel() {
@@ -1519,6 +1560,10 @@ class _ChartScreenState extends State<ChartScreen> {
   void _noteBars() =>
       _panelBars.value = _instrumentsHeight + _timeBarHeight + _barsHeight;
 
+  /// The message that is up, for the panel's layer to show again where the
+  /// panel lies on it.
+  final _notice = ValueNotifier<ChartNotice?>(null);
+
   /// The time bar is on the panel's layer: a panel over a narrow chart would
   /// lie on it.
   bool get _timeBarRides => _panel.isOpen && !isWide(context);
@@ -1550,13 +1595,13 @@ class _ChartScreenState extends State<ChartScreen> {
       final safe = MediaQuery.paddingOf(context).bottom;
       return Padding(
         padding: EdgeInsets.only(bottom: keyboard),
-        child: ValueListenableBuilder<double>(
-          valueListenable: _panelBars,
-          builder: (context, bars, _) => Stack(
+        child: ListenableBuilder(
+          listenable: Listenable.merge([_panelBars, _notice]),
+          builder: (context, _) => Stack(
             children: [
               ChartPanel(
                 controller: _panel,
-                bars: math.max(0, bars - safe - keyboard),
+                bars: math.max(0, _panelBars.value - safe - keyboard),
                 onSize: _panelSized,
                 rider: !_timeBarRides
                     ? null
@@ -1567,6 +1612,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             const SizedBox.shrink(),
                       ),
                 riderFoot: _instrumentsHeight + _barsHeight - keyboard,
+                notice: isWide(context) ? null : _notice.value,
               ),
             ],
           ),
@@ -1671,7 +1717,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Where a message goes, from the chart as it is now: clear of the map
   /// buttons, above what lies along the chart's foot, and never off the
   /// screen. Null before the chart is laid out.
-  ({EdgeInsets margin, double maxHeight})? _messagePlace(
+  ({EdgeInsets margin, double maxHeight, double height})? _messagePlace(
     String message,
     String? label,
   ) {
@@ -1727,10 +1773,11 @@ class _ChartScreenState extends State<ChartScreen> {
             _placePick != null ||
             _shownBarUp ||
             (_edit != null && !(wide && !_sidebarTooNarrow)));
-    final below = math.max(
-      cover.bottom,
-      _timeBarHeight + (barUp ? _barsHeight : 0.0),
-    );
+    final lying = _timeBarHeight + (barUp ? _barsHeight : 0.0);
+    // With no room over the panel it lies under it, and the panel's layer
+    // shows it (see [_notice]).
+    final room = page.height - cover.bottom - sizes.gap >= shape.height;
+    final below = room ? math.max(cover.bottom, lying) : lying;
     final maxHeight = math.max(
       page.height - below - sizes.gap,
       math.min(2 * sizes.button, page.height),
@@ -1750,6 +1797,7 @@ class _ChartScreenState extends State<ChartScreen> {
         math.max(0.0, math.min(bottom, page.height - height)),
       ),
       maxHeight: maxHeight,
+      height: height,
     );
   }
 
@@ -1813,6 +1861,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _cm93Outline.dispose();
     _cardTimer?.cancel();
     _bottomLeftHeight.dispose();
+    _notice.dispose();
     _notices.dispose();
     _gapsSettle?.cancel();
     _filePicks.dispose();
@@ -2658,8 +2707,6 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _sayRouteSaved(String label, VoidCallback onPressed) {
-    // A full panel would hide the message and its button.
-    if (_panel.height == PanelHeight.full) _panel.height = PanelHeight.half;
     _say(
       'Route saved',
       duration: const Duration(seconds: 8),
