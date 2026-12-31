@@ -6,6 +6,8 @@ mod common;
 
 #[path = "../../dhruva-charts/tests/support/bsb_writer.rs"]
 mod bsb_writer;
+#[path = "../../dhruva-s57/tests/support/s57_writer.rs"]
+mod s57_writer;
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -15,7 +17,7 @@ use common::{FakeClock, config, drain, open};
 use dhruva_core::Bounds;
 use dhruva_engine::import::{ImportPlan, SourceEntry};
 use dhruva_engine::import_job::{self, JobEnd};
-use dhruva_engine::{Engine, EngineConfig, EngineError, EngineEvent};
+use dhruva_engine::{Engine, EngineConfig, EngineError, EngineEvent, ImportReport};
 use tempfile::TempDir;
 
 const SRC: &str = "content://tree/charts";
@@ -594,4 +596,198 @@ fn a_failed_file_stops_the_import_and_names_it() {
         e.import_state(),
         Some(dhruva_engine::ImportState::Stopped(_))
     ));
+}
+
+// The report the end of an import shows (issue #377).
+
+/// Put `name` in the source folder, with `bytes`, or a good chart.
+fn src_file(f: &Fx, name: &str, bytes: Option<&[u8]>) -> SourceEntry {
+    let path = f.dir.path().join("src").join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    match bytes {
+        Some(b) => fs::write(&path, b).unwrap(),
+        None => kap(&path, 70.0),
+    }
+    SourceEntry {
+        rel_path: name.to_owned(),
+        size: fs::metadata(&path).unwrap().len(),
+        modified_ms: 1_700_000_000_000,
+        doc: format!("content://doc/{name}"),
+    }
+}
+
+/// Copy all of `p` and move it into place.
+fn finish(e: &Engine, f: &Fx, p: &ImportPlan) -> ImportReport {
+    drive(e, &p.id, &f.dir.path().join("src"), p, None);
+    assert_eq!(
+        e.import_finish(&p.id).unwrap(),
+        JobEnd::Done(p.dest.clone())
+    );
+    e.import_report(&p.id).unwrap()
+}
+
+/// Import `entries` as the set "Maps".
+fn report_of(e: &Engine, f: &Fx, entries: Vec<SourceEntry>) -> ImportReport {
+    let p = e.import_plan(&f.lib, "Maps", SRC, entries).unwrap();
+    e.import_start(&p.id).unwrap();
+    finish(e, f, &p)
+}
+
+/// Import `entries` as single files.
+fn report_of_files(e: &Engine, f: &Fx, entries: Vec<SourceEntry>) -> ImportReport {
+    let p = e.import_files_plan(&f.lib, entries).unwrap();
+    e.import_start(&p.id).unwrap();
+    finish(e, f, &p)
+}
+
+fn counts(r: &ImportReport) -> (u64, u64, u64) {
+    (r.charts, r.unreadable, r.cancelled)
+}
+
+const DAMAGED: &[u8] = b"not a chart";
+
+#[test]
+fn report_names_a_damaged_file() {
+    let f = fx();
+    let e = open(f.cfg());
+    let r = report_of_files(&e, &f, vec![src_file(&f, "broken.kap", Some(DAMAGED))]);
+    assert_eq!(counts(&r), (0, 1, 0));
+    assert_eq!(r.first_unreadable.as_deref(), Some("broken.kap"));
+}
+
+#[test]
+fn report_counts_good_and_damaged() {
+    let f = fx();
+    let e = open(f.cfg());
+    let r = report_of(
+        &e,
+        &f,
+        vec![
+            src_file(&f, "a.kap", None),
+            src_file(&f, "deep/b.kap", None),
+            src_file(&f, "deep/c.kap", Some(DAMAGED)),
+            src_file(&f, "d.mbtiles", Some(DAMAGED)),
+        ],
+    );
+    assert_eq!(counts(&r), (2, 2, 0), "{:?}", e.chart_errors());
+}
+
+#[test]
+fn report_of_good_files_has_no_problems_and_is_for_its_id_only() {
+    let f = fx();
+    let e = open(f.cfg());
+    let (src, p) = start(&e, &f, "NOAA", 3);
+    assert_eq!(e.import_report(&p.id), None, "not done yet");
+    drive(&e, &p.id, &src, &p, None);
+    e.import_finish(&p.id).unwrap();
+    let r = e.import_report(&p.id).unwrap();
+    assert_eq!(counts(&r), (3, 0, 0));
+    assert_eq!(r.first_unreadable, None);
+    assert_eq!(e.import_report("another"), None);
+}
+
+#[test]
+fn report_leaves_out_an_older_damaged_file_in_the_same_folder() {
+    let f = fx();
+    let e = open(f.cfg());
+    report_of_files(&e, &f, vec![src_file(&f, "old.kap", Some(DAMAGED))]);
+    let r = report_of_files(&e, &f, vec![src_file(&f, "new.kap", None)]);
+    assert_eq!(counts(&r), (1, 0, 0), "{:?}", e.chart_errors());
+    assert!(!e.chart_errors().is_empty());
+}
+
+#[test]
+fn report_of_files_with_no_chart() {
+    let f = fx();
+    let e = open(f.cfg());
+    let r = report_of_files(&e, &f, vec![src_file(&f, "readme.txt", Some(b"hello"))]);
+    assert_eq!(counts(&r), (0, 0, 0));
+}
+
+fn cell(f: &Fx, name: &str) -> SourceEntry {
+    let path = f.dir.path().join("src").join(name);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    s57_writer::write_cell(
+        &path,
+        s57_writer::CellSpec {
+            name: "DH5TEST1".into(),
+            ..Default::default()
+        },
+    );
+    entry_for(f, name)
+}
+
+fn update(f: &Fx, name: &str, edition: u32) -> SourceEntry {
+    let path = f.dir.path().join("src").join(name);
+    s57_writer::write_update(
+        &path,
+        &s57_writer::UpdateSpec {
+            name: "DH5TEST1".into(),
+            edition,
+            update: 1,
+            records: Vec::new(),
+        },
+    );
+    entry_for(f, name)
+}
+
+fn entry_for(f: &Fx, name: &str) -> SourceEntry {
+    let size = fs::metadata(f.dir.path().join("src").join(name))
+        .unwrap()
+        .len();
+    SourceEntry {
+        rel_path: name.to_owned(),
+        size,
+        modified_ms: 1_700_000_000_000,
+        doc: format!("content://doc/{name}"),
+    }
+}
+
+#[test]
+fn report_counts_the_cell_of_an_imported_update_file() {
+    let f = fx();
+    let e = open(f.cfg());
+    let r = report_of_files(&e, &f, vec![cell(&f, "DH5TEST1.000")]);
+    assert_eq!(counts(&r), (1, 0, 0), "{:?}", e.chart_errors());
+    let r = report_of_files(&e, &f, vec![update(&f, "DH5TEST1.001", 7)]);
+    assert_eq!(counts(&r), (1, 0, 0), "{:?}", e.chart_errors());
+}
+
+#[test]
+fn report_says_a_cancelled_cell_is_withdrawn_not_unreadable() {
+    let f = fx();
+    let e = open(f.cfg());
+    report_of_files(&e, &f, vec![cell(&f, "DH5TEST1.000")]);
+    let r = report_of_files(&e, &f, vec![update(&f, "DH5TEST1.001", 0)]);
+    assert_eq!(
+        (r.unreadable, r.cancelled),
+        (0, 1),
+        "{:?}",
+        e.chart_errors()
+    );
+}
+
+#[test]
+fn report_of_a_resumed_import_counts_what_was_copied_before() {
+    let f = fx();
+    let entries = vec![
+        src_file(&f, "a.kap", Some(DAMAGED)),
+        src_file(&f, "b.kap", None),
+        src_file(&f, "c.kap", None),
+    ];
+    let src = f.dir.path().join("src");
+    let id = {
+        let e = open(f.cfg());
+        let p = e.import_plan(&f.lib, "Maps", SRC, entries.clone()).unwrap();
+        e.import_start(&p.id).unwrap();
+        drive(&e, &p.id, &src, &p, Some(2));
+        e.import_stop(&p.id).unwrap();
+        e.import_finish(&p.id).unwrap();
+        p.id
+    };
+    let e = open(f.cfg());
+    let p = e.import_resume_plan(&id, entries).unwrap();
+    e.import_start(&p.id).unwrap();
+    let r = finish(&e, &f, &p);
+    assert_eq!(counts(&r), (2, 1, 0));
 }

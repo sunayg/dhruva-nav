@@ -210,6 +210,17 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<void> importAbort(String id) async => importCalls.add('importAbort');
 
+  /// What `importReport` returns, or throws when [reportError] is set.
+  ImportReportDto? report;
+  Object? reportError;
+
+  @override
+  ImportReportDto? importReport(String id) {
+    importCalls.add('importReport $id');
+    if (reportError != null) throw reportError!;
+    return report;
+  }
+
   /// The engine's `ImportEnded` event for import [id].
   void emitImportEnded(
     String id, {

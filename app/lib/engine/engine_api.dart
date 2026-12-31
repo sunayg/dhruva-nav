@@ -72,6 +72,10 @@ abstract class EngineApi {
   /// Forget a plan that was never started. Never touches a running or a
   /// stopped import.
   Future<void> importAbort(String id);
+
+  /// What import [id] gave; null unless it is the latest import that was
+  /// moved into place.
+  ImportReportDto? importReport(String id);
   Future<List<LibrarySetDto>> librarySets();
   Future<int> removeLibrarySet(String path);
 
@@ -1022,6 +1026,8 @@ class BridgeEngineApi extends EngineApi {
       (await _engine.importDiscard(id: id)).toInt();
   @override
   Future<void> importAbort(String id) => _engine.importAbort(id: id);
+  @override
+  ImportReportDto? importReport(String id) => _engine.importReport(id: id);
   @override
   Future<List<LibrarySetDto>> librarySets() => _engine.librarySets();
   @override

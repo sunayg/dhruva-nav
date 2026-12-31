@@ -359,6 +359,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
     required List<SourceEntryDto> entries,
   });
 
+  /// What import `id` gave; `None` unless it is the latest import that
+  /// was moved into place.
+  ImportReportDto? importReport({required String id});
+
   /// Plan the rest of the stopped import `id` from a new listing of its
   /// source. Files already copied (same size and time) are `done`; files
   /// the listing no longer has are left out. Start it with
@@ -3144,6 +3148,45 @@ class ImportProgressDto {
           id == other.id &&
           bytesDone == other.bytesDone &&
           bytesTotal == other.bytesTotal;
+}
+
+/// What an import gave, for its end page (see `Engine::import_report`).
+class ImportReportDto {
+  /// Charts this import added or changed.
+  final int charts;
+
+  /// Imported files that can't be read.
+  final int unreadable;
+
+  /// The file name of the first of them.
+  final String? firstUnreadable;
+
+  /// Imported charts their maker has withdrawn.
+  final int cancelled;
+
+  const ImportReportDto({
+    required this.charts,
+    required this.unreadable,
+    this.firstUnreadable,
+    required this.cancelled,
+  });
+
+  @override
+  int get hashCode =>
+      charts.hashCode ^
+      unreadable.hashCode ^
+      firstUnreadable.hashCode ^
+      cancelled.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ImportReportDto &&
+          runtimeType == other.runtimeType &&
+          charts == other.charts &&
+          unreadable == other.unreadable &&
+          firstUnreadable == other.firstUnreadable &&
+          cancelled == other.cancelled;
 }
 
 /// The import that is running now or waits to resume. One at a time.

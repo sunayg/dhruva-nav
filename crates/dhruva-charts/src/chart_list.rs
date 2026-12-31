@@ -22,8 +22,8 @@
 //! The file is a magic, a version, a checksum and the list (postcard).
 //! A file that is missing, damaged, of another version or too large is not
 //! used: the scan then opens every chart, as with no list. A list of an
-//! older version is read without its folder fingerprints and KAP stamps. It is
-//! written beside and renamed into place, so a kill leaves the old list
+//! older version is read without its folder fingerprints and ENC stamps
+//! (and, before version 3, KAP stamps). It is written beside and renamed into place, so a kill leaves the old list
 //! or the new.
 
 use crate::basemap_gshhs::GshhsBasemap;
@@ -31,7 +31,7 @@ use crate::basemap_shp::ShapeBasemap;
 use crate::catalog::Catalog;
 use crate::enc::PreparedCache;
 use crate::error::{ChartError, catch_panic};
-use crate::source::{ChartInfo, ChartKind, ChartSource};
+use crate::source::{CellEdition, ChartInfo, ChartKind, ChartSource};
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -42,11 +42,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::UNIX_EPOCH;
 
 const MAGIC: &[u8; 8] = b"DHCLIST\0";
-const VERSION: u32 = 3;
-/// Older lists: still read, but the scale of their KAPs may now be another
-/// (version 3 takes a wrong one from the picture), so they keep no file
-/// stamps for them and no folder fingerprints: the next scan opens those
-/// files again.
+const VERSION: u32 = 4;
+/// Older lists are still read, but keep no folder fingerprints and no file
+/// stamps for their ENCs: they do not say the cells' editions, so the next
+/// scan opens those files again.
+const VERSION_3: u32 = 3;
+/// Before version 3 the scale of a KAP may be another (a wrong one is now
+/// taken from the picture): the KAPs are opened again too.
 const VERSION_2: u32 = 2;
 /// The version before folder fingerprints.
 const VERSION_1: u32 = 1;
@@ -117,6 +119,8 @@ pub struct Record {
     pub(crate) stamps: Vec<(String, FileStamp)>,
     /// Problems with the ENC cell's update files: (file, kind, message).
     issues: Vec<(PathBuf, IssueKind, String)>,
+    /// An ENC cell's edition, to pick between copies without opening them.
+    edition: Option<CellEdition>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +165,7 @@ impl Record {
                     Some((p.clone(), kind, m.clone()))
                 })
                 .collect(),
+            edition: source.cell_edition(),
         }
     }
 
@@ -190,13 +195,14 @@ impl Record {
     }
 
     /// The same chart with the same files: path, kind, name, scale,
-    /// bounds and stamps.
+    /// bounds, edition and stamps.
     pub(crate) fn same_chart(&self, other: &Record) -> bool {
         self.path == other.path
             && self.kind == other.kind
             && self.name == other.name
             && self.scale == other.scale
             && self.bounds == other.bounds
+            && self.edition == other.edition
             && self.stamps == other.stamps
     }
 
@@ -285,19 +291,70 @@ pub(crate) struct ListFile {
     pub(crate) reader: String,
 }
 
-/// Forget the files of the KAPs, so that a scan opens them again. They
-/// still show at once from the list.
-fn reopen_kaps(records: &mut [Record]) {
-    for r in records.iter_mut().filter(|r| r.kind == ChartKind::Bsb) {
+/// Forget the files of the charts of `kind`, so that a scan opens them
+/// again. They still show at once from the list.
+fn reopen(records: &mut [Record], kind: ChartKind) {
+    for r in records.iter_mut().filter(|r| r.kind == kind) {
         r.stamps.clear();
     }
+}
+
+/// A record of versions 1 to 3 (postcard is positional).
+#[derive(Serialize, Deserialize)]
+struct RecordV3 {
+    path: PathBuf,
+    name: String,
+    kind: ChartKind,
+    bounds: Bounds,
+    scale: u32,
+    coverage: Option<Vec<Vec<LatLon>>>,
+    min_draw_zoom: u8,
+    overlay: bool,
+    coarsest_scale: u32,
+    opener: Opener,
+    stamps: Vec<(String, FileStamp)>,
+    issues: Vec<(PathBuf, IssueKind, String)>,
+}
+
+/// The records of an older list, the edition not known.
+fn from_v3(records: Vec<RecordV3>) -> Vec<Record> {
+    let mut out: Vec<Record> = records
+        .into_iter()
+        .map(|r| Record {
+            path: r.path,
+            name: r.name,
+            kind: r.kind,
+            bounds: r.bounds,
+            scale: r.scale,
+            coverage: r.coverage,
+            min_draw_zoom: r.min_draw_zoom,
+            overlay: r.overlay,
+            coarsest_scale: r.coarsest_scale,
+            opener: r.opener,
+            stamps: r.stamps,
+            issues: r.issues,
+            edition: None,
+        })
+        .collect();
+    reopen(&mut out, ChartKind::Enc);
+    out
+}
+
+/// A list of version 2 or 3.
+#[derive(Serialize, Deserialize)]
+struct ListFileV3 {
+    dirs: Vec<PathBuf>,
+    records: Vec<RecordV3>,
+    errors: Vec<(PathBuf, String)>,
+    folders: Vec<FolderPrint>,
+    reader: String,
 }
 
 /// A list of version 1.
 #[derive(Serialize, Deserialize)]
 struct ListFileV1 {
     dirs: Vec<PathBuf>,
-    records: Vec<Record>,
+    records: Vec<RecordV3>,
     errors: Vec<(PathBuf, String)>,
 }
 
@@ -329,16 +386,24 @@ impl ListFile {
         }
         match version {
             VERSION => postcard::from_bytes(body).ok(),
-            VERSION_2 => {
-                let mut v2: ListFile = postcard::from_bytes(body).ok()?;
-                v2.folders = Vec::new();
-                reopen_kaps(&mut v2.records);
-                Some(v2)
+            VERSION_3 | VERSION_2 => {
+                let old: ListFileV3 = postcard::from_bytes(body).ok()?;
+                let mut records = from_v3(old.records);
+                if version == VERSION_2 {
+                    reopen(&mut records, ChartKind::Bsb);
+                }
+                Some(ListFile {
+                    dirs: old.dirs,
+                    records,
+                    errors: old.errors,
+                    folders: Vec::new(),
+                    reader: old.reader,
+                })
             }
             VERSION_1 => {
                 let v1: ListFileV1 = postcard::from_bytes(body).ok()?;
-                let mut records = v1.records;
-                reopen_kaps(&mut records);
+                let mut records = from_v3(v1.records);
+                reopen(&mut records, ChartKind::Bsb);
                 Some(ListFile {
                     dirs: v1.dirs,
                     records,
@@ -357,6 +422,41 @@ impl ListFile {
         let body = postcard::to_stdvec(self).map_err(std::io::Error::other)?;
         write_body(path, VERSION, &body)
     }
+}
+
+/// Test hook: rewrite the list in `path` as version 2 or 3 laid it out.
+/// False when it is no list of this version.
+#[doc(hidden)]
+pub fn save_list_as_older(path: &Path, version: u32) -> bool {
+    let Some(list) = ListFile::read(path) else {
+        return false;
+    };
+    let old = ListFileV3 {
+        dirs: list.dirs,
+        records: list
+            .records
+            .into_iter()
+            .map(|r| RecordV3 {
+                path: r.path,
+                name: r.name,
+                kind: r.kind,
+                bounds: r.bounds,
+                scale: r.scale,
+                coverage: r.coverage,
+                min_draw_zoom: r.min_draw_zoom,
+                overlay: r.overlay,
+                coarsest_scale: r.coarsest_scale,
+                opener: r.opener,
+                stamps: r.stamps,
+                issues: r.issues,
+            })
+            .collect(),
+        errors: list.errors,
+        folders: list.folders,
+        reader: list.reader,
+    };
+    matches!(version, VERSION_2 | VERSION_3)
+        && postcard::to_stdvec(&old).is_ok_and(|body| write_body(path, version, &body).is_ok())
 }
 
 /// Write a list file of `version` holding `body`.
@@ -483,6 +583,10 @@ impl ListedChart {
 impl ChartSource for ListedChart {
     fn info(&self) -> &ChartInfo {
         &self.info
+    }
+
+    fn cell_edition(&self) -> Option<CellEdition> {
+        self.record.edition
     }
 
     fn min_draw_zoom(&self) -> u8 {
@@ -618,14 +722,15 @@ mod tests {
         assert!(read.folders.is_empty());
     }
 
-    /// A list saved before KAPs took their scale from the picture: its KAPs
-    /// are kept, to show at once, but without stamps (and folder
-    /// fingerprints), so the next scan opens their files again.
+    /// An older list's charts are kept, to show at once. Its ENCs say no
+    /// edition and, before version 3, its KAPs may have another scale: they
+    /// are kept without stamps (and no folder fingerprints), so the next
+    /// scan opens their files again.
     #[test]
-    fn an_older_list_keeps_its_kaps_to_be_opened_again() {
+    fn an_older_list_keeps_its_charts_to_be_opened_again() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("charts.list");
-        let record = |name: &str, kind| Record {
+        let record = |name: &str, kind| RecordV3 {
             path: PathBuf::from(name),
             name: name.into(),
             kind,
@@ -644,7 +749,7 @@ mod tests {
             stamps: vec![(String::new(), FileStamp::of(&fs::metadata(".").unwrap()))],
             issues: Vec::new(),
         };
-        let old = ListFile {
+        let old = ListFileV3 {
             dirs: vec![PathBuf::from("/charts")],
             records: vec![
                 record("a.kap", ChartKind::Bsb),
@@ -658,15 +763,19 @@ mod tests {
             }],
             reader: "x".into(),
         };
-        write_body(&path, VERSION_2, &postcard::to_stdvec(&old).unwrap()).unwrap();
-        let read = ListFile::read(&path).expect("a version 2 list is read");
-        let stamped: Vec<(&str, bool)> = read
-            .records
-            .iter()
-            .map(|r| (r.name.as_str(), !r.stamps.is_empty()))
-            .collect();
-        assert_eq!(stamped, [("a.kap", false), ("b.000", true)]);
-        assert!(read.folders.is_empty());
+        let body = postcard::to_stdvec(&old).unwrap();
+        for (version, kap_kept) in [(VERSION_2, false), (VERSION_3, true)] {
+            write_body(&path, version, &body).unwrap();
+            let read = ListFile::read(&path).expect("an older list is read");
+            let stamped: Vec<(&str, bool)> = read
+                .records
+                .iter()
+                .map(|r| (r.name.as_str(), !r.stamps.is_empty()))
+                .collect();
+            assert_eq!(stamped, [("a.kap", kap_kept), ("b.000", false)]);
+            assert!(read.records.iter().all(|r| r.edition.is_none()));
+            assert!(read.folders.is_empty());
+        }
     }
 
     #[test]

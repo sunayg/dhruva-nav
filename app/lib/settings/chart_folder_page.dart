@@ -13,6 +13,7 @@ import 'chart_dirs.dart';
 import 'chart_import_controller.dart';
 import 'chart_import_screen.dart';
 import 'chart_set.dart';
+import 'problem_files_page.dart';
 import 'rename_dialog.dart';
 import 'settings_deps.dart';
 import 'settings_widgets.dart';
@@ -190,6 +191,9 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
         api: _api,
         controller: _deps.chartImport!,
         request: UpdateSet(set),
+        onProblemFiles: () => unawaited(
+          openPlace<void>(context, (_) => ProblemFilesPage(deps: _deps)),
+        ),
       ),
     );
     if (mounted) await _load();
