@@ -23,6 +23,7 @@ class DhruvaPage extends StatelessWidget {
     required this.child,
     this.actions = const [],
     this.icon,
+    this.bare = false,
   });
 
   final EngineApi api;
@@ -32,6 +33,10 @@ class DhruvaPage extends StatelessWidget {
 
   /// Decoration before the title, shown where the title has room for it.
   final IconData? icon;
+
+  /// A full page without its header row, for a [child] that lays out the
+  /// [PageBackButton] and the MOB button itself. They must stay in reach.
+  final bool bare;
 
   @override
   Widget build(BuildContext context) {
@@ -105,39 +110,31 @@ class DhruvaPage extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    _backInset(DhruvaSizes.of(context)),
-                    DhruvaSizes.of(context).pageHeaderPad,
-                    DhruvaSizes.of(context).pageHeaderPad,
-                    0,
-                  ),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        key: const Key('backButton'),
-                        tooltip: 'Back',
-                        constraints: BoxConstraints.tightFor(
-                          width: DhruvaSizes.of(context).button,
-                          height: DhruvaSizes.of(context).button,
+                if (!bare)
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      _backInset(DhruvaSizes.of(context)),
+                      DhruvaSizes.of(context).pageHeaderPad,
+                      DhruvaSizes.of(context).pageHeaderPad,
+                      0,
+                    ),
+                    child: Row(
+                      children: [
+                        const PageBackButton(),
+                        SizedBox(width: DhruvaSizes.of(context).pageHeaderPad),
+                        Expanded(
+                          child: IconTitle(
+                            icon: icon,
+                            title: title,
+                            style: DhruvaSizes.of(context)
+                                .pageTitle(Theme.of(context).textTheme),
+                          ),
                         ),
-                        onPressed: () => Navigator.of(context).maybePop(),
-                        icon: const Icon(Icons.arrow_back),
-                      ),
-                      SizedBox(width: DhruvaSizes.of(context).pageHeaderPad),
-                      Expanded(
-                        child: IconTitle(
-                          icon: icon,
-                          title: title,
-                          style: DhruvaSizes.of(context)
-                              .pageTitle(Theme.of(context).textTheme),
-                        ),
-                      ),
-                      ...actions,
-                      const MobHeaderButton(),
-                    ],
+                        ...actions,
+                        const MobHeaderButton(),
+                      ],
+                    ),
                   ),
-                ),
                 Expanded(child: child),
               ],
             ),
@@ -146,6 +143,26 @@ class DhruvaPage extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// The Back button of a full page.
+class PageBackButton extends StatelessWidget {
+  const PageBackButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return IconButton(
+      key: const Key('backButton'),
+      tooltip: 'Back',
+      constraints: BoxConstraints.tightFor(
+        width: sizes.button,
+        height: sizes.button,
+      ),
+      onPressed: () => Navigator.of(context).maybePop(),
+      icon: const Icon(Icons.arrow_back),
+    );
+  }
 }
 
 /// A failed engine call in words (a BridgeError's message, or anything

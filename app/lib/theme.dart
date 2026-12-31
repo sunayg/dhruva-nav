@@ -221,6 +221,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.smallButton,
     required this.bigButton,
     required this.shortScreen,
+    required this.lowFreeHeight,
     required this.stripMin,
     required this.bannerMin,
     required this.stripTextMax,
@@ -352,6 +353,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     smallButton: 48,
     bigButton: 64,
     shortScreen: 480,
+    lowFreeHeight: 320,
     stripMin: 56,
     bannerMin: 48,
     stripTextMax: 220,
@@ -483,6 +485,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     smallButton: 40,
     bigButton: 48,
     shortScreen: 480,
+    lowFreeHeight: 320,
     stripMin: 40,
     bannerMin: 40,
     stripTextMax: 200,
@@ -633,6 +636,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// A screen shorter than this (a phone held sideways) is short: the menu
   /// puts the place rows first, so they are in view.
   final double shortScreen;
+
+  /// Less height than this left above the keyboard is low (see
+  /// `isLowFree`): a phone on its side, typing.
+  final double lowFreeHeight;
 
   /// Minimum heights of the anchor strip and the GPS-off banner.
   final double stripMin;
