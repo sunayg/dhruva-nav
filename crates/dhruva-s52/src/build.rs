@@ -171,10 +171,14 @@ const SOUNDING_OWNER: u64 = 1 << 63;
 
 // Drawing order within one display priority.
 const RANK_AREA: u8 = 0;
-const RANK_PATTERN: u8 = 1;
-const RANK_LINE: u8 = 2;
-const RANK_SYMBOL: u8 = 3;
-const RANK_TEXT: u8 = 4;
+/// The fill of a CM93 danger area, over the depth areas.
+const RANK_DANGER_FILL: u8 = 1;
+/// Islets and drying ground within a CM93 danger area, over its fill.
+const RANK_OVER_DANGER: u8 = 2;
+const RANK_PATTERN: u8 = 3;
+const RANK_LINE: u8 = 4;
+const RANK_SYMBOL: u8 = 5;
+const RANK_TEXT: u8 = 6;
 
 /// One tile to build.
 #[derive(Clone, Debug, PartialEq)]
@@ -927,6 +931,8 @@ struct Builder<'a> {
     major_lights: HashSet<(u64, u64)>,
     /// Those of them with a tower or other structure to mark the place.
     towered: HashSet<(u64, u64)>,
+    /// The bounds of the CM93 danger areas of the cell being built.
+    danger_areas: Vec<Bounds>,
 }
 
 /// The classes `cm93.cpp` 2300-2316 marks as aids to navigation besides
@@ -1006,6 +1012,7 @@ pub fn build_draw_list_ranked(
         edge_top: HashMap::new(),
         major_lights: HashSet::new(),
         towered: HashSet::new(),
+        danger_areas: Vec::new(),
     };
     // One entry per raster ring: its chart's clip and the ring.
     let raster: Vec<(&RasterClip, Vec<P>)> = req
@@ -1307,6 +1314,11 @@ impl Builder<'_> {
                 *top = (*top).max(priority);
             }
         }
+        self.danger_areas = drawn
+            .iter()
+            .filter(|(f, _)| ctx.is_cm93_danger_area(f))
+            .map(|(f, _)| f.bounds)
+            .collect();
         for (f, shown) in drawn {
             let index = feature_index(cell, f) as u64;
             let owner = cell_key | (index & 0xffff_ffff);
@@ -1322,6 +1334,27 @@ impl Builder<'_> {
                 // A band no wider than the line: a light's arcs and legs.
                 self.keep_clear(section, drawn_from, |width_px| width_px / 2.0 + 0.5);
             }
+        }
+    }
+
+    /// The rank of the opaque fills of area `f` within its priority. Land
+    /// and drying ground within a CM93 danger area are never hidden by its
+    /// fill; other land stays where it is (a lake may be drawn on it).
+    fn fill_rank(&self, f: &Feature, ctx: &CellContext) -> u8 {
+        if ctx.is_cm93_danger_area(f) {
+            return RANK_DANGER_FILL;
+        }
+        let b = f.bounds;
+        let corners = [(b.south, b.west), (b.north, b.east)];
+        let within = |d: &Bounds| {
+            corners
+                .iter()
+                .all(|&(lat, lon)| d.contains(LatLon { lat, lon }))
+        };
+        if (f.class == "LNDARE" || csp::is_drying(f)) && self.danger_areas.iter().any(within) {
+            RANK_OVER_DANGER
+        } else {
+            RANK_AREA
         }
     }
 
@@ -1498,6 +1531,7 @@ impl Builder<'_> {
                 })
                 .clone()
         };
+        let fill_rank = self.fill_rank(f, ctx);
         let mut group: Vec<(u16, f32)> = Vec::new();
         let mut group_priority = 0;
         // Whether a symbol of the group is a depth figure.
@@ -1534,7 +1568,12 @@ impl Builder<'_> {
                             alpha: fill_alpha(transparency),
                             vertices,
                         };
-                        self.push(section, priority, RANK_AREA, item);
+                        let rank = if transparency == 0 {
+                            fill_rank
+                        } else {
+                            RANK_AREA
+                        };
+                        self.push(section, priority, rank, item);
                     }
                 }
                 Instruction::AreaPattern { name } => {
@@ -2923,6 +2962,7 @@ mod tests {
             lc_reach: 0.0,
             edge_top: HashMap::new(),
             major_lights: HashSet::new(),
+            danger_areas: Vec::new(),
             towered: HashSet::new(),
         };
         b.sections.push(Section::default());

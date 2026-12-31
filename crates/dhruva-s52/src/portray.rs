@@ -108,6 +108,19 @@ impl<'a> CellContext<'a> {
     }
 }
 
+/// The display priority of the depth areas (S-52 "Group 1").
+const DEPTH_AREA_PRIORITY: u8 = 1;
+
+pub(crate) fn is_opaque_fill(i: &Instruction) -> bool {
+    matches!(
+        i,
+        Instruction::AreaFill {
+            transparency: 0,
+            ..
+        }
+    )
+}
+
 pub(crate) fn is_danger(class: &str) -> bool {
     matches!(class, "WRECKS" | "OBSTRN" | "UWTROC")
 }
@@ -297,21 +310,16 @@ pub fn portray_lookup(
             other => add(other, &mut out),
         }
     }
-    let opaque = |(i, _): &(Instruction, u8)| {
-        matches!(
-            i,
-            Instruction::AreaFill {
-                transparency: 0,
-                ..
-            }
-        )
-    };
-    if ctx.is_cm93_danger_area(f) && !out.iter().any(opaque) {
+    if ctx.is_cm93_danger_area(f) {
+        // One opaque fill, chosen here, in place of any the lookup or its
+        // procedure gave, just above the depth areas: what lies on the
+        // danger's area stays visible.
+        out.retain(|(i, _)| !is_opaque_fill(i));
         let fill = Instruction::AreaFill {
-            colour: csp::danger_fill(f, s).to_string(),
+            colour: csp::cm93_danger_fill(f, s, ctx).to_string(),
             transparency: 0,
         };
-        out.insert(0, (fill, l.priority));
+        out.insert(0, (fill, DEPTH_AREA_PRIORITY));
     }
     out
 }

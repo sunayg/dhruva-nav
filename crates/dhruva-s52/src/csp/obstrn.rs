@@ -264,6 +264,24 @@ fn depth_round_m(f: &Feature, ctx: &CellContext) -> Option<f64> {
     }
 }
 
+/// Whether danger area `f` lies on ground that dries (see
+/// [`super::cm93_danger_fill`]).
+pub(super) fn on_drying_ground(f: &Feature, ctx: &CellContext) -> bool {
+    let (Geometry::Area(rings), Some(at)) = (&f.geometry, reference_point(f)) else {
+        return false;
+    };
+    let here = Bounds {
+        south: at.lat,
+        west: at.lon,
+        north: at.lat,
+        east: at.lon,
+    };
+    rings_contain(rings, at)
+        && ctx.features_in(&here).into_iter().any(|a| {
+            super::is_drying(a) && matches!(&a.geometry, Geometry::Area(r) if rings_contain(r, at))
+        })
+}
+
 /// Most edges of a danger area looked out from.
 const EDGES_LOOKED_FROM: usize = 16;
 /// How far out from an edge the water is looked for.

@@ -105,6 +105,7 @@ fn feature(class: &str, geometry: Geometry, attrs: &[(&str, &str)]) -> Feature {
     let (prim, points): (Prim, Vec<LatLon>) = match &geometry {
         Geometry::Point(p) => (Prim::Point, vec![*p]),
         Geometry::Area(a) => (Prim::Area, a.concat()),
+        Geometry::Line(l) => (Prim::Line, l.concat()),
         _ => unreachable!(),
     };
     Feature {
@@ -257,8 +258,8 @@ fn a_cm93_danger_area_is_filled_at_every_detail() {
         ("OBSTRN", &[("CATOBS", "7")], "DEPVS"),
         ("OBSTRN", &[("CATOBS", "10"), ("WATLEV", "1")], "CHBRN"),
         ("OBSTRN", &[("WATLEV", "7")], "DEPVS"),
-        // An isolated danger takes its own fill from OBSTRN04.
-        ("OBSTRN", &[("WATLEV", "4")], "DEPVS"),
+        // Also when OBSTRN04 gives an isolated danger a water fill.
+        ("OBSTRN", &[("WATLEV", "4")], "DEPIT"),
         ("WRECKS", &[("CATWRK", "3"), ("WATLEV", "4")], "DEPIT"),
         ("WRECKS", &[("VALSOU", "0.2")], "DEPVS"),
         ("WRECKS", &[("CATWRK", "3")], "DEPVS"),
@@ -538,6 +539,133 @@ fn the_water_round_a_danger_is_found_across_180_degrees() {
             .any(|(i, _)| matches!(i, Instruction::Symbol { name, .. } if name == "ISODGR01")),
         "{got:?}"
     );
+}
+
+// ---- Where the fill lies among the other items ----
+
+/// A square of side 300 units with its corner at (x, y).
+fn patch(t: TileId, x: f64, y: f64) -> Vec<LatLon> {
+    ring(
+        t,
+        &[
+            (x, y),
+            (x, y + 300.0),
+            (x + 300.0, y + 300.0),
+            (x + 300.0, y),
+        ],
+    )
+}
+
+const IN_PATCH: [f64; 2] = [2250.0, 2250.0];
+
+/// A cut-out obstruction with `extra` inside it, before or after it in the
+/// file.
+fn with_inside(t: TileId, extra: Feature, first: bool) -> PreparedCell {
+    let danger = area("OBSTRN", vec![ring(t, &HOLE)], &[("VALSOU", "0.2")]);
+    let mut features = vec![depare_round(t, &HOLE, "5")];
+    if first {
+        features.extend([extra, danger]);
+    } else {
+        features.extend([danger, extra]);
+    }
+    cell(CellSource::Cm93, vec![ring(t, &COVER)], features)
+}
+
+#[test]
+fn an_islet_and_drying_ground_show_on_a_danger_area() {
+    let t = home_tile();
+    let islet = area("LNDARE", vec![patch(t, 2100.0, 2100.0)], &[]);
+    let drying = area(
+        "DEPARE",
+        vec![patch(t, 2100.0, 2100.0)],
+        &[("DRVAL1", "-1"), ("DRVAL2", "0")],
+    );
+    for (extra, want) in [(islet, "LANDA"), (drying, "DEPIT")] {
+        for first in [true, false] {
+            let c = with_inside(t, extra.clone(), first);
+            for category in ALL_DETAILS {
+                let l = list(&c, category);
+                assert_eq!(
+                    fills_at(&l, IN_PATCH).last(),
+                    Some(&colour(want)),
+                    "{want} first={first} {category:?}"
+                );
+                // Beside it, the danger's own fill.
+                assert_eq!(fills_at(&l, MIDDLE).last(), Some(&colour("DEPVS")));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_danger_on_drying_ground_is_not_painted_as_water() {
+    let t = home_tile();
+    for attrs in [&[("DRVAL1", "-1")][..], &[("WATLEV", "4")]] {
+        for valsou in ["0.2", "12"] {
+            let c = cell(
+                CellSource::Cm93,
+                vec![ring(t, &COVER)],
+                vec![
+                    area("DEPARE", vec![ring(t, &COVER)], attrs),
+                    area("OBSTRN", vec![ring(t, &HOLE)], &[("VALSOU", valsou)]),
+                ],
+            );
+            let l = list(&c, DisplayCategory::Standard);
+            assert_eq!(
+                fills_at(&l, MIDDLE).last(),
+                Some(&colour("DEPIT")),
+                "{attrs:?} {valsou}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_danger_over_an_uncut_depth_area_shows_its_fill() {
+    let t = home_tile();
+    let c = cell(
+        CellSource::Cm93,
+        vec![ring(t, &COVER)],
+        vec![
+            area("DEPARE", vec![ring(t, &COVER)], &[("DRVAL1", "5")]),
+            area("OBSTRN", vec![ring(t, &HOLE)], &[("VALSOU", "0.2")]),
+        ],
+    );
+    let l = list(&c, DisplayCategory::Standard);
+    assert_eq!(fills_at(&l, MIDDLE).last(), Some(&colour("DEPVS")));
+}
+
+#[test]
+fn lines_of_a_low_priority_are_drawn_over_the_fill() {
+    let t = home_tile();
+    // RIVERS lines are of display priority 2.
+    let river = feature(
+        "RIVERS",
+        Geometry::Line(vec![vec![
+            at_units(t, 1000.0, 2040.0),
+            at_units(t, 3000.0, 2040.0),
+        ]]),
+        &[],
+    );
+    let c = with_inside(t, river, true);
+    let l = list(&c, DisplayCategory::Other);
+    let fill = l
+        .items
+        .iter()
+        .position(|i| {
+            matches!(i, DrawItem::Triangles { colour: c, vertices, .. }
+                if *c == colour("DEPVS") && vertices.chunks(3).any(|v| in_triangle(v, MIDDLE)))
+        })
+        .expect("the danger's fill");
+    let line = l
+        .items
+        .iter()
+        .position(|i| {
+            matches!(i, DrawItem::Line { points, .. }
+                if points.iter().all(|p| (f64::from(p[1]) - 2040.0).abs() < 2.0))
+        })
+        .expect("the river");
+    assert!(line > fill, "line {line}, fill {fill}");
 }
 
 // ---- What is still a gap reads as "no data" ----
