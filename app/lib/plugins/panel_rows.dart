@@ -410,25 +410,34 @@ class PanelRows extends StatelessWidget {
   ) {
     final warning = r.level == PluginLevelDto.warning;
     final value = r.value;
-    return Column(
+    final titled = r.title.isNotEmpty;
+    // The picked one is marked by shape, not colour alone.
+    final tick = r.id == node.pickedRow
+        ? Icon(Icons.check, size: sizes.gapLarge)
+        : null;
+    final words = Column(
       mainAxisSize: MainAxisSize.min,
+      // With no title, what is left stands in the middle of the tile.
+      mainAxisAlignment: titled
+          ? MainAxisAlignment.start
+          : MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Flexible(
-              child: Text(
-                r.title,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: warning ? caution : null,
+        if (titled)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  r.title,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: warning ? caution : null,
+                  ),
                 ),
               ),
-            ),
-            // The picked one is marked by shape, not colour alone.
-            if (r.id == node.pickedRow) Icon(Icons.check, size: sizes.gapLarge),
-          ],
-        ),
+              ?tick,
+            ],
+          ),
         if (value != null)
           Text(
             ctx.rowText(value),
@@ -441,6 +450,15 @@ class PanelRows extends StatelessWidget {
             ctx.rowLine(r.detail, caution),
             style: theme.textTheme.bodySmall,
           ),
+      ],
+    );
+    if (titled || tick == null) return words;
+    // Beside the words, so it takes no line of its own.
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Flexible(child: words),
+        tick,
       ],
     );
   }
@@ -648,12 +666,13 @@ class PanelRows extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        r.title,
-                        style: sizes
-                            .rowTitle(theme.textTheme)
-                            ?.copyWith(color: warning ? caution : null),
-                      ),
+                      if (r.title.isNotEmpty)
+                        Text(
+                          r.title,
+                          style: sizes
+                              .rowTitle(theme.textTheme)
+                              ?.copyWith(color: warning ? caution : null),
+                        ),
                       if (r.detail.isNotEmpty)
                         Text.rich(
                           ctx.rowLine(r.detail, caution),
