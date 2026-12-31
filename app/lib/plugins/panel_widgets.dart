@@ -39,7 +39,11 @@ class PanelContext {
     this.units = const PanelUnits(),
     this.live,
     this.plugin = '',
+    this.picking,
   });
+
+  /// The position field a place is being picked for, if one is.
+  final String? picking;
 
   /// A person acted on the node with this id.
   /// [saves]: the label shown on a button that says it saves a route.
@@ -1212,6 +1216,43 @@ class PanelChips extends StatelessWidget {
   }
 }
 
+/// Marks the row a place is being picked for: the selected colour and a
+/// line round it. Its child keeps its place either way.
+class _Chosen extends StatelessWidget {
+  const _Chosen({required this.chosen, required this.child});
+
+  final bool chosen;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final sizes = DhruvaSizes.of(context);
+    return Semantics(
+      selected: chosen,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: chosen ? colors.primary.withValues(alpha: 0.18) : null,
+            borderRadius: BorderRadius.circular(sizes.gapSmall),
+          ),
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              border: chosen
+                  ? Border.all(color: colors.primary, width: sizes.outlineWidth)
+                  : null,
+              borderRadius: BorderRadius.circular(sizes.gapSmall),
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// A field drawn as a row of a list (`look` = `row`): its name, its value,
 /// and the whole row picks.
 class PanelFieldRow extends StatelessWidget {
@@ -1221,11 +1262,15 @@ class PanelFieldRow extends StatelessWidget {
     required this.label,
     required this.value,
     required this.onTap,
+    this.chosen = false,
   });
 
   final Key tapKey;
   final String label;
   final String value;
+
+  /// Its place is being picked on the chart.
+  final bool chosen;
 
   /// Null: nothing to pick, and no arrow.
   final VoidCallback? onTap;
@@ -1238,8 +1283,8 @@ class PanelFieldRow extends StatelessWidget {
       child: Semantics(
         button: true,
         enabled: onTap != null,
-        child: Material(
-          type: MaterialType.transparency,
+        child: _Chosen(
+          chosen: chosen,
           child: InkWell(
             key: tapKey,
             onTap: onTap,
@@ -1546,31 +1591,35 @@ class _PositionNode extends StatelessWidget {
         label: node.label ?? '',
         value: where,
         onTap: open,
+        chosen: ctx.picking == node.id,
       );
     }
     return panelPad(
       context,
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(node.label ?? '', style: sizes.rowDetail(theme.textTheme)),
-          Text(
-            where,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          if (pick != null)
-            Padding(
-              padding: EdgeInsets.only(top: sizes.gapSmall),
-              child: OutlinedButton(
-                key: key,
-                style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
-                onPressed: open,
-                child: const Text('Pick'),
+      _Chosen(
+        chosen: ctx.picking == node.id,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(node.label ?? '', style: sizes.rowDetail(theme.textTheme)),
+            Text(
+              where,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
               ),
             ),
-        ],
+            if (pick != null)
+              Padding(
+                padding: EdgeInsets.only(top: sizes.gapSmall),
+                child: OutlinedButton(
+                  key: key,
+                  style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
+                  onPressed: open,
+                  child: const Text('Pick'),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1744,6 +1793,14 @@ List<PanelItem> flattenPanel(UiNodeDto root) {
   }
   return out;
 }
+
+/// The label of the node [id], or nothing.
+String panelLabel(UiNodeDto root, String id) =>
+    _walk(
+      root,
+      (_) => true,
+    ).where((e) => e.$1.id == id).firstOrNull?.$1.label ??
+    '';
 
 /// Whether the panel has a position field [id] a person can set now.
 bool canPickPlace(UiNodeDto root, String id) => _walk(root, (_) => true).any(

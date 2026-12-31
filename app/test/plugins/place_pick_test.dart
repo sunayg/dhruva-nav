@@ -149,7 +149,14 @@ void main() {
         if (size == _narrow) {
           expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
         }
-        expect(find.text('Tap a place or a mark'), findsOneWidget);
+        expect(
+          find.text(
+            size == _wide
+                ? 'To: click the chart or a mark'
+                : 'To: tap the chart or a mark',
+          ),
+          findsOneWidget,
+        );
         final at = middle(tester) + const Offset(40, -60);
         final want = placeAt(tester, at);
         await tapChart(tester, at);
@@ -170,6 +177,30 @@ void main() {
       },
     );
   }
+
+  testWidgets('beside the chart the bar lies over it, and the row is marked', (
+    tester,
+  ) async {
+    await pumpChart(tester, _wide);
+    await tapInMenu(tester, _row);
+    final chart = tester.getRect(find.byType(FlutterMap));
+    await tester.tap(find.byKey(_pick));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(FlutterMap)), chart);
+    expect(tester.getRect(find.byKey(_bar)).bottom, closeTo(chart.bottom, 1));
+    bool marked() => tester
+        .widgetList<Semantics>(
+          find.ancestor(
+            of: find.byKey(_pick),
+            matching: find.byType(Semantics),
+          ),
+        )
+        .any((s) => s.properties.selected == true);
+    expect(marked(), isTrue);
+    await tester.tap(find.byKey(const Key('placePickCancel')));
+    await tester.pumpAndSettle();
+    expect(marked(), isFalse);
+  });
 
   testWidgets('a tap near two marks takes the nearer, with its own position', (
     tester,

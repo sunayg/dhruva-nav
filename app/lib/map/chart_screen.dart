@@ -67,7 +67,7 @@ import '../plugins/panel_units.dart';
 import '../plugins/panel_view.dart';
 import '../plugins/plugin_icon.dart';
 import '../plugins/view_area.dart';
-import '../plugins/panel_widgets.dart' show canPickPlace;
+import '../plugins/panel_widgets.dart' show canPickPlace, panelLabel;
 import '../plugins/place_drag.dart';
 import '../plugins/place_fields.dart';
 import '../plugins/place_pick.dart';
@@ -1978,6 +1978,7 @@ class _ChartScreenState extends State<ChartScreen> {
                         setState(() => _short = null);
                       },
                       pickPlace: (node) => _pickForShort(open, node),
+                      picking: _pickingIn(open.plugin, open.panel),
                       pickArea: _pickArea,
                       live: _live,
                       units: PanelUnits.fromPrefs(prefs),
@@ -4732,9 +4733,24 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     _finishPlace(null, reopen: false);
     _chartTime.stopPlay();
-    final pick = _PlacePick(plugin, panel, node, reopen);
+    var label = '';
+    try {
+      final tree = widget.api.pluginPanel(plugin, panel);
+      if (tree != null) label = panelLabel(tree, node);
+    } catch (e) {
+      debugPrint('Could not read the panel: $e');
+    }
+    final pick = _PlacePick(plugin, panel, node, label, reopen);
     setState(() => _placePick = pick);
     return pick.done.future;
+  }
+
+  /// The field of this panel a place is being picked for.
+  String? _pickingIn(String plugin, String panel) {
+    final pick = _placePick;
+    return pick != null && pick.plugin == plugin && pick.panel == panel
+        ? pick.node
+        : null;
   }
 
   Future<void> _takePlace(_PlacePick pick, LatLng at) async {
@@ -5293,6 +5309,7 @@ class _ChartScreenState extends State<ChartScreen> {
           title: info?.title,
           bearings: mode,
           pickPlace: (node) => _pickPlace(side.plugin, side.panel, node),
+          picking: _pickingIn(side.plugin, side.panel),
           pickArea: _pickArea,
           live: _live,
           onActed: () => _pressed(side.plugin),
@@ -5955,6 +5972,19 @@ class _ChartScreenState extends State<ChartScreen> {
                             ),
                           ),
                         if (_placing) const _PickCross(),
+                        // Wide: over the chart's lower edge, so the chart
+                        // neither moves nor changes size.
+                        if (_placePick case final pick? when wide)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: PlacePickBar(
+                              label: pick.label,
+                              click: true,
+                              onCancel: () => _finishPlace(null),
+                            ),
+                          ),
                       ],
                     ),
                   ),
@@ -5998,8 +6028,9 @@ class _ChartScreenState extends State<ChartScreen> {
                                   onDone: () => _finishArea(save: true),
                                   onCancel: () => _finishArea(save: false),
                                 ),
-                              if (_placePick != null)
+                              if (_placePick case final pick? when !wide)
                                 PlacePickBar(
+                                  label: pick.label,
                                   onCancel: () => _finishPlace(null),
                                 ),
                               // The shown route's name, Close and Follow.
@@ -6927,7 +6958,10 @@ class _WhenGoneState extends State<_WhenGone> {
 }
 
 class _PlacePick {
-  _PlacePick(this.plugin, this.panel, this.node, this.reopen);
+  _PlacePick(this.plugin, this.panel, this.node, this.label, this.reopen);
+
+  /// The field's label, named by the bar.
+  final String label;
 
   final String plugin;
   final String panel;

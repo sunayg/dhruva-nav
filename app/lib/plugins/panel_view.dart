@@ -63,7 +63,11 @@ class PluginPanelView extends StatefulWidget {
     this.units = const PanelUnits(),
     this.live,
     this.onActed,
+    this.picking,
   });
+
+  /// The position field a place is being picked for on the chart.
+  final String? picking;
 
   final EngineApi api;
   final String plugin;
@@ -337,6 +341,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       units: widget.units,
       live: widget.live,
       plugin: widget.plugin,
+      picking: widget.picking,
     );
     final title = widget.title;
     final name = widget.pluginName;
@@ -594,8 +599,10 @@ class PluginSidePanel extends StatelessWidget {
     this.units = const PanelUnits(),
     this.live,
     this.onActed,
+    this.picking,
   });
 
+  final String? picking;
   final VoidCallback? onActed;
   final LiveValues? live;
   final ViewAreaController? viewArea;
@@ -635,6 +642,7 @@ class PluginSidePanel extends StatelessWidget {
           units: units,
           live: live,
           onActed: onActed,
+          picking: picking,
         ),
       ),
     );
