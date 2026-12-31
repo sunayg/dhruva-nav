@@ -335,6 +335,9 @@ class _ChartScreenState extends State<ChartScreen> {
   late final ChartPanelController _panel;
   var _ownPanel = false;
   var _panelWasOpen = false;
+
+  /// It was low: its job's chip was up.
+  var _panelWasLow = false;
   ChartPanelSize? _panelSize;
 
   /// The time bar and the figures under it, which a low panel leaves in view.
@@ -1655,6 +1658,10 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     _panelWasOpen = open;
     setState(() {});
+    // Up from low: the panel shows its job itself again.
+    final low = open && _panel.height == PanelHeight.low;
+    if (_panelWasLow && !low) _readJobs();
+    _panelWasLow = low;
   }
 
   void _panelBackOrClose() {
@@ -2310,6 +2317,13 @@ class _ChartScreenState extends State<ChartScreen> {
       (_viewArea?.frame != null ? _viewArea?.plugin : null) ??
       (_sideShown.value ? _pluginSide?.plugin : null);
 
+  /// The plugin whose panel shows its own job. A low one has no room to:
+  /// the chip does, with its Cancel.
+  String? get _jobPanelPlugin =>
+      _panelPlugin != null && _panel.height == PanelHeight.low
+      ? null
+      : _openPanelPlugin;
+
   /// The plugin whose panel is open, for what it draws on the chart. Unlike
   /// [_openPanelPlugin], a panel is open while there is no room for it beside
   /// the chart, and while it is away for a place or a box picked for it.
@@ -2854,7 +2868,7 @@ class _ChartScreenState extends State<ChartScreen> {
       // one taken away brings an event, and this runs again.
       // A plugin that crashed offers no panel: its open one goes, and the
       // chip is what says that the job stopped.
-      final open = _openPanelPlugin;
+      final open = _jobPanelPlugin;
       if (open == null || !_offersPanel(open)) return;
       for (final j in jobs) {
         if (j.plugin == open && jobEnded(j)) {
@@ -6010,7 +6024,7 @@ class _ChartScreenState extends State<ChartScreen> {
                               ? const []
                               : _jobs,
                           names: _pluginNames,
-                          openPanel: _openPanelPlugin,
+                          openPanel: _jobPanelPlugin,
                           canOpen: (j) => _jobPanel(j) != null,
                           onOpen: _openJobPanel,
                           onCancel: (j) => _try(

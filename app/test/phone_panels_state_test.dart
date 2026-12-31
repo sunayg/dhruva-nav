@@ -8,6 +8,8 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/downloads/downloads_controller.dart';
 import 'package:dhruva/downloads/get_charts_screen.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/layout/chart_panel.dart';
+import 'package:dhruva/layout/chart_panel_size.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,8 +24,22 @@ import 'plugin_ui_support.dart' show installInto, offerOf;
 import 'sheet_fixes_test.dart' show loadRoboto;
 
 const _upright = Size(411, 731);
+const _side = Size(731, 411);
 const _plugin = 'org.example.rings';
+const _chip = Key('jobChip_$_plugin');
+const _cancel = Key('jobChipCancel_$_plugin');
+
 final _panel = find.byKey(const Key('chartPanel'));
+
+PluginJobDto _job(PluginJobState state, String text) => PluginJobDto(
+  plugin: _plugin,
+  job: 7,
+  panel: 'main',
+  state: state,
+  fraction: state == PluginJobState.running ? 0.4 : null,
+  text: text,
+  showed: false,
+);
 
 const _tree = UiNodeDto(
   id: 'root',
@@ -74,9 +90,9 @@ void main() {
 
   Future<void> start(
     WidgetTester tester,
-    UiSize size,
-  ) async {
-    const view = _upright;
+    UiSize size, {
+    Size view = _upright,
+  }) async {
     tester.view.physicalSize = view;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -106,8 +122,54 @@ void main() {
     await settle(tester);
   }
 
+  Future<void> openPanel(WidgetTester tester) async {
+    await tap(tester, const Key('menuButton'));
+    await tap(tester, const Key('menuExtra_$_plugin/main'));
+  }
+
+  Future<void> setHeight(WidgetTester tester, PanelHeight h) async {
+    tester.widget<ChartPanel>(find.byType(ChartPanel)).controller.height = h;
+    await settle(tester);
+  }
+
+  Future<void> jobs(WidgetTester tester, List<PluginJobDto> list) async {
+    api.emitPluginJobs(list);
+    await settle(tester);
+  }
+
   for (final size in [UiSize.comfortable, UiSize.compact]) {
     final n = size.name;
+
+    for (final view in [_upright, _side]) {
+      final way = view == _upright ? 'upright' : 'side';
+
+      testWidgets('a_low_panel_leaves_the_job_chip_${way}_$n', (tester) async {
+        await start(tester, size, view: view);
+        await openPanel(tester);
+        await jobs(tester, [_job(PluginJobState.running, 'Working')]);
+        expect(find.byKey(_chip), findsNothing);
+        await setHeight(tester, PanelHeight.low);
+        expect(find.byKey(_cancel).hitTestable(), findsOneWidget);
+        expect(
+          tester.getRect(find.byKey(_chip)).overlaps(tester.getRect(_panel)),
+          isFalse,
+        );
+        await setHeight(tester, PanelHeight.half);
+        expect(find.byKey(_chip), findsNothing);
+      });
+    }
+
+    testWidgets('a_job_that_failed_at_low_is_told_$n', (tester) async {
+      await start(tester, size);
+      await openPanel(tester);
+      await setHeight(tester, PanelHeight.low);
+      await jobs(tester, [_job(PluginJobState.failed, 'No wind data')]);
+      expect(find.text('No wind data'), findsOneWidget);
+      expect(api.pluginJobs(), isNotEmpty);
+      // Brought up: the panel shows the result itself.
+      await setHeight(tester, PanelHeight.half);
+      expect(api.pluginJobs(), isEmpty);
+    });
 
     testWidgets('get_charts_opens_where_the_chart_is_now_$n', (tester) async {
       await start(tester, size);
