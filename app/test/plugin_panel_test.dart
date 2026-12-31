@@ -19,7 +19,6 @@ import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dhruva/theme.dart';
-import 'package:dhruva/widgets/choice_menu.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
@@ -260,6 +259,12 @@ const panelRowKey = Key('menuExtra_$ringsId/$_panel');
 /// Taps [key] in the chart's menu: in the sheet the Menu button opens
 /// (narrow windows) or in the sidebar, where the menu always is (wide).
 Future<void> tapInMenu(WidgetTester tester, Key key) async {
+  // A plugin's panel beside the chart folds the sidebar.
+  final folded = find.byKey(const Key('sidebarOpen')).hitTestable();
+  if (folded.evaluate().isNotEmpty) {
+    await tester.tap(folded);
+    await tester.pumpAndSettle();
+  }
   final menu = find.byKey(const Key('menuButton')).hitTestable();
   if (menu.evaluate().isNotEmpty) {
     await tester.tap(menu);
@@ -625,7 +630,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Harbour Bay'), findsOneWidget);
-    expect(find.text('18°30.00′ N 072°15.00′ W'), findsOneWidget);
+    // It may break only between the two, never before a letter.
+    expect(find.text('18°30.00′\u00a0N 072°15.00′\u00a0W'), findsOneWidget);
   });
 
   eachVariant('no grey in a plugin panel at Night', (tester, v) async {
@@ -637,13 +643,6 @@ void main() {
       view: const Size(420, 4000),
     );
     await expectNoGrey(tester, v);
-    // The drop-down, open.
-    final choice = find.byType(ChoiceButton);
-    await tester.tap(choice.first);
-    await tester.pumpAndSettle();
-    await expectNoGrey(tester, v);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
     // And off.
     api.panels[(ringsId, _panel)] = n(
       'root',
@@ -731,7 +730,7 @@ void main() {
     const controls = {
       'go': Key('panelButton_go'),
       'tog': Key('panelSwitch_tog'),
-      'cho': Key('panelChoice_cho'),
+      'cho': Key('choiceSegment_cho_0'),
       'seg': Key('choiceSegment_seg_1'),
       'sl': Key('panelSlider_sl'),
       'num': Key('panelNumber_num'),
@@ -780,13 +779,29 @@ void main() {
       for (final e in controls.entries) {
         final f = find.byKey(e.value);
         expect(f, findsOneWidget, reason: e.key);
+        final button = e.key == 'go';
         expect(
           find.ancestor(of: f, matching: find.byType(OffFrame)),
-          findsOneWidget,
-          reason: '${e.key} has the dashed border',
+          button ? findsNothing : findsOneWidget,
+          reason: '${e.key} and its dashed border',
         );
         await tester.tap(f, warnIfMissed: false);
         await tester.pumpAndSettle();
+        if (button) {
+          expect(
+            find.ancestor(
+              of: f,
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Semantics &&
+                    w.properties.enabled == false &&
+                    w.properties.label == 'Off: Set To first',
+              ),
+            ),
+            findsOneWidget,
+          );
+          continue;
+        }
         final node = tester.getSemantics(
           find.ancestor(of: f, matching: find.byType(OffFrame)),
         );
@@ -1033,16 +1048,6 @@ void main() {
           expect(find.byType(TimePickerDialog), findsOneWidget);
           await expectNoWhite(tester, v);
         });
-
-        testWidgets('choice menu [${v.name}]', (tester) async {
-          if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-          addTearDown(() => debugDefaultTargetPlatformOverride = null);
-          await pumpNight(tester, v);
-          await tester.tap(find.byKey(const Key('panelChoice_cho')));
-          await tester.pumpAndSettle();
-          expect(find.text('Two'), findsOneWidget);
-          await expectNoWhite(tester, v);
-        });
       }
     }
   });
@@ -1208,10 +1213,17 @@ void main() {
       api.setPluginState(ringsId, PluginStateDto.running);
       await tester.pumpAndSettle();
       await tapKey(tester, settings);
-      expect(find.byType(PluginFormPage), findsOneWidget);
+      // Inside the same panel, with a way back.
+      expect(find.byType(PluginSettingsForm), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('pluginPanelName'))).data,
+        'Settings',
+      );
       await tester.enterText(find.byKey(const Key('field_step')), '3');
-      await tapKey(tester, const Key('settingsSave'));
+      await tapKey(tester, const Key('pluginPanelBack'));
       expect(await api.pluginSettings(ringsId), '{"step":3}');
+      expect(find.byType(PluginSettingsForm), findsNothing);
+      expect(find.text('Panel body'), findsOneWidget);
     });
 
     testWidgets('its page under Plugins has none of the three', (tester) async {
@@ -1280,7 +1292,7 @@ void main() {
         expect(find.byKey(const Key('mobButton')).hitTestable(), findsWidgets);
         expect(tester.takeException(), isNull);
         await tapKey(tester, settings);
-        expect(find.byType(PluginFormPage), findsOneWidget);
+        expect(find.byType(PluginSettingsForm), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }
@@ -1441,12 +1453,40 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginSidePanel')), findsOneWidget);
       expect(find.text('Panel body'), findsOneWidget);
-      // The chart is still there beside it, and the menu stays in the
-      // sidebar.
-      expect(find.byKey(panelRowKey).hitTestable(), findsOneWidget);
+      // The menu folds for it, and MOB stays.
+      expect(find.byKey(const Key('sidebarOpen')), findsOneWidget);
+      expect(find.byKey(panelRowKey).hitTestable(), findsNothing);
+      expect(find.byKey(const Key('mobButton')).hitTestable(), findsOneWidget);
       await tester.tap(find.byKey(const Key('pluginPanelClose')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
+      // Closing the plugin brings the menu back.
+      expect(find.byKey(panelRowKey).hitTestable(), findsOneWidget);
+    });
+
+    testWidgets('a small wide window: the panel beside the folded menu, and '
+        'the menu opens beside the panel', (tester) async {
+      await pumpChart(tester, const Size(900, 600), UiSize.compact);
+      await tester.ensureVisible(find.byKey(panelRowKey));
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+      final panel = find.byKey(const Key('pluginSidePanel'));
+      expect(panel, findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('sidebarOpen')));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(panel, findsOneWidget);
+      expect(find.byKey(const Key('sidebarFold')), findsOneWidget);
+      // Folding it again is for this panel only.
+      await tester.tap(find.byKey(const Key('sidebarFold')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('sidebarOpen')), findsOneWidget);
+      expect(panel, findsOneWidget);
+      await tester.tap(find.byKey(const Key('pluginPanelClose')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('sidebarFold')), findsOneWidget);
     });
 
     for (final ui in [UiSize.compact, UiSize.comfortable]) {

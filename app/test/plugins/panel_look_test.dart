@@ -189,7 +189,9 @@ void main() {
     await tester.pump();
     await tester.tap(find.byIcon(Icons.chevron_right));
     await tester.pump();
-    await tester.tapAt(row.centerRight - const Offset(2, 0));
+    // The grey reaches this far past the row's own end.
+    final past = DhruvaSizes.of(tester.element(find.byKey(posKey))).gapSmall;
+    await tester.tapAt(row.centerRight - Offset(past + 2, 0));
     await tester.pump();
     expect(picks, ['to', 'to', 'to']);
     expect(api.uiActions.last.action.name, 'Picked');
@@ -231,7 +233,10 @@ void main() {
     expect(find.byType(DatePickerDialog), findsOneWidget);
   });
 
-  each('ten chips wrap and each is a full tap target', (tester, v) async {
+  each('ten options are a list with a tick, each a full target', (
+    tester,
+    v,
+  ) async {
     UiNodeDto chips(int selected) => _node(
       'boat',
       UiKindDto.choice,
@@ -240,23 +245,23 @@ void main() {
       options: _ten,
       selected: selected,
     );
-    Finder chip(int i) => find.byKey(Key('choiceChip_boat_$i'));
+    Finder row(int i) => find.byKey(Key('choiceSegment_boat_$i'));
     await open(tester, v, chips(2));
     final tops = <double>{};
     for (var i = 0; i < 10; i++) {
-      final r = tester.getRect(chip(i));
+      final r = tester.getRect(row(i));
       expect(r.width, greaterThanOrEqualTo(v.floor));
       expect(r.height, greaterThanOrEqualTo(v.floor));
       tops.add(r.top);
     }
-    expect(tops.length, greaterThan(1));
+    expect(tops.length, 10);
     // The picked one has a tick, not only a colour, and only it.
     expect(find.byIcon(Icons.check), findsOneWidget);
     expect(
-      find.descendant(of: chip(2), matching: find.byIcon(Icons.check)),
+      find.descendant(of: row(2), matching: find.byIcon(Icons.check)),
       findsOneWidget,
     );
-    await tester.tap(chip(4));
+    await tester.tap(row(4));
     await tester.pump();
     expect(api.uiActions.single.action.kind, UiActionKind.setChoice);
     expect(api.uiActions.single.action.index, 4);
@@ -264,11 +269,11 @@ void main() {
     await expectNoWhite(tester, v);
 
     await open(tester, v, chips(2), textScale: 2);
-    await tester.ensureVisible(chip(9));
+    await tester.ensureVisible(row(9));
     expectInside(tester);
   });
 
-  each('a few chips are chips too, and a screen reader hears the pick', (
+  each('a few options are one bar, and a screen reader hears the pick', (
     tester,
     v,
   ) async {
@@ -285,8 +290,7 @@ void main() {
         selected: 1,
       ),
     );
-    expect(find.byKey(const Key('choiceChip_boat_0')), findsOneWidget);
-    expect(find.byKey(const Key('choiceSegment_boat_0')), findsNothing);
+    expect(find.byKey(const Key('choiceSegment_boat_0')), findsOneWidget);
     expect(
       tester.getSemantics(find.bySemanticsLabel('Two')),
       matchesSemantics(

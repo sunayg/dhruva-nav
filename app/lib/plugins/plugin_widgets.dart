@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
+import '../widgets/page_ink.dart';
 
 /// A permission in plain words, for the install screen and a plugin's page.
 String permissionWords(PermissionDto p) => switch (p) {
@@ -44,11 +45,7 @@ class PluginHeading extends StatelessWidget {
     final sizes = DhruvaSizes.of(context);
     return Padding(
       padding: EdgeInsets.only(top: sizes.sectionGap, bottom: sizes.gap),
-      child: Text(
-        text,
-        style: Theme.of(context).textTheme.titleLarge
-            ?.copyWith(fontWeight: FontWeight.w800),
-      ),
+      child: Text(text, style: sizes.sectionTitle(Theme.of(context).textTheme)),
     );
   }
 }
@@ -75,7 +72,8 @@ class PluginSwitchRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
-    return InkWell(
+    return PageInk(
+      reach: sizes.pagePad,
       onTap: onChanged == null ? null : () => onChanged!(!value),
       child: ConstrainedBox(
         constraints: BoxConstraints(minHeight: sizes.tile),
@@ -135,7 +133,7 @@ Widget plainNotice(BuildContext context, String text, {Key? key}) {
   final sizes = DhruvaSizes.of(context);
   return PluginNotice(
     key: key,
-    children: [Text(text, style: sizes.rowTitle(Theme.of(context).textTheme))],
+    children: [Text(text, style: sizes.rowDetail(Theme.of(context).textTheme))],
   );
 }
 

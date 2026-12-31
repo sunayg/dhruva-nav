@@ -41,7 +41,17 @@ class QuietRow extends StatelessWidget {
     this.body,
     this.actions = const [],
     this.more = const [],
+    this.fullWhenOpen = false,
   }) : super(key: key);
+
+  /// The padding of a list of quiet rows: a row's own words then stand on
+  /// the page's margin, and its grey reaches past them.
+  static EdgeInsets listPadding(DhruvaSizes sizes) =>
+      EdgeInsets.symmetric(horizontal: sizes.pagePad - sizes.gap);
+
+  /// The line between two quiet rows, from margin to margin.
+  static Widget separator(DhruvaSizes sizes) =>
+      Divider(indent: sizes.gap, endIndent: sizes.gap);
 
   final Widget? leading;
   final String title;
@@ -60,6 +70,9 @@ class QuietRow extends StatelessWidget {
   final Widget? body;
   final List<QuietAction> actions;
   final List<QuietAction> more;
+
+  /// The open row shows its title on two lines if it needs them.
+  final bool fullWhenOpen;
 
   Widget _detail(TextStyle? style, ColorScheme scheme) {
     final lead = detailLead;
@@ -112,6 +125,7 @@ class QuietRow extends StatelessWidget {
                             child: Text(
                               title,
                               style: sizes.rowTitle(text),
+                              maxLines: open && fullWhenOpen ? 2 : 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
@@ -179,39 +193,80 @@ class QuietRow extends StatelessWidget {
           ],
         ),
     ];
-    return Material(
-      color: open
-          ? Color.alphaBlend(
-              scheme.primary.withValues(alpha: 0.08),
-              scheme.surface,
-            )
-          : const Color(0x00000000),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          header,
-          if (open)
-            Padding(
-              padding: EdgeInsets.fromLTRB(sizes.gap, 0, sizes.gap, sizes.gap),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (body != null) ...[body!, SizedBox(height: sizes.gap)],
-                  if (buttons.isNotEmpty)
-                    Wrap(
-                      spacing: tight ? sizes.gapSmall : sizes.gap,
-                      runSpacing: sizes.gapSmall,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: buttons,
-                    ),
-                ],
+    return _ShownWhole(
+      open: open,
+      child: Material(
+        color: open
+            ? Color.alphaBlend(
+                scheme.primary.withValues(alpha: 0.08),
+                scheme.surface,
+              )
+            : const Color(0x00000000),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            header,
+            if (open)
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  sizes.gap,
+                  0,
+                  sizes.gap,
+                  sizes.gap,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (body != null) ...[body!, SizedBox(height: sizes.gap)],
+                    if (buttons.isNotEmpty)
+                      Wrap(
+                        spacing: tight ? sizes.gapSmall : sizes.gap,
+                        runSpacing: sizes.gapSmall,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: buttons,
+                      ),
+                  ],
+                ),
               ),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
+}
+
+/// Scrolls the list as little as shows the whole row when the row opens:
+/// one tapped at the bottom would open its buttons out of sight.
+class _ShownWhole extends StatefulWidget {
+  const _ShownWhole({required this.open, required this.child});
+
+  final bool open;
+  final Widget child;
+
+  @override
+  State<_ShownWhole> createState() => _ShownWholeState();
+}
+
+class _ShownWholeState extends State<_ShownWhole> {
+  @override
+  void didUpdateWidget(_ShownWhole old) {
+    super.didUpdateWidget(old);
+    if (!widget.open || old.open) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || Scrollable.maybeOf(context) == null) return;
+      // The start last: a row taller than the list shows its name.
+      for (final policy in const [
+        ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        ScrollPositionAlignmentPolicy.keepVisibleAtStart,
+      ]) {
+        Scrollable.ensureVisible(context, alignmentPolicy: policy);
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Outlined text, never a filled chip.

@@ -17,11 +17,14 @@ class PlaceRoute<T> extends MaterialPageRoute<T> {
   PlaceRoute({
     required this.place,
     this.sheet = false,
+    bool ownHeader = false,
     bool bodyScrolls = false,
     String? title,
     this.instant = false,
   }) : super(
-         builder: sheet
+         builder: sheet && ownHeader
+             ? (c) => Material(color: Colors.transparent, child: place(c))
+             : sheet
              ? (c) => SidebarSheetFrame(
                  title: title,
                  bodyScrolls: bodyScrolls,
@@ -205,6 +208,7 @@ Future<T?>? openSheetInSidebar<T>(
   WidgetBuilder builder, {
   String? title,
   bool bodyScrolls = false,
+  bool ownHeader = false,
 }) {
   final side = _sidebarFor(context);
   if (side == null) return null;
@@ -214,6 +218,7 @@ Future<T?>? openSheetInSidebar<T>(
       sheet: true,
       title: title,
       bodyScrolls: bodyScrolls,
+      ownHeader: ownHeader,
     ),
   );
 }

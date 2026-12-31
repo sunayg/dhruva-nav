@@ -261,12 +261,10 @@ class _ChartsPanelState extends State<ChartsPanel> {
   String _nameOf(String folder) =>
       _folders[folder]?.first.folderName ?? widget.api.chartFolderName(folder);
 
-  /// The rows' left edge: in the sidebar, the header's.
+  /// The rows' margin: in the sidebar, that of every other page.
   double _inset(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
-    return SidebarScope.maybeOf(context) == null
-        ? sizes.gap
-        : sizes.pagePad + 8;
+    return SidebarScope.maybeOf(context) == null ? sizes.gap : sizes.pagePad;
   }
 
   Widget _folderRow(

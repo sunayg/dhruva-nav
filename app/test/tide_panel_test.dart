@@ -19,6 +19,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
     as frb;
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
@@ -1330,6 +1331,64 @@ void main() {
       await tester.pump();
       expect(panel, findsNothing);
     });
+
+    for (final size in UiSize.values.where((s) => s != UiSize.auto)) {
+      testWidgets('sidebar_has_the_arrow_beside_the_whole_name_${size.name}', (
+        tester,
+      ) async {
+        const name =
+            'The Outer Harbour Entrance, North Breakwater Light, '
+            'Western Approaches Reference Station';
+        final one = prediction();
+        api.tidePredictionResult = TidePredictionDto(
+          info: const TideStationInfoDto(
+            id: 'builtin:xtide#7',
+            name: name,
+            kind: TideStationKindDto.tide,
+            isReference: true,
+            lat: 18.9,
+            lon: 72.8,
+            zone: 'Asia/Kolkata',
+            zoneKnown: true,
+            sourceName: 'harmonics-test.tcd',
+            dataSource: 'XTide harmonics',
+          ),
+          pointsMs: one.pointsMs,
+          values: one.values,
+          events: one.events,
+          stationOffsetS: 19800,
+        );
+        await pumpApp(tester, size, view: const Size(1280, 800));
+        tapMarker(tester);
+        await tester.pumpAndSettle();
+        final panel = find.byType(TidePanel);
+        final back = find.descendant(
+          of: panel,
+          matching: find.byKey(const Key('backButton')),
+        );
+        final title = find.text(name);
+        expect(back, findsOneWidget);
+        expect(find.byKey(const Key('backButton')), findsOneWidget);
+        expect(find.byKey(const Key('tidePanelClose')), findsNothing);
+        // One row: the arrow beside the name's first line.
+        expect(
+          tester.getRect(back).right,
+          lessThanOrEqualTo(tester.getRect(title).left),
+        );
+        expect(
+          (tester.getRect(back).top - tester.getRect(title).top).abs(),
+          lessThan(12),
+        );
+        expect(
+          tester.renderObject<RenderParagraph>(title).didExceedMaxLines,
+          isFalse,
+        );
+        expect(tester.widget<Text>(title).maxLines, isNull);
+        await tester.tap(back);
+        await tester.pumpAndSettle();
+        expect(panel, findsNothing);
+      });
+    }
 
     for (final size in UiSize.values.where((s) => s != UiSize.auto)) {
       testWidgets('the_time_bar_moves_the_station_panel_${size.name}', (

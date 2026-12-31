@@ -11,6 +11,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/ui_prefs.dart' show UiSize;
 import 'package:dhruva/widgets/simulator_banner.dart';
+import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart'
@@ -363,9 +364,17 @@ void main() {
   // Amendment 2: no "0 m" before the first fix since arming.
   testWidgets('waiting_for_gps_until_fix_after_arming', (tester) async {
     await armed(tester);
+    // The strip says so; the page has no distance to give yet.
     final status = find.byKey(const Key('anchorStatus'));
     expect(
-      find.descendant(of: status, matching: find.text('Waiting for GPS…')),
+      find.descendant(
+        of: find.byKey(const Key('anchorStrip')),
+        matching: find.text('Waiting for GPS…'),
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: status, matching: find.text('—')),
       findsOneWidget,
     );
     expect(find.textContaining('0 m from'), findsNothing);
@@ -375,6 +384,88 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.textContaining('23 m'), findsWidgets);
     expect(find.text('Waiting for GPS…'), findsNothing);
+  });
+
+  // The strip on top says the state: the page shows its figures instead.
+  testWidgets('watching_page_shows_figures_not_the_strip_sentence', (
+    tester,
+  ) async {
+    await armed(tester);
+    api.emitAnchor(watchingAt(12, 90));
+    await tester.pump(const Duration(milliseconds: 100));
+    const sentence = 'Watching — boat 12 m from anchor, bearing 090°';
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('anchorStrip')),
+        matching: find.text(sentence),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text(sentence), findsOneWidget);
+    final status = find.byKey(const Key('anchorStatus'));
+    for (final words in ['Distance', '12 m', 'Radius', '40 m']) {
+      expect(
+        find.descendant(of: status, matching: find.text(words)),
+        findsOneWidget,
+        reason: words,
+      );
+    }
+    // No box: a box is for a fault.
+    expect(
+      find.descendant(of: status, matching: find.byType(Container)),
+      findsNothing,
+    );
+  });
+
+  testWidgets('no_bearing_when_the_boat_is_on_the_anchor', (tester) async {
+    await armed(tester);
+    api.emitAnchor(watching0);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text('Watching — boat 0 m from anchor'), findsOneWidget);
+    expect(find.textContaining('bearing 000'), findsNothing);
+  });
+
+  testWidgets('gps_lost_with_the_page_open_shows_the_fault', (tester) async {
+    await armed(tester);
+    api.emitAnchor(watchingAt(12, 90));
+    await tester.pump(const Duration(milliseconds: 100));
+    api.emitAnchor(gpsLost);
+    await tester.pump(const Duration(milliseconds: 100));
+    final status = find.byKey(const Key('anchorStatus'), skipOffstage: false);
+    expect(status, findsOneWidget);
+    final box = tester.widget<Container>(
+      find.descendant(
+        of: status,
+        matching: find.byType(Container, skipOffstage: false),
+        matchRoot: true,
+        skipOffstage: false,
+      ),
+    );
+    final scheme = Theme.of(tester.element(status)).colorScheme;
+    expect((box.decoration! as BoxDecoration).color, scheme.primary);
+    expect(
+      find.descendant(
+        of: status,
+        matching: find.textContaining('GPS', skipOffstage: false),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('radius_slider_starts_on_the_margin', (tester) async {
+    api.fix = fixAt(15, 73.8);
+    await pumpApp(tester);
+    await openAnchor(tester);
+    final slider = tester.widget<Slider>(find.byKey(const Key('radiusSlider')));
+    final sizes = DhruvaSizes.of(
+      tester.element(find.byKey(const Key('radiusSlider'))),
+    );
+    expect(
+      slider.padding,
+      EdgeInsets.symmetric(horizontal: sizes.sliderThumbRadius),
+    );
   });
 
   testWidgets('restored_watch_waits_for_gps', (tester) async {

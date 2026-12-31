@@ -80,7 +80,14 @@ class JobChips extends StatelessWidget {
                 padding: EdgeInsets.only(bottom: sizes.gapSmall),
                 child: SizedBox(
                   key: Key('jobChip_${j.plugin}'),
-                  width: width,
+                  // At large text, as wide as the words, up to the room.
+                  width: MediaQuery.textScalerOf(context).scale(1) > 1
+                      ? _JobChip.widthOf(
+                          context,
+                          j,
+                          names[j.plugin] ?? j.plugin,
+                        ).clamp(width, box.maxWidth)
+                      : width,
                   height: height,
                   child: _JobChip(
                     job: j,
@@ -162,6 +169,40 @@ class _JobChip extends StatelessWidget {
         _bar +
         3 * sizes.gapSmall;
     return (math.max(words, sizes.tapFloor) + 2 * _border).ceilToDouble();
+  }
+
+  /// The width that shows the name and the words whole, beside the button.
+  static double widthOf(BuildContext context, PluginJobDto job, String name) {
+    final sizes = DhruvaSizes.of(context);
+    double wide(String text, TextStyle? style) {
+      final p = TextPainter(
+        text: TextSpan(
+          text: text,
+          style: DefaultTextStyle.of(context).style.merge(style),
+        ),
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      final w = p.width;
+      p.dispose();
+      return w;
+    }
+
+    final words =
+        math.max(
+          wide(name, _nameStyle(context)),
+          wide(job.text, _textStyle(context)),
+        ) +
+        2 * sizes.gapSmall;
+    final button = jobEnded(job)
+        ? sizes.tapFloor
+        : job.state == PluginJobState.stopping
+        ? 0.0
+        : wide('Cancel', Theme.of(context).textTheme.labelLarge) +
+              2 * sizes.gapLarge;
+    return (words + math.max(button, sizes.tapFloor) + 2 * _border)
+        .ceilToDouble();
   }
 
   @override
