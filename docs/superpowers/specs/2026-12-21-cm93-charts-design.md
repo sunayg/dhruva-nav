@@ -499,6 +499,26 @@ All in `dhruva-s52`, small and named:
 Labels: CM93 text and symbols take part in the same label placement as
 S-57 labels. *(my call: one rule for all vector labels)*
 
+**Dangers and gaps** (issues 359, 362 and 369, added 2026-12-31):
+- CM93 cuts obstruction, wreck and rock areas out of the depth area round
+  them. Dhruva draws and fills these areas at every detail: by their
+  charted depth, else as shallow water. S-52 and OpenCPN hide most of them
+  at Standard.
+- Any other gap in a cell is the grey of "no data". It never shows a
+  coarser cell's water, which would hide that something is missing.
+- `ITDARE` areas have the drying colour.
+- The dotted edge of a danger area is drawn whole, also where CM93 flags a
+  stretch as another object's, except along a coast, a shore construction,
+  the zero metre contour (`ZEMCNT`) or another danger's edge. At Night it
+  has the colour of the danger mark.
+- **A danger the finer cell leaves out is not shown there.** The user chose
+  this for 1.0 on 2026-12-31. Of 1,449 comparisons of dangers of 3 m or
+  less in a full set, 201 show water of 3 m or more and no danger in the
+  finer cell. In 159 of them the finer cell has some danger within 250 m,
+  probably the same one placed better; in 16 it has none within 1 km. The
+  charts' dates do not tell which to trust. Outlining the lone ones is
+  issue 373, for later.
+
 ### 7. Offsets
 
 *Decided by the user 2026-12-21: build the offset screen in this part. It

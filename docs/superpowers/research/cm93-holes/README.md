@@ -104,3 +104,7 @@ grey.
 
 Of the danger areas of 3 m or less that a finer chart also covers, 201 of
 1,449 comparisons show water of 3 m or more there with no danger marked.
+In 159 of the 201 the finer chart has some danger within 250 m, in 13 more
+within 500 m, in 13 more within 1 km, and in 16 none within 1 km. By the
+paper charts' dates the finer chart is newer in 84, older in 68 and about
+the same in 49. What Dhruva does about them is in the CM93 design, section 6.
