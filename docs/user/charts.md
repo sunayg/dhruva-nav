@@ -280,9 +280,9 @@ the chart. At **All** they always show.
 **Names and notes**: **Text**, **Buoy names** and **Light details**. The
 last two are off while **Text** is off.
 
-**Closer charts appear**: a slider from **Later** to **Sooner**. It picks
-less or more detailed charts as you zoom in, like OpenCPN's chart zoom
-setting.
+**Preferred charts**: a slider from **Wide area** to **Close-up**. Towards
+**Close-up**, detailed charts show from further out. It works like OpenCPN's
+chart zoom setting.
 
 If only picture charts or the world map show here, the panel says that they
 do not change.

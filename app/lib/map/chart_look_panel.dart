@@ -407,7 +407,7 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
           textOn && (saved?.showLightDescriptions ?? false),
           textOn ? _store.setShowLights : null,
         ),
-        heading('Closer charts appear'),
+        heading('Preferred charts'),
         SizedBox(
           height: sizes.button,
           child: Slider(
@@ -424,17 +424,16 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
         ),
         Row(
           children: [
-            Expanded(child: note('Later')),
+            Expanded(child: note('Wide area')),
             Expanded(
               child: Text(
-                'Sooner',
+                'Close-up',
                 textAlign: TextAlign.end,
                 style: theme.textTheme.bodyLarge,
               ),
             ),
           ],
         ),
-        note('As you zoom in.'),
         if (_detailError case final e?)
           WarningNote(e, key: const Key('detailError')),
       ],
