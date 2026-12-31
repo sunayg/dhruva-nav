@@ -434,11 +434,13 @@ fn is_danger(class: &str) -> bool {
     matches!(class, "OBSTRN" | "WRECKS" | "UWTROC")
 }
 
-/// The edges the cell's shore lines use: coasts, shore constructions and
-/// zero metre contours (`ZEMCNT`, the edge of drying ground), which Standard
-/// shows; other depth contours it does not. `None` when no danger area has a
-/// flagged edge, so nobody asks.
-fn shore_edges(cell: &RawCell, mapped: &[Mapped]) -> Option<HashSet<u16>> {
+/// The edges that already have a line, so a danger area leaves them when they
+/// are flagged: those of shore lines and those another danger area strokes.
+/// Shore lines are coasts, shore constructions and zero metre contours
+/// (`ZEMCNT`, the edge of drying ground), which Standard shows; other depth
+/// contours it does not. `None` when no danger area has a flagged edge, so
+/// nobody asks.
+fn lined_edges(cell: &RawCell, mapped: &[Mapped]) -> Option<HashSet<u16>> {
     let objects = || {
         let classes = mapped.iter().map(|m| m.as_ref().map(|(c, _)| c.as_str()));
         cell.objects
@@ -450,25 +452,31 @@ fn shore_edges(cell: &RawCell, mapped: &[Mapped]) -> Option<HashSet<u16>> {
         .any(|(o, c)| o.kind() == 4 && is_danger(c) && o.edges.iter().any(|&r| flagged(cell, r)))
         .then(|| {
             objects()
-                .filter(|(o, c)| o.kind() == 2 && matches!(*c, "COALNE" | "SLCONS" | "ZEMCNT"))
-                .flat_map(|(o, _)| o.edges.iter().map(|r| r & 0x1fff))
+                .flat_map(|(o, c)| {
+                    let shore = o.kind() == 2 && matches!(c, "COALNE" | "SLCONS" | "ZEMCNT");
+                    let danger = o.kind() == 4 && is_danger(c);
+                    o.edges
+                        .iter()
+                        .filter(move |&&r| shore || danger && !flagged(cell, r))
+                        .map(|r| r & 0x1fff)
+                })
                 .collect()
         })
 }
 
 /// The runs of an area's outline that are stroked, in file units. An edge
 /// with bit 13 set is left out (another feature owns it, like S-57 MASK),
-/// except that with `shore` (see [`shore_edges`]) only those among them are.
+/// except that with `lined` (see [`lined_edges`]) only those among them are.
 /// Kept edges join while each starts where the last ended; a skipped edge
 /// breaks the run. `None` when no edge is skipped: the whole ring is
 /// stroked.
 fn stroke_runs(
     cell: &RawCell,
     obj: &RawObject,
-    shore: Option<&HashSet<u16>>,
+    lined: Option<&HashSet<u16>>,
     b: &mut Budget,
 ) -> Result<Option<Vec<Run>>, Cm93Error> {
-    let owned = |r: u16| flagged(cell, r) && shore.is_none_or(|used| used.contains(&(r & 0x1fff)));
+    let owned = |r: u16| flagged(cell, r) && lined.is_none_or(|used| used.contains(&(r & 0x1fff)));
     if !obj.edges.iter().any(|&r| owned(r)) {
         return Ok(None);
     }
@@ -532,7 +540,7 @@ fn build_feature(
     obj: &RawObject,
     class: String,
     attrs: BTreeMap<String, String>,
-    shore: Option<&HashSet<u16>>,
+    lined: Option<&HashSet<u16>>,
     b: &mut Budget,
 ) -> Result<Option<Feature>, Cm93Error> {
     let member: Option<usize>;
@@ -578,9 +586,10 @@ fn build_feature(
             }
             // A danger area's flagged edge is often shared only with the
             // depth area round it, which draws no line: stroke it unless a
-            // shore line does. (Standard hides most depth contours.)
-            let shore = shore.filter(|_| is_danger(&class));
-            strokes = stroke_runs(cell, obj, shore, b)?.map(|runs| {
+            // shore line or another danger does. (Standard hides most depth
+            // contours.)
+            let lined = lined.filter(|_| is_danger(&class));
+            strokes = stroke_runs(cell, obj, lined, b)?.map(|runs| {
                 runs.into_iter()
                     .map(|r| StrokePart {
                         points: r.into_iter().map(|q| tf.apply_shift(q, sh)).collect(),
@@ -833,7 +842,7 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
 
     // Pass 2: features.
     let mut features = Vec::with_capacity(raw.objects.len());
-    let shore = shore_edges(&raw, &mapped);
+    let lined = lined_edges(&raw, &mapped);
     for (o, m) in raw.objects.iter().zip(mapped) {
         let Some((class, attrs)) = m else { continue };
         if let Some(f) = build_feature(
@@ -843,7 +852,7 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
             o,
             class,
             attrs,
-            shore.as_ref(),
+            lined.as_ref(),
             &mut budget,
         )? {
             features.push(f);
