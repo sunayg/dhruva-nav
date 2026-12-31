@@ -3294,6 +3294,8 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _onCentrePressed() {
+    // The person has said where the chart is to be.
+    _fit.handMoved();
     // With the menu of a place open, this closes it; if the chart followed
     // before, it just goes on.
     if (_placeMenu != null) {

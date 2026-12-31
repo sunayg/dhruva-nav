@@ -314,6 +314,30 @@ void main() {
       });
     }
 
+    testWidgets('centre_pressed_before_the_answer_$n', (tester) async {
+      api.fix = _boat;
+      await start(tester, size);
+      await press(tester);
+      // Off, then on again: the chart is on the boat and follows it.
+      final centre = find.byKey(const Key('centreButton')).hitTestable();
+      await tester.tap(centre);
+      await settle(tester);
+      await tester.tap(centre);
+      await settle(tester);
+      final there = view();
+      await answer(tester, 'a1');
+      expect(view(), there);
+      api.emitFix(
+        const PositionFixDto(
+          pos: LatLonDto(lat: 18.93, lon: 72.84),
+          timeMs: 1000,
+          source: FixSourceDto.device,
+        ),
+      );
+      await settle(tester);
+      expect(view().$1.latitude, closeTo(18.93, 0.02));
+    });
+
     testWidgets('waits_for_the_new_layer_$n', (tester) async {
       await start(tester, size);
       // An old route is on the chart.
