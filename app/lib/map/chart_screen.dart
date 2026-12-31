@@ -1250,7 +1250,8 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!mounted) return;
     setState(_readSwitched);
     if (choice == getChartsChoice) {
-      _openGetCharts(centre);
+      // The chart may have been moved behind the panel.
+      _openGetCharts(_mapReady ? _map.camera.center : centre);
       return;
     }
     // Switches may have changed there: say if charts show only closer in.
