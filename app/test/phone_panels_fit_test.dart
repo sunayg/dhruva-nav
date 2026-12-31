@@ -61,7 +61,7 @@ UiNodeDto _node(
 );
 
 /// A panel with a button and, after a search, its answer [id].
-UiNodeDto _tree([String? id]) => _node(
+UiNodeDto _tree([String? id, String look = 'big']) => _node(
   'root',
   UiKindDto.column,
   children: [
@@ -70,9 +70,10 @@ UiNodeDto _tree([String? id]) => _node(
       _node(
         id,
         UiKindDto.rows,
-        hints: const [
-          UiHintDto(name: 'look', value: 'big'),
-          UiHintDto(name: 'fit', value: 'route'),
+        hints: [
+          UiHintDto(name: 'look', value: look),
+          if (look == 'board') const UiHintDto(name: 'columns', value: '3'),
+          const UiHintDto(name: 'fit', value: 'route'),
         ],
         pickRows: const [
           UiRowDto(
@@ -367,6 +368,17 @@ void main() {
       fills(box(tester, _route), above(tester), sizes.gapLarge);
     });
 
+    // Several routes compared are a board, not figures.
+    testWidgets('a_board_of_answers_fits_once_$n', (tester) async {
+      await start(tester, size);
+      await press(tester);
+      layer(_route);
+      api.panels[(_plugin, 'main')] = _tree('a1', 'board');
+      api.emitPluginEvent(_event(PluginEventKind.panelChanged));
+      await longAfter(tester);
+      fills(box(tester, _route), above(tester), sizes.gapLarge);
+    });
+
     testWidgets('same_node_id_does_not_$n', (tester) async {
       await start(tester, size);
       await press(tester);
@@ -381,6 +393,21 @@ void main() {
       await press(tester);
       await answer(tester, 'a2');
       fills(box(tester, _route), above(tester), sizes.gapLarge);
+    });
+
+    // The list, a route's details, and back to the list.
+    testWidgets('back_to_an_answer_before_does_not_$n', (tester) async {
+      await start(tester, size);
+      await press(tester);
+      await answer(tester, 'a1');
+      await press(tester);
+      await answer(tester, 'a2');
+      map.move(const LatLng(10, 10), 5);
+      await settle(tester);
+      final there = view();
+      await press(tester);
+      await answer(tester, 'a1');
+      expect(view(), there);
     });
 
     testWidgets('opened_again_with_a_seen_answer_does_not_$n', (tester) async {
