@@ -19,6 +19,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../layout/chart_panel.dart';
 import '../layout/places.dart';
+import '../layout/wide.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
@@ -132,8 +133,14 @@ Future<void> showTidePanel(
     openSide(id);
     return Future.value();
   }
-  final maxHeight =
-      MediaQuery.sizeOf(context).height * sizes.sheetMaxScreenFraction;
+  final media = MediaQuery.of(context);
+  // On its side, with the strips beside it, the sheet may take all the
+  // height under the status bar. With large text it opens as high as it goes.
+  final side = isOnItsSide(context) && stripsBeside(context);
+  final big = media.textScaler.scale(10) > 13;
+  final maxHeight = side
+      ? media.size.height - media.padding.top
+      : media.size.height * sizes.sheetMaxScreenFraction;
   return showBesideStrips<void>(
     context: context,
     isScrollControlled: true,
@@ -141,8 +148,10 @@ Future<void> showTidePanel(
     constraints: BoxConstraints(maxHeight: maxHeight),
     builder: (sheet) => DraggableScrollableSheet(
       expand: false,
-      initialChildSize: 0.75,
-      minChildSize: 0.4,
+      initialChildSize: side || big ? 1 : 0.75,
+      // Its least height is the same however high it may go.
+      minChildSize:
+          0.4 * media.size.height * sizes.sheetMaxScreenFraction / maxHeight,
       maxChildSize: 1,
       builder: (context, scroll) => SheetCovers(
         onCovers: onCovers,
@@ -645,9 +654,17 @@ class _TidePanelState extends State<TidePanel> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => LayoutBuilder(builder: _panel);
+
+  Widget _panel(BuildContext context, BoxConstraints box) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
+    // Wide and low (a sheet on a phone on its side): the value on the left,
+    // the day and its curve on the right. From the box given, not the screen.
+    final sideways =
+        box.maxWidth >= sizes.tideColumnsMin &&
+        box.maxWidth >= box.maxHeight * 1.5 &&
+        box.maxHeight < sizes.shortScreen;
     final colors = theme.extension<DhruvaColors>()!;
     final prefs = widget.prefs.value;
     final p = _result;
@@ -785,6 +802,11 @@ class _TidePanelState extends State<TidePanel> {
           children: [
             Text.rich(
               key: const Key('tideNowValue'),
+              // Huge already: in the sheet it stops growing with a title, to
+              // leave room for the curve.
+              textScaler: widget.mobInHeader
+                  ? MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.5)
+                  : null,
               TextSpan(
                 text: number.substring(0, space),
                 style: theme.textTheme.displayMedium?.copyWith(
@@ -899,11 +921,12 @@ class _TidePanelState extends State<TidePanel> {
       }
     }
 
-    Widget graphOrMessage() {
+    Widget graphOrMessage([double? given]) {
+      final height = given ?? sizes.tideGraphHeight;
       if (_loading) {
         // Never the old curve under the new date.
         return SizedBox(
-          height: sizes.tideGraphHeight,
+          height: height,
           child: const Center(child: CircularProgressIndicator()),
         );
       }
@@ -937,7 +960,7 @@ class _TidePanelState extends State<TidePanel> {
       final chosen = _chosen;
       final graph = SizedBox(
         key: const Key('tideGraph'),
-        height: sizes.tideGraphHeight,
+        height: height,
         width: double.infinity,
         child: CustomPaint(
           painter: TideGraphPainter(
@@ -999,7 +1022,12 @@ class _TidePanelState extends State<TidePanel> {
     final panel = widget.inChartPanel ? ChartPanelScope.maybeOf(context) : null;
     Widget header = Padding(
       padding: back == null
-          ? const EdgeInsets.fromLTRB(16, 16, 16, 0)
+          ? EdgeInsets.fromLTRB(
+              16,
+              sideways || (big && widget.mobInHeader) ? sizes.gapSmall : 16,
+              16,
+              0,
+            )
           : EdgeInsets.fromLTRB(
               sizes.pageHeaderPad,
               sizes.pageHeaderPad,
@@ -1034,12 +1062,24 @@ class _TidePanelState extends State<TidePanel> {
                 // its least size.
                 // In the sidebar the whole name; its text grows less,
                 // as a sheet's title does, so it cannot fill the sidebar.
-                if (back == null)
+                if (back == null && !widget.mobInHeader)
                   Text(
                     info?.name ?? 'Tide or current station',
                     maxLines: big ? 1 : 2,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleLarge,
+                  )
+                else if (back == null)
+                  // The sheet: two lines beside MOB and ✕, its text growing
+                  // no more than a sheet's title.
+                  MediaQuery.withClampedTextScaling(
+                    maxScaleFactor: 1.5,
+                    child: Text(
+                      info?.name ?? 'Tide or current station',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleLarge,
+                    ),
                   )
                 else
                   MediaQuery.withClampedTextScaling(
@@ -1110,7 +1150,7 @@ class _TidePanelState extends State<TidePanel> {
 
     void set(TidePrefs next) => widget.prefs.value = next;
 
-    final rest = <Widget>[
+    final value = <Widget>[
       if (away != null && big) Text(away, style: small),
       // One child in the chart panel: a line more or less above the curve
       // must not rebuild it under the finger.
@@ -1123,7 +1163,8 @@ class _TidePanelState extends State<TidePanel> {
         ...nowBlock(),
       if (zoneUnknown)
         Text('Station time zone unknown: times are UTC', style: strong),
-      SizedBox(height: sizes.gap),
+    ];
+    final dayRows = <Widget>[
       Row(
         children: [
           iconBtn(
@@ -1149,24 +1190,46 @@ class _TidePanelState extends State<TidePanel> {
         ],
       ),
       if (big) Align(alignment: Alignment.center, child: today),
-      graphOrMessage(),
-      // Under the curve, so that it does not move under the finger.
-      if (_scrub != null)
-        Padding(
-          padding: EdgeInsets.only(top: sizes.gapSmall),
-          child: Align(
-            alignment: Alignment.centerLeft,
-            child: choice(
-              const Key('tideScrubBack'),
-              widget.at?.value == null ? 'Back to now' : 'Back to the time bar',
-              false,
-              () {
-                _scrub = null;
-                _chosenChanged();
-              },
+    ];
+
+    /// The first view of [sideways]: the two columns, filling [height].
+    Widget columns(double height) => Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: value,
+          ),
+        ),
+        SizedBox(width: sizes.gapLarge),
+        Expanded(
+          child: SizedBox(
+            height: height,
+            child: Column(
+              children: [
+                ...dayRows,
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, room) =>
+                        ClipRect(child: graphOrMessage(room.maxHeight)),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
+      ],
+    );
+
+    final rest = <Widget>[
+      if (!sideways) ...[
+        ...value,
+        SizedBox(height: big ? sizes.shortGap : sizes.gap),
+        ...dayRows,
+        graphOrMessage(),
+      ],
       SizedBox(height: sizes.gapSmall),
       ...events,
       SizedBox(height: sizes.gap),
@@ -1261,6 +1324,23 @@ class _TidePanelState extends State<TidePanel> {
       controller: widget.scrollController,
       slivers: [
         header,
+        if (sideways)
+          SliverLayoutBuilder(
+            builder: (context, c) => SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              sliver: SliverToBoxAdapter(
+                child: columns(
+                  // All that is left under the pinned header.
+                  math.max(
+                    sizes.anchorDrawingMin,
+                    c.viewportMainAxisExtent -
+                        c.precedingScrollExtent -
+                        sizes.gapSmall,
+                  ),
+                ),
+              ),
+            ),
+          ),
         SliverPadding(
           // Under a ‹ it is a page: the words keep a page's margin.
           padding: EdgeInsets.fromLTRB(

@@ -605,6 +605,14 @@ void main() {
             report: report(charts: 1, cancelled: 1),
           );
           expectPage('Import done', result: '1 chart, 60 MB added');
+          expect(textOf('oldCharts'), '1 old chart left out');
+        });
+
+        testWidgets('only withdrawn charts', (tester) async {
+          await done(tester, density: density, report: report(cancelled: 4));
+          // No "there are no charts": there were, and they are old.
+          expectPage('No charts added');
+          expect(textOf('oldCharts'), '4 old charts left out');
         });
 
         testWidgets('no report', (tester) async {

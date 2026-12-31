@@ -357,6 +357,11 @@ const PREPARED_DIR: &str = "prepared";
 const CHART_LIST_FILE: &str = "charts.list";
 /// Highest zoom a tile is drawn at (as the raster renderer).
 const MAX_ZOOM: u8 = 22;
+/// "Show" of a pack passes over a chart whose bounds are more than this many
+/// times the pack's area (twice as far each way): a general chart shipped
+/// with it, not what was asked to be seen. A pack's own coastal chart is
+/// about the size of its area.
+const OVERVIEW_TIMES: f64 = 4.0;
 const KEY_CHART_DIRS: &str = "chart_dirs";
 /// The Charts folders the platform gave, with when each was last given
 /// (JSON list of `KnownLibrary`). One it no longer gives (an SD card that
@@ -4909,11 +4914,13 @@ impl Engine {
         Ok(())
     }
 
-    /// Where to look instead when none of the charts in `folder` would
-    /// draw in `area` at zoom `z`: the lowest zoom at which one does, and a
-    /// place for it (the middle of `area`, else the middle of the chart
-    /// nearest to that). `None` to stay: one draws at `z` or closer out, or
-    /// none that is on lies in `area`. Base maps do not count.
+    /// Where to look so that a chart of `folder` is drawn in the middle of
+    /// the view after `area` was fitted at zoom `z`: the lowest zoom from
+    /// `z` at which one is, at the middle of `area`; if no chart is there,
+    /// at the middle of the drawn chart nearest to it. `None` to stay: one
+    /// is drawn there already, or none that is on lies in `area`. A chart
+    /// reaching far beyond `area` ([`OVERVIEW_TIMES`]) counts only when
+    /// there is no other. Base maps do not count.
     pub fn pack_view(
         &self,
         folder: &Path,
@@ -4930,7 +4937,7 @@ impl Engine {
         };
         // Each chart's first drawing zoom; off and hidden charts are in
         // neither quilt.
-        let charts: Vec<(u8, dhruva_core::Bounds)> = catalog
+        let mut charts: Vec<(u8, dhruva_core::Bounds)> = catalog
             .sources()
             .iter()
             .filter_map(|c| {
@@ -4947,23 +4954,33 @@ impl Engine {
                 Some((first, i.bounds))
             })
             .collect();
-        let lowest = charts.iter().map(|c| c.0).min()?;
-        if lowest <= z {
-            return None;
+        // Degrees squared will do: only the ratio is used.
+        let size = |b: &dhruva_core::Bounds| (b.north - b.south) * b.lon_span_deg();
+        let near_size = |b: &dhruva_core::Bounds| size(b) <= OVERVIEW_TIMES * size(&area);
+        if charts.iter().any(|c| near_size(&c.1)) {
+            charts.retain(|c| near_size(&c.1));
         }
         let middle = |b: &dhruva_core::Bounds| LatLon {
             lat: (b.south + b.north) / 2.0,
             lon: norm_lon(b.west + b.lon_span_deg() / 2.0),
         };
         let centre = middle(&area);
-        let at_lowest = || charts.iter().filter(|c| c.0 == lowest).map(|c| c.1);
-        if at_lowest().any(|b| b.contains(centre)) {
-            return Some((centre, lowest));
+        let in_middle = charts
+            .iter()
+            .filter(|c| c.1.contains(centre))
+            .map(|c| c.0)
+            .min();
+        if let Some(first) = in_middle {
+            return (first > z).then_some((centre, first));
         }
-        let near = at_lowest()
-            .map(|b| middle(&b))
+        // Never out again from the fitted zoom.
+        let zoom = charts.iter().map(|c| c.0).min()?.max(z);
+        let near = charts
+            .iter()
+            .filter(|c| c.0 <= zoom)
+            .map(|c| middle(&c.1))
             .min_by(|a, b| distance_nm(centre, *a).total_cmp(&distance_nm(centre, *b)))?;
-        Some((near, lowest))
+        Some((near, zoom))
     }
 
     /// Why the map may show no chart in `view` (at its centre and zoom),
@@ -5321,6 +5338,27 @@ impl Engine {
                 }
             })
             .collect()
+    }
+
+    /// The place of each chart under `folder` that has one (see
+    /// [`ChartHere::place`]), in path order. The first look up of a place
+    /// takes a moment: not for the UI thread.
+    pub fn chart_places(&self, folder: &Path) -> Vec<(PathBuf, String)> {
+        let folder = normalise(folder);
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        let mut out: Vec<(PathBuf, String)> = catalog
+            .charts()
+            .into_iter()
+            .filter(|i| i.kind != ChartKind::Basemap && i.path.starts_with(&folder))
+            // The lock is let go between charts: `charts_here` runs on the
+            // UI thread and takes it too.
+            .filter_map(|i| {
+                let place = chart_place(&mut lock(&self.inner.places), i)?;
+                Some((i.path.clone(), place))
+            })
+            .collect();
+        out.sort();
+        out
     }
 
     /// The charts that are drawn and yet seen nowhere in `view`, each with

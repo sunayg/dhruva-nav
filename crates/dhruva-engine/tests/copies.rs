@@ -11,9 +11,10 @@ use std::time::Duration;
 
 use dhruva_core::{Bounds, LatLon, lonlat_to_world_px};
 use dhruva_engine::{ChartCard, ChartHereState, Engine, EngineConfig, ViewArea, ViewCoverage};
+use dhruva_plugin_protocol::MaskArea;
 use dhruva_plugin_protocol::{ChartOptions, ChartSegment, SegmentClass};
 use dhruva_s52::LOGICAL_PX_PER_MM;
-use s57_writer::{CellSpec, write_cell};
+use s57_writer::{CellSpec, UpdateSpec, write_cell, write_update};
 use tempfile::TempDir;
 
 const CELL: &str = "DH5TEST1.000";
@@ -283,4 +284,102 @@ fn a_rescan_after_a_new_edition_arrives_makes_it_win() {
     let errs = e.set_chart_dirs(vec![f.root.join("charts")]);
     assert!(errs.is_empty(), "{errs:?}");
     assert_eq!(tapped(&e), Some(7.0));
+}
+
+/// The producer cancels the cell in `folder`.
+fn cancel(folder: &Path) {
+    write_update(
+        &folder.join("DH5TEST1.001"),
+        &UpdateSpec {
+            name: "DH5TEST1".into(),
+            edition: 0,
+            update: 1,
+            records: Vec::new(),
+        },
+    );
+}
+
+/// The charts in the list, the built-in base map aside.
+fn charts(e: &Engine) -> Vec<PathBuf> {
+    e.charts()
+        .into_iter()
+        .filter(|c| c.kind != dhruva_charts::ChartKind::Basemap)
+        .map(|c| c.path)
+        .collect()
+}
+
+/// The safety mask over the DEPARE.
+fn mask(e: &Engine) -> Vec<u8> {
+    let area = MaskArea {
+        south_deg: 40.085,
+        west_deg: -73.99 + EAST_DEG,
+        north_deg: 40.095,
+        east_deg: -73.965 + EAST_DEG,
+    };
+    let o = ChartOptions {
+        min_depth_m: 5.0,
+        clearance_m: 0.0,
+    };
+    let q = e.chart_query_for_tests().expect("the chart-query service");
+    q.safety_mask(&area, 0.001, &o).expect("a mask").cells
+}
+
+/// Nothing uses a cancelled cell, nor an older copy of it, and its area is
+/// uncharted, never clear.
+fn assert_left_out(e: &Engine) {
+    assert_eq!(charts(e), Vec::<PathBuf>::new());
+    assert_eq!(tapped(e), None);
+    assert_eq!(here(e, AT), []);
+    assert_eq!(under(e, AT), []);
+    assert_eq!(e.view_coverage(view_at(AT)), ViewCoverage::Nothing);
+    assert_eq!(checked(e), SegmentClass::Unknown);
+}
+
+#[test]
+fn a_cancelled_cell_and_its_older_copy_are_used_nowhere() {
+    let f = fixture(spec(8, DEEP), spec(7, DEEP));
+    cancel(&f.a);
+    let e = Engine::open(config(&f)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    let errs = e.set_chart_dirs(vec![f.root.join("charts")]);
+    assert!(
+        matches!(&errs[..], [(p, m)] if p == &f.a.join("DH5TEST1.001")
+            && m.starts_with("chart cancelled: ")),
+        "{errs:?}"
+    );
+    assert_left_out(&e);
+    assert!(
+        e.pack_view(&f.root.join("charts"), view_at(AT).bounds, 3)
+            .is_none()
+    );
+    // The same after a restart, from the saved chart list.
+    drop(e);
+    let e = Engine::open(config(&f)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    assert_left_out(&e);
+    assert_eq!(e.chart_errors().len(), 1);
+}
+
+#[test]
+fn a_cancel_that_arrives_later_is_noticed_by_a_kept_mask() {
+    let f = fixture(spec(7, DEEP), spec(6, DEEP));
+    let e = open(&f);
+    let before = mask(&e);
+    assert_eq!(checked(&e), SegmentClass::Clear);
+    cancel(&f.a);
+    e.set_chart_dirs(vec![f.root.join("charts")]);
+    assert_left_out(&e);
+    assert_ne!(mask(&e), before);
+}
+
+#[test]
+fn a_newer_edition_replaces_a_cancelled_cell() {
+    let f = fixture(spec(7, DEEP), spec(7, DEEP));
+    cancel(&f.a);
+    let e = Engine::open(config(&f)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    write_cell(&f.z.join(CELL), spec(8, DEEP));
+    e.set_chart_dirs(vec![f.root.join("charts")]);
+    assert_eq!(charts(&e), [f.z.join(CELL)]);
+    assert_eq!(tapped(&e), Some(DEEP.0));
 }

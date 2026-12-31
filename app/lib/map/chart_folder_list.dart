@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../layout/sidebar.dart';
 import '../theme.dart';
+import '../widgets/chart_names.dart';
 import 'charts_under.dart';
 
 /// The charts on screen as folders, topmost first (the engine's order).
@@ -61,21 +62,21 @@ String _grouped(int n) {
   ].join();
 }
 
-/// The small line of a single chart: its place and scale. [sharedName] shows
-/// the file name in place of the place, to tell twins apart.
+/// The small line of a single chart: its code, its place where the title
+/// is not already it, and its scale.
 String chartLine(
   ChartHereDto c, {
-  required bool sharedName,
   required Map<String, String> under,
   required String Function(String folder) underName,
 }) {
   final over = under[c.info.path];
-  final place = sharedName ? c.info.path.split('/').last : c.place;
+  final (:title, :code) = chartTitle(c.info, c.place);
   return [
     if (c.info.kind == ChartKindDto.cm93)
       'CM93 (not official)'
     else ...[
-      ?place,
+      ?code,
+      if (c.place != title) ?c.place,
       '1:${_grouped(c.info.scale)}',
     ],
     if (c.state == ChartHereStateDto.zoomIn)

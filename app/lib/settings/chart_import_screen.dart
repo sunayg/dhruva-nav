@@ -15,6 +15,7 @@ import '../layout/places.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_import_controller.dart';
+import 'old_charts.dart';
 import 'settings_widgets.dart';
 
 const _nothingAdded = 'Nothing from this import was added.';
@@ -412,6 +413,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
         final files = result?.files ?? 0;
         final charts = result?.charts;
         final unreadable = result?.unreadable ?? 0;
+        final old = result?.cancelled ?? 0;
         // Without a report the files are all there is to count.
         final added = switch (charts) {
           null => files == 1 ? '1 file' : '$files files',
@@ -422,7 +424,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
         final lines = [
           if (added != null)
             ('importResult', '$added, ${formatBytes(result?.bytes ?? 0)} added')
-          else if (unreadable == 0)
+          else if (unreadable == 0 && old == 0)
             (
               'importNoCharts',
               files == 1
@@ -438,6 +440,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
                 _ => '$unreadable files can’t be read.',
               },
             ),
+          if (old > 0) ('oldCharts', oldChartsLine(old)),
         ];
         final problems = widget.onProblemFiles;
         return _Padded(

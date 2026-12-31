@@ -981,6 +981,16 @@ class FakeEngineApi extends EngineApi {
     return Map.of(chartsUnderMap);
   }
 
+  /// What [chartPlaces] answers, once [chartPlacesHold] ends.
+  Map<String, String> chartPlacesMap = {};
+  Future<void>? chartPlacesHold;
+
+  @override
+  Future<Map<String, String>> chartPlaces(String folder) async {
+    await chartPlacesHold;
+    return Map.of(chartPlacesMap);
+  }
+
   @override
   bool overlayPacksOn() => overlayPacksOnValue;
 

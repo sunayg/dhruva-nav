@@ -329,7 +329,7 @@ class _MarksScreenState extends State<MarksScreen> {
               color: Theme.of(context).colorScheme.primary,
             ),
             title: m.name,
-            detail: '${formatLat(m.pos.lat)} ${formatLon(m.pos.lon)}',
+            detail: positionText(m.pos.lat, m.pos.lon),
             open: _openId == m.id,
             onTap: () => _tap(m),
             actions: wide

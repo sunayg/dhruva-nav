@@ -27,6 +27,10 @@ Future<T?> showDhruvaSheet<T>({
   /// False holds the sheet open against a drag (no drag handle then).
   bool enableDrag = true,
 
+  /// Little height: no drag handle (a drag still closes it) and no space
+  /// round the header.
+  bool tight = false,
+
   /// Over what is behind the sheet; null dims it as usual.
   Color? barrierColor,
 
@@ -59,6 +63,7 @@ Future<T?> showDhruvaSheet<T>({
     constraints: constraints,
     bodyScrolls: bodyScrolls,
     enableDrag: enableDrag,
+    tight: tight,
     barrierColor: barrierColor,
   );
 }
@@ -71,11 +76,12 @@ Future<T?> _showSheet<T>({
   required BoxConstraints? constraints,
   required bool bodyScrolls,
   required bool enableDrag,
+  required bool tight,
   required Color? barrierColor,
 }) => showBesideStrips<T>(
   context: context,
   barrierColor: barrierColor,
-  showDragHandle: enableDrag,
+  showDragHandle: enableDrag && !tight,
   enableDrag: enableDrag,
   isScrollControlled: isScrollControlled,
   constraints: constraints,
@@ -83,7 +89,7 @@ Future<T?> _showSheet<T>({
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      _SheetHeader(title: title),
+      _SheetHeader(title: title, tight: tight),
       Flexible(
         child: bodyScrolls
             ? builder(sheet)
@@ -97,9 +103,10 @@ Future<T?> _showSheet<T>({
 /// has its own. The MOB button stays at the top of the row, whatever the
 /// title's length.
 class _SheetHeader extends StatelessWidget {
-  const _SheetHeader({required this.title});
+  const _SheetHeader({required this.title, required this.tight});
 
   final String? title;
+  final bool tight;
 
   @override
   Widget build(BuildContext context) {
@@ -113,7 +120,8 @@ class _SheetHeader extends StatelessWidget {
       padding: EdgeInsets.only(
         left: sizes.gapLarge * 1.5,
         right: mob ? sizes.gap : sizes.gapLarge * 1.5,
-        bottom: sizes.gapSmall,
+        top: tight ? sizes.shortGap : 0,
+        bottom: tight ? sizes.shortGap : sizes.gapSmall,
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.end,

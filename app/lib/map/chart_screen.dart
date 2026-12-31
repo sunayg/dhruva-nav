@@ -415,6 +415,66 @@ class _ChartScreenState extends State<ChartScreen> {
           ) !=
           null;
 
+  // Back in the app, a fix is usually a moment away: only the "last one at"
+  // strip waits for it. Everything else goes by [_old] at once.
+  static const _resumeWait = Duration(seconds: 5);
+  static const _resumeWaitMost = Duration(seconds: 15);
+  Timer? _lastAtWait;
+
+  /// Runs from the first wait until a fix: leaving and coming back again
+  /// and again must not hide the strip without end.
+  Timer? _lastAtMost;
+  bool _lastAtSpent = false;
+
+  /// Out of sight since the last show, and whether it may wait then: not if
+  /// the position was old already when the app was left.
+  bool _away = false;
+  bool _mayWait = false;
+
+  bool get _waiting => _lastAtWait?.isActive ?? false;
+
+  /// The "last one at" strip shows. Never held while a MOB is active.
+  bool get _lastAtShown => _old && (widget.mob.active || !_waiting);
+
+  void _leftApp() {
+    if (!_away) {
+      _away = true;
+      _mayWait = _waiting || !_old;
+    }
+    widget.api.setForeground(false);
+  }
+
+  void _backInSight() {
+    if (!_away) return;
+    _away = false;
+    if (!_mayWait ||
+        _lastAtSpent ||
+        defaultTargetPlatform == TargetPlatform.linux) {
+      return;
+    }
+    if (_lastAtMost?.isActive != true) {
+      _lastAtMost = Timer(_resumeWaitMost, () {
+        _lastAtSpent = true;
+        _endWait();
+      });
+    }
+    _lastAtWait?.cancel();
+    _lastAtWait = Timer(_resumeWait, _endWait);
+    setState(() {});
+  }
+
+  void _endWait() {
+    _lastAtWait?.cancel();
+    if (mounted) setState(() {});
+  }
+
+  /// A fix came: nothing to wait for, and the next time starts afresh.
+  void _waitOver() {
+    _lastAtWait?.cancel();
+    _lastAtMost?.cancel();
+    _lastAtSpent = false;
+  }
+
   /// The GPS went off or came back, or the simulator started or stopped,
   /// maybe with no engine event: what is drawn from [_old] is built again.
   void _onGpsChanged() {
@@ -435,6 +495,10 @@ class _ChartScreenState extends State<ChartScreen> {
           )
         : RecordingState.recording;
   }
+
+  /// Running while "Press again to leave" is up: the next Back leaves.
+  Timer? _leaveAsked;
+  static const _leaveAgainFor = Duration(seconds: 3);
 
   /// The smoothed speed and course the engine shows. Null until the engine
   /// has said: the strip and the boat then use the raw fix.
@@ -584,6 +648,8 @@ class _ChartScreenState extends State<ChartScreen> {
 
   bool get _placing => widget.mob.placingId != null;
 
+  bool _mobSeen = false;
+
   void _noteHeights() => _lift.value = _placing && _panelHeight > 0
       ? _panelHeight - _instrumentsHeight - _barsHeight
       : 0;
@@ -591,6 +657,11 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Placing started, moved to another mark or ended; or the MOB changed
   /// under the Undo.
   void _onMobChanged() {
+    // A route being drawn is laid out for the MOB (see [_editAtSide]).
+    if (widget.mob.active != _mobSeen) {
+      _mobSeen = widget.mob.active;
+      if (mounted) setState(() {});
+    }
     final id = widget.mob.placingId;
     if (id != _placingSeen) {
       _placingSeen = id;
@@ -809,6 +880,8 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // Another page over the chart: the next Back there starts over.
+    if (ModalRoute.of(context)?.isCurrent == false) _leaveAsked?.cancel();
     // Also when a page or sheet over the chart closes.
     if (ModalRoute.of(context)?.isCurrent ?? false) {
       // A mark may have been changed there.
@@ -939,6 +1012,7 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.mob.addListener(_closePanelForAlarms);
     widget.watch.addListener(_alarmEndsPick);
     widget.mob.addListener(_alarmEndsPick);
+    _mobSeen = widget.mob.active;
     widget.mob.addListener(_onMobChanged);
     _placingSeen = widget.mob.placingId;
     _chartAskedSeen = widget.mob.chartAsked;
@@ -985,8 +1059,10 @@ class _ChartScreenState extends State<ChartScreen> {
     // is only a lost focus (a desktop window), so it changes nothing.
     _lifecycle = AppLifecycleListener(
       onResume: () => widget.api.setForeground(true),
-      onHide: () => widget.api.setForeground(false),
-      onPause: () => widget.api.setForeground(false),
+      // Before the first frame back, so the strip does not flash.
+      onShow: _backInSight,
+      onHide: _leftApp,
+      onPause: _leftApp,
       onDetach: () => widget.api.setForeground(false),
     );
     _openedSub = widget.openedGpx?.listen(_importOpened);
@@ -1599,7 +1675,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// lie on it.
   bool get _timeBarRides => _panel.isOpen && !isWide(context);
 
-  Widget? _timeBar({Key? key}) => _viewArea != null && _timeBarAside
+  Widget? _timeBar({Key? key}) => !_timeBarShown
       ? null
       : TimeBar(
           key: key,
@@ -1609,7 +1685,7 @@ class _ChartScreenState extends State<ChartScreen> {
         );
 
   double get _timeBarPlace {
-    if (!_chartTime.visible || (_viewArea != null && _timeBarAside)) return 0;
+    if (!_chartTime.visible || !_timeBarShown) return 0;
     final size = _panelSize;
     final rider = size?.rider ?? 0;
     // Beside the panel it is narrower, and may be taller than under the
@@ -1803,7 +1879,7 @@ class _ChartScreenState extends State<ChartScreen> {
         (_areaEdit != null ||
             _placePick != null ||
             _shownBarUp ||
-            (_edit != null && !(wide && !_sidebarTooNarrow)));
+            (_edit != null && !_editAtSide && !(wide && !_sidebarTooNarrow)));
     final lying = _timeBarHeight + (barUp ? _barsHeight : 0.0);
     // With no room over the panel it lies under it, and the panel's layer
     // shows it (see [_notice]).
@@ -1879,6 +1955,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _viewTimer?.cancel();
     _sub?.cancel();
     _lifecycle?.dispose();
+    _waitOver();
+    _leaveAsked?.cancel();
     _openedSub?.cancel();
     _tides.dispose();
     for (final f in _placeFields) {
@@ -1962,6 +2040,7 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.fix:
         final f = e.fix;
         if (f == null) return;
+        _waitOver();
         setState(() {
           _fix = f;
           _positionOld = false;
@@ -2553,13 +2632,23 @@ class _ChartScreenState extends State<ChartScreen> {
         _chartTime,
         _live,
         widget.mob,
+        widget.watch,
+        _onGetCharts,
+        _panels,
         _tidePrefs,
       ]),
       builder: (context, _) {
         final alone = credit ? _creditMark() : const SizedBox.shrink();
         if (_chartButtonsHidden) return alone;
         final t = _chartTime.time.utcMs;
-        final shaded = low
+        // Not even one button and its gaps: nothing extra. Nor where it would
+        // squeeze the card about missing charts, whose buttons come first.
+        final tiny =
+            height <
+            (_cardShown != null || _hiddenCardShown
+                ? 3 * sizes.button + 4 * sizes.gap
+                : sizes.button + 2 * sizes.gapSmall);
+        final shaded = tiny
             ? null
             : _chartTime.fields
                   .where((l) => l.on_ && l.wash && fieldInRange(l, t))
@@ -2567,14 +2656,21 @@ class _ChartScreenState extends State<ChartScreen> {
         // Asked once a plugin. Its button goes with what it draws, but
         // one that has to be seen stays.
         final inView = <String, bool>{};
-        final buttons = [
+        final drawn = [
           for (final b in _chartButtons)
             if ((!b.outsideOnly || _midOutside(b.plugin)) &&
                 (ChartButtons.mustBeSeen(b) ||
-                    (!low && (inView[b.plugin] ??= _drawsInView(b.plugin)))))
+                    (!tiny && (inView[b.plugin] ??= _drawsInView(b.plugin)))))
               b,
         ];
-        if (low && buttons.isEmpty) return alone;
+        // A low chart shows only those; the rest, and the colour key, are
+        // behind one small button.
+        final buttons = low
+            ? drawn.where(ChartButtons.mustBeSeen).toList()
+            : drawn;
+        final hidden = low && !tiny
+            ? drawn.where((b) => !ChartButtons.mustBeSeen(b)).toList()
+            : const <ChartButtonDto>[];
         final scale = shaded == null
             ? null
             : FieldScale(
@@ -2583,6 +2679,9 @@ class _ChartScreenState extends State<ChartScreen> {
                 mode: widget.mode,
                 units: PanelUnits.fromPrefs(_tidePrefs.value),
               );
+        if (low && buttons.isEmpty && hidden.isEmpty && scale == null) {
+          return alone;
+        }
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2598,13 +2697,15 @@ class _ChartScreenState extends State<ChartScreen> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (scale != null) ...[
+                    if (scale != null && !low) ...[
                       scale,
                       SizedBox(height: sizes.gapSmall),
                     ],
                     _withBearings(
                       (mode) => ChartButtons(
                         buttons: buttons,
+                        hidden: hidden,
+                        colours: low ? scale : null,
                         width: width,
                         cells: (plugin) => _buttonCells(plugin, mode),
                         onPress: (b) => unawaited(_pressChartButton(b)),
@@ -3650,6 +3751,7 @@ class _ChartScreenState extends State<ChartScreen> {
       widget.mob.placingId != null;
 
   void _onChartDown(PointerDownEvent e) {
+    _leaveAsked?.cancel();
     _downKind = e.kind;
     _downClosedMenu = _placeMenu?.sheet == false;
   }
@@ -4431,7 +4533,10 @@ class _ChartScreenState extends State<ChartScreen> {
     if (on.dx < sheet.left || on.dx > sheet.right) return;
     final sizes = DhruvaSizes.of(context);
     final up = on.dy + TapMarker.sizeOf(sizes) / 2 + sizes.gap - sheet.top;
-    if (up > 0) _moveSpot(spot, Offset(0, up));
+    // A sheet over all the chart leaves nowhere to move it to.
+    final roomAbove = sheet.top - MediaQuery.viewPaddingOf(context).top;
+    if (up <= 0 || roomAbove < TapMarker.sizeOf(sizes)) return;
+    _moveSpot(spot, Offset(0, up));
   }
 
   /// The edit Done is saving: Done pressed again saves it once.
@@ -4549,7 +4654,12 @@ class _ChartScreenState extends State<ChartScreen> {
   /// * while a download needs the service, go to the background so it
   ///   goes on;
   /// * otherwise leave the app.
+  ///
+  /// The last three leave the chart: they need a second Back while the
+  /// message about it is up.
   void _onBack() {
+    final again = _leaveAsked?.isActive ?? false;
+    _leaveAsked?.cancel();
     // A sheet's menu of a place is a page of the panel, below.
     if (_placeMenu?.sheet == false) {
       _closePlaceMenu();
@@ -4584,7 +4694,17 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     } else if (_shownBarUp) {
       _clearShown();
-    } else if (widget.watch.armed) {
+    } else if (!again) {
+      _say('Press again to leave', duration: _leaveAgainFor);
+      _leaveAsked = Timer(_leaveAgainFor, () {});
+    } else {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      _leave();
+    }
+  }
+
+  void _leave() {
+    if (widget.watch.armed) {
       widget.watch.moveToBackground();
     } else if (widget.downloads?.moveToBack case final toBack?) {
       // If the move fails, leave as before rather than do nothing.
@@ -4776,6 +4896,7 @@ class _ChartScreenState extends State<ChartScreen> {
   Widget _menu({
     required void Function(VoidCallback then) choose,
     required bool showCharts,
+    bool columns = false,
   }) => ListenableBuilder(
     listenable: Listenable.merge([
       widget.modeListenable,
@@ -4795,6 +4916,7 @@ class _ChartScreenState extends State<ChartScreen> {
         showAnchor: widget.watch.allowedHere,
         anchorArmed: widget.watch.armed,
         showCharts: showCharts,
+        columns: columns,
         onPlace: (p) => choose(switch (p) {
           MenuPlace.charts => _openCharts,
           MenuPlace.marks => _openMarks,
@@ -4818,21 +4940,60 @@ class _ChartScreenState extends State<ChartScreen> {
   );
 
   void _openMenu() {
+    final side = isOnItsSide(context);
+    final size = MediaQuery.sizeOf(context);
     showDhruvaSheet<void>(
       title: 'Menu',
       modal: true,
       bodyScrolls: true,
       context: context,
       isScrollControlled: true,
-      builder: (sheet) => SingleChildScrollView(
-        child: _menu(
+      tight: side,
+      // On its side it takes all the height but the status bar's.
+      constraints: side
+          ? BoxConstraints(
+              maxWidth: DhruvaSizes.of(context).sheetWidth,
+              maxHeight: size.height - MediaQuery.paddingOf(context).top,
+            )
+          : null,
+      builder: (sheet) {
+        final menu = _menu(
           choose: (then) {
             Navigator.of(sheet).pop();
             then();
           },
           showCharts: false,
-        ),
-      ),
+          columns: side,
+        );
+        if (!side) return SingleChildScrollView(child: menu);
+        final theme = Theme.of(sheet);
+        // The sheet stands off the screen's sides: only what of a notch
+        // still reaches it is kept clear.
+        final media = MediaQuery.of(sheet);
+        final margin = math.max(
+          0.0,
+          (media.size.width - DhruvaSizes.of(sheet).sheetWidth) / 2,
+        );
+        final scroll = ScrollWithCue(
+          shrinkWrap: true,
+          fade: true,
+          background:
+              theme.bottomSheetTheme.modalBackgroundColor ??
+              theme.bottomSheetTheme.backgroundColor ??
+              theme.colorScheme.surfaceContainerLow,
+          child: menu,
+        );
+        return MediaQuery(
+          data: media.copyWith(
+            // The bottom is the sheet's own to keep clear.
+            padding: EdgeInsets.only(
+              left: math.max(0, media.padding.left - margin),
+              right: math.max(0, media.padding.right - margin),
+            ),
+          ),
+          child: scroll,
+        );
+      },
     );
   }
 
@@ -5828,7 +5989,7 @@ class _ChartScreenState extends State<ChartScreen> {
             ? _openGpsSettings
             : widget.onTurnOnGps,
       )
-    else if (_old)
+    else if (_lastAtShown)
       GpsOffBanner.lastAt(formatFixTime(_fix!.timeMs)),
     if (widget.watch.restoreError != null)
       RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
@@ -5860,7 +6021,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _s52RestoreError,
       _s52SafetyM,
       _dataStoreError,
-      _old ? _fix!.timeMs : null,
+      _lastAtShown ? _fix!.timeMs : null,
     );
     if (_toldStrips == now) return;
     _toldStrips = now;
@@ -5921,6 +6082,7 @@ class _ChartScreenState extends State<ChartScreen> {
             page: page!,
             panel: _panelLayer(),
             placing: _placing,
+            figures: _figuresShown,
             onBottomHeight: (height) {
               if (_placing) {
                 _panelHeight = height;
@@ -5934,6 +6096,15 @@ class _ChartScreenState extends State<ChartScreen> {
                 ? PlaceMarkPanel(
                     onPlace: _placePicked,
                     onCancel: widget.mob.cancelPlacing,
+                  )
+                // Only the room the phone's own bar takes.
+                : !_figuresShown
+                ? ColoredBox(
+                    color: theme.scaffoldBackgroundColor,
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: MediaQuery.paddingOf(context).bottom,
+                    ),
                   )
                 : Material(
                     color: theme.scaffoldBackgroundColor,
@@ -6485,10 +6656,7 @@ class _ChartScreenState extends State<ChartScreen> {
                   ),
                   // The time bar: under the chart, above the instrument strip
                   // (which is outside this column), so it covers no strip.
-                  // It stays while a route or area is drawn: the chart time
-                  // may not be now, and that must stay in view.
-                  // While an area is chosen it steps aside (see
-                  // [_timeBarAside]).
+                  // See [_timeBarShown].
                   MeasureProbe(
                     measure: (box) => box.size.height,
                     onMeasured: (h) {
@@ -6530,8 +6698,10 @@ class _ChartScreenState extends State<ChartScreen> {
                                 ),
                               // The shown route's name, Close and Follow.
                               if (_shownBarUp) _shownRouteBar(_shownRoute!),
-                              // On a wide window the bar is in the sidebar instead.
+                              // On a wide window the bar is in the sidebar
+                              // instead, on a phone on its side down the left.
                               if (_edit != null &&
+                                  !_editAtSide &&
                                   !(wide && !_sidebarTooNarrow))
                                 _editBar(sidebar: false),
                             ],
@@ -6549,17 +6719,58 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The sidebar has no room beside the chart, so a route is edited under it.
   bool _sidebarTooNarrow = false;
 
+  // Whether the time bar and the boat's figures are on the page: the one
+  // place for each.
+
+  /// Not while a route is drawn (the edit bar says a time that is not now),
+  /// nor while an area is chosen (see [_timeBarAside]).
+  bool get _timeBarShown =>
+      _edit == null && !(_viewArea != null && _timeBarAside);
+
+  /// Not while a route is drawn on a phone, unless a route is followed or a
+  /// MOB is active: those numbers are steered by.
+  bool get _figuresShown =>
+      _edit == null ||
+      isWide(context) ||
+      widget.mob.active ||
+      _activeRoute != null ||
+      _follow != null;
+
+  /// The route edit bar goes down the left of a phone on its side. Not in a
+  /// MOB: with the bar and the figures under the chart, the panel for
+  /// placing a mark fits in their room, and the MOB button keeps its place.
+  bool get _editAtSide =>
+      _edit != null && !widget.mob.active && isOnItsSide(context);
+
   /// The route edit bar: under the chart, or (wide) in the sidebar.
-  Widget _editBar({required bool sidebar}) => _withBearings(
-    (mode) => RouteEditBar(
-      edit: _edit!,
-      api: widget.api,
-      bearings: mode,
-      inSidebar: sidebar,
-      onDone: _finishEdit,
-      onCancel: _cancelEdit,
-    ),
-  );
+  Widget _editBar({required bool sidebar, bool atSide = false}) =>
+      _withBearings(
+        (mode) => ListenableBuilder(
+          listenable: Listenable.merge([_tidePrefs, _chartTime]),
+          builder: (context, _) => RouteEditBar(
+            edit: _edit!,
+            api: widget.api,
+            bearings: mode,
+            inSidebar: sidebar,
+            atSide: atSide,
+            chartTime: _chartTime.time.isNow
+                ? null
+                : chartTimeText(
+                    _chartTime.time,
+                    PanelUnits.fromPrefs(_tidePrefs.value),
+                  ),
+            gaps: [
+              for (final g in _chartTime.gaps)
+                (
+                  g.plugin,
+                  fieldGapText(g, PanelUnits.fromPrefs(_tidePrefs.value)),
+                ),
+            ],
+            onDone: _finishEdit,
+            onCancel: _cancelEdit,
+          ),
+        ),
+      );
 
   /// On a wide window the chart and the sidebar side by side. The sidebar
   /// folds by itself when the chart would be left under
@@ -6568,7 +6779,24 @@ class _ChartScreenState extends State<ChartScreen> {
   Widget _withSidebar(bool wide, Widget chart) {
     if (!wide) {
       _sidebarOpen = false;
-      return chart;
+      // The column is outside the page, so its sheets and messages never
+      // cover it. (The page keeps its state: see [_scaffoldKey].)
+      final atSide = _editAtSide;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (atSide) _editBar(sidebar: false, atSide: true),
+          Expanded(
+            child: Builder(
+              builder: (context) => MediaQuery.removePadding(
+                context: context,
+                removeLeft: atSide,
+                child: chart,
+              ),
+            ),
+          ),
+        ],
+      );
     }
     final sizes = DhruvaSizes.of(context);
     final foldedListenable =
@@ -6644,6 +6872,7 @@ class _SafetyStrips extends StatefulWidget {
     required this.panel,
     required this.bottom,
     required this.placing,
+    required this.figures,
     required this.onBottomHeight,
   });
 
@@ -6666,6 +6895,10 @@ class _SafetyStrips extends StatefulWidget {
   /// must show its buttons, and the page keep room for MOB, whatever the
   /// strips take.
   final bool placing;
+
+  /// [bottom] shows the figures. Without them it is only the phone's inset,
+  /// and nothing of their first row is kept.
+  final bool figures;
 
   /// The height [bottom] has, told after each change.
   final ValueChanged<double> onBottomHeight;
@@ -6788,8 +7021,12 @@ class _SafetyStripsState extends State<_SafetyStrips> {
       delegate: _SafetyLayout(
         beside: beside,
         // Measured from the real layout; the theme's number until then.
-        floor: _floor ?? sizes.instrumentFloor,
-        minInstruments: sizes.gapSmall + MediaQuery.paddingOf(context).bottom,
+        floor: widget.figures
+            ? _floor ?? sizes.instrumentFloor
+            : MediaQuery.paddingOf(context).bottom,
+        minInstruments:
+            (widget.figures ? sizes.gapSmall : 0) +
+            MediaQuery.paddingOf(context).bottom,
         pageMin: _mobRoom(sizes),
         // On a wide window the sidebar, with its MOB, is in the page.
         pageMinBelow: isWide(context) ? sidebarFloor(sizes) : 0,
@@ -6823,7 +7060,7 @@ class _SafetyStripsState extends State<_SafetyStrips> {
             },
             // The panel is laid out as it is: its words give way by
             // themselves, its buttons never.
-            child: widget.placing
+            child: widget.placing || !widget.figures
                 ? widget.bottom
                 : LayoutBuilder(
                     builder: (context, room) => FollowLinePlace(

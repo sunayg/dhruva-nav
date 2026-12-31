@@ -7,6 +7,7 @@ library;
 import '../downloads/downloads_controller.dart' show sourceLine;
 import '../engine/engine_api.dart';
 import 'chart_dirs.dart';
+import 'old_charts.dart';
 
 /// The record source of a chart set a download made.
 const downloadSourcePrefix = 'download:';
@@ -25,6 +26,7 @@ class ChartSet {
     required this.from,
     required this.charts,
     required this.hidden,
+    this.cancelled = const [],
   });
 
   /// Normalised with [normPath].
@@ -52,6 +54,10 @@ class ChartSet {
 
   /// How many of [charts] are hidden (switched off in "Charts on screen").
   final int hidden;
+
+  /// The names of the cells left out because their maker cancelled them,
+  /// in order.
+  final List<String> cancelled;
 }
 
 /// The charts that are hidden: switched off, or hidden in Settings.
@@ -99,6 +105,15 @@ List<ChartSet> chartSetsOf(
       (loose[parent] ??= []).add(c);
     }
   }
+  final cancelled = <String, Set<String>>{};
+  for (final e in api.chartErrors()) {
+    if (e.kind != ChartProblemDto.cancelled) continue;
+    var at = normPath(e.path);
+    while (!inside.containsKey(at) && at.lastIndexOf('/') > 0) {
+      at = at.substring(0, at.lastIndexOf('/'));
+    }
+    (cancelled[at] ??= {}).add(cellName(e.path));
+  }
   final hidden = withHidden ? hiddenPaths(api) : const <String>{};
   final byId = {for (final s in sources) s.id: s};
 
@@ -126,6 +141,7 @@ List<ChartSet> chartSetsOf(
           : sourceLine(source),
       charts: held,
       hidden: held.where((c) => hidden.contains(normPath(c.path))).length,
+      cancelled: [...?cancelled[path]]..sort(),
     );
   }
 

@@ -20,7 +20,10 @@ List<ChartErrorDto> problemsOf(EngineApi api, {required bool android}) {
       : const <String>{};
   return [
     for (final e in api.chartErrors())
-      if (!(e.noAccess && rows.contains(normPath(e.path)))) e,
+      // A cancelled chart is left out on purpose: its folder says so.
+      if (e.kind != ChartProblemDto.cancelled &&
+          !(e.noAccess && rows.contains(normPath(e.path))))
+        e,
   ];
 }
 
@@ -38,10 +41,6 @@ const _groups = <ChartProblemDto, (String, String)>{
   ChartProblemDto.unsupported: (
     'Not supported',
     'Not shown: Dhruva can’t read this kind.',
-  ),
-  ChartProblemDto.cancelled: (
-    'Withdrawn',
-    'Not shown: cancelled by the maker. Get the new ones.',
   ),
   ChartProblemDto.updateIgnored: (
     'Update not used',

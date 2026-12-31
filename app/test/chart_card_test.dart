@@ -548,6 +548,22 @@ void main() {
       }
     }
 
+    testWidgets('small_plugin_button_waits_for_the_card', (tester) async {
+      await plugins(timeBar: true);
+      api.card = ChartCardKind.noCharts;
+      await pump(
+        tester,
+        size: const Size(800, 360),
+        ui: UiSize.comfortable,
+        gps: ValueNotifier<GpsOff?>(GpsOff.locationOff),
+      );
+      final rest = find.byKey(const Key('chartButtonsRest'));
+      expect(rest, findsNothing);
+      await tester.tap(_close);
+      await settle(tester);
+      expect(rest.hitTestable(), findsOneWidget);
+    });
+
     for (final ui in [UiSize.comfortable, UiSize.compact]) {
       for (final size in const [
         Size(360, 640),

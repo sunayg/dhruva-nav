@@ -258,6 +258,7 @@ void main() {
               counts: DoneCountsDto(
                 added: BigInt.from(300),
                 skipped: BigInt.zero,
+                cancelled: const [],
                 unreadable: BigInt.from(3),
                 unreadableFiles: const ['L16-8-16_16.kap: bad header'],
                 bytes: mb(1600),
@@ -502,6 +503,46 @@ void main() {
           await tester.tap(find.byKey(const Key('cancely')));
           await settleDialog(tester);
           expect(find.text('Remove the download?'), findsOneWidget);
+        });
+
+        testWidgets('cancelled_cells_are_old_charts_not_faults_$where', (
+          tester,
+        ) async {
+          await pump(tester, mode: mode, density: density, linux: linux);
+          await tester.tap(find.byKey(const Key('downloadButton')));
+          await settle(tester);
+          api.installed = [installedBaltic];
+          api.emitDownload(
+            job(
+              'job1',
+              JobPhaseDto.done,
+              done: 815,
+              counts: DoneCountsDto(
+                added: BigInt.from(43),
+                skipped: BigInt.zero,
+                cancelled: const ['US2EC03M', 'US2EC04M'],
+                unreadable: BigInt.zero,
+                unreadableFiles: const [],
+                bytes: mb(16),
+              ),
+            ),
+          );
+          await settle(tester);
+          await settle(tester);
+          expect(find.text('2 old charts left out'), findsOneWidget);
+          expect(find.text('Could not be read'), findsNothing);
+          expect(
+            find.text('Skipped. Your other charts still work.'),
+            findsNothing,
+          );
+          expect(find.textContaining('US2EC03M'), findsNothing);
+          await tester.tap(find.byKey(const Key('detailsButton')));
+          await settle(tester);
+          expect(find.text('US2EC03M, US2EC04M'), findsOneWidget);
+          expectTapFloor(tester, density);
+          if (mode == ColourModeDto.night) {
+            expectNoWhite(tester, find.byType(DownloadScreen));
+          }
         });
 
         testWidgets('a_failed_job_has_its_reason_under_details_$where', (
