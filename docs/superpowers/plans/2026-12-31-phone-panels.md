@@ -256,6 +256,11 @@ Extras beyond the plan above:
 
 - The time bar rides on the panel's top edge at half and full.
 - A full Get forecast panel leaves a third of the page to the chart.
+- After pictures from a real phone: the handle's strip is half as high and a
+  tap or drag on the header does the same; on its side the handle goes only
+  between low and open, and the instruments are laid out beside an open panel
+  (not in less than `stripBesideMin`); MOB is at the right edge of every
+  panel header, with × left of it; the time bar stays under the status bar.
 - A found route is fitted into the free part of the chart (plugin hint `fit`).
 - Back goes a page back in the panel, then closes it, then says "Press again to leave".
 

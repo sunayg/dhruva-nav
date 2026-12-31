@@ -12,6 +12,9 @@ import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/layout/chart_panel.dart';
 import 'package:dhruva/layout/chart_panel_size.dart';
 import 'package:dhruva/layout/places.dart';
+import 'package:dhruva/map/chart_objects_sheet.dart';
+import 'package:dhruva/widgets/fade_edge.dart';
+import 'package:dhruva/widgets/instrument_strip.dart';
 import 'package:dhruva/map/chart_screen.dart';
 import 'package:dhruva/map/chart_sheet.dart';
 import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
@@ -733,10 +736,18 @@ void main() {
             await start(tester, size, view: v);
             await addMark(tester, by: const Offset(-60, -40));
             await tapMark(tester);
-            for (final f in [_close, _handle]) {
-              final s = tester.getSize(f);
-              expect(s.shortestSide, greaterThanOrEqualTo(sizes.tapFloor));
-            }
+            expect(
+              tester.getSize(_close).shortestSide,
+              greaterThanOrEqualTo(sizes.tapFloor),
+            );
+            // Upright the handle's strip and the title under it are one
+            // target; beside the chart the handle is wide enough itself.
+            expect(
+              v.height > v.width
+                  ? tester.getRect(_title).bottom - tester.getRect(_handle).top
+                  : tester.getSize(_handle).width,
+              greaterThanOrEqualTo(sizes.tapFloor),
+            );
             expect(_mob, findsOneWidget);
             expect(tester.takeException(), isNull);
             await tester.pumpWidget(const SizedBox());
@@ -1292,6 +1303,211 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    // What pictures from a real phone showed.
+
+    testWidgets('the_fade_ends_above_the_main_button_$n', (tester) async {
+      await plugins();
+      for (final v in [_upright, _side]) {
+        await start(tester, size, view: v);
+        await openPlugin(tester);
+        final more = find.ancestor(
+          of: find.byKey(const Key('moreBelow')),
+          matching: find.byType(FadeEdge),
+        );
+        expect(more, findsOneWidget, reason: '$v');
+        expect(
+          find.ancestor(of: _go, matching: find.byType(ShaderMask)),
+          findsNothing,
+          reason: '$v',
+        );
+        expect(
+          tester.getRect(more).bottom,
+          lessThanOrEqualTo(tester.getRect(_go).top + 0.5),
+          reason: '$v',
+        );
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+
+    testWidgets('the_time_bar_is_clear_of_the_status_bar_$n', (tester) async {
+      await plugins();
+      forecast();
+      tester.view.padding = const FakeViewPadding(top: 40);
+      await start(tester, size);
+      await openPlugin(tester);
+      await to(tester, PanelHeight.full);
+      expect(tester.getRect(bar).top, moreOrLessEquals(40));
+      expect(
+        tester.getRect(bar).bottom,
+        moreOrLessEquals(tester.getRect(_panel).top),
+      );
+    });
+
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('mob_is_at_the_edge_${scale}_$n', (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await plugins();
+        api.fix = _fix;
+        await start(tester, size);
+        await addMark(tester, by: const Offset(0, -100));
+        final mob = find.descendant(of: _panel, matching: _mob);
+        await tapMark(tester);
+        final core = tester.getRect(mob);
+        expect(
+          tester.getRect(_close).right,
+          lessThanOrEqualTo(core.left + 0.5),
+        );
+        await tester.tap(_close);
+        await settle(tester);
+        await openPlugin(tester);
+        final plugin = tester.getRect(mob);
+        expect(plugin.left, moreOrLessEquals(core.left));
+        expect(plugin.right, moreOrLessEquals(core.right));
+        expect(
+          tester.getRect(_pluginClose).right,
+          lessThanOrEqualTo(plugin.left + 0.5),
+        );
+      });
+    }
+
+    testWidgets('the_handle_is_half_as_high_$n', (tester) async {
+      await plugins();
+      api.fix = _fix;
+      await start(tester, size);
+      await openPlugin(tester);
+      final name = find.byKey(const Key('pluginPanelName'));
+      expect(tester.getSize(_handle).height, sizes.chartPanelGrip);
+      expect(sizes.chartPanelGrip, lessThanOrEqualTo(sizes.tapFloor / 2));
+      // Handle and title together are one target of a whole row or more.
+      expect(
+        tester.getRect(name).bottom - tester.getRect(_handle).top,
+        greaterThanOrEqualTo(sizes.tapFloor),
+      );
+      Future<void> tapTitle() async {
+        await tester.tap(name);
+        await settle(tester);
+      }
+
+      await to(tester, PanelHeight.low);
+      await tapTitle();
+      expect(panel(tester).height, PanelHeight.half);
+      await tapTitle();
+      expect(panel(tester).height, PanelHeight.full);
+      await tapTitle();
+      expect(panel(tester).height, PanelHeight.half);
+      // MOB's place and × keep their own taps.
+      await tester.tap(find.descendant(of: _panel, matching: _mob));
+      await settle(tester);
+      expect(panel(tester).height, PanelHeight.half);
+      expect(api.mobState().active, isFalse);
+      await tester.drag(name, const Offset(0, 300));
+      await settle(tester);
+      expect(panel(tester).height, PanelHeight.low);
+      await tester.tap(_pluginClose);
+      await settle(tester);
+      expect(_panel, findsNothing);
+    });
+
+    testWidgets('on_its_side_low_and_open_only_$n', (tester) async {
+      final semantics = tester.ensureSemantics();
+      await plugins();
+      await start(tester, size);
+      await openPlugin(tester);
+      await to(tester, PanelHeight.full);
+      tester.view.physicalSize = _side;
+      await settle(tester);
+      List<String?> actions() => [
+        for (final id
+            in tester
+                    .getSemantics(_handle)
+                    .getSemanticsData()
+                    .customSemanticsActionIds ??
+                const <int>[])
+          CustomSemanticsAction.getAction(id)!.label,
+      ];
+      Future<void> tapHandle() async {
+        await tester.tap(_handle);
+        await settle(tester);
+      }
+
+      expect(actions(), ['Smaller']);
+      await tapHandle();
+      expect(panel(tester).height, PanelHeight.low);
+      expect(actions(), ['Larger']);
+      await tapHandle();
+      expect(panel(tester).height, PanelHeight.full);
+      // A small pull that comes back changes nothing.
+      await tester.drag(_handle, const Offset(0, 60));
+      await settle(tester);
+      expect(panel(tester).height, PanelHeight.full);
+      await tester.fling(_handle, const Offset(0, 100), 1000);
+      await settle(tester);
+      expect(panel(tester).height, PanelHeight.low);
+      await tester.fling(_handle, const Offset(0, -100), 1000);
+      await settle(tester);
+      tester.view.physicalSize = _upright;
+      await settle(tester);
+      expect(panel(tester).height, PanelHeight.full);
+      semantics.dispose();
+    });
+
+    for (final (view, scale) in [
+      (_side, 1.0),
+      (const Size(640, 360), 1.0),
+      (const Size(640, 360), 2.0),
+    ]) {
+      testWidgets('the_figures_are_beside_the_side_panel_'
+          '${view.width.toInt()}_${scale}_$n', (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = scale;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await plugins();
+        api.fix = _fix;
+        await start(tester, size, view: view);
+        final strip = find.byType(InstrumentStrip);
+        final whole = tester.getRect(strip).width;
+        await openPlugin(tester);
+        expect(
+          tester.getRect(strip).right,
+          lessThanOrEqualTo(tester.getRect(_panel).left + 0.5),
+        );
+        expect(tester.takeException(), isNull);
+        await to(tester, PanelHeight.low);
+        final card = tester.getRect(_panel);
+        final figures = tester.getRect(strip);
+        // The whole width, unless the page is so short that the low card
+        // still reaches down over the figures.
+        if (scale == 1) expect(figures.width, whole);
+        expect(
+          card.bottom <= figures.top + 0.5 || figures.right <= card.left + 0.5,
+          isTrue,
+          reason: '$card over $figures',
+        );
+        await to(tester, PanelHeight.half);
+        expect(tester.getRect(strip).width, lessThan(whole));
+        await tester.tap(_pluginClose);
+        await settle(tester);
+        expect(tester.getRect(strip).width, whole);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    testWidgets('the_position_is_clear_of_find_route_$n', (tester) async {
+      await plugins();
+      api.fix = _fix;
+      api.placeButtonList = const [
+        PlaceButtonDto(plugin: _plugin, command: 'route', title: 'Find route'),
+      ];
+      await start(tester, size);
+      await addMark(tester, by: const Offset(0, -200));
+      await tapMark(tester);
+      expect(
+        tester.getRect(find.byType(PlaceButtons)).top -
+            tester.getRect(find.byKey(const Key('placePosition'))).bottom,
+        greaterThanOrEqualTo(sizes.gapSmall),
+      );
+    });
+
     for (final v in [_upright, _side]) {
       final where = v == _upright ? 'upright' : 'on_its_side';
       testWidgets('a_message_stays_in_use_${where}_$n', (tester) async {
@@ -1725,12 +1941,21 @@ void main() {
                 tester.getRect(_go).bottom,
                 lessThanOrEqualTo(v.height - 48 + 0.5),
               );
-              for (final f in [_go, _pluginClose, _handle]) {
+              for (final f in [_go, _pluginClose]) {
                 expect(
                   tester.getSize(f).shortestSide,
                   greaterThanOrEqualTo(sizes.tapFloor),
                 );
               }
+              expect(
+                v.height > v.width
+                    ? tester
+                              .getRect(find.byKey(const Key('pluginPanelName')))
+                              .bottom -
+                          tester.getRect(_handle).top
+                    : tester.getSize(_handle).width,
+                greaterThanOrEqualTo(sizes.tapFloor),
+              );
               expect(_mob, findsOneWidget);
               expect(tester.takeException(), isNull);
             }

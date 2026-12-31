@@ -81,9 +81,11 @@ zoom, and tap or hold as usual. A tap on the chart does not close the panel;
 
 The panel has three heights: low (the title and main button, with your
 instruments in view under it), half and full. Drag its handle or title, or
-tap the handle for the next height. With the phone upright, the time bar, when
-it shows, sits on top of a panel at half or full. With the phone on its side
-the panel is on the right and is either low or full.
+tap either of them for the next height. With the phone upright, the time bar,
+when it shows, sits on top of a panel at half or full. With the phone on its
+side the panel is on the right and is either low or open; open, the
+instruments are beside it (on a very small phone with a wide panel, partly
+under it). Turn the phone back and the panel has its height again.
 
 **Back** goes back a page in the panel, then closes it. On the bare chart it
 says `Press again to leave`.

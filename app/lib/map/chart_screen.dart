@@ -1806,6 +1806,36 @@ class _ChartScreenState extends State<ChartScreen> {
     return rider > 0 ? rider : _timeBarSlot;
   }
 
+  /// [figures] in the width a panel beside the chart leaves. A low panel
+  /// ends above them, so they have the whole width, unless the page is too
+  /// short for that.
+  Widget _besidePanel(Widget figures) => Builder(
+    builder: (context) {
+      final size = _panelSize;
+      final beside =
+          size != null &&
+          size.side &&
+          _panel.isOpen &&
+          MediaQuery.orientationOf(context) == Orientation.landscape &&
+          !isWide(context) &&
+          (_panel.height != PanelHeight.low || size.low >= size.page.height) &&
+          // A very wide panel on a small phone leaves no room for a number.
+          MediaQuery.sizeOf(context).width - size.width - size.safe.right >=
+              DhruvaSizes.of(context).stripBesideMin;
+      return Padding(
+        padding: EdgeInsets.only(
+          right: beside ? size.width + size.safe.right : 0,
+        ),
+        // The panel is between the figures and the system's bar.
+        child: MediaQuery.removePadding(
+          context: context,
+          removeRight: beside,
+          child: figures,
+        ),
+      );
+    },
+  );
+
   /// The panel over the live chart. It is over the chart and the figures,
   /// under the strips, and above the keyboard.
   Widget _panelLayer() => Builder(
@@ -3653,6 +3683,8 @@ class _ChartScreenState extends State<ChartScreen> {
                         style: Theme.of(sheet).textTheme.titleMedium,
                       ),
                     ),
+                    if (ChartPanelScope.maybeOf(sheet) != null)
+                      SizedBox(height: DhruvaSizes.of(sheet).gap),
                     PlaceButtons(
                       buttons: places,
                       onPress: (b) => unawaited(
@@ -6279,25 +6311,27 @@ class _ChartScreenState extends State<ChartScreen> {
                       height: MediaQuery.paddingOf(context).bottom,
                     ),
                   )
-                : Material(
-                    color: theme.scaffoldBackgroundColor,
-                    child: ValueListenableBuilder<bool>(
-                      valueListenable: widget.foldedListenable,
-                      builder: (context, folded, _) => _withBearings(
-                        (mode) => InstrumentStrip(
-                          fix: _fix,
-                          shown: _shown,
-                          follow: _follow,
-                          folded: folded,
-                          onFoldChanged: widget.onSetFolded,
-                          bearings: mode,
-                          cogMagDeg: _cogMag,
-                          variation: _var,
-                          model: _model,
-                          onPositionTap: _openPositionPanel,
-                          // With no position, a route's numbers are old ones too.
-                          old: _old || _fix == null,
-                          followLine: _followLine(),
+                : _besidePanel(
+                    Material(
+                      color: theme.scaffoldBackgroundColor,
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: widget.foldedListenable,
+                        builder: (context, folded, _) => _withBearings(
+                          (mode) => InstrumentStrip(
+                            fix: _fix,
+                            shown: _shown,
+                            follow: _follow,
+                            folded: folded,
+                            onFoldChanged: widget.onSetFolded,
+                            bearings: mode,
+                            cogMagDeg: _cogMag,
+                            variation: _var,
+                            model: _model,
+                            onPositionTap: _openPositionPanel,
+                            // With no position, a route's numbers are old ones too.
+                            old: _old || _fix == null,
+                            followLine: _followLine(),
+                          ),
                         ),
                       ),
                     ),
