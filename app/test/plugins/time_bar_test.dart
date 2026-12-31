@@ -463,7 +463,7 @@ void main() {
         Size(1000, 600),
         Size(640, 360),
       ]) {
-        testWidgets('edit_keeps_the_bar_and_stops_play '
+        testWidgets('edit_hides_the_bar_and_stops_play '
             '[${density.name} ${size.width.toInt()}x${size.height.toInt()}]', (
           tester,
         ) async {
@@ -497,11 +497,10 @@ void main() {
           await tester.pump(const Duration(seconds: 2));
           expect(api.chartTimeMs, at);
           expect(find.byIcon(Icons.pause), findsNothing);
-          // The bar still says not now, with Now, and the edit bar is
-          // whole on the screen with it.
-          expect(find.byKey(const Key('timeBar')), findsOneWidget);
+          // The bar is away; the edit bar says not now, and is whole on
+          // the screen.
+          expect(find.byKey(const Key('timeBar')), findsNothing);
           expect(find.textContaining('not now'), findsOneWidget);
-          expect(find.byKey(const Key('timeBarNow')), findsOneWidget);
           final screen = Offset.zero & size;
           for (final k in const ['doneButton', 'cancelEditButton']) {
             final r = tester.getRect(find.byKey(Key(k)));

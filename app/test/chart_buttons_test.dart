@@ -21,6 +21,7 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'fakes/test_view.dart';
 import 'plugin_ui_support.dart';
 import 'plugins/weather_support.dart' show stepsFrom;
+import 'plugins/weather_support.dart' as w;
 
 const _id = 'org.example.harbours';
 const _list = 'list';
@@ -401,6 +402,118 @@ void main() {
     });
   }
 
+  const restKey = Key('chartButtonsRest');
+  const low = Size(914, 411);
+
+  eachVariant('a low chart keeps the rest behind one small button', (
+    tester,
+    v,
+  ) async {
+    api.chartButtonList = [
+      button('what', [text('Wind')]),
+      button('where', [text('Harbours')]),
+      button('get', [text('Look out')], level: PluginLevelDto.warning),
+    ];
+    api.pluginNowMs = w.nowMs;
+    api.fieldLayerList = [w.windLayer(look: FieldLookDto.shading)];
+    api.fieldLegendBands = const [
+      FieldLegendBandDto(lo: 0, argb: 0xFF400000, ground: 0),
+      FieldLegendBandDto(lo: 5, argb: 0xFF800000, ground: 0),
+    ];
+    await start(tester, v, size: low);
+    expect(chip('what'), findsNothing);
+    expect(find.byKey(const Key('fieldScale')), findsNothing);
+    final rest = find.byKey(restKey);
+    expect(rest.hitTestable(), findsOneWidget);
+    expect(tester.getSize(rest).height, greaterThanOrEqualTo(v.floor));
+    expect(chip('get').hitTestable(), findsOneWidget);
+    expect(
+      find.descendant(of: rest, matching: find.text('Wind')),
+      findsOneWidget,
+    );
+    expect(
+      find.descendant(of: rest, matching: find.byIcon(Icons.expand_less)),
+      findsOneWidget,
+    );
+    await tester.tap(rest);
+    await tester.pumpAndSettle();
+    final sheet = find.byType(BottomSheet);
+    final key = find.descendant(
+      of: sheet,
+      matching: find.byKey(const Key('fieldScale')),
+    );
+    expect(key, findsOneWidget);
+    expect(chip('where'), findsOneWidget);
+    expect(
+      tester.getRect(key).bottom,
+      lessThanOrEqualTo(tester.getRect(chip('what')).top),
+    );
+    await tester.tap(chip('what'));
+    await tester.pumpAndSettle();
+    expect(sheet, findsNothing);
+    expect(api.pressedChartButtons, [(_id, 'what')]);
+    expect(tester.takeException(), isNull);
+  });
+
+  eachVariant('with only a colour key the small button says Colours', (
+    tester,
+    v,
+  ) async {
+    api.pluginNowMs = w.nowMs;
+    api.fieldLayerList = [w.windLayer(look: FieldLookDto.shading)];
+    api.fieldLegendBands = const [
+      FieldLegendBandDto(lo: 0, argb: 0xFF400000, ground: 0),
+      FieldLegendBandDto(lo: 5, argb: 0xFF800000, ground: 0),
+    ];
+    await start(tester, v, size: low);
+    final rest = find.byKey(restKey);
+    expect(
+      find.descendant(of: rest, matching: find.text('Colours')),
+      findsOneWidget,
+    );
+    await tester.tap(rest);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('fieldScale')), findsOneWidget);
+    expect(find.text('Colours'), findsWidgets);
+  });
+
+  eachVariant('no small button with nothing hidden', (tester, v) async {
+    api.chartButtonList = [
+      button('get', [text('Look out')], level: PluginLevelDto.warning),
+    ];
+    await start(tester, v, size: low);
+    expect(find.byKey(restKey), findsNothing);
+  });
+
+  eachVariant('no small button for what is not drawn in view', (
+    tester,
+    v,
+  ) async {
+    api.chartButtonList = [
+      button('what', [text('Wind')]),
+    ];
+    api.drawnByPlugin[_id] = const [
+      GeoBoxDto(south: -80, west: 100, north: -79, east: 101),
+    ];
+    await start(tester, v, size: low);
+    expect(find.byKey(restKey), findsNothing);
+  });
+
+  eachVariant('a chart too low for one button shows no small one', (
+    tester,
+    v,
+  ) async {
+    api.chartButtonList = [
+      button('what', [text('Wind')]),
+    ];
+    await start(tester, v, size: const Size(640, 100));
+    expect(
+      tester.getSize(find.byType(FlutterMap)).height,
+      lessThan(v.floor + 8),
+    );
+    expect(find.byKey(restKey), findsNothing);
+  });
+
   eachVariant('more warnings than the chart is high for scroll, and do not '
       'overflow', (tester, v) async {
     api.chartButtonList = [
@@ -470,6 +583,31 @@ void main() {
     expect(chip('list'), findsNothing);
   });
 
+  void expectSolidSheet(WidgetTester tester, Finder sheet) {
+    final material = tester.widget<Material>(
+      find.descendant(of: sheet, matching: find.byType(Material)).first,
+    );
+    expect(material.color!.a, 1, reason: 'the chart shows through');
+    expect(
+      (material.shape! as RoundedRectangleBorder).borderRadius,
+      const BorderRadius.vertical(top: Radius.circular(28)),
+    );
+    expect(material.clipBehavior, Clip.antiAlias);
+  }
+
+  eachVariant('the short sheet is solid, with a rounded top', (
+    tester,
+    v,
+  ) async {
+    api.chartButtonList = [
+      button('list', [text('3 harbours')], opens: _list),
+    ];
+    await start(tester, v);
+    await tester.tap(chip('list'));
+    await settle(tester);
+    expectSolidSheet(tester, find.byKey(const Key('shortSheet')));
+  });
+
   eachVariant('the short sheet carries MOB and closes again', (
     tester,
     v,
@@ -485,6 +623,41 @@ void main() {
     await settle(tester);
     expect(find.byKey(const Key('shortSheet')), findsNothing);
     expect(chip('list'), findsOneWidget);
+  });
+
+  eachVariant('Back goes one page back in the short sheet, then closes it', (
+    tester,
+    v,
+  ) async {
+    api.chartButtonList = [
+      button('list', [text('3 harbours')], opens: _list),
+    ];
+    await start(tester, v);
+    api.panels[(_id, _list)] = node(
+      'root',
+      UiKindDto.column,
+      children: [
+        const UiNodeDto(
+          id: 'back',
+          kind: UiKindDto.button,
+          label: '‹ Harbours',
+          children: [],
+          facts: [],
+          columns: [],
+          rows: [],
+          options: [],
+          cells: [],
+          hints: [UiHintDto(name: 'nav', value: 'back')],
+          pickRows: [],
+        ),
+      ],
+    );
+    await tester.tap(chip('list'));
+    await settle(tester);
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(api.uiActions.map((a) => a.node), ['back']);
+    expect(find.byKey(const Key('shortSheet')), findsOneWidget);
   });
 
   eachVariant('an alarm closes a panel opened from a button', (

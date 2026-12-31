@@ -259,6 +259,23 @@ class ChartTimeController extends ChangeNotifier {
   }
 }
 
+/// What the bar says of the chart time.
+String chartTimeText(ChartTimeDto time, PanelUnits units) => time.isNow
+    ? '${dayTime(time.utcMs, units)}  now'
+    : 'Showing ${dayTime(time.utcMs, units)}, not now';
+
+/// The words for data that has ended (for example, "Buoys: no wind data
+/// after Fri 12:00"), so that an empty chart is never read as calm.
+String fieldGapText(FieldGapDto g, PanelUnits units) {
+  final what = {
+    for (final q in g.quantities)
+      if (quantityName(q).isNotEmpty) quantityName(q).toLowerCase(),
+  };
+  return '${g.pluginName}: no ${what.isEmpty ? '' : '${what.join(' or ')} '}'
+      'data ${g.before ? 'before' : 'after'} '
+      '${dayTime(g.edgeMs.toInt(), units)}';
+}
+
 /// Where the slider's line is, as a part of its height, with the day names
 /// under it.
 const _trackAt = 0.36;
@@ -301,18 +318,10 @@ class _TimeBarBody extends StatelessWidget {
   final PanelUnits units;
   final VoidCallback? Function(String plugin)? onGap;
 
-  /// The line that says the data has ended (for example, "Buoys: no wind
-  /// data after Fri 12:00"), so that an empty chart is never read as calm.
+  /// The line that says the data has ended.
   Widget _gapLine(BuildContext context, FieldGapDto g, Color caution) {
     final sizes = DhruvaSizes.of(context);
-    final what = {
-      for (final q in g.quantities)
-        if (quantityName(q).isNotEmpty) quantityName(q).toLowerCase(),
-    };
-    final words =
-        '${g.pluginName}: no ${what.isEmpty ? '' : '${what.join(' or ')} '}'
-        'data ${g.before ? 'before' : 'after'} '
-        '${dayTime(g.edgeMs.toInt(), units)}';
+    final words = fieldGapText(g, units);
     final tap = onGap?.call(g.plugin);
     return InkWell(
       key: Key('fieldGap_${g.plugin}'),
@@ -359,9 +368,7 @@ class _TimeBarBody extends StatelessWidget {
     final rowHeight = level
         ? sizes.timeBarButton * (1.5 - _trackAt)
         : sizes.timeBarButton;
-    final text = isNow
-        ? '${dayTime(c.time.utcMs, units)}  now'
-        : 'Showing ${dayTime(c.time.utcMs, units)}, not now';
+    final text = chartTimeText(c.time, units);
     final line = theme.textTheme.titleMedium;
     return Material(
       key: const Key('timeBar'),

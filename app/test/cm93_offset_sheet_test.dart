@@ -542,7 +542,9 @@ void main() {
           expect(find.byType(PolylineLayer), findsNothing);
           expect(calls, isNot(contains('SystemNavigator.pop')));
           expect(api.cm93OffsetCalls, isEmpty);
-          // A second Back, with nothing open, leaves the app as before.
+          // With nothing open, two more Backs leave the app.
+          await tester.binding.handlePopRoute();
+          await tester.pump();
           await tester.binding.handlePopRoute();
           await tester.pump();
           expect(calls, contains('SystemNavigator.pop'));
