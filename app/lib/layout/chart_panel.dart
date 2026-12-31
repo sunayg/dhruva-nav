@@ -254,9 +254,17 @@ class ChartPanel extends StatefulWidget {
     required this.controller,
     required this.bars,
     required this.onSize,
+    this.rider,
+    this.riderFoot = 0,
   });
 
   final ChartPanelController controller;
+
+  /// What must stay in use whatever the panel's height: on its top edge from
+  /// half up, else [riderFoot] above the foot of the page, left of a panel
+  /// beside the chart.
+  final Widget? rider;
+  final double riderFoot;
 
   /// The height of the time bar and the figures at the foot of the page,
   /// which stay in view under a low panel.
@@ -282,6 +290,8 @@ class _ChartPanelState extends State<ChartPanel> {
 
   /// How far the finger has gone up, also past where the panel can go.
   double _moved = 0;
+
+  double _riderHeight = 0;
 
   /// The page as last laid out.
   Size? _page;
@@ -339,6 +349,7 @@ class _ChartPanelState extends State<ChartPanel> {
       content: content,
       sizes: sizes,
       side: side,
+      rider: widget.rider == null ? 0 : _riderHeight,
     );
     final state = _panel.height;
     final target =
@@ -363,6 +374,20 @@ class _ChartPanelState extends State<ChartPanel> {
         final rect = _rect(size, _shown, chrome, low);
         return Stack(
           children: [
+            if (widget.rider case final rider?)
+              Positioned(
+                left: 0,
+                right: size.side ? page.width - rect.left : 0,
+                bottom: size.side || low
+                    ? math.max(0, widget.riderFoot)
+                    : page.height - rect.top,
+                child: _Measure(
+                  onHeight: (h) {
+                    if (mounted) setState(() => _riderHeight = h);
+                  },
+                  child: rider,
+                ),
+              ),
             Positioned.fromRect(
               rect: rect,
               child: _surface(context, top, size, rect, chrome, low),

@@ -15,6 +15,7 @@ import 'package:dhruva/layout/places.dart';
 import 'package:dhruva/map/chart_sheet.dart';
 import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
 import 'package:dhruva/plugins/panel_view.dart';
+import 'package:dhruva/plugins/time_bar.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
@@ -31,6 +32,7 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'fakes/test_view.dart';
 import 'plugin_ui_support.dart' show installInto, offerOf;
+import 'plugins/weather_support.dart' as w;
 
 const _upright = Size(411, 731);
 const _side = Size(731, 411);
@@ -66,6 +68,7 @@ final _pluginView = find.descendant(
   of: _panel,
   matching: find.byType(PluginPanelView),
 );
+final _mapButton = find.byKey(const Key('menuButton')).hitTestable();
 final _summary = find.byKey(const Key('pluginPanelSummary'));
 final _pluginClose = find.byKey(const Key('pluginPanelClose'));
 final _go = find.byKey(const Key('panelButton_go'));
@@ -1001,6 +1004,92 @@ void main() {
         },
       );
     }
+
+    final bar = find.byKey(const Key('timeBar'));
+
+    void forecast() {
+      api.pluginNowMs = w.nowMs;
+      api.fieldLayerList = [w.windLayer()];
+    }
+
+    testWidgets('time_bar_rides_$n', (tester) async {
+      await plugins();
+      forecast();
+      await start(tester, size);
+      final under = tester.getRect(bar);
+      final before = view();
+      await openPlugin(tester);
+      Rect panelRect() => tester.getRect(_panel);
+      void onTop() {
+        expect(bar.hitTestable(), findsOneWidget);
+        expect(tester.getRect(bar).bottom, moreOrLessEquals(panelRect().top));
+        expect(tester.getRect(bar).width, _upright.width);
+      }
+
+      onTop();
+      expect(view(), before);
+      final shown = tester.widget<Text>(find.byKey(const Key('timeBarText')));
+      await tester.tap(find.byKey(const Key('timeBarNext')));
+      await settle(tester);
+      final next = tester.widget<Text>(find.byKey(const Key('timeBarText')));
+      expect(next.data, isNot(shown.data));
+      final slider = tester.getRect(find.byKey(const Key('timeSlider')));
+      await tester.tapAt(Offset(slider.right - 4, slider.center.dy));
+      await settle(tester);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('timeBarText'))).data,
+        isNot(next.data),
+      );
+      // It follows the panel under the finger.
+      final drag = await tester.startGesture(tester.getCenter(_handle));
+      await drag.moveBy(const Offset(0, -40));
+      await drag.moveBy(const Offset(0, -40));
+      await tester.pump();
+      onTop();
+      await drag.up();
+      await settle(tester);
+      await to(tester, PanelHeight.full);
+      onTop();
+      // Under the strips' room, never on them or on the panel's header.
+      expect(tester.getRect(bar).top, greaterThanOrEqualTo(-0.5));
+      await to(tester, PanelHeight.low);
+      expect(tester.getRect(bar).bottom, moreOrLessEquals(under.bottom));
+      expect(
+        panelRect().bottom,
+        lessThanOrEqualTo(tester.getRect(bar).top + 0.5),
+      );
+      // Buttons stay clear of it.
+      await to(tester, PanelHeight.half);
+      expect(
+        tester.getRect(_mapButton).bottom,
+        lessThanOrEqualTo(tester.getRect(bar).top + 0.5),
+      );
+      await tester.tap(find.byKey(const Key('timeBarNow')));
+      await settle(tester);
+      await tester.tap(_pluginClose);
+      await settle(tester);
+      expect(tester.getRect(bar), under);
+      expect(view().$3, before.$3);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('time_bar_on_its_side_$n', (tester) async {
+      await plugins();
+      forecast();
+      await start(tester, size, view: _side);
+      final under = tester.getRect(bar);
+      final before = view();
+      await openPlugin(tester);
+      for (final h in PanelHeight.values) {
+        await to(tester, h);
+        final at = tester.getRect(bar);
+        expect(bar.hitTestable(), findsOneWidget);
+        expect(at.bottom, moreOrLessEquals(under.bottom));
+        expect(at.right, lessThanOrEqualTo(tester.getRect(_panel).left + 0.5));
+        expect(view(), before);
+      }
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('one_mob_under_a_dialog_$n', (tester) async {
       await plugins();

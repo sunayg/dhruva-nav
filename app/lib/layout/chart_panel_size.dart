@@ -31,6 +31,7 @@ class ChartPanelSize {
     required this.full,
     required this.page,
     required this.safe,
+    this.rider = 0,
   });
 
   /// [page]: the chart page without the strips. [safe]: system bars and
@@ -46,8 +47,11 @@ class ChartPanelSize {
     double? content,
     required DhruvaSizes sizes,
     bool? side,
+    double rider = 0,
   }) {
     side ??= page.width > page.height;
+    // Beside the chart nothing rides on the panel.
+    final over = side ? 0.0 : rider;
     final low = math.min(chrome + bars + safe.bottom, page.height);
     final natural = content == null
         ? double.infinity
@@ -55,10 +59,12 @@ class ChartPanelSize {
     double upTo(double most, double least) =>
         math.max(least, math.min(natural, most));
     // Beside the chart there is no half: the chart has its own side.
-    final half = side ? page.height : upTo(page.height / 2, low);
+    final half = side
+        ? page.height
+        : upTo(math.min(page.height / 2, page.height - over), low);
     final full = side
         ? page.height
-        : upTo(page.height - sizes.chartPanelTopGap, half);
+        : upTo(page.height - math.max(sizes.chartPanelTopGap, over), half);
     final room = math.max(0.0, page.width - safe.left - safe.right);
     final beside = page.width - safe.right;
     return ChartPanelSize(
@@ -74,6 +80,7 @@ class ChartPanelSize {
       full: full,
       page: page,
       safe: safe,
+      rider: rider,
     );
   }
 
@@ -85,6 +92,10 @@ class ChartPanelSize {
   final double full;
   final Size page;
   final EdgeInsets safe;
+
+  /// The height of what rides on the panel's top edge from half up: the
+  /// time bar.
+  final double rider;
 
   double heightOf(PanelHeight h) => switch (h) {
     PanelHeight.low => low,
@@ -125,7 +136,10 @@ class ChartPanelSize {
           0,
           0,
           page.width,
-          math.max(0.0, page.height - heightOf(h)),
+          math.max(
+            0.0,
+            page.height - heightOf(h) - (h == PanelHeight.low ? 0 : rider),
+          ),
         );
 
   @override
@@ -137,8 +151,10 @@ class ChartPanelSize {
       other.half == half &&
       other.full == full &&
       other.page == page &&
-      other.safe == safe;
+      other.safe == safe &&
+      other.rider == rider;
 
   @override
-  int get hashCode => Object.hash(side, width, low, half, full, page, safe);
+  int get hashCode =>
+      Object.hash(side, width, low, half, full, page, safe, rider);
 }

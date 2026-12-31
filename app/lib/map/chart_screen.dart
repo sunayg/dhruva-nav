@@ -568,6 +568,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The time bar's height and the chart's size, as last laid out, to place
   /// a message.
   double _timeBarHeight = 0;
+
+  /// The time bar's height while it was last under the chart: its place is
+  /// kept while it rides on the panel, so that the map keeps its size.
+  double _timeBarSlot = 0;
   Size? _chartSize;
 
   /// How much shorter the chart is while placing than it was before.
@@ -1515,6 +1519,29 @@ class _ChartScreenState extends State<ChartScreen> {
   void _noteBars() =>
       _panelBars.value = _instrumentsHeight + _timeBarHeight + _barsHeight;
 
+  /// The time bar is on the panel's layer: a panel over a narrow chart would
+  /// lie on it.
+  bool get _timeBarRides => _panel.isOpen && !isWide(context);
+
+  Widget? _timeBar({Key? key}) => _viewArea != null && _timeBarAside
+      ? null
+      : TimeBar(
+          key: key,
+          controller: _chartTime,
+          units: PanelUnits.fromPrefs(_tidePrefs.value),
+          onGap: _openPanelOf,
+        );
+
+  double get _timeBarPlace {
+    if (!_chartTime.visible || (_viewArea != null && _timeBarAside)) return 0;
+    final size = _panelSize;
+    final rider = size?.rider ?? 0;
+    // Beside the panel it is narrower, and may be taller than under the
+    // chart.
+    if (size != null && size.side && _timeBarSlot > 0) return _timeBarSlot;
+    return rider > 0 ? rider : _timeBarSlot;
+  }
+
   /// The panel over the live chart. It is over the chart and the figures,
   /// under the strips, and above the keyboard.
   Widget _panelLayer() => Builder(
@@ -1531,6 +1558,15 @@ class _ChartScreenState extends State<ChartScreen> {
                 controller: _panel,
                 bars: math.max(0, bars - safe - keyboard),
                 onSize: _panelSized,
+                rider: !_timeBarRides
+                    ? null
+                    : ListenableBuilder(
+                        listenable: Listenable.merge([_tidePrefs, _chartTime]),
+                        builder: (context, _) =>
+                            _timeBar(key: _timeBarKey) ??
+                            const SizedBox.shrink(),
+                      ),
+                riderFoot: _instrumentsHeight + _barsHeight - keyboard,
               ),
             ],
           ),
@@ -4740,9 +4776,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final camera = _map.camera;
     // The time bar is about to give the chart its room back.
     _chartTime.stopPlay();
-    final bar = _timeBarAside
-        ? _timeBarKey.currentContext?.size?.height ?? 0
-        : 0.0;
+    final bar = _timeBarAside ? _timeBarHeight : 0.0;
     final chart = Size(
       camera.nonRotatedSize.width,
       camera.nonRotatedSize.height + bar,
@@ -6375,19 +6409,15 @@ class _ChartScreenState extends State<ChartScreen> {
                     measure: (box) => box.size.height,
                     onMeasured: (h) {
                       _timeBarHeight = h;
+                      if (!_timeBarRides) _timeBarSlot = h;
                       _noteBars();
                     },
                     child: ListenableBuilder(
                       listenable: Listenable.merge([_tidePrefs, _chartTime]),
-                      builder: (context, _) =>
-                          _viewArea != null && _timeBarAside
-                          ? const SizedBox.shrink()
-                          : TimeBar(
-                              key: _timeBarKey,
-                              controller: _chartTime,
-                              units: PanelUnits.fromPrefs(_tidePrefs.value),
-                              onGap: _openPanelOf,
-                            ),
+                      builder: (context, _) => _timeBarRides
+                          ? SizedBox(height: _timeBarPlace)
+                          : _timeBar(key: _timeBarKey) ??
+                                const SizedBox.shrink(),
                     ),
                   ),
                   // The panel for placing takes the chart: these wait.
@@ -7347,7 +7377,6 @@ class _ViewArea {
   final ViewAreaController controller;
 }
 
-/// Says when its child has left the screen.
 class _PlacePick {
   _PlacePick(this.plugin, this.panel, this.node, this.label, this.reopen);
 
