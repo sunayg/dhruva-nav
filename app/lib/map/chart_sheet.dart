@@ -9,6 +9,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/sidebar.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
 import 'chart_card.dart' show allHiddenText;
@@ -45,6 +46,8 @@ Future<String?> showChartSheet(
     bodyScrolls: true,
     context: context,
     isScrollControlled: true,
+    // Not dimmed, as Chart settings: a switch shows on the chart.
+    barrierColor: const Color(0x00000000),
     constraints: BoxConstraints(
       maxHeight: MediaQuery.sizeOf(context).height * 0.5,
     ),
@@ -108,6 +111,17 @@ class _ChartsPanelState extends State<ChartsPanel> {
   /// Bumped by every read; an older answer that comes late is dropped.
   int _underGen = 0;
 
+  /// Switches tapped and not yet saved: path to (on, which tap).
+  final _pending = <String, (bool, int)>{};
+  int _tap = 0;
+
+  /// The last state each chart had while on, to show it again at once.
+  final _onState = <String, ChartHereStateDto>{};
+
+  /// The saves, one after the other, so that the last tap wins.
+  Future<void> _saves = Future.value();
+  bool _saveFailed = false;
+
   /// The folder whose charts are shown, or null for the folder list.
   String? _folder;
 
@@ -168,6 +182,9 @@ class _ChartsPanelState extends State<ChartsPanel> {
         api.chartsHere(lat, lon, b.south, b.west, b.north, b.east, z),
       );
       _totals ??= _countCharts();
+      for (final c in _folders.values.expand((f) => f)) {
+        if (c.state != ChartHereStateDto.off) _onState[c.info.path] = c.state;
+      }
     } on BridgeError {
       return; // Keep what is shown.
     }
@@ -206,23 +223,58 @@ class _ChartsPanelState extends State<ChartsPanel> {
     return n;
   }
 
-  /// Not on the UI isolate: an overlay pack's switch is saved.
-  Future<void> _toggle(String path, bool on) async {
-    try {
-      await widget.api.setChartOn(path, on);
-    } on BridgeError {
-      // Show what the engine has.
-    }
-    if (mounted) setState(_read);
+  /// The switches and their rows move at once; the save follows (not on the
+  /// UI isolate). A failed save puts them back and says so.
+  Future<void> _switch(
+    Iterable<String> paths,
+    bool on,
+    Future<void> Function() save,
+  ) async {
+    final tap = ++_tap;
+    setState(() {
+      _saveFailed = false;
+      for (final p in paths) {
+        _pending[p] = (on, tap);
+      }
+    });
+    var failed = false;
+    await (_saves = _saves.then((_) async {
+      try {
+        await save();
+      } on BridgeError catch (e) {
+        debugPrint('Could not save a chart switch: $e');
+        failed = true;
+      }
+    }));
+    if (!mounted) return;
+    setState(() {
+      _pending.removeWhere((_, v) => v.$2 == tap);
+      if (failed) _saveFailed = true;
+      _read();
+    });
   }
 
-  Future<void> _toggleFolder(String folder, bool on) async {
-    try {
-      await widget.api.setFolderOn(folder, on);
-    } on BridgeError {
-      // Show what the engine has.
+  /// [_folders] as the switches were last tapped.
+  Map<String, List<ChartHereDto>> _asTapped() {
+    if (_pending.isEmpty) return _folders;
+    ChartHereDto tapped(ChartHereDto c) {
+      final on = _pending[c.info.path]?.$1;
+      if (on == null || on == (c.state != ChartHereStateDto.off)) return c;
+      return ChartHereDto(
+        info: c.info,
+        state: on
+            ? _onState[c.info.path] ?? ChartHereStateDto.on_
+            : ChartHereStateDto.off,
+        folder: c.folder,
+        folderName: c.folderName,
+        onTop: c.onTop,
+        place: c.place,
+      );
     }
-    if (mounted) setState(_read);
+
+    return {
+      for (final e in _folders.entries) e.key: e.value.map(tapped).toList(),
+    };
   }
 
   void _open(String? folder) {
@@ -233,7 +285,19 @@ class _ChartsPanelState extends State<ChartsPanel> {
   String _nameOf(String folder) =>
       _folders[folder]?.first.folderName ?? widget.api.chartFolderName(folder);
 
-  Widget _folderRow(String folder, List<ChartHereDto> charts) {
+  /// The rows' left edge: in the sidebar, the header's.
+  double _inset(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return SidebarScope.maybeOf(context) == null
+        ? sizes.gap
+        : sizes.pagePad + 8;
+  }
+
+  Widget _folderRow(
+    BuildContext context,
+    String folder,
+    List<ChartHereDto> charts,
+  ) {
     final total = math.max(_totals?[folder] ?? 0, charts.length);
     final on = charts.any((c) => c.state != ChartHereStateDto.off);
     return ChartSwitchRow(
@@ -243,7 +307,12 @@ class _ChartsPanelState extends State<ChartsPanel> {
       value: on,
       switchKey: Key('folderSwitch_$folder'),
       // On with some hidden: a tap hides them all.
-      onChanged: (v) => _toggleFolder(folder, v),
+      onChanged: (v) => _switch(
+        charts.map((c) => c.info.path),
+        v,
+        () => widget.api.setFolderOn(folder, v),
+      ),
+      inset: _inset(context),
       onOpen: total > 1 ? () => _open(folder) : null,
     );
   }
@@ -255,12 +324,19 @@ class _ChartsPanelState extends State<ChartsPanel> {
       names[c.info.name] = (names[c.info.name] ?? 0) + 1;
     }
     return [
-      (context) => ListTile(
-        key: const Key('folderBack'),
-        leading: const Icon(Icons.arrow_back, semanticLabel: 'Back'),
-        title: Text(charts.first.folderName),
-        onTap: () => _open(null),
-      ),
+      // In the sidebar its ‹ goes back here: one arrow only.
+      (context) => SidebarScope.maybeOf(context) == null
+          ? ListTile(
+              key: const Key('folderBack'),
+              leading: const Icon(Icons.arrow_back, semanticLabel: 'Back'),
+              title: Text(charts.first.folderName),
+              onTap: () => _open(null),
+            )
+          : ListTile(
+              key: const Key('folderName'),
+              contentPadding: EdgeInsets.symmetric(horizontal: _inset(context)),
+              title: Text(charts.first.folderName),
+            ),
       for (final c in charts)
         (context) => ChartSwitchRow(
           key: Key('chartRow_${c.info.path}'),
@@ -273,7 +349,12 @@ class _ChartsPanelState extends State<ChartsPanel> {
           ),
           value: c.state != ChartHereStateDto.off,
           switchKey: Key('chartSwitch_${c.info.path}'),
-          onChanged: (on) => _toggle(c.info.path, on),
+          onChanged: (on) => _switch(
+            [c.info.path],
+            on,
+            () => widget.api.setChartOn(c.info.path, on),
+          ),
+          inset: _inset(context),
         ),
     ];
   }
@@ -284,7 +365,9 @@ class _ChartsPanelState extends State<ChartsPanel> {
     final theme = Theme.of(context);
     return Padding(
       key: const Key('noChartsHere'),
-      padding: EdgeInsets.all(sizes.gapLarge),
+      padding: EdgeInsets.all(sizes.gapLarge).copyWith(
+        left: SidebarScope.maybeOf(context) == null ? null : _inset(context),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -308,19 +391,19 @@ class _ChartsPanelState extends State<ChartsPanel> {
     );
   }
 
-  Widget _allHidden(BuildContext context) {
+  Widget _warning(BuildContext context, Key key, String words) {
     final sizes = DhruvaSizes.of(context);
     final colour = Theme.of(context).extension<DhruvaColors>()!.warning;
     return Padding(
-      key: const Key('allHidden'),
-      padding: EdgeInsets.all(sizes.gap),
+      key: key,
+      padding: EdgeInsets.all(sizes.gap).copyWith(left: _inset(context)),
       child: Row(
         children: [
           Icon(Icons.warning_amber, color: colour),
           SizedBox(width: sizes.gapSmall),
           Expanded(
             child: Text(
-              allHiddenText,
+              words,
               style: TextStyle(color: colour, fontWeight: FontWeight.w600),
             ),
           ),
@@ -332,12 +415,13 @@ class _ChartsPanelState extends State<ChartsPanel> {
   @override
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
-    final open = _folder == null ? null : _folders[_folder];
+    final folders = _asTapped();
+    final open = _folder == null ? null : folders[_folder];
     final List<Widget Function(BuildContext)> rows;
     if (open != null) {
       rows = _folderRows(open);
     } else {
-      final list = _folders.entries.toList();
+      final list = folders.entries.toList();
       final allHidden =
           list.isNotEmpty &&
           list.every(
@@ -345,24 +429,48 @@ class _ChartsPanelState extends State<ChartsPanel> {
           );
       rows = [
         if (list.isEmpty) _noCharts,
-        if (allHidden) _allHidden,
-        for (final e in list) (_) => _folderRow(e.key, e.value),
+        if (allHidden)
+          (c) => _warning(c, const Key('allHidden'), allHiddenText),
+        for (final e in list) (c) => _folderRow(c, e.key, e.value),
       ];
     }
-    return SafeArea(
-      child: ListTileTheme(
-        // The theme's row text and colours, at the sheet's row height.
-        data: ListTileTheme.of(context).copyWith(minTileHeight: sizes.sheetRow),
-        child: CustomScrollView(
-          key: const Key('groupSheet'),
-          controller: _scroll,
-          shrinkWrap: true,
-          slivers: [
-            SliverList.builder(
-              itemCount: rows.length,
-              itemBuilder: (context, i) => rows[i](context),
-            ),
-          ],
+    return PopScope(
+      // In the sidebar, ‹ and Esc leave an opened folder first.
+      canPop: open == null || SidebarScope.maybeOf(context) == null,
+      onPopInvokedWithResult: (done, _) {
+        if (!done) _open(null);
+      },
+      child: SafeArea(
+        child: ListTileTheme(
+          // The theme's row text and colours, at the sheet's row height.
+          data: ListTileTheme.of(context)
+              .copyWith(minTileHeight: sizes.sheetRow),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Above the list, so it is seen however far it is scrolled.
+              if (_saveFailed)
+                _warning(
+                  context,
+                  const Key('saveFailed'),
+                  'Could not save. Nothing changed.',
+                ),
+              Flexible(
+                child: CustomScrollView(
+                  key: const Key('groupSheet'),
+                  controller: _scroll,
+                  shrinkWrap: true,
+                  slivers: [
+                    SliverList.builder(
+                      itemCount: rows.length,
+                      itemBuilder: (context, i) => rows[i](context),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

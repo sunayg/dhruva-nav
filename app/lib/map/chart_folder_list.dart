@@ -95,6 +95,7 @@ class ChartSwitchRow extends StatelessWidget {
     required this.switchKey,
     required this.onChanged,
     this.onOpen,
+    this.inset,
   });
 
   final String name;
@@ -103,6 +104,9 @@ class ChartSwitchRow extends StatelessWidget {
   final Key switchKey;
   final ValueChanged<bool> onChanged;
   final VoidCallback? onOpen;
+
+  /// The words' left padding; null: the sheet's.
+  final double? inset;
 
   @override
   Widget build(BuildContext context) {
@@ -113,7 +117,7 @@ class ChartSwitchRow extends StatelessWidget {
       constraints: BoxConstraints(minHeight: sizes.sheetRow),
       child: Padding(
         padding: EdgeInsets.fromLTRB(
-          sizes.gap,
+          inset ?? sizes.gap,
           sizes.gapSmall,
           0,
           sizes.gapSmall,

@@ -31,11 +31,19 @@ class _Api extends FakeEngineApi {
   /// When set, [chartsUnder] waits for these, one per call.
   List<Completer<Map<String, String>>>? gates;
 
+  /// When set, a switch's save waits for it.
+  Completer<void>? saveGate;
+
   @override
-  Future<void> setFolderOn(String folder, bool on) {
+  Future<void> setFolderOn(String folder, bool on) async {
+    await saveGate?.future;
+    if (failFolder case final e?) {
+      failFolder = null;
+      throw e;
+    }
     final paths = base.where((c) => c.folder == folder).map((c) => c.info.path);
     on ? switchedOff.removeAll(paths) : switchedOff.addAll(paths);
-    return super.setFolderOn(folder, on);
+    await super.setFolderOn(folder, on);
   }
 
   @override
@@ -246,6 +254,51 @@ void main() {
       lessThan(tester.getTopLeft(row('/c/sea')).dy),
     );
   });
+
+  for (final density in UiDensity.values) {
+    testWidgets('a switch and its line move before the save ${density.name}', (
+      tester,
+    ) async {
+      api.switchedOff.add('/c/harbour/a.kap');
+      await pumpPanel(tester, density: density);
+      bool value() => tester.widget<Switch>(sw('/c/harbour')).value;
+      expect(says(row('/c/harbour'), '2 charts, 1 hidden'), findsOneWidget);
+      api.saveGate = Completer();
+      await tester.tap(sw('/c/harbour'));
+      await tester.pump();
+      expect(api.folderCalls, isEmpty, reason: 'not saved yet');
+      expect(value(), isFalse);
+      expect(says(row('/c/harbour'), '2 charts'), findsOneWidget);
+      // A second tap before the save is done: the last one wins.
+      await tester.tap(sw('/c/harbour'));
+      await tester.pump();
+      expect(value(), isTrue);
+      api.saveGate!.complete();
+      await tester.pumpAndSettle();
+      expect(api.folderCalls, [('/c/harbour', false), ('/c/harbour', true)]);
+      expect(value(), isTrue);
+      expect(find.byKey(const Key('saveFailed')), findsNothing);
+    });
+
+    testWidgets('a failed save puts the switch back and says so '
+        '${density.name}', (tester) async {
+      await pumpPanel(tester, density: density);
+      bool value() => tester.widget<Switch>(sw('/c/harbour')).value;
+      api
+        ..saveGate = Completer()
+        ..failFolder = const BridgeError(
+          kind: BridgeErrorKind.store,
+          message: 'disk full',
+        );
+      await tester.tap(sw('/c/harbour'));
+      await tester.pump();
+      expect(value(), isFalse);
+      api.saveGate!.complete();
+      await tester.pumpAndSettle();
+      expect(value(), isTrue);
+      expect(find.text('Could not save. Nothing changed.'), findsOneWidget);
+    });
+  }
 
   testWidgets('zoom in and under, in order, for drawn charts only', (
     tester,
@@ -599,6 +652,54 @@ void main() {
         expect(find.byKey(const Key('groupSheet')), findsOneWidget);
       });
     }
+  }
+
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    testWidgets('the sheet does not dim the chart ${ui.name}', (tester) async {
+      await pumpApp(tester, ui);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('groupSheet')), findsOneWidget);
+      for (final b in tester.widgetList<ModalBarrier>(
+        find.byType(ModalBarrier),
+      )) {
+        expect(b.color?.a ?? 0, 0);
+      }
+      expect(
+        find.byType(AnimatedModalBarrier),
+        findsNothing,
+        reason: 'a colour would fade in',
+      );
+    });
+
+    testWidgets('wide: an opened folder has one back arrow ${ui.name}', (
+      tester,
+    ) async {
+      await pumpApp(tester, ui, size: const Size(1280, 800));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('menuPlace_charts')));
+      await tester.pumpAndSettle();
+      // Rows start where the header's arrow does.
+      final back = find.byKey(const Key('backButton'));
+      final arrow = tester.getTopLeft(
+        find.descendant(of: back, matching: find.byType(Icon)),
+      );
+      final words = tester.getTopLeft(says(row('/c/harbour'), '2 charts'));
+      expect(words.dx, moreOrLessEquals(arrow.dx, epsilon: 4));
+      await tester.tap(row('/c/harbour'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.arrow_back), findsNothing);
+      expect(find.byKey(const Key('folderName')), findsOneWidget);
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(row('/c/harbour'), findsOneWidget);
+      expect(find.text('Charts on screen'), findsOneWidget);
+      // Once more: back to the menu.
+      await tester.tap(back);
+      await tester.pumpAndSettle();
+      expect(find.text('Charts on screen'), findsNothing);
+    });
   }
 
   testWidgets('night: the card has no white', (tester) async {
