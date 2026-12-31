@@ -2098,7 +2098,9 @@ class _ChartScreenState extends State<ChartScreen> {
               }),
               child: Material(
                 key: _shortSheetKey,
-                color: Theme.of(context).extension<DhruvaColors>()!.panel,
+                color: sheetGround(context),
+                shape: sheetShape,
+                clipBehavior: Clip.antiAlias,
                 child: _withBearings(
                   (mode) => ValueListenableBuilder<TidePrefs>(
                     valueListenable: _tidePrefs,
@@ -4669,7 +4671,9 @@ class _ChartScreenState extends State<ChartScreen> {
   );
 
   Widget _viewAreaPanel(_ViewArea open) => Material(
-    color: Theme.of(context).extension<DhruvaColors>()!.panel,
+    color: sheetGround(context),
+    shape: sheetShape,
+    clipBehavior: Clip.antiAlias,
     child: _withBearings(
       (mode) => ValueListenableBuilder<TidePrefs>(
         valueListenable: _tidePrefs,

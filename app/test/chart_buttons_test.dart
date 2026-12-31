@@ -583,6 +583,31 @@ void main() {
     expect(chip('list'), findsNothing);
   });
 
+  void expectSolidSheet(WidgetTester tester, Finder sheet) {
+    final material = tester.widget<Material>(
+      find.descendant(of: sheet, matching: find.byType(Material)).first,
+    );
+    expect(material.color!.a, 1, reason: 'the chart shows through');
+    expect(
+      (material.shape! as RoundedRectangleBorder).borderRadius,
+      const BorderRadius.vertical(top: Radius.circular(28)),
+    );
+    expect(material.clipBehavior, Clip.antiAlias);
+  }
+
+  eachVariant('the short sheet is solid, with a rounded top', (
+    tester,
+    v,
+  ) async {
+    api.chartButtonList = [
+      button('list', [text('3 harbours')], opens: _list),
+    ];
+    await start(tester, v);
+    await tester.tap(chip('list'));
+    await settle(tester);
+    expectSolidSheet(tester, find.byKey(const Key('shortSheet')));
+  });
+
   eachVariant('the short sheet carries MOB and closes again', (
     tester,
     v,
