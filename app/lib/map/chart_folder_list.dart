@@ -85,7 +85,7 @@ String chartLine(
 }
 
 /// A row with a name, a small line, a chevron when [onOpen] is given, and a
-/// switch. A row switched off is grey.
+/// switch. A row switched off is grey, but at night.
 class ChartSwitchRow extends StatelessWidget {
   const ChartSwitchRow({
     super.key,
@@ -112,7 +112,10 @@ class ChartSwitchRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
-    final grey = value ? null : theme.disabledColor;
+    // Night's red on black is as dim as text can be: there only the switch
+    // says it is off.
+    final night = theme.colorScheme.onSurface == nightRed;
+    final grey = value || night ? null : theme.hintColor;
     final words = ConstrainedBox(
       constraints: BoxConstraints(minHeight: sizes.sheetRow),
       child: Padding(

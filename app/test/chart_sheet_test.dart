@@ -235,6 +235,14 @@ void main() {
     expect(find.byKey(const Key('chartRow_/c/sea/s.kap')), findsOneWidget);
   });
 
+  testWidgets('a hidden folder can be read at night', (tester) async {
+    api.switchedOff.addAll(['/c/harbour/a.kap', '/c/harbour/b.kap']);
+    await pumpPanel(tester, mode: ColourModeDto.night);
+    expect(tester.widget<Switch>(sw('/c/harbour')).value, isFalse);
+    final title = tester.widget<Text>(says(row('/c/harbour'), 'harbour'));
+    expect(title.style?.color, nightRed);
+  });
+
   testWidgets('a partly hidden folder counts them, and a tap hides all', (
     tester,
   ) async {
@@ -250,7 +258,7 @@ void main() {
     final title = tester.widget<Text>(says(row('/c/harbour'), 'harbour'));
     expect(
       title.style?.color,
-      Theme.of(tester.element(row('/c/harbour'))).disabledColor,
+      Theme.of(tester.element(row('/c/harbour'))).hintColor,
     );
     expect(
       tester.getTopLeft(row('/c/harbour')).dy,

@@ -923,11 +923,10 @@ fn folder_of(folders: &[PathBuf], path: &Path) -> PathBuf {
 /// The folder [`Engine::charts_here`] lists the chart at `path` under: as
 /// [`folder_of`], but quick with many charts and folders.
 fn holding_folder<'a>(known: &HashSet<&Path>, path: &'a Path) -> &'a Path {
-    let parent = path.parent().unwrap_or(Path::new(""));
-    parent
-        .ancestors()
+    path.ancestors()
         .find(|a| known.contains(a))
-        .unwrap_or(parent)
+        .or_else(|| path.parent())
+        .unwrap_or(Path::new(""))
 }
 
 /// What the names of the chart folders depend on, besides the given ones:
@@ -5381,15 +5380,20 @@ impl Engine {
                     ChartHereState::ZoomIn
                 };
                 let parent = p.parent().unwrap_or(Path::new(""));
+                // A CM93 set is a folder itself, and may be a chart folder:
+                // its parent says nothing then.
+                let own = known.contains(p.as_path());
                 let folder = match by_parent.get(parent.as_os_str()) {
-                    Some(&id) => id,
-                    None => {
+                    Some(&id) if !own => id,
+                    _ => {
                         let f = holding_folder(&known, p);
                         let id = *ids.entry(f.to_path_buf()).or_insert_with(|| {
                             found.push(f.to_path_buf());
                             found.len() - 1
                         });
-                        by_parent.insert(parent.as_os_str().to_owned(), id);
+                        if !own {
+                            by_parent.insert(parent.as_os_str().to_owned(), id);
+                        }
                         id
                     }
                 };
