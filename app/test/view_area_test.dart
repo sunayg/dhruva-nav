@@ -53,7 +53,9 @@ UiNodeDto _node(
   pickRows: const [],
 );
 
-UiNodeDto _tree({GeoBoxDto? area, bool hint = true}) => _node(
+/// [more] lines under Get make a panel that can be raised: a short one is no
+/// taller than what it shows.
+UiNodeDto _tree({GeoBoxDto? area, bool hint = true, int more = 0}) => _node(
   'root',
   UiKindDto.column,
   children: [
@@ -65,6 +67,8 @@ UiNodeDto _tree({GeoBoxDto? area, bool hint = true}) => _node(
       hints: hint ? const [UiHintDto(name: 'area', value: 'view')] : const [],
     ),
     _node('get', UiKindDto.button, label: 'Get'),
+    for (var i = 0; i < more; i++)
+      _node('line$i', UiKindDto.text, label: 'Line $i'),
   ],
 );
 
@@ -809,6 +813,20 @@ void main() {
     }
 
     for (final v in variants) {
+      testWidgets('a short panel shows all of Get [${v.name}]', (tester) async {
+        await onPlatform(v, () async {
+          await open(tester, ui: sizeOf(v), mode: v.mode);
+          final panel = tester.getRect(sheet);
+          final get = find.byKey(const Key('panelNode_get'));
+          expect(get.hitTestable(), findsOneWidget);
+          expect(tester.getRect(get).bottom, lessThanOrEqualTo(panel.bottom));
+          // All in view already: there is nothing to raise it for.
+          await tester.tap(handle);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(sheet).top, greaterThanOrEqualTo(panel.top));
+        });
+      });
+
       testWidgets('frame_beside [${v.name}]', (tester) async {
         await onPlatform(v, () async {
           await open(
@@ -835,7 +853,12 @@ void main() {
 
       testWidgets('frame_follows [${v.name}]', (tester) async {
         await onPlatform(v, () async {
-          final map = await open(tester, ui: sizeOf(v), mode: v.mode);
+          final map = await open(
+            tester,
+            ui: sizeOf(v),
+            mode: v.mode,
+            tree: _tree(more: 30),
+          );
           await tester.pump(viewAreaRest * 2);
           final half = tester.getRect(sheet);
           final was = tester.getRect(frame);
@@ -877,7 +900,12 @@ void main() {
 
       testWidgets('not_low [${v.name}]', (tester) async {
         await onPlatform(v, () async {
-          await open(tester, ui: sizeOf(v), mode: v.mode);
+          await open(
+            tester,
+            ui: sizeOf(v),
+            mode: v.mode,
+            tree: _tree(more: 30),
+          );
           final half = tester.getRect(sheet);
           await tester.fling(handle, const Offset(0, 500), 2000);
           await tester.pumpAndSettle();
