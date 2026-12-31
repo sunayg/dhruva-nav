@@ -233,7 +233,7 @@ class FilePickStrip extends StatelessWidget {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              '${request.pluginName} asks for a file · Choose',
+                              'Choose a file for ${request.pluginName}',
                               maxLines: 3,
                               overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.titleMedium?.copyWith(

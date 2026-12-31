@@ -40,7 +40,7 @@ use crate::{Cm93Error, Dictionary};
 use dhruva_core::{Bounds, LatLon, unwrap_lons};
 use dhruva_s57::{CellArea, CellSource, Feature, Geometry, Prim, S57Cell, StrokePart};
 use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 /// Earth radius of CM93 Mercator, metres (`cm93.h:104`).
 const RADIUS_M: f64 = 6_378_388.0;
@@ -423,60 +423,17 @@ fn line_parts(
     Ok(parts)
 }
 
-/// Whether edge reference `r` has bit 13 set (and names an edge).
-fn flagged(cell: &RawCell, r: u16) -> bool {
-    r & 0x2000 != 0 && cell.edges.get(usize::from(r & 0x1fff)).is_some()
-}
-
-type Mapped = Option<(String, BTreeMap<String, String>)>;
-
-fn is_danger(class: &str) -> bool {
-    matches!(class, "OBSTRN" | "WRECKS" | "UWTROC")
-}
-
-/// The edges that already have a line, so a danger area leaves them when they
-/// are flagged: those of shore lines and those another danger area strokes.
-/// Shore lines are coasts, shore constructions and zero metre contours
-/// (`ZEMCNT`, the edge of drying ground), which Standard shows; other depth
-/// contours it does not. `None` when no danger area has a flagged edge, so
-/// nobody asks.
-fn lined_edges(cell: &RawCell, mapped: &[Mapped]) -> Option<HashSet<u16>> {
-    let objects = || {
-        let classes = mapped.iter().map(|m| m.as_ref().map(|(c, _)| c.as_str()));
-        cell.objects
-            .iter()
-            .zip(classes)
-            .filter_map(|(o, c)| Some((o, c?)))
-    };
-    objects()
-        .any(|(o, c)| o.kind() == 4 && is_danger(c) && o.edges.iter().any(|&r| flagged(cell, r)))
-        .then(|| {
-            objects()
-                .flat_map(|(o, c)| {
-                    let shore = o.kind() == 2 && matches!(c, "COALNE" | "SLCONS" | "ZEMCNT");
-                    let danger = o.kind() == 4 && is_danger(c);
-                    o.edges
-                        .iter()
-                        .filter(move |&&r| shore || danger && !flagged(cell, r))
-                        .map(|r| r & 0x1fff)
-                })
-                .collect()
-        })
-}
-
-/// The runs of an area's outline that are stroked, in file units. An edge
-/// with bit 13 set is left out (another feature owns it, like S-57 MASK),
-/// except that with `lined` (see [`lined_edges`]) only those among them are.
+/// The runs of an area's outline that are stroked, in file units: only
+/// edges with bit 13 clear (an edge another feature owns, like S-57 MASK).
 /// Kept edges join while each starts where the last ended; a skipped edge
 /// breaks the run. `None` when no edge is skipped: the whole ring is
 /// stroked.
 fn stroke_runs(
     cell: &RawCell,
     obj: &RawObject,
-    lined: Option<&HashSet<u16>>,
     b: &mut Budget,
 ) -> Result<Option<Vec<Run>>, Cm93Error> {
-    let owned = |r: u16| flagged(cell, r) && lined.is_none_or(|used| used.contains(&(r & 0x1fff)));
+    let owned = |r: u16| r & 0x2000 != 0 && cell.edges.get(usize::from(r & 0x1fff)).is_some();
     if !obj.edges.iter().any(|&r| owned(r)) {
         return Ok(None);
     }
@@ -532,7 +489,6 @@ fn box_centre(obj: &RawObject) -> Option<(f64, f64)> {
     ))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn build_feature(
     cell: &RawCell,
     tf: &Transform,
@@ -540,7 +496,6 @@ fn build_feature(
     obj: &RawObject,
     class: String,
     attrs: BTreeMap<String, String>,
-    lined: Option<&HashSet<u16>>,
     b: &mut Budget,
 ) -> Result<Option<Feature>, Cm93Error> {
     let member: Option<usize>;
@@ -584,12 +539,7 @@ fn build_feature(
             if rings.is_empty() {
                 return Ok(None);
             }
-            // A danger area's flagged edge is often shared only with the
-            // depth area round it, which draws no line: stroke it unless a
-            // shore line or another danger does. (Standard hides most depth
-            // contours.)
-            let lined = lined.filter(|_| is_danger(&class));
-            strokes = stroke_runs(cell, obj, lined, b)?.map(|runs| {
+            strokes = stroke_runs(cell, obj, b)?.map(|runs| {
                 runs.into_iter()
                     .map(|r| StrokePart {
                         points: r.into_iter().map(|q| tf.apply_shift(q, sh)).collect(),
@@ -745,7 +695,8 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
     // Final S-57 class and attributes of each object; an object whose
     // class is not in the dictionary is dropped. A bad attribute block
     // makes the cell bad.
-    let mut mapped: Vec<Mapped> = Vec::with_capacity(raw.objects.len());
+    let mut mapped: Vec<Option<(String, BTreeMap<String, String>)>> =
+        Vec::with_capacity(raw.objects.len());
     for o in &raw.objects {
         let Some(name) = ctx.dict.class(o.class) else {
             mapped.push(None);
@@ -842,19 +793,9 @@ pub fn read_cell(bytes: &[u8], ctx: &ReadContext) -> Result<Cm93Cell, Cm93Error>
 
     // Pass 2: features.
     let mut features = Vec::with_capacity(raw.objects.len());
-    let lined = lined_edges(&raw, &mapped);
     for (o, m) in raw.objects.iter().zip(mapped) {
         let Some((class, attrs)) = m else { continue };
-        if let Some(f) = build_feature(
-            &raw,
-            &tf,
-            &set,
-            o,
-            class,
-            attrs,
-            lined.as_ref(),
-            &mut budget,
-        )? {
+        if let Some(f) = build_feature(&raw, &tf, &set, o, class, attrs, &mut budget)? {
             features.push(f);
         }
     }

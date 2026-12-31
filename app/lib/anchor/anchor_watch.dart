@@ -127,8 +127,7 @@ String _bearing(double? deg) => deg == null || !deg.isFinite
 /// The clear message for a failed arm (amendment item 1).
 String armErrorText(BridgeError e) => switch (e.kind) {
   BridgeErrorKind.notBoatGps =>
-    'This device is not marked as fixed on the boat, so the anchor alarm '
-        "can't use it.",
+    'This device is not the Boat GPS. Set it in Settings, GPS.',
   BridgeErrorKind.noFix =>
     'No GPS position yet. Wait for a position, then drop anchor.',
   BridgeErrorKind.invalidInput =>

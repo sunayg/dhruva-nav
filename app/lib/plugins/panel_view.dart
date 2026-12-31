@@ -297,9 +297,8 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         SizedBox(height: sizes.gapSmall),
         Text(
           why.lowStorage
-              ? 'Storage on this device is nearly full, so Dhruva stopped '
-                    'its plugins to keep the alarms safe. Free up space and '
-                    '$name starts again by itself.'
+              ? 'Storage nearly full. Plugins are stopped to protect the '
+                    'alarms. Free up space to restart them.'
               : stateWords(why.state, why.reason),
           style: sizes.rowDetail(theme.textTheme),
         ),

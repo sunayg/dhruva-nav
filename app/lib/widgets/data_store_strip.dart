@@ -91,14 +91,10 @@ class DataStoreStrip extends StatelessWidget {
                 style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w800),
               ),
               SizedBox(height: sizes.gapSmall),
-              const Text(
-                "The damaged file stays on this device, but Dhruva can't "
-                'read it.',
-              ),
+              const Text('The damaged file is kept.'),
               fact(
                 'Reset',
-                'Marks, routes, tracks, chart groups, added chart folders '
-                    'and depth settings',
+                'Marks, routes, tracks, added chart folders and depth settings',
               ),
               fact('Stays', 'Your charts, anchor watch and man overboard'),
               SizedBox(height: sizes.gapSmall),

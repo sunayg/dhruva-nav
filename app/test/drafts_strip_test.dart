@@ -123,7 +123,7 @@ void main() {
         find.text('New route from Routing: 3 legs, 1.5 nm'),
         findsOneWidget,
       );
-      expect(find.textContaining('proposes'), findsNothing);
+      expect(find.textContaining('Suggested by'), findsNothing);
       expect(find.textContaining('Show'), findsNothing);
       expect(
         find.descendant(
@@ -345,7 +345,7 @@ void main() {
       await open(tester);
       expect(find.byKey(const Key('draftSheet')), findsNothing);
       expect(find.byKey(const Key('draftOnChart')), findsNothing);
-      expect(find.text('That proposal is gone.'), findsOneWidget);
+      expect(find.text('No longer available.'), findsOneWidget);
     });
 
     testWidgets('a draft with no note shows none', (tester) async {
@@ -373,7 +373,7 @@ void main() {
       expect(api.approvedDrafts, isEmpty);
       expect(find.byKey(const Key('draftSheet')), findsNothing);
       expect(
-        find.text('Range rings changed this proposal. Look at it again.'),
+        find.text('Range rings changed this. Check it again.'),
         findsOneWidget,
       );
       // Never the engine's own words.

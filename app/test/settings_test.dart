@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import 'package:dhruva/anchor/anchor_sheet.dart'
-    show anchorNotHereText, boatGpsQuestion;
+import 'package:dhruva/anchor/anchor_sheet.dart' show anchorNotHereText;
 import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/downloads/pack_credit.dart';
@@ -120,7 +119,7 @@ void main() {
 
   testWidgets('auto_label_shows_resolution', (tester) async {
     await pumpSettings(tester, page: 'display');
-    expect(find.text('Auto picks Comfortable here.'), findsOneWidget);
+    expect(find.text('Auto is Comfortable on this device.'), findsOneWidget);
     expect(find.text('Auto'), findsOneWidget);
     expect(find.text('Comfortable'), findsOneWidget);
     expect(find.text('Compact'), findsOneWidget);
@@ -130,7 +129,7 @@ void main() {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     await pumpSettings(tester, page: 'display');
-    expect(find.text('Auto picks Compact here.'), findsOneWidget);
+    expect(find.text('Auto is Compact on this device.'), findsOneWidget);
   });
 
   testWidgets('adding_folder_calls_set_chart_dirs', (tester) async {
@@ -171,7 +170,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('folderPathField')), findsOneWidget);
     expect(
-      find.textContaining("The folder picker isn't available here"),
+      find.textContaining('No folder picker here. Type the path.'),
       findsOneWidget,
     );
     await tester.enterText(
@@ -199,7 +198,11 @@ void main() {
 
   testWidgets('boat_gps_switch_updates_engine', (tester) async {
     await pumpSettings(tester, page: 'gps');
-    expect(find.text(boatGpsQuestion), findsOneWidget);
+    expect(find.text('Boat GPS'), findsOneWidget);
+    expect(
+      find.text('On if this device stays aboard. The anchor alarm needs it.'),
+      findsOneWidget,
+    );
     expect(
       tester.widget<Switch>(find.byKey(const Key('boatGpsSwitch'))).value,
       isFalse,
@@ -274,9 +277,7 @@ void main() {
   testWidgets('simulator_fields_only_when_on', (tester) async {
     await pumpSettings(tester, page: 'gps');
     expect(
-      find.text(
-        "A pretend boat at the chart's centre. Off again after a restart.",
-      ),
+      find.text("A pretend boat at the chart's centre. Turns off on restart."),
       findsOneWidget,
     );
     expect(find.byKey(const Key('simSpeedField')), findsNothing);
@@ -415,7 +416,7 @@ void main() {
     }
   }
 
-  const batteryLine = 'Lets a track go on with the screen off';
+  const batteryLine = 'Keeps recording with the screen off';
   final testFix = PositionFixDto(
     pos: const LatLonDto(lat: 11, lon: 71),
     timeMs: 0,

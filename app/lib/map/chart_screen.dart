@@ -1444,13 +1444,8 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// Tell why an action failed. While the data file is down the strip says
   /// why, so only that the action is not available.
-  void _sayFailed(BridgeError e) => _say(
-    isDataFileError(widget.api, e)
-        ? notAvailable
-        : e.message.isEmpty
-        ? 'Engine error: ${e.kind.name}'
-        : e.message,
-  );
+  void _sayFailed(BridgeError e) =>
+      _say(isDataFileError(widget.api, e) ? notAvailable : errorText(e));
 
   /// Run an engine call; a bridge error is told to the user, not thrown.
   bool _try(void Function() action) {
@@ -1891,7 +1886,7 @@ class _ChartScreenState extends State<ChartScreen> {
     try {
       await widget.api.pluginPressChartButton(b.plugin, b.id);
     } on BridgeError catch (e) {
-      if (mounted) _say(e.message);
+      if (mounted) _say(errorText(e));
     }
   }
 
@@ -2341,7 +2336,7 @@ class _ChartScreenState extends State<ChartScreen> {
         UiActionDto(kind: UiActionKind.setPosition, at: to),
       );
     } on BridgeError catch (e) {
-      if (mounted) _say(e.message);
+      if (mounted) _say(errorText(e));
       return false;
     }
     return true;
@@ -2532,7 +2527,7 @@ class _ChartScreenState extends State<ChartScreen> {
       await widget.api.startNewDataFile();
     } on BridgeError catch (e) {
       if (mounted) {
-        _say(e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message);
+        _say(errorText(e));
       }
     }
     // The engine sends `DataStore`; read as well, in case it was missed.
@@ -3548,7 +3543,7 @@ class _ChartScreenState extends State<ChartScreen> {
         UiActionDto(kind: UiActionKind.pickRow, text: pick.row),
       );
     } on BridgeError catch (e) {
-      if (mounted) _say(e.message);
+      if (mounted) _say(errorText(e));
       return;
     }
     if (mounted && !_viewAreaBlocked) _showPickedPanel(pick);
@@ -3831,7 +3826,7 @@ class _ChartScreenState extends State<ChartScreen> {
         place.name,
       );
     } on BridgeError catch (e) {
-      if (mounted) _say(e.message);
+      if (mounted) _say(errorText(e));
     }
   }
 

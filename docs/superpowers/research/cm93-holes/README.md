@@ -10,7 +10,7 @@ reads.
 cargo run --release --manifest-path docs/superpowers/research/cm93-holes/Cargo.toml --bin cm93-holes -- "$DHRUVA_TEST_CM93" standard
 ```
 
-Use `all` in place of `standard` for the detail All.
+Use `all` or `least` in place of `standard` for the details All and Least.
 
 An area counts as a hole when more than half of its sample points (a
 12 × 12 grid over its box) lie under no opaque area fill of the same cell.
@@ -56,10 +56,8 @@ near a point or line danger (within 100 m), water under 3 m (or with no
 - `shallow water, no danger`: else, most of the water left is under 3 m.
 - `DEEPER WATER, no danger`: else.
 
-Rows that start with `dates` compare the paper charts' dates (`_dgdat` of
-the coverage areas), for dangers of 3 m or less. `RECDAT` is no use for
-this: it is mostly the day the set was put together. `finer chart's nearest
-danger` tells how far off the finer chart does show a danger.
+Rows that start with `dates` compare the edition dates of the two cells
+(`M_COVR`'s `RECDAT`), for dangers of 3 m or less.
 
 Each count is by level pair, and again for dangers with `VALSOU` of 3 m or
 less. Up to 20 places of the worst kind are printed. Keep them out of the

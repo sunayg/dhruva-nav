@@ -326,16 +326,19 @@ class _WhenNodeState extends State<_WhenNode> {
     final enabled = widget.enabled;
     final now = _hint(node, 'now');
     final asksNow = now == 'yes' || now == 'no';
+    // A plugin may leave the words out: no line and no gap then.
+    final words = node.label ?? '';
     return panelPad(
       context,
       Column(
         key: Key('panelWhen_${node.id}'),
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(node.label ?? '', style: sizes.rowDetail(theme.textTheme)),
+          if (words.isNotEmpty)
+            Text(words, style: sizes.rowDetail(theme.textTheme)),
           if (_units.utc)
             Text('Days and times are UTC', style: theme.textTheme.bodySmall),
-          SizedBox(height: sizes.gapSmall),
+          if (words.isNotEmpty || _units.utc) SizedBox(height: sizes.gapSmall),
           if (asksNow) _nowOrLater(context, now == 'yes'),
           if (now != 'yes') ...[
             if (asksNow) SizedBox(height: sizes.gap),

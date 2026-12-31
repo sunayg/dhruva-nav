@@ -191,7 +191,7 @@ void main() {
     api.settingsSchemas.remove(ringsId);
     await pumpPage(tester, v, page());
     expect(
-      find.text('Settings show while the plugin is running.'),
+      find.text('Turn the plugin on to see its settings.'),
       findsOneWidget,
     );
     expect(find.byKey(const Key('settingsSave')), findsNothing);
@@ -209,7 +209,7 @@ void main() {
       final pos = find.byKey(const Key('permSwitch_position'));
       await scrollTo(tester, pos);
       expect(tester.widget<Switch>(pos).value, isTrue);
-      expect(find.text('Know where your boat is'), findsOneWidget);
+      expect(find.text('See your position'), findsOneWidget);
       expect(find.text('Reason for position'), findsOneWidget);
       await tester.tap(pos);
       await tester.pumpAndSettle();
@@ -223,6 +223,7 @@ void main() {
 
       final mute = find.byKey(const Key('muteNoticesSwitch'));
       await scrollTo(tester, mute);
+      expect(find.text('Mute notice sounds'), findsOneWidget);
       await tester.tap(mute);
       await tester.pumpAndSettle();
       expect((await api.plugins()).single.noticesMuted, isTrue);

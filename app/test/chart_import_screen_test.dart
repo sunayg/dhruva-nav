@@ -300,10 +300,7 @@ void main() {
         api.emitImportEnded('imp1', why: 'f1.kap: read failed');
         await pumpProgress(tester, density, mode);
         expect(find.text('Import stopped'), findsOneWidget);
-        expect(
-          find.text('1.3 GB of 1.4 GB copied. Resume carries on from there.'),
-          findsOneWidget,
-        );
+        expect(find.text('1.3 GB of 1.4 GB copied.'), findsOneWidget);
         expect(find.text('f1.kap: read failed'), findsOneWidget);
         expect(find.byKey(const Key('importResumeButton')), findsOneWidget);
         expect(find.byKey(const Key('importDiscardButton')), findsOneWidget);
@@ -357,9 +354,7 @@ void main() {
         unawaited(controller.begin());
         await pumpProgress(tester, density, mode);
         expect(
-          find.text(
-            'You can leave Dhruva or lock the phone. The import goes on.',
-          ),
+          find.text('Goes on if you leave Dhruva or lock the phone.'),
           findsOneWidget,
         );
         api.emitImportEnded('imp1', done: true);

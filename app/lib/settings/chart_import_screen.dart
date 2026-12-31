@@ -168,7 +168,7 @@ class _CheckBody extends StatelessWidget {
           ),
           if (plan.skipped > 0)
             _Row(
-              label: 'Unchanged, left alone',
+              label: 'Already here',
               value: plan.skipped == 1 ? '1 file' : '${plan.skipped} files',
             ),
           _Row(
@@ -385,7 +385,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
               ),
               SizedBox(height: sizes.gap),
               Text(
-                'You can leave Dhruva or lock the phone. The import goes on.',
+                'Goes on if you leave Dhruva or lock the phone.',
                 style: text.bodyMedium,
               ),
             ],
@@ -420,8 +420,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
               SizedBox(height: sizes.gap),
               Text(
                 '${formatBytes(_c.stoppedBytesDone)} of '
-                '${formatBytes(_c.stoppedBytesTotal)} copied. '
-                'Resume carries on from there.',
+                '${formatBytes(_c.stoppedBytesTotal)} copied.',
                 key: const Key('importStoppedLine'),
                 style: text.titleMedium,
               ),

@@ -144,18 +144,19 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
 
   Future<void> _remove(ChartSet set) async {
     final n = set.charts.length;
-    final leave = n == 1 ? '1 chart leaves' : '$n charts leave';
+    final charts = n == 1 ? '1 chart' : '$n charts';
     final String body;
     if (!set.isLibrary) {
-      body = '$leave the chart. The files stay where they are.';
+      body = 'Removes $charts from Dhruva. The files stay where they are.';
     } else if (set.sourceId != null) {
       final size = formatBytes(set.bytes!.toInt());
       body = 'Frees $size. You can download it again.';
     } else {
-      final freed = '${formatBytes(set.bytes!.toInt())} is freed.';
+      final removes =
+          'Removes $charts and frees ${formatBytes(set.bytes!.toInt())}.';
       body = set.library!.source != null
-          ? '$leave the chart. $freed Your originals are not touched.'
-          : '$leave the chart. $freed The files in this folder are deleted.';
+          ? '$removes Your originals stay.'
+          : '$removes The files in this folder are deleted.';
     }
     final ok = await confirmDelete(
       context,

@@ -29,12 +29,10 @@ const unsignedTitle = 'Not signed. Maker unknown.';
 
 /// For an update signed by another maker: the file is signed.
 const differentAuthorTitle = 'Maker unknown.';
-const unsignedBody =
-    'This plugin is not signed. Install it only if you trust where it came '
-    'from. It will be able to:';
+const unsignedBody = 'Install only if you trust where it came from. It can:';
 const differentAuthorBody =
-    'This update is signed by a different author than the version you have. '
-    'Install it only if you trust where it came from. It will be able to:';
+    'Signed by a different author than your version. Install only if you '
+    'trust it. It can:';
 
 class InstallScreen extends StatefulWidget {
   const InstallScreen({super.key, required this.api, required this.offer});

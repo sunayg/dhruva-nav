@@ -613,8 +613,13 @@ void main() {
           await tapExport(tester);
           await tester.pumpAndSettle();
           expect(find.byType(AlertDialog), findsOneWidget);
-          expect(find.textContaining('2,000,001'), findsOneWidget);
-          expect(find.textContaining('track by track'), findsOneWidget);
+          expect(
+            find.text(
+              '2,000,001 track points. Dhruva can open only 2,000,000 from one '
+              'file. Export each track on its own instead.',
+            ),
+            findsOneWidget,
+          );
           expect(api.gpxExports, isEmpty);
           await tester.tap(find.byKey(const Key('cancelButton')));
           await tester.pumpAndSettle();
