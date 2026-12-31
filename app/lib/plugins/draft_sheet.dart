@@ -265,6 +265,7 @@ Future<void> showDraftSheet(
   onChart(shown);
   return showDhruvaSheet<void>(
     title: 'Suggested by ${draft.sourceName}',
+    modal: true,
     context: context,
     isScrollControlled: true,
     builder: (sheet) => _DraftSheet(

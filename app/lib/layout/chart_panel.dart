@@ -262,7 +262,7 @@ class ChartPanel extends StatefulWidget {
   /// which stay in view under a low panel.
   final double bars;
 
-  /// Told the panel's sizes after layout, when they change.
+  /// Told the panel's sizes after layout, when they or the page change.
   final ValueChanged<ChartPanelSize> onSize;
 
   @override
@@ -272,6 +272,7 @@ class ChartPanel extends StatefulWidget {
 class _ChartPanelState extends State<ChartPanel> {
   ChartPanelSize? _size;
   ChartPanelSize? _reported;
+  _Open<Object?>? _reportedFor;
   Rect? _covered;
   _Open<Object?>? _coveredFor;
 
@@ -308,7 +309,8 @@ class _ChartPanelState extends State<ChartPanel> {
     if (_dragged != top) _drag = null;
     final sizes = DhruvaSizes.of(context);
     final media = MediaQuery.of(context);
-    final side = page.width > page.height;
+    // A keyboard takes height from the page: it does not turn the phone.
+    final side = page.width > page.height + media.viewInsets.bottom;
     final header = top.header ?? 0;
     final chrome = math.max(
       (side ? 0 : sizes.tapFloor) + header + top.pinned,
@@ -329,6 +331,7 @@ class _ChartPanelState extends State<ChartPanel> {
       chrome: chrome,
       content: content,
       sizes: sizes,
+      side: side,
     );
     final state = _panel.height;
     final target =
@@ -395,8 +398,10 @@ class _ChartPanelState extends State<ChartPanel> {
   ) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _panel._top != top) return;
-      if (size != _reported) {
+      // Also a new page of the same size: it may need the chart moved.
+      if (size != _reported || top != _reportedFor) {
         _reported = size;
+        _reportedFor = top;
         widget.onSize(size);
       }
       final covers = top.entry.onCovers;

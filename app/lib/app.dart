@@ -21,6 +21,8 @@ import 'downloads/downloads_controller.dart';
 import 'downloads/network_state.dart';
 import 'engine/engine_api.dart';
 import 'gpx/gpx_actions.dart';
+import 'layout/chart_panel.dart';
+import 'layout/places.dart';
 import 'layout/sidebar.dart';
 import 'layout/wide.dart';
 import 'map/chart_screen.dart';
@@ -158,6 +160,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
   );
 
   /// The wide layout's MOB slot, and whether a dialog is open over it.
+  final _chartPanel = ChartPanelController();
   final _mobLink = SidebarMobLink();
 
   /// The chart's safety strips, drawn above a full page too (#124).
@@ -257,6 +260,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
     _foldedNotifier.dispose();
     _sidebarFoldedNotifier.dispose();
     _mobLink.dispose();
+    _chartPanel.dispose();
     _chartStrips.dispose();
     _routes.pageOverChart.dispose();
     if (widget.downloads == null) _downloads.dispose();
@@ -537,38 +541,41 @@ class _DhruvaAppState extends State<DhruvaApp> {
     // The chart page's strip column, so sheets over the chart leave it
     // clear.
     home: SideStripsScope(
-      child: ChartScreen(
-        api: widget.api,
-        watch: _watch,
-        mob: _mob,
-        mode: _mode,
-        modeListenable: _modeNotifier,
-        onSetMode: _colours.pick,
-        colours: _colours,
-        sizeListenable: _sizeNotifier,
-        onSetSize: _setSize,
-        bearingsListenable: _bearingsNotifier,
-        onSetBearings: _setBearings,
-        foldedListenable: _foldedNotifier,
-        onSetFolded: _setFolded,
-        sidebarFoldedListenable: _sidebarFoldedNotifier,
-        onSetSidebarFolded: _setSidebarFolded,
-        holdHintSeen: _holdHintSeen,
-        onHoldHintShown: _holdHintShown,
-        mapController: widget.mapController,
-        initialView: widget.initialChartView,
-        onViewChanged: _setChartView,
-        gpsOff: widget.gpsOff,
-        onTurnOnGps: widget.deviceGps?.turnOn,
-        tidePrefs: widget.tidePrefs,
-        gpxFiles: widget.gpxFiles,
-        openedGpx: widget.openedGpx,
-        noticeSound: widget.noticeSound,
-        chartImport: widget.chartImport,
-        settingsPlatform: widget.settingsPlatform,
-        downloads: _downloads,
-        network: widget.networkState ?? const DefaultNetworkState(),
-        strips: _chartStrips,
+      child: ChartPanelHost(
+        controller: _chartPanel,
+        child: ChartScreen(
+          api: widget.api,
+          watch: _watch,
+          mob: _mob,
+          mode: _mode,
+          modeListenable: _modeNotifier,
+          onSetMode: _colours.pick,
+          colours: _colours,
+          sizeListenable: _sizeNotifier,
+          onSetSize: _setSize,
+          bearingsListenable: _bearingsNotifier,
+          onSetBearings: _setBearings,
+          foldedListenable: _foldedNotifier,
+          onSetFolded: _setFolded,
+          sidebarFoldedListenable: _sidebarFoldedNotifier,
+          onSetSidebarFolded: _setSidebarFolded,
+          holdHintSeen: _holdHintSeen,
+          onHoldHintShown: _holdHintShown,
+          mapController: widget.mapController,
+          initialView: widget.initialChartView,
+          onViewChanged: _setChartView,
+          gpsOff: widget.gpsOff,
+          onTurnOnGps: widget.deviceGps?.turnOn,
+          tidePrefs: widget.tidePrefs,
+          gpxFiles: widget.gpxFiles,
+          openedGpx: widget.openedGpx,
+          noticeSound: widget.noticeSound,
+          chartImport: widget.chartImport,
+          settingsPlatform: widget.settingsPlatform,
+          downloads: _downloads,
+          network: widget.networkState ?? const DefaultNetworkState(),
+          strips: _chartStrips,
+        ),
       ),
     ),
   );

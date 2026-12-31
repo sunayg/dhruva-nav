@@ -20,6 +20,9 @@ class TapSpot {
 
   /// The chart stopped following the boat to uncover this spot.
   bool wasFollowing = false;
+
+  /// The chart was moved by hand since: it is not moved to show this again.
+  bool moved = false;
 }
 
 /// A ring with a dot, in the ink of the wind barbs over their outline, so it

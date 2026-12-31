@@ -2011,7 +2011,9 @@ void main() {
             await tester.pump(const Duration(milliseconds: 100));
             await tester.tap(find.byKey(const Key('mobMark_m1')));
             await tester.pumpAndSettle();
-            found = _coloursUnder(tester.element(find.byType(BottomSheet)));
+            found = _coloursUnder(
+              tester.element(find.byKey(const Key('chartPanel'))),
+            );
             expect(found, isNotEmpty);
             expect(found.where(_isWhite), isEmpty, reason: 'sheet: $found');
             // The pick mode.

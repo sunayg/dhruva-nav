@@ -30,6 +30,13 @@ const _watching = AnchorStateDto(
 
 final _mob = find.byKey(const Key('mobButton'));
 
+/// The two sheets over the chart with a MOB of their own: the panel over the
+/// live chart, and a modal sheet (the Menu's kind).
+const _kinds = [('', false), ('modal_', true)];
+
+Finder _sheet(bool modal) =>
+    modal ? find.byType(BottomSheet) : find.byKey(const Key('chartPanel'));
+
 const _sizes = [Size(360, 640), Size(640, 360), Size(800, 600)];
 
 Future<void> settleSome(WidgetTester tester) async {
@@ -166,27 +173,30 @@ void main() {
           expect(find.byKey(const Key('importGpxButton')), findsOneWidget);
         });
 
-        testWidgets('one_mob_over_a_sheet_with_its_own_mob_$where', (
-          tester,
-        ) async {
-          await pump(tester, size: size, ui: ui, linux: linux);
-          unawaited(
-            showDhruvaSheet<void>(
-              context: chartContext(tester),
-              builder: (_) =>
-                  const SizedBox(key: Key('aSheet'), height: 40, width: 100),
-            ),
-          );
-          await settleSome(tester);
-          expect(find.byKey(const Key('aSheet')), findsOneWidget);
-          expect(_mob, findsWidgets);
-          // The sheet's own, and only that: not a second one on top.
-          expect(
-            find.descendant(of: find.byType(BottomSheet), matching: _mob),
-            findsOneWidget,
-          );
-          await oneMobThatWorks(tester, 'sheet with its own MOB');
-        });
+        for (final (kind, modal) in _kinds) {
+          testWidgets('one_mob_over_a_sheet_with_its_own_mob_$kind$where', (
+            tester,
+          ) async {
+            await pump(tester, size: size, ui: ui, linux: linux);
+            unawaited(
+              showDhruvaSheet<void>(
+                context: chartContext(tester),
+                modal: modal,
+                builder: (_) =>
+                    const SizedBox(key: Key('aSheet'), height: 40, width: 100),
+              ),
+            );
+            await settleSome(tester);
+            expect(find.byKey(const Key('aSheet')), findsOneWidget);
+            expect(_mob, findsWidgets);
+            // The sheet's own, and only that: not a second one on top.
+            expect(
+              find.descendant(of: _sheet(modal), matching: _mob),
+              findsOneWidget,
+            );
+            await oneMobThatWorks(tester, 'sheet with its own MOB');
+          });
+        }
 
         testWidgets('never_zero_or_two_while_opening_and_closing_$where', (
           tester,
@@ -341,28 +351,34 @@ void main() {
           });
         }
 
-        testWidgets(
-          'one_mob_over_a_dialog_over_a_sheet_with_its_own_mob_$where',
-          (tester) async {
-            await pump(tester, size: size, ui: ui, linux: linux);
-            unawaited(
-              showDhruvaSheet<void>(
-                context: chartContext(tester),
-                builder: (_) =>
-                    const SizedBox(key: Key('aSheet'), height: 40, width: 100),
-              ),
-            );
-            await settleSome(tester);
-            final own = tester.getRect(
-              find.descendant(of: find.byType(BottomSheet), matching: _mob),
-            );
-            openConfirm(tester.element(find.byKey(const Key('aSheet'))));
-            await settleSome(tester);
-            expect(find.byKey(const Key('someDialog')), findsOneWidget);
-            expect(tester.getRect(_mob.hitTestable()), own);
-            await oneMobThatWorks(tester, 'dialog over a sheet');
-          },
-        );
+        for (final (kind, modal) in _kinds) {
+          testWidgets(
+            'one_mob_over_a_dialog_over_a_sheet_with_its_own_mob_$kind$where',
+            (tester) async {
+              await pump(tester, size: size, ui: ui, linux: linux);
+              unawaited(
+                showDhruvaSheet<void>(
+                  context: chartContext(tester),
+                  modal: modal,
+                  builder: (_) => const SizedBox(
+                    key: Key('aSheet'),
+                    height: 40,
+                    width: 100,
+                  ),
+                ),
+              );
+              await settleSome(tester);
+              final own = tester.getRect(
+                find.descendant(of: _sheet(modal), matching: _mob),
+              );
+              openConfirm(tester.element(find.byKey(const Key('aSheet'))));
+              await settleSome(tester);
+              expect(find.byKey(const Key('someDialog')), findsOneWidget);
+              expect(tester.getRect(_mob.hitTestable()), own);
+              await oneMobThatWorks(tester, 'dialog over a sheet');
+            },
+          );
+        }
 
         testWidgets('anchor_alarm_over_a_dialog_is_on_top_$where', (
           tester,

@@ -8,7 +8,8 @@ import '../mob/mob_scope.dart';
 import '../theme.dart';
 import 'side_strips.dart';
 
-/// A modal bottom sheet with the MOB hold button in its header, so man
+/// A sheet (in the sidebar, or the panel over the chart) or else a modal
+/// bottom sheet, with the MOB hold button in its header, so man
 /// overboard is never out of reach. Every sheet in the app goes through here.
 /// The [title] shares that row, and stays there while the body scrolls.
 /// A body that does not scroll gets a scroll view (see [bodyScrolls]).
@@ -28,6 +29,9 @@ Future<T?> showDhruvaSheet<T>({
 
   /// Over what is behind the sheet; null dims it as usual.
   Color? barrierColor,
+
+  /// A modal sheet also on the chart, never the panel over it.
+  bool modal = false,
 }) {
   // Wide window: the sheet's content opens in the sidebar, under a ‹.
   final inSidebar = openSheetInSidebar<T>(
@@ -37,6 +41,16 @@ Future<T?> showDhruvaSheet<T>({
     bodyScrolls: bodyScrolls,
   );
   if (inSidebar != null) return inSidebar;
+  // Narrow window, from the chart: over the live chart, not dimmed.
+  final inPanel = modal
+      ? null
+      : openSheetInChartPanel<T>(
+          context,
+          builder,
+          title: title,
+          bodyScrolls: bodyScrolls,
+        );
+  if (inPanel != null) return inPanel;
   return _showSheet<T>(
     context: context,
     builder: builder,

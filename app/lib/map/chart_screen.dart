@@ -23,6 +23,8 @@ import '../engine/engine_api.dart';
 import '../engine/ids.dart';
 import '../gps/gps_off.dart';
 import '../gpx/gpx_actions.dart';
+import '../layout/chart_panel.dart';
+import '../layout/chart_panel_size.dart';
 import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../layout/wide.dart';
@@ -324,6 +326,27 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The panel a chart button opened as a short sheet over the live chart.
   ({String plugin, String panel})? _short;
+
+  /// The panel over the live chart on a narrow window: marks, places, Info.
+  late final ChartPanelController _panel;
+  var _ownPanel = false;
+  var _panelWasOpen = false;
+  ChartPanelSize? _panelSize;
+
+  /// The time bar and the figures under it, which a low panel leaves in view.
+  final _panelBars = ValueNotifier<double>(0);
+
+  /// The alarms as last seen: one that starts closes the panel.
+  late PlaceAlarms _panelAlarms;
+  var _panelModeSeen = false;
+
+  /// The mark and the man overboard mark last shown in the panel, with their
+  /// page: that is gone once something else is there.
+  ({WaypointDto mark, BuildContext page})? _panelMark;
+  ({String id, BuildContext page})? _panelMobMark;
+
+  /// The mark a rename in the panel has replaced.
+  WaypointDto? _renamed;
 
   /// The plugin whose panel is away while the box it asked for is drawn.
   String? _areaPlugin;
@@ -778,13 +801,18 @@ class _ChartScreenState extends State<ChartScreen> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     // Also when a page or sheet over the chart closes.
-    ModalRoute.of(context);
+    if (ModalRoute.of(context)?.isCurrent ?? false) {
+      // A mark may have been changed there.
+      unawaited(_checkPanelMark());
+    }
     _sayColoursSoon();
     final wide = isWide(context);
     final was = _wasWide;
     _wasWide = wide;
     if (was == null || was == wide) return;
     if (wide) {
+      // It is for a narrow window only.
+      _closePanel();
       _placesToSidebar();
     } else {
       _placesToRoot();
@@ -855,7 +883,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Closes the sheet on top of the sidebar, or else the one over the chart.
   void _closeSheet() {
     final places = _places;
-    if (places != null && places.topIsSheet) {
+    if (_panel.isOpen) {
+      _closePanel();
+    } else if (places != null && places.topIsSheet) {
       places.navigator!.pop();
     } else {
       Navigator.of(context).pop();
@@ -865,6 +895,14 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   void initState() {
     super.initState();
+    final host = context.getInheritedWidgetOfExactType<ChartPanelHost>();
+    _ownPanel = host == null;
+    _panel = host?.controller ?? ChartPanelController();
+    _panel.addListener(_onPanel);
+    // First: an alarm takes the panel away whatever else happens.
+    _panelAlarms = placeAlarms(widget.watch, widget.mob);
+    widget.watch.addListener(_closePanelForAlarms);
+    widget.mob.addListener(_closePanelForAlarms);
     widget.watch.addListener(_alarmEndsPick);
     widget.mob.addListener(_alarmEndsPick);
     widget.mob.addListener(_onMobChanged);
@@ -1090,6 +1128,8 @@ class _ChartScreenState extends State<ChartScreen> {
       zoom: zoom,
       getCharts: widget.downloads != null,
       onUp: _panelUp,
+      // The chart moves behind the panel.
+      live: _cameraNote,
     );
     if (!mounted) return;
     setState(_readSwitched);
@@ -1305,11 +1345,17 @@ class _ChartScreenState extends State<ChartScreen> {
   bool _onKey(KeyEvent e) {
     if (e is! KeyDownEvent || !mounted) return false;
     if (e.logicalKey != LogicalKeyboardKey.escape) return false;
-    if (_placeMenu != null) {
+    if (_placeMenu?.sheet == false) {
       _closePlaceMenu();
     } else if (_placePick != null &&
         ModalRoute.of(context)?.isCurrent != false) {
       _finishPlace(null);
+    } else if (_panel.isOpen &&
+        ModalRoute.of(context)?.isCurrent != false &&
+        FocusManager.instance.primaryFocus?.context
+                ?.findAncestorWidgetOfExactType<EditableText>() ==
+            null) {
+      _panelBackOrClose();
     } else {
       final back = _panelBackNow;
       final focus = FocusManager.instance.primaryFocus;
@@ -1339,7 +1385,10 @@ class _ChartScreenState extends State<ChartScreen> {
       : _panelBack.go;
 
   /// The marks may have changed: the marks layer asks the engine again.
-  void _reloadMarks() => setState(() => _marksVersion++);
+  void _reloadMarks() {
+    setState(() => _marksVersion++);
+    unawaited(_checkPanelMark());
+  }
 
   /// The chart's own read of the marks failed. While the data file is down
   /// the strip says so already. (The strip's copy of the error covers a
@@ -1401,6 +1450,174 @@ class _ChartScreenState extends State<ChartScreen> {
     return shown;
   }
 
+  void _closePanel() {
+    try {
+      _panel.close();
+    } catch (e) {
+      // Whatever is in it, what asked for the chart still gets it.
+      debugPrint('Could not close the panel: $e');
+    }
+  }
+
+  void _closePanelForAlarms() {
+    final now = placeAlarms(widget.watch, widget.mob);
+    final started = alarmStarted(_panelAlarms, now);
+    _panelAlarms = now;
+    final shown = _panelMobMark;
+    // Cleared: its panel would still offer to move it.
+    final gone =
+        shown != null &&
+        shown.page.mounted &&
+        !widget.mob.state.marks.any((m) => m.id == shown.id);
+    if (started || gone || widget.mob.placingId != null) _closePanel();
+  }
+
+  /// The panel opened, closed or changed height.
+  void _onPanel() {
+    if (!mounted) return;
+    final open = _panel.isOpen;
+    // It takes the place of a plugin's short sheet or area sheet.
+    if (open && !_panelWasOpen) {
+      if (_short != null) {
+        _finishPlace(null, reopen: false);
+        _short = null;
+      }
+      _closeViewArea();
+    }
+    _panelWasOpen = open;
+    setState(() {});
+  }
+
+  void _panelBackOrClose() {
+    if (!_panel.back()) _closePanel();
+  }
+
+  void _panelSized(ChartPanelSize size) {
+    if (!mounted) return;
+    setState(() => _panelSize = size);
+    _keepSpotClear();
+  }
+
+  void _noteBars() =>
+      _panelBars.value = _instrumentsHeight + _timeBarHeight + _barsHeight;
+
+  /// The panel over the live chart. It is over the chart and the figures,
+  /// under the strips, and above the keyboard.
+  Widget _panelLayer() => Builder(
+    builder: (context) {
+      final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+      final safe = MediaQuery.paddingOf(context).bottom;
+      return Padding(
+        padding: EdgeInsets.only(bottom: keyboard),
+        child: ValueListenableBuilder<double>(
+          valueListenable: _panelBars,
+          builder: (context, bars, _) => Stack(
+            children: [
+              ChartPanel(
+                controller: _panel,
+                bars: math.max(0, bars - safe - keyboard),
+                onSize: _panelSized,
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+
+  /// What the panel covers of a chart of size [chart], at its foot or right.
+  EdgeInsets _panelCover(Size chart) {
+    final size = _panelSize;
+    if (!_panel.isOpen || size == null) return EdgeInsets.zero;
+    final free = size.free(_panel.height);
+    return EdgeInsets.only(
+      right: (chart.width - free.right).clamp(0.0, chart.width),
+      bottom: (chart.height - free.bottom).clamp(0.0, chart.height),
+    );
+  }
+
+  /// [build] in the part of the chart the panel leaves; nothing where that
+  /// has no room for a button.
+  Widget _clearOfPanel(
+    Widget Function(BuildContext context, BoxConstraints free) build, {
+    ValueChanged<Size>? onChart,
+  }) => LayoutBuilder(
+    builder: (context, box) {
+      onChart?.call(box.biggest);
+      final cover = _panelCover(box.biggest);
+      final free = cover.deflateSize(box.biggest);
+      final least = DhruvaSizes.of(context).fab + MapButtons.inset(context);
+      if (cover != EdgeInsets.zero && free.shortestSide < least) {
+        return const SizedBox.shrink();
+      }
+      return Padding(
+        padding: cover,
+        child: MediaQuery.removePadding(
+          context: context,
+          // The panel is past the system's bar there.
+          removeRight: cover.right > 0,
+          child: Builder(
+            builder: (context) => build(context, BoxConstraints.tight(free)),
+          ),
+        ),
+      );
+    },
+  );
+
+  /// Moves the chart left or up so that the spot the panel is about is in
+  /// what a half panel leaves, unless the person has moved the chart since.
+  void _keepSpotClear() {
+    final size = _panelSize;
+    final spot = _tapped.lastOrNull;
+    if (!_panel.isOpen || size == null || spot == null || spot.moved) return;
+    if (_placeMenu case final menu? when !menu.sheet) return;
+    if (!_mapReady) return;
+    final free = size.free(PanelHeight.half);
+    final sizes = DhruvaSizes.of(context);
+    final margin = TapMarker.sizeOf(sizes) / 2 + sizes.gap;
+    final on = _map.camera.latLngToScreenOffset(spot.at);
+    double past(double at, double end, double whole) =>
+        end < whole ? math.max(0, at + margin - end) : 0;
+    _moveSpot(
+      spot,
+      Offset(
+        past(on.dx, free.right, size.page.width),
+        past(on.dy, free.bottom, size.page.height),
+      ),
+    );
+  }
+
+  /// Moves the chart by [by] under [spot], and following pauses.
+  void _moveSpot(TapSpot spot, Offset by) {
+    if (by == Offset.zero) return;
+    if (_following) {
+      spot.wasFollowing = true;
+      setState(() => _following = false);
+    }
+    final camera = _map.camera;
+    _map.move(
+      camera.screenOffsetToLatLng(camera.nonRotatedSize.center(by)),
+      camera.zoom,
+    );
+  }
+
+  /// A mark's panel goes when its mark is deleted or changed elsewhere.
+  Future<void> _checkPanelMark() async {
+    final shown = _panelMark;
+    if (shown == null || !shown.page.mounted) return;
+    final mark = shown.mark;
+    try {
+      final list = await widget.api.listMarksPage(0, 500, query: mark.name);
+      // Something else may be there by now.
+      if (!mounted || _panelMark != shown || !shown.page.mounted) return;
+      final now = list.marks.where((m) => m.id == mark.id).firstOrNull;
+      if (now == null && list.total > list.marks.length) return;
+      if (now?.name != mark.name || now?.pos != mark.pos) _closePanel();
+    } on BridgeError catch (e) {
+      debugPrint('Could not read the marks: $e');
+    }
+  }
+
   /// Where a message goes, from the chart as it is now: clear of the map
   /// buttons, above what lies along the chart's foot, and never off the
   /// screen. Null before the chart is laid out.
@@ -1432,7 +1649,14 @@ class _ChartScreenState extends State<ChartScreen> {
     final padding = MessageLine.barPadding(sizes, action: label != null);
     // A panel beside the chart is not the chart.
     final panel = math.max(0.0, page.width - chart.width);
-    final full = page.width - pad.horizontal - panel - sizes.gap;
+    // The panel over the chart: the message stays in what it leaves.
+    final cover = _panelCover(page);
+    final full =
+        page.width -
+        pad.horizontal -
+        panel -
+        sizes.gap -
+        math.max(0.0, cover.right - pad.right);
     var width = math.max(
       0.0,
       full - (buttons > 0 ? inset + buttons + sizes.gapSmall : sizes.gap),
@@ -1456,7 +1680,10 @@ class _ChartScreenState extends State<ChartScreen> {
             _placePick != null ||
             _shownBarUp ||
             (_edit != null && !(wide && !_sidebarTooNarrow)));
-    final below = _timeBarHeight + (barUp ? _barsHeight : 0.0);
+    final below = math.max(
+      cover.bottom,
+      _timeBarHeight + (barUp ? _barsHeight : 0.0),
+    );
     final maxHeight = math.max(
       page.height - below - sizes.gap,
       math.min(2 * sizes.button, page.height),
@@ -1562,6 +1789,11 @@ class _ChartScreenState extends State<ChartScreen> {
     _edit?.dispose();
     _areaEdit?.dispose();
     if (_areaDone case final c? when !c.isCompleted) c.complete(null);
+    _panel.removeListener(_onPanel);
+    if (_ownPanel) _panel.dispose();
+    _panelBars.dispose();
+    widget.watch.removeListener(_closePanelForAlarms);
+    widget.mob.removeListener(_closePanelForAlarms);
     widget.watch.removeListener(_alarmEndsPick);
     widget.mob.removeListener(_alarmEndsPick);
     widget.mob.removeListener(_onMobChanged);
@@ -1981,6 +2213,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   void _openButtonPanel(String plugin, String panel) {
+    _closePanel();
     _closedByPerson.remove(plugin);
     _finishPlace(null, reopen: false);
     _closeViewArea();
@@ -2695,12 +2928,14 @@ class _ChartScreenState extends State<ChartScreen> {
     if (hasGesture) {
       _userMoved.add(null);
       for (final spot in _tapped) {
-        spot.wasFollowing = false;
+        spot
+          ..wasFollowing = false
+          ..moved = true;
       }
     }
     if (hasGesture && _following) setState(() => _following = false);
-    // A pan or zoom by hand closes the menu of a place.
-    if (hasGesture) _closePlaceMenu();
+    // A pan or zoom by hand closes the menu at the pointer.
+    if (hasGesture) _closePopupMenu();
     _tides.viewChanged(TideView.fromCamera(camera));
     _saveViewSoon(camera);
     _stillTimer?.cancel();
@@ -2849,9 +3084,15 @@ class _ChartScreenState extends State<ChartScreen> {
         mark.pos == null ? null : toLatLng(mark.pos!),
         (onCovers) => showDhruvaSheet<void>(
           title: 'MOB ${mark.number}',
-          bodyScrolls: true,
+          // Narrow: the panel is no taller than the rows.
+          bodyScrolls: isWide(context),
           context: context,
-          builder: (sheet) => body(sheet, onCovers),
+          builder: (sheet) {
+            if (ChartPanelScope.maybeOf(sheet) != null) {
+              _panelMobMark = (id: mark.id, page: sheet);
+            }
+            return body(sheet, onCovers);
+          },
         ),
       ),
     );
@@ -2909,6 +3150,25 @@ class _ChartScreenState extends State<ChartScreen> {
     if (_mapReady) _map.move(toLatLng(undo.at), _map.camera.zoom);
   }
 
+  Future<void> _renameInPanel(BuildContext sheet, WaypointDto mark) async {
+    final shown = _panelMark;
+    // Not taken away for the new name: it is opened again below. The old
+    // page may be built again meanwhile, and must not note itself.
+    _renamed = mark;
+    _panelMark = null;
+    final saved = await _renameMark(mark);
+    // Closed meanwhile: it stays closed.
+    if (!mounted || !sheet.mounted) return;
+    if (saved == null) {
+      _renamed = null;
+      _panelMark = shown;
+      return;
+    }
+    final height = _panel.height;
+    _openMark(saved);
+    _panel.height = height;
+  }
+
   void _openMark(WaypointDto mark) {
     if (_edit != null) return;
     final places = _placeButtons();
@@ -2917,7 +3177,7 @@ class _ChartScreenState extends State<ChartScreen> {
         toLatLng(mark.pos),
         (onCovers) => showDhruvaSheet<void>(
           title: mark.name,
-          bodyScrolls: true,
+          bodyScrolls: isWide(context),
           context: context,
           builder: (sheet) => SheetCovers(
             onCovers: onCovers,
@@ -2925,6 +3185,16 @@ class _ChartScreenState extends State<ChartScreen> {
               child: ListView(
                 shrinkWrap: true,
                 children: [
+                  // Noted so that a change made elsewhere takes it away.
+                  if (ChartPanelScope.maybeOf(sheet) != null)
+                    Builder(
+                      builder: (page) {
+                        if (!identical(mark, _renamed)) {
+                          _panelMark = (mark: mark, page: page);
+                        }
+                        return const SizedBox.shrink();
+                      },
+                    ),
                   Padding(
                     padding: EdgeInsets.symmetric(
                       horizontal: DhruvaSizes.of(sheet).gapLarge * 1.5,
@@ -2965,8 +3235,13 @@ class _ChartScreenState extends State<ChartScreen> {
                     leading: const Icon(Icons.edit),
                     title: const Text('Rename'),
                     onTap: () {
+                      // The panel stays for the new name.
+                      if (ChartPanelScope.maybeOf(sheet) != null) {
+                        unawaited(_renameInPanel(sheet, mark));
+                        return;
+                      }
                       Navigator.of(sheet).pop();
-                      _renameMark(mark);
+                      unawaited(_renameMark(mark));
                     },
                   ),
                   ListTile(
@@ -3016,6 +3291,7 @@ class _ChartScreenState extends State<ChartScreen> {
   );
 
   void _openStation(String id) {
+    _closePanel();
     final station = _tides.stations.where((s) => s.info.id == id).firstOrNull;
     unawaited(
       _sheetAbout(
@@ -3053,6 +3329,8 @@ class _ChartScreenState extends State<ChartScreen> {
     final shown = v;
     showDhruvaSheet<void>(
       title: 'Position',
+      // An area or a place being picked for a plugin is not dropped for it.
+      modal: _viewArea != null || _placePick != null,
       context: context,
       builder: (sheet) => SafeArea(
         child: PositionPanel(fix: f, var_: shown, model: _model, old: _old),
@@ -3060,28 +3338,25 @@ class _ChartScreenState extends State<ChartScreen> {
     );
   }
 
-  Future<void> _renameMark(WaypointDto mark) async {
+  /// The mark as renamed; null when it was not.
+  Future<WaypointDto?> _renameMark(WaypointDto mark) async {
     final name = await askText(
       context,
       title: 'Rename mark',
       initial: mark.name,
     );
-    if (name == null || name.trim().isEmpty || !mounted) return;
-    if (!await _tryAsync(
-      () => widget.api.saveWaypoint(
-        WaypointDto(
-          id: mark.id,
-          name: name.trim(),
-          pos: mark.pos,
-          sym: mark.sym,
-          note: mark.note,
-          createdMs: mark.createdMs,
-        ),
-      ),
-    )) {
-      return;
-    }
+    if (name == null || name.trim().isEmpty || !mounted) return null;
+    final renamed = WaypointDto(
+      id: mark.id,
+      name: name.trim(),
+      pos: mark.pos,
+      sym: mark.sym,
+      note: mark.note,
+      createdMs: mark.createdMs,
+    );
+    if (!await _tryAsync(() => widget.api.saveWaypoint(renamed))) return null;
     _reloadMarks();
+    return renamed;
   }
 
   Future<void> _deleteMark(WaypointDto mark) async {
@@ -3309,16 +3584,22 @@ class _ChartScreenState extends State<ChartScreen> {
             DhruvaSizes.of(context).sheetMaxScreenFraction,
       ),
       builder: (sheet) {
-        final navigator = Navigator.of(sheet);
-        final route = ModalRoute.of(sheet);
-        menu.closeSheet = () {
-          if (route != null && route.isActive) navigator.removeRoute(route);
-        };
-        // Closed before it was up.
-        if (!identical(_placeMenu, menu)) {
-          WidgetsBinding.instance.addPostFrameCallback(
-            (_) => menu.closeSheet?.call(),
-          );
+        if (ChartPanelScope.maybeOf(sheet) != null) {
+          // [closeSheet] is set below. A page replaced is still built once:
+          // it must not take the panel's new page away.
+          menu.context = sheet;
+        } else {
+          final navigator = Navigator.of(sheet);
+          final route = ModalRoute.of(sheet);
+          menu.closeSheet = () {
+            if (route != null && route.isActive) navigator.removeRoute(route);
+          };
+          // Closed before it was up.
+          if (!identical(_placeMenu, menu)) {
+            WidgetsBinding.instance.addPostFrameCallback(
+              (_) => menu.closeSheet?.call(),
+            );
+          }
         }
         return SheetCovers(
           onCovers: (rect) => _uncover(menu.spot, rect),
@@ -3346,8 +3627,14 @@ class _ChartScreenState extends State<ChartScreen> {
         );
       },
     );
+    if (_panel.isOpen) menu.closeSheet = _closePanel;
     unawaited(
       closed.then((_) {
+        // It is gone: nothing left to take away, and the panel may hold
+        // something else by now.
+        menu
+          ..context = null
+          ..closeSheet = null;
         if (mounted && identical(_placeMenu, menu)) _closePlaceMenu();
       }),
     );
@@ -3406,8 +3693,10 @@ class _ChartScreenState extends State<ChartScreen> {
         label: 'Info',
         // The ring and the pause in following go on to Info.
         onPressed: () {
-          _closePlaceMenu(keepSpot: true);
-          unawaited(_showObjectsAt(at, info: menu));
+          // In the panel it goes on top of the menu, and Back returns.
+          final over = menu.context;
+          if (over == null) _closePlaceMenu(keepSpot: true);
+          unawaited(_showObjectsAt(at, info: menu, over: over));
         },
       ),
     ];
@@ -3490,8 +3779,8 @@ class _ChartScreenState extends State<ChartScreen> {
               ? PlaceCautions(found: menu.found)
               : null,
           keepClear: _mapButtonsArea(context, box),
-          // A plugin's short sheet lies under the place.
-          above: _short != null,
+          // A plugin's short sheet or the panel lies under the place.
+          above: _short != null || (_panel.isOpen && _panelSize?.side == false),
           onOutside: _closePlaceMenu,
           children: [
             PlaceActionRows(actions: _placeActions(menu)),
@@ -3509,6 +3798,10 @@ class _ChartScreenState extends State<ChartScreen> {
   /// they are in the sidebar or away.
   Rect? _mapButtonsArea(BuildContext context, BoxConstraints box) {
     if (isWide(context)) return null;
+    // With the panel open they are in what it leaves, and MOB is in it.
+    box = BoxConstraints.tight(
+      _panelCover(box.biggest).deflateSize(box.biggest),
+    );
     final sizes = DhruvaSizes.of(context);
     final inset = MapButtons.inset(context);
     final pad = MediaQuery.paddingOf(context);
@@ -3535,6 +3828,12 @@ class _ChartScreenState extends State<ChartScreen> {
     } else {
       _sheetClosed(menu.spot);
     }
+  }
+
+  /// The chart stays live behind the panel: only the menu at the pointer is
+  /// closed by using it.
+  void _closePopupMenu() {
+    if (_placeMenu?.sheet == false) _closePlaceMenu();
   }
 
   /// An alarm or MOB closes the menu.
@@ -3687,12 +3986,23 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The sheet of what is at [at]. From a tap, only for something drawn.
   /// From the menu of a place ([info]): whatever is there, without the
   /// plugins' buttons, which the menu has.
-  Future<void> _showObjectsAt(LatLng at, {OpenPlaceMenu? info}) async {
+  Future<void> _showObjectsAt(
+    LatLng at, {
+    OpenPlaceMenu? info,
+    BuildContext? over,
+  }) async {
     final seq = ++_pickSeq;
     // Info goes on with the menu's ring; dropped, the ring goes too.
     bool stale() {
-      final gone = !mounted || seq != _pickSeq || _edit != null;
-      if (gone && mounted && info != null) _sheetClosed(info.spot);
+      // With [over] the menu is still there, and keeps its ring.
+      final gone =
+          !mounted ||
+          seq != _pickSeq ||
+          _edit != null ||
+          (over != null && !over.mounted);
+      if (gone && mounted && info != null && over == null) {
+        _sheetClosed(info.spot);
+      }
       return gone;
     }
 
@@ -3733,7 +4043,16 @@ class _ChartScreenState extends State<ChartScreen> {
     );
     _placeFields.add(fields);
     try {
-      await _openObjectsSheet(at, found, fields, stale: stale, info: info);
+      // Not if the menu it would open over has gone meanwhile.
+      if (over != null && !over.mounted) return;
+      await _openObjectsSheet(
+        at,
+        found,
+        fields,
+        stale: stale,
+        info: info,
+        over: over,
+      );
     } finally {
       _placeFields.remove(fields);
       fields.dispose();
@@ -3749,9 +4068,11 @@ class _ChartScreenState extends State<ChartScreen> {
     PlaceFields fields, {
     required bool Function() stale,
     OpenPlaceMenu? info,
+    BuildContext? over,
   }) async {
     await fields.refresh();
     if (stale() || !mounted) return;
+    if (over != null && !over.mounted) return;
     // "Nothing here yet: get it", where the tap is outside all a plugin
     // shows.
     final offers = [
@@ -3766,7 +4087,7 @@ class _ChartScreenState extends State<ChartScreen> {
       offers: offers.isNotEmpty,
       places: places.isNotEmpty,
     )) {
-      if (info != null) _showPlaceOnly(info);
+      if (info != null) _showPlaceOnly(info, over);
       return;
     }
     // What a place button sends: a mark near the tap, else the point.
@@ -3785,14 +4106,16 @@ class _ChartScreenState extends State<ChartScreen> {
     // Marked while the sheet is open, however it closes.
     final spot = info?.spot ?? TapSpot(at);
     if (info == null) setState(() => _tapped.add(spot));
+    // [stale] has seen that [over] is still there.
     final closed = showChartObjectsSheet(
-      context,
+      over ?? context,
       found,
       onCovers: (sheet) => _uncover(spot, sheet),
       fields: fields.blocks,
       places: places,
       place: place,
       onPlace: (b) {
+        if (over != null) _closePanel();
         if (place case final place?) unawaited(_pressPlace(b, place));
       },
       offers: offers.isEmpty
@@ -3804,7 +4127,11 @@ class _ChartScreenState extends State<ChartScreen> {
                 width: width,
                 cells: (plugin) => _buttonCells(plugin, mode),
                 onPress: (b) {
-                  Navigator.of(sheet).pop();
+                  if (over != null) {
+                    _closePanel();
+                  } else {
+                    Navigator.of(sheet).pop();
+                  }
                   unawaited(_pressChartButton(b));
                 },
               ),
@@ -3833,18 +4160,18 @@ class _ChartScreenState extends State<ChartScreen> {
       },
     );
     await closed;
-    if (!mounted) return;
+    if (!mounted || over != null) return;
     _sheetClosed(spot);
   }
 
   /// Info where the chart and the fields say nothing: where it is.
-  void _showPlaceOnly(OpenPlaceMenu menu) {
+  void _showPlaceOnly(OpenPlaceMenu menu, BuildContext? over) {
     final sizes = DhruvaSizes.of(context);
     unawaited(
       showDhruvaSheet<void>(
         title: menu.title,
         barrierColor: const Color(0x00000000),
-        context: context,
+        context: over != null && over.mounted ? over : context,
         builder: (sheet) => SheetCovers(
           onCovers: (rect) => _uncover(menu.spot, rect),
           child: Padding(
@@ -3856,7 +4183,8 @@ class _ChartScreenState extends State<ChartScreen> {
           ),
         ),
       ).then((_) {
-        if (mounted) _sheetClosed(menu.spot);
+        // On top of the menu, the ring is still the menu's.
+        if (mounted && over == null) _sheetClosed(menu.spot);
       }),
     );
   }
@@ -3867,7 +4195,10 @@ class _ChartScreenState extends State<ChartScreen> {
   void _sheetClosed(TapSpot spot) {
     setState(() {
       _tapped.remove(spot);
-      if (spot.wasFollowing &&
+      // Narrow: what took this one's place gives the following back later.
+      if (spot.wasFollowing && !isWide(context) && _tapped.isNotEmpty) {
+        _tapped.last.wasFollowing = true;
+      } else if (spot.wasFollowing &&
           !_placing &&
           _edit == null &&
           _areaEdit == null &&
@@ -3931,15 +4262,7 @@ class _ChartScreenState extends State<ChartScreen> {
     if (on.dx < sheet.left || on.dx > sheet.right) return;
     final sizes = DhruvaSizes.of(context);
     final up = on.dy + TapMarker.sizeOf(sizes) / 2 + sizes.gap - sheet.top;
-    if (up <= 0) return;
-    if (_following) {
-      spot.wasFollowing = true;
-      setState(() => _following = false);
-    }
-    _map.move(
-      camera.screenOffsetToLatLng(camera.nonRotatedSize.center(Offset(0, up))),
-      camera.zoom,
-    );
+    if (up > 0) _moveSpot(spot, Offset(0, up));
   }
 
   /// The edit Done is saving: Done pressed again saves it once.
@@ -4058,7 +4381,8 @@ class _ChartScreenState extends State<ChartScreen> {
   ///   goes on;
   /// * otherwise leave the app.
   void _onBack() {
-    if (_placeMenu != null) {
+    // A sheet's menu of a place is a page of the panel, below.
+    if (_placeMenu?.sheet == false) {
       _closePlaceMenu();
     } else if (_cm93Sheet case final sheet?) {
       sheet.close();
@@ -4072,6 +4396,8 @@ class _ChartScreenState extends State<ChartScreen> {
       _finishArea(save: false);
     } else if (_placePick != null) {
       _finishPlace(null);
+    } else if (_panel.isOpen) {
+      _panelBackOrClose();
     } else if (_short case final open?) {
       _personClosed(open.plugin);
       setState(() => _short = null);
@@ -4328,6 +4654,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void _openMenu() {
     showDhruvaSheet<void>(
       title: 'Menu',
+      modal: true,
       bodyScrolls: true,
       context: context,
       isScrollControlled: true,
@@ -4606,6 +4933,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// [show]: a place just picked for this panel, kept in the chart left
   /// above its sheet.
   void _openPluginPanel(PluginPanelInfoDto p, {LatLonDto? show}) {
+    _closePanel();
     _closedByPerson.remove(p.plugin);
     // A place being picked was for the panel before this one.
     _finishPlace(null, reopen: false);
@@ -5261,66 +5589,68 @@ class _ChartScreenState extends State<ChartScreen> {
   /// buttons. The job chips are away while the chart's taps are for
   /// something else.
   Widget _topLeft(bool wide) => Positioned.fill(
-    child: SafeArea(
-      child: LayoutBuilder(
-        builder: (context, box) {
-          final sizes = DhruvaSizes.of(context);
-          final inset = MapButtons.inset(context);
-          final buttons = wide
-              ? 0.0
-              : inset +
-                    MapButtons.widthFor(
-                      sizes,
-                      box.maxHeight - inset,
-                      box.maxWidth - inset,
-                    );
-          return Padding(
-            padding: EdgeInsets.only(
-              left: sizes.gap,
-              top: sizes.gap,
-              right: buttons + sizes.gap,
-            ),
-            child: Align(
-              alignment: Alignment.topLeft,
-              // The recording's chip has a row of its own, above the jobs'.
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _noChartCard(box.maxHeight),
-                  _recordingChip(box.maxHeight),
-                  Flexible(
-                    child: ListenableBuilder(
-                      listenable: widget.mob,
-                      builder: (context, _) => JobChips(
-                        jobs:
-                            _viewArea != null ||
-                                _edit != null ||
-                                _areaEdit != null ||
-                                _placePick != null ||
-                                widget.mob.placingId != null
-                            ? const []
-                            : _jobs,
-                        names: _pluginNames,
-                        openPanel: _openPanelPlugin,
-                        canOpen: (j) => _jobPanel(j) != null,
-                        onOpen: _openJobPanel,
-                        onCancel: (j) => _try(
-                          () => widget.api.pluginCancelJob(j.plugin, j.job),
+    child: _clearOfPanel(
+      (context, _) => SafeArea(
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final sizes = DhruvaSizes.of(context);
+            final inset = MapButtons.inset(context);
+            final buttons = wide
+                ? 0.0
+                : inset +
+                      MapButtons.widthFor(
+                        sizes,
+                        box.maxHeight - inset,
+                        box.maxWidth - inset,
+                      );
+            return Padding(
+              padding: EdgeInsets.only(
+                left: sizes.gap,
+                top: sizes.gap,
+                right: buttons + sizes.gap,
+              ),
+              child: Align(
+                alignment: Alignment.topLeft,
+                // The recording's chip has a row of its own, above the jobs'.
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _noChartCard(box.maxHeight),
+                    _recordingChip(box.maxHeight),
+                    Flexible(
+                      child: ListenableBuilder(
+                        listenable: widget.mob,
+                        builder: (context, _) => JobChips(
+                          jobs:
+                              _viewArea != null ||
+                                  _edit != null ||
+                                  _areaEdit != null ||
+                                  _placePick != null ||
+                                  widget.mob.placingId != null
+                              ? const []
+                              : _jobs,
+                          names: _pluginNames,
+                          openPanel: _openPanelPlugin,
+                          canOpen: (j) => _jobPanel(j) != null,
+                          onOpen: _openJobPanel,
+                          onCancel: (j) => _try(
+                            () => widget.api.pluginCancelJob(j.plugin, j.job),
+                          ),
+                          onDismiss: (j) => _try(
+                            () => widget.api.pluginDismissJob(j.plugin, j.job),
+                          ),
+                          // No range and bearing from where the boat was.
+                          below: _fix == null || _old ? null : _readout(),
                         ),
-                        onDismiss: (j) => _try(
-                          () => widget.api.pluginDismissJob(j.plugin, j.job),
-                        ),
-                        // No range and bearing from where the boat was.
-                        below: _fix == null || _old ? null : _readout(),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          );
-        },
+            );
+          },
+        ),
       ),
     ),
   );
@@ -5485,6 +5815,15 @@ class _ChartScreenState extends State<ChartScreen> {
     final initial = _startCentre;
     _tellStrips();
     _checkOpenPluginSoon();
+    // Drawing a route or an area, or placing a mark, takes the panel away.
+    final mode =
+        _edit != null || _areaEdit != null || widget.mob.placingId != null;
+    if (mode && !_panelModeSeen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _closePanel();
+      });
+    }
+    _panelModeSeen = mode;
     // A mode took the chart: the menu of a place goes.
     if (_placeMenu != null && _modeHasChart) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -5511,6 +5850,7 @@ class _ChartScreenState extends State<ChartScreen> {
           builder: (context, page) => _SafetyStrips(
             simulating: widget.api.simulating.value,
             page: page!,
+            panel: _panelLayer(),
             placing: _placing,
             onBottomHeight: (height) {
               if (_placing) {
@@ -5519,6 +5859,7 @@ class _ChartScreenState extends State<ChartScreen> {
                 _instrumentsHeight = height;
               }
               _noteHeights();
+              _noteBars();
             },
             bottom: _placing
                 ? PlaceMarkPanel(
@@ -5601,7 +5942,7 @@ class _ChartScreenState extends State<ChartScreen> {
                             key: _bodyMapKey,
                             onPointerDown: _onChartDown,
                             // The wheel moves the chart.
-                            onPointerSignal: (_) => _closePlaceMenu(),
+                            onPointerSignal: (_) => _closePopupMenu(),
                             child: TrackpadZoom(
                               map: _map,
                               minZoom: ChartView.minZoom,
@@ -5916,65 +6257,62 @@ class _ChartScreenState extends State<ChartScreen> {
                                 (_menuFolded(folded) && _edit == null) ||
                                 _sidebarTooNarrow;
                             return Positioned.fill(
-                              child: LayoutBuilder(
-                                builder: (context, box) {
-                                  _chartSize = box.biggest;
-                                  // The map buttons' box: the chart less
-                                  // their inset and the safe area (as laid
-                                  // out below). None on wide.
-                                  final sizes = DhruvaSizes.of(context);
-                                  final inset = MapButtons.inset(context);
-                                  final pad = MediaQuery.paddingOf(context);
-                                  final buttons = wide
-                                      ? 0.0
-                                      : _edit != null || _placing
-                                      ? sizes.mobButton
-                                      : MapButtons.widthFor(
-                                          sizes,
-                                          box.maxHeight - inset - pad.vertical,
-                                          box.maxWidth - inset - pad.horizontal,
-                                        );
-                                  return Padding(
-                                    padding: EdgeInsets.only(
-                                      left: sizes.gapSmall,
-                                      bottom: sizes.gapSmall,
-                                      right: wide
-                                          ? sizes.gapSmall
-                                          : inset +
-                                                pad.right +
-                                                buttons +
-                                                sizes.gapSmall,
-                                    ),
-                                    child: SafeArea(
-                                      top: false,
-                                      right: false,
-                                      child: Align(
-                                        alignment: Alignment.bottomLeft,
-                                        child: MeasureProbe(
-                                          measure: (box) => box.size.height,
-                                          onMeasured: (h) {
-                                            if (mounted) {
-                                              _bottomLeftHeight.value = h;
-                                            }
-                                          },
-                                          child: _chartControls(
-                                            box.maxWidth -
-                                                sizes.gapSmall -
-                                                (wide
-                                                    ? sizes.gapSmall
-                                                    : inset +
-                                                          pad.right +
-                                                          buttons +
-                                                          sizes.gapSmall),
-                                            box.maxHeight,
-                                            credit: credit,
-                                          ),
+                              child: _clearOfPanel((context, box) {
+                                // The map buttons' box: the chart less
+                                // their inset and the safe area (as laid
+                                // out below). None on wide.
+                                final sizes = DhruvaSizes.of(context);
+                                final inset = MapButtons.inset(context);
+                                final pad = MediaQuery.paddingOf(context);
+                                final buttons = wide
+                                    ? 0.0
+                                    : _edit != null || _placing
+                                    ? sizes.mobButton
+                                    : MapButtons.widthFor(
+                                        sizes,
+                                        box.maxHeight - inset - pad.vertical,
+                                        box.maxWidth - inset - pad.horizontal,
+                                      );
+                                return Padding(
+                                  padding: EdgeInsets.only(
+                                    left: sizes.gapSmall,
+                                    bottom: sizes.gapSmall,
+                                    right: wide
+                                        ? sizes.gapSmall
+                                        : inset +
+                                              pad.right +
+                                              buttons +
+                                              sizes.gapSmall,
+                                  ),
+                                  child: SafeArea(
+                                    top: false,
+                                    right: false,
+                                    child: Align(
+                                      alignment: Alignment.bottomLeft,
+                                      child: MeasureProbe(
+                                        measure: (box) => box.size.height,
+                                        onMeasured: (h) {
+                                          if (mounted) {
+                                            _bottomLeftHeight.value = h;
+                                          }
+                                        },
+                                        child: _chartControls(
+                                          box.maxWidth -
+                                              sizes.gapSmall -
+                                              (wide
+                                                  ? sizes.gapSmall
+                                                  : inset +
+                                                        pad.right +
+                                                        buttons +
+                                                        sizes.gapSmall),
+                                          box.maxHeight,
+                                          credit: credit,
                                         ),
                                       ),
                                     ),
-                                  );
-                                },
-                              ),
+                                  ),
+                                );
+                              }, onChart: (size) => _chartSize = size),
                             );
                           },
                         ),
@@ -5998,30 +6336,36 @@ class _ChartScreenState extends State<ChartScreen> {
                                 _areaEdit == null))
                           const SizedBox.shrink()
                         else if (_edit == null)
-                          Positioned(
+                          Positioned.fill(
                             key: const ValueKey('mapButtons'),
-                            // Full width, so the buttons know how much room
-                            // there is (see [MapButtons]); they sit at the
-                            // right edge.
-                            left: 0,
-                            right: MapButtons.inset(context),
-                            bottom: MapButtons.inset(context),
-                            // Bounded height, so the buttons wrap into another
-                            // column on a short screen instead of going off it.
-                            top: 0,
-                            child: SafeArea(
-                              child: ValueListenableBuilder<double>(
-                                valueListenable: _lift,
-                                builder: (context, lift, _) => MapButtons(
-                                  placing: _placing,
-                                  lift: lift,
-                                  following: _following,
-                                  old: _old,
-                                  noFix: _fix == null,
-                                  onGroup: _openCharts,
-                                  onMenu: _openMenu,
-                                  onCentre: _onCentrePressed,
-                                  onMob: widget.mob.press,
+                            child: _clearOfPanel(
+                              (context, box) => Padding(
+                                // Full width, so the buttons know how much
+                                // room there is (see [MapButtons]); they
+                                // sit at the right edge, in a bounded
+                                // height, so they wrap into another column
+                                // on a short screen instead of going off it.
+                                padding: EdgeInsets.only(
+                                  right: MapButtons.inset(context),
+                                  bottom: MapButtons.inset(context),
+                                ),
+                                child: SafeArea(
+                                  child: ValueListenableBuilder<double>(
+                                    valueListenable: _lift,
+                                    builder: (context, lift, _) => MapButtons(
+                                      placing: _placing,
+                                      lift: lift,
+                                      // The panel's header has it.
+                                      showMob: !_panel.isOpen,
+                                      following: _following,
+                                      old: _old,
+                                      noFix: _fix == null,
+                                      onGroup: _openCharts,
+                                      onMenu: _openMenu,
+                                      onCentre: _onCentrePressed,
+                                      onMob: widget.mob.press,
+                                    ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -6047,8 +6391,9 @@ class _ChartScreenState extends State<ChartScreen> {
                               child: MobPlace(
                                 child: Visibility(
                                   visible:
+                                      !_panel.isOpen &&
                                       ModalRoute.of(context)?.isCurrent !=
-                                      false,
+                                          false,
                                   maintainSize: true,
                                   maintainAnimation: true,
                                   maintainState: true,
@@ -6082,7 +6427,10 @@ class _ChartScreenState extends State<ChartScreen> {
                   // [_timeBarAside]).
                   MeasureProbe(
                     measure: (box) => box.size.height,
-                    onMeasured: (h) => _timeBarHeight = h,
+                    onMeasured: (h) {
+                      _timeBarHeight = h;
+                      _noteBars();
+                    },
                     child: ListenableBuilder(
                       listenable: Listenable.merge([_tidePrefs, _chartTime]),
                       builder: (context, _) =>
@@ -6101,6 +6449,7 @@ class _ChartScreenState extends State<ChartScreen> {
                     measure: (box) => box.size.height,
                     onMeasured: (h) {
                       if (!_placing) _barsHeight = h;
+                      _noteBars();
                     },
                     child: _placing
                         ? const SizedBox.shrink()
@@ -6232,6 +6581,7 @@ class _SafetyStrips extends StatefulWidget {
     required this.simulating,
     required this.children,
     required this.page,
+    required this.panel,
     required this.bottom,
     required this.placing,
     required this.onBottomHeight,
@@ -6242,6 +6592,10 @@ class _SafetyStrips extends StatefulWidget {
 
   /// The page with the chart: takes the room the strips leave.
   final Widget page;
+
+  /// The panel over the live chart: over the page and [bottom], never over
+  /// the strips.
+  final Widget panel;
 
   /// The instrument strip, under the chart and the strips alike. The
   /// strips have priority: when they want more room than there is, this
@@ -6453,6 +6807,16 @@ class _SafetyStripsState extends State<_SafetyStrips> {
                   ),
           ),
         ),
+        // Last: over the page and the instruments.
+        LayoutId(
+          id: _SafetyPart.panel,
+          child: MediaQuery.removePadding(
+            context: context,
+            removeTop: strips.isNotEmpty && !beside,
+            removeLeft: strips.isNotEmpty && beside,
+            child: widget.panel,
+          ),
+        ),
       ],
     );
     // The same wrapper in both orientations, so turning the phone keeps the
@@ -6490,7 +6854,7 @@ class _SafetyStripsState extends State<_SafetyStrips> {
   );
 }
 
-enum _SafetyPart { top, page, bottom }
+enum _SafetyPart { top, page, bottom, panel }
 
 /// Lays out the strips, the chart page and the instrument strip, the same
 /// way round in portrait and landscape: the strips first, in up to all the
@@ -6583,6 +6947,19 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
       _SafetyPart.page,
       Offset(beside ? t.width : 0, beside ? 0 : t.height),
     );
+    _layoutPanel(w, h, t);
+  }
+
+  /// All of the page's side of the strips, down to the screen's foot.
+  void _layoutPanel(double w, double h, Size t) {
+    final at = Offset(beside ? t.width : 0, beside ? 0 : t.height);
+    layoutChild(
+      _SafetyPart.panel,
+      BoxConstraints.tight(
+        Size(math.max(0, w - at.dx), math.max(0, h - at.dy)),
+      ),
+    );
+    positionChild(_SafetyPart.panel, at);
   }
 
   void _layoutPlacing(double w, double h) {
@@ -6615,6 +6992,7 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
       _SafetyPart.page,
       Offset(beside ? t.width : 0, beside ? 0 : t.height),
     );
+    _layoutPanel(w, h, t);
   }
 
   @override

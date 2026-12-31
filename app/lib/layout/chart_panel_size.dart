@@ -36,7 +36,8 @@ class ChartPanelSize {
   /// [page]: the chart page without the strips. [safe]: system bars and
   /// cut-outs. [bars]: the time bar and the figures. [chrome]: header, handle
   /// and pinned button. [content]: the body's natural height; null for a list
-  /// that scrolls by itself.
+  /// that scrolls by itself. [side]: whether it goes beside the chart, when
+  /// the page's shape does not say (a keyboard has taken part of it).
   factory ChartPanelSize.of({
     required Size page,
     required EdgeInsets safe,
@@ -44,8 +45,9 @@ class ChartPanelSize {
     required double chrome,
     double? content,
     required DhruvaSizes sizes,
+    bool? side,
   }) {
-    final side = page.width > page.height;
+    side ??= page.width > page.height;
     final low = math.min(chrome + bars + safe.bottom, page.height);
     final natural = content == null
         ? double.infinity

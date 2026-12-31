@@ -564,7 +564,7 @@ void main() {
     testWidgets('a closed sheet reads no more', (tester) async {
       await open(tester, view: const Size(800, 1200));
       await tapChart(tester);
-      await tester.tapAt(const Offset(5, 100));
+      await tester.tap(find.byKey(const Key('chartPanelClose')));
       await tester.pump(const Duration(seconds: 1));
       expect(find.byType(ChartObjectsSheet), findsNothing);
       final asked = api.fieldsAsked.length;
