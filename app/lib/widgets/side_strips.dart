@@ -431,7 +431,24 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
 /// sheet over the chart leaves the strips in view. Zero when the strips
 /// are across the top, or there are none.
 class SideStripsInset {
-  double value = 0;
+  double _value = 0;
+  bool _telling = false;
+
+  double get value => _value;
+
+  /// Set while the page is built and laid out; [shown] follows the frame.
+  set value(double v) {
+    _value = v;
+    if (_telling) return;
+    _telling = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _telling = false;
+      shown.value = _value;
+    });
+  }
+
+  /// [value] as last laid out, for a sheet that is up.
+  final shown = ValueNotifier<double>(0);
 }
 
 /// Gives the chart page, and the sheets opened from it, one

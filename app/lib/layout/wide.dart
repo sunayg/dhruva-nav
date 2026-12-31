@@ -78,6 +78,14 @@ bool isOnItsSide(BuildContext context) {
       size.height < DhruvaSizes.of(context).shortScreen;
 }
 
+/// Whether a panel over the chart goes at the right of the window, with the
+/// safety strips over the chart at its left instead of in a column: a phone
+/// on its side.
+bool panelTakesSide(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return !isWide(context) && stripsBeside(context) && size.width > size.height;
+}
+
 /// A wide window with height to spare: a laptop or a large screen.
 bool isLargeWindow(BuildContext context) =>
     isWide(context) && MediaQuery.sizeOf(context).height >= mobLargeMinHeight;

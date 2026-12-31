@@ -350,6 +350,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.chartPanelTopGap,
     required this.chartPanelGrip,
     required this.stripBesideMin,
+    required this.chartLeastHeight,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -492,6 +493,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     chartPanelTopGap: 44,
     chartPanelGrip: 24,
     stripBesideMin: 240,
+    chartLeastHeight: 96,
   );
 
   static const compact = DhruvaSizes._(
@@ -634,6 +636,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     chartPanelTopGap: 32,
     chartPanelGrip: 20,
     stripBesideMin: 240,
+    chartLeastHeight: 96,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -997,6 +1000,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// less than this (a very wide panel on a small phone) they keep the whole
   /// width, and the panel lies over part of them.
   final double stripBesideMin;
+
+  /// The height of chart that stays in view, where there is room for it,
+  /// under the safety strips on a phone on its side with a panel open. The
+  /// time bar goes first, then all but the first row of the figures.
+  final double chartLeastHeight;
 
   /// The least a panel beside the chart is wide: its handle, and the fullest
   /// header's buttons (a plugin page's: Back, ⋯, MOB and Close) with their

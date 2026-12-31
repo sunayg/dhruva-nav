@@ -31,6 +31,7 @@ class MobStrip extends StatelessWidget {
     this.onPlaceByHand,
     this.error,
     this.beside = false,
+    this.linesMax,
     this.gpsOff,
   });
 
@@ -42,6 +43,10 @@ class MobStrip extends StatelessWidget {
   /// and always stay in view; the error and the other lines follow, and
   /// scroll with a "More below" cue if the column is too short for them.
   final bool beside;
+
+  /// With [beside], in a column that scrolls itself: the most height the
+  /// lines under the numbers take; past it they scroll.
+  final double? linesMax;
 
   final MobWatch mob;
 
@@ -62,6 +67,13 @@ class MobStrip extends StatelessWidget {
       return _build(context);
     },
   );
+
+  Widget _lines(Widget lines) => linesMax == null
+      ? Flexible(child: lines)
+      : ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: linesMax!),
+          child: lines,
+        );
 
   Widget _build(BuildContext context) {
     final theme = Theme.of(context);
@@ -368,10 +380,11 @@ class MobStrip extends StatelessWidget {
                     // all in view would leave the chart too narrow for the
                     // MOB button. The numbers and the place button above
                     // never scroll; the cue says when there is more below.
-                    Flexible(
-                      child: ScrollWithCue(
+                    _lines(
+                      ScrollWithCue(
                         background: fg,
                         foreground: colors.alarmBackground,
+                        shrinkWrap: linesMax != null,
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [

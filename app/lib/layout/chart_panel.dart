@@ -125,6 +125,9 @@ class ChartPanelController extends ChangeNotifier {
   Object? get entry => _top?.entry;
   bool get canGoBack => _pages.length > 1;
 
+  /// The least width beside the chart that the page on top asks for.
+  double get sideWidth => _top?.entry.sideWidth ?? 0;
+
   /// The height of the page on top; [PanelHeight.half] while closed.
   PanelHeight get height {
     final top = _top;
@@ -319,6 +322,7 @@ class ChartPanel extends StatefulWidget {
     this.rider,
     this.riderFoot = 0,
     this.notice,
+    this.leave = 0,
   });
 
   final ChartPanelController controller;
@@ -328,6 +332,9 @@ class ChartPanel extends StatefulWidget {
   /// beside the chart.
   final Widget? rider;
   final double riderFoot;
+
+  /// The width a panel beside the chart leaves at its left, for the strips.
+  final double leave;
 
   /// Shown again over the page while the panel lies on it.
   final ChartNotice? notice;
@@ -423,6 +430,7 @@ class _ChartPanelState extends State<ChartPanel> {
       keep: top.keep,
       keepFree: top.keepFree,
       sideWidth: top.entry.sideWidth,
+      leave: widget.leave,
     );
     final state = _panel.height;
     final target =
@@ -779,7 +787,16 @@ class _ChartPanelState extends State<ChartPanel> {
                   child: Align(
                     alignment: Alignment.centerLeft,
                     heightFactor: 1,
-                    child: SheetTitle(top.entry.title ?? ''),
+                    // Two lines also on its side, where a mark's name is soon too
+                    // long; one at large text, to leave the content room.
+                    child: SheetTitle(
+                      top.entry.title ?? '',
+                      lines:
+                          MediaQuery.textScalerOf(context).scale(1) >
+                              largeTextScale
+                          ? null
+                          : 2,
+                    ),
                   ),
                 );
                 final close = IconButton(

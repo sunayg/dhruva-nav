@@ -155,9 +155,12 @@ class _SheetHeader extends StatelessWidget {
 /// sideways). Very large text stops growing here. Both leave the sheet's
 /// content some room under the title.
 class SheetTitle extends StatelessWidget {
-  const SheetTitle(this.text, {super.key});
+  const SheetTitle(this.text, {super.key, this.lines});
 
   final String text;
+
+  /// The most lines; null: one on a short screen, else two.
+  final int? lines;
 
   @override
   Widget build(BuildContext context) => MediaQuery.withClampedTextScaling(
@@ -166,10 +169,11 @@ class SheetTitle extends StatelessWidget {
       text,
       key: const Key('sheetTitle'),
       maxLines:
-          MediaQuery.sizeOf(context).height <
-              DhruvaSizes.of(context).shortScreen
-          ? 1
-          : 2,
+          lines ??
+          (MediaQuery.sizeOf(context).height <
+                  DhruvaSizes.of(context).shortScreen
+              ? 1
+              : 2),
       overflow: TextOverflow.ellipsis,
       style: Theme.of(context).textTheme.headlineSmall,
     ),
@@ -242,7 +246,8 @@ Future<T?> showBesideStrips<T>({
   /// keeps the sheet open. With it the chart behind is not dimmed.
   Future<bool> Function(Offset at)? takeTap,
 }) {
-  final inset = SideStripsScope.maybeOf(context)?.value ?? 0;
+  final strips = SideStripsScope.maybeOf(context);
+  final inset = strips?.value ?? 0;
   // The app draws edge to edge: every sheet keeps its last row above the
   // phone's gesture bar.
   final body = builder;
@@ -312,8 +317,14 @@ Future<T?> showBesideStrips<T>({
     backgroundColor: const Color(0x00000000),
     elevation: 0,
     constraints: c.copyWith(maxWidth: double.infinity),
-    builder: (sheet) => Padding(
-      padding: EdgeInsets.only(left: inset),
+    // The strips can move while the sheet is up: with it over a panel at the
+    // side, the MOB strip goes back to its own column.
+    builder: (sheet) => ValueListenableBuilder<double>(
+      valueListenable: strips!.shown,
+      builder: (_, inset, child) => Padding(
+        padding: EdgeInsets.only(left: inset),
+        child: child,
+      ),
       child: Material(
         key: const Key('sheetBesideStrips'),
         color: colour,

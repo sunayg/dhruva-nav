@@ -41,6 +41,7 @@ class ChartPanelSize {
   /// the page's shape does not say (a keyboard has taken part of it).
   /// [keepFree]: the share of the page even a full panel leaves to the chart.
   /// [sideWidth]: the least width beside the chart, for a body in columns.
+  /// [leave]: the width it leaves at its left (see [besideWidth]).
   factory ChartPanelSize.of({
     required Size page,
     required EdgeInsets safe,
@@ -53,6 +54,7 @@ class ChartPanelSize {
     double keep = 0,
     double keepFree = 0,
     double sideWidth = 0,
+    double leave = 0,
   }) {
     side ??= page.width > page.height;
     // Beside the chart nothing rides on the panel.
@@ -88,17 +90,15 @@ class ChartPanelSize {
             half,
           );
     final room = math.max(0.0, page.width - safe.left - safe.right);
-    final beside = page.width - safe.right;
     return ChartPanelSize(
       side: side,
       width: side
-          // The header's own width is a hard minimum: MOB is in it.
-          ? math.max(
-              math.min(
-                math.max(_sideShare * beside, sizes.chartPanelMinWidth),
-                _sideMostShare * beside,
-              ),
-              math.min(math.max(sideWidth, sizes.chartPanelHeaderWidth), room),
+          ? besideWidth(
+              page.width,
+              safe,
+              sizes,
+              sideWidth: sideWidth,
+              leave: leave,
             )
           : room,
       low: low,
@@ -108,6 +108,32 @@ class ChartPanelSize {
       safe: safe,
       rider: rider,
     );
+  }
+
+  /// How wide the panel is beside the chart, on a page [width] wide. With
+  /// [leave] a body in columns gets less than it asked, so that the safety
+  /// strips over the chart have that much room.
+  static double besideWidth(
+    double width,
+    EdgeInsets safe,
+    DhruvaSizes sizes, {
+    double sideWidth = 0,
+    double leave = 0,
+  }) {
+    final room = math.max(0.0, width - safe.left - safe.right);
+    final beside = width - safe.right;
+    // The header's own width is a hard minimum: MOB is in it.
+    final header = math.min(sizes.chartPanelHeaderWidth, room);
+    final wanted = math.max(
+      math.min(
+        math.max(_sideShare * beside, sizes.chartPanelMinWidth),
+        _sideMostShare * beside,
+      ),
+      math.min(math.max(sideWidth, header), room),
+    );
+    return leave > 0
+        ? math.max(header, math.min(wanted, room - leave))
+        : wanted;
   }
 
   /// The panel is beside the chart, not under it.
