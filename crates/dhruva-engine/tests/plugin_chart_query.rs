@@ -7,7 +7,9 @@
 #[path = "support/synth_charts.rs"]
 mod synth;
 
-use dhruva_engine::plugins::chart_query::{CellRef, ChartQuery, Limits};
+use dhruva_engine::plugins::chart_query::{
+    CellRef, ChartQuery, Limits, MASK_CACHE_BYTES, MASK_CACHE_ENTRIES,
+};
 use dhruva_plugin_protocol::{HostError, SegmentClass, SegmentResult};
 use std::sync::Arc;
 use std::time::Duration;
@@ -1055,6 +1057,301 @@ fn mask_is_never_more_optimistic_than_check() {
     assert!(seen[LAND as usize] > 0, "{seen:?}");
     assert!(seen[0] > 0, "{seen:?}");
     let _ = (Arc::new(0), seen[OPEN_UNCHARTED as usize]);
+}
+
+/// Finished masks kept for the next route. A kept answer must be the one a
+/// fresh service would give: a stale one is worse than a slow one.
+mod kept_masks {
+    use super::*;
+    use dhruva_plugin_protocol::{ChartOptions, SafetyGrid};
+    use std::sync::atomic::Ordering;
+
+    const BOX: (f64, f64, f64, f64) = (50.0, 5.0, 50.2, 5.3);
+    const AREA: (f64, f64, f64, f64) = (50.04, 5.04, 50.16, 5.16);
+
+    /// Water 10 m deep with a block of land in it.
+    fn charts() -> Synth {
+        Synth::new(vec![water_cell(
+            "KEPT1",
+            22_000,
+            BOX,
+            10.0,
+            vec![lndare(50.10, 5.10, 50.11, 5.11)],
+        )])
+    }
+
+    /// Limits whose CPU budget a test cannot spend.
+    fn roomy() -> Limits {
+        Limits {
+            call_deadline: Duration::from_secs(60),
+            budget_burst_ms: 1e9,
+            ..Limits::default()
+        }
+    }
+
+    /// Makes the service drop (nearly) every tile it holds: a long leg far
+    /// away touches more tiles than the tile cache holds.
+    fn evict_tiles(q: &ChartQuery) {
+        let before = q.tiles_built();
+        q.check_segments(&[seg((0.0, -170.0), (0.0, 30.0))], &opts(0.0, 0.0))
+            .unwrap();
+        assert!(q.tiles_built() - before > 2048);
+    }
+
+    fn ask(q: &ChartQuery, area: (f64, f64, f64, f64), cell: f64, o: ChartOptions) -> SafetyGrid {
+        q.safety_mask(&whole(area), cell, &o).expect("a mask")
+    }
+
+    #[test]
+    fn the_same_mask_again_reads_no_chart() {
+        let q = ChartQuery::with_limits(charts().arc(), roomy());
+        let o = opts(5.0, 100.0);
+        let first = ask(&q, AREA, 0.01, o);
+        assert_eq!(q.mask_answers_held(), 1);
+        assert!(q.mask_answer_bytes() > first.cells.len());
+        evict_tiles(&q);
+        let built = q.tiles_built();
+        assert_eq!(ask(&q, AREA, 0.01, o), first);
+        assert_eq!(q.tiles_built(), built, "no tile was built");
+        // The tiles of the area were indeed gone: another question about
+        // it builds them again.
+        ask(&q, AREA, 0.01, opts(5.0, 101.0));
+        assert!(q.tiles_built() > built);
+    }
+
+    #[test]
+    fn new_charts_give_the_new_answer() {
+        let s = Arc::new(charts());
+        let q = ChartQuery::new(s.clone());
+        let o = opts(5.0, 0.0);
+        let first = ask(&q, AREA, 0.01, o);
+        s.added.lock().unwrap().push(water_cell(
+            "NEW1",
+            5_000,
+            (50.05, 5.05, 50.07, 5.07),
+            10.0,
+            vec![lndare(50.055, 5.055, 50.065, 5.065)],
+        ));
+        s.generation.store(2, Ordering::Relaxed);
+        let second = ask(&q, AREA, 0.01, o);
+        assert_ne!(second, first);
+        let mut fresh = charts();
+        fresh.cells.extend(s.added.lock().unwrap().iter().cloned());
+        assert_eq!(second, ask(&svc(fresh), AREA, 0.01, o));
+        assert_eq!(q.mask_answers_held(), 1, "the old one is gone");
+    }
+
+    #[test]
+    fn every_part_of_the_question_counts() {
+        let q = ChartQuery::new(charts().arc());
+        let (s, w, n, e) = AREA;
+        let base = (AREA, 0.01, 5.0, 100.0);
+        let first = ask(&q, base.0, base.1, opts(base.2, base.3));
+        let others = [
+            (AREA, 0.01, 15.0, 100.0),
+            (AREA, 0.01, 5.0, 2000.0),
+            (AREA, 0.02, 5.0, 100.0),
+            ((s + 0.02, w, n, e), 0.01, 5.0, 100.0),
+            ((s, w + 0.02, n, e), 0.01, 5.0, 100.0),
+            ((s, w, n - 0.02, e), 0.01, 5.0, 100.0),
+            ((s, w, n, e - 0.02), 0.01, 5.0, 100.0),
+            // The smallest change there is is another question too.
+            ((s, w, n, f64::from_bits(e.to_bits() + 1)), 0.01, 5.0, 100.0),
+        ];
+        for (i, (area, cell, depth, cl)) in others.into_iter().enumerate() {
+            let got = ask(&q, area, cell, opts(depth, cl));
+            assert_eq!(q.mask_answers_held(), i + 2, "question {i} is new");
+            let fresh = svc(charts());
+            assert_eq!(got, ask(&fresh, area, cell, opts(depth, cl)), "{i}");
+            if i < 7 {
+                assert_ne!(got, first, "question {i} has another answer");
+            }
+        }
+        assert_eq!(ask(&q, base.0, base.1, opts(base.2, base.3)), first);
+    }
+
+    #[test]
+    fn a_call_out_of_time_keeps_nothing() {
+        let mut slow = charts();
+        slow.delay = Duration::from_millis(30);
+        let limits = Limits {
+            call_deadline: Duration::from_millis(100),
+            ..roomy()
+        };
+        let q = ChartQuery::with_limits(slow.arc(), limits);
+        let (area, o) = (whole((50.0, 5.0, 50.2, 5.3)), opts(5.0, 0.0));
+        assert_eq!(q.safety_mask(&area, 0.02, &o), Err(HostError::Busy));
+        assert_eq!(q.mask_answers_held(), 0);
+        assert_eq!(q.mask_answer_bytes(), 0);
+        // Asked again, it gets on with the tiles it has and is right.
+        let got = (0..40)
+            .find_map(|_| match q.safety_mask(&area, 0.02, &o) {
+                Ok(g) => Some(g),
+                Err(HostError::Busy) => None,
+                Err(e) => panic!("{e:?}"),
+            })
+            .expect("it finishes with its tiles cached");
+        assert_eq!(got, svc(charts()).safety_mask(&area, 0.02, &o).unwrap());
+        assert_eq!(q.mask_answers_held(), 1);
+    }
+
+    #[test]
+    fn a_refused_or_failed_call_keeps_nothing() {
+        let s = Arc::new(charts());
+        let q = ChartQuery::new(s.clone());
+        assert_eq!(
+            q.safety_mask(&whole(AREA), 0.01, &opts(5.0, 2_000_000.0)),
+            Err(HostError::TooLarge)
+        );
+        *s.hook.lock().unwrap() = Some(Box::new(|_| panic!("a bad chart")));
+        assert!(matches!(
+            q.safety_mask(&whole(AREA), 0.01, &opts(5.0, 0.0)),
+            Err(HostError::Failed(_))
+        ));
+        assert_eq!(q.mask_answers_held(), 0);
+        let got = ask(&q, AREA, 0.01, opts(5.0, 0.0));
+        assert_eq!(got, ask(&svc(charts()), AREA, 0.01, opts(5.0, 0.0)));
+    }
+
+    #[test]
+    fn charts_changed_in_the_middle_of_a_call_are_not_kept() {
+        let s = Arc::new(charts());
+        let q = ChartQuery::new(s.clone());
+        let o = opts(5.0, 0.0);
+        *s.hook.lock().unwrap() = Some(Box::new(|s| {
+            s.generation.store(2, Ordering::Relaxed);
+        }));
+        ask(&q, AREA, 0.01, o);
+        assert_eq!(s.generation.load(Ordering::Relaxed), 2, "the hook ran");
+        assert_eq!(q.mask_answers_held(), 0);
+        let again = ask(&q, AREA, 0.01, o);
+        assert_eq!(q.mask_answers_held(), 1);
+        assert_eq!(again, ask(&svc(charts()), AREA, 0.01, o));
+    }
+
+    #[test]
+    fn a_kept_mask_needs_no_budget() {
+        let mut slow = charts();
+        slow.delay = Duration::from_millis(5);
+        let limits = Limits {
+            call_deadline: Duration::from_secs(30),
+            budget_burst_ms: 1.0,
+            budget_refill_ms_per_s: 0.001,
+            ..Limits::default()
+        };
+        let q = ChartQuery::with_limits(slow.arc(), limits);
+        let o = opts(5.0, 0.0);
+        let first = ask(&q, AREA, 0.01, o);
+        let left = q.budget().left_ms();
+        assert!(left < 0.0);
+        assert_eq!(ask(&q, AREA, 0.01, o), first);
+        assert!(q.budget().left_ms() - left < 1.0, "nothing was charged");
+        assert!(q.budget().left_ms() >= left);
+        assert_eq!(
+            q.safety_mask(&whole(AREA), 0.01, &opts(6.0, 0.0)),
+            Err(HostError::Busy)
+        );
+        // Bad input is refused as before.
+        assert!(matches!(
+            q.safety_mask(&whole(AREA), 0.01, &opts(-1.0, 0.0)),
+            Err(HostError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn kept_masks_are_bounded_and_the_last_used_stays() {
+        let q = ChartQuery::with_limits(Synth::new(vec![]).arc(), roomy());
+        let o = opts(0.0, 0.0);
+        // One-cell masks, all different.
+        let other = |i: usize| {
+            let s = 20.0 + i as f64 * 1e-7;
+            (s, 5.0, s + 0.001, 5.001)
+        };
+        let mine = (10.0, 5.0, 10.001, 5.001);
+        let kept = ask(&q, mine, 0.001, o);
+        let fill = MASK_CACHE_ENTRIES - 1;
+        for i in 0..fill {
+            ask(&q, other(i), 0.001, o);
+        }
+        assert_eq!(q.mask_answers_held(), MASK_CACHE_ENTRIES);
+        // Used again, so it is not the next to go.
+        ask(&q, mine, 0.001, o);
+        for i in fill..fill + 100 {
+            ask(&q, other(i), 0.001, o);
+        }
+        assert_eq!(q.mask_answers_held(), MASK_CACHE_ENTRIES);
+        assert!(q.mask_answer_bytes() <= MASK_CACHE_BYTES);
+        evict_tiles(&q);
+        let built = q.tiles_built();
+        assert_eq!(ask(&q, mine, 0.001, o), kept);
+        assert_eq!(q.tiles_built(), built, "still held");
+        ask(&q, other(0), 0.001, o);
+        assert!(q.tiles_built() > built, "the oldest went");
+    }
+
+    /// Over random charts that change now and then, and questions asked
+    /// again and slightly changed: every answer is that of a fresh service
+    /// on the same charts.
+    #[test]
+    fn a_kept_mask_is_always_the_fresh_answer() {
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        let (mut hits, mut asked) = (0, 0);
+        for round in 0..6 {
+            let (lat0, lon0) = if round == 5 {
+                (rng.f(-10.0, 10.0), 179.9)
+            } else {
+                (rng.f(-60.0, 60.0), rng.f(-170.0, 170.0))
+            };
+            let seed = rng.next() | 1;
+            let charts = || random_charts(&mut Rng(seed), lat0, lon0);
+            let s = Arc::new(charts());
+            let q = ChartQuery::with_limits(s.clone(), roomy());
+            let wrap = |l: f64| if l > 180.0 { l - 360.0 } else { l };
+            let area = (lat0, lon0, lat0 + 0.2, wrap(lon0 + 0.2));
+            let mut question = (area, 0.02, 3.0, 60.0);
+            let mut past = vec![question];
+            for step in 0..30 {
+                match rng.next() % 8 {
+                    0 => {
+                        let c = rng.rect((lat0, lat0 + 0.15), (lon0, lon0 + 0.15), 0.05);
+                        let c = (
+                            c.0,
+                            c.1,
+                            c.2,
+                            c.3.min(if lon0 > 179.0 { 180.0 } else { c.3 }),
+                        );
+                        if c.1 < c.3 {
+                            s.added.lock().unwrap().push(water_cell(
+                                &format!("ADD{step}"),
+                                5_000,
+                                c,
+                                rng.pick(&[1.0, 30.0]),
+                                vec![],
+                            ));
+                            s.generation.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    1 => question.1 = rng.pick(&[0.01, 0.02, 0.04]),
+                    2 => question.2 = rng.pick(&[0.0, 3.0, 8.0]),
+                    3 => question.3 = rng.pick(&[0.0, 60.0, 400.0, 2500.0]),
+                    4 => question.0.0 = lat0 + rng.pick(&[0.0, 0.005]),
+                    5 | 6 => question = rng.pick(&past),
+                    _ => {}
+                }
+                past.push(question);
+                let (a, cell, depth, cl) = question;
+                let held = q.mask_answers_held();
+                let got = ask(&q, a, cell, opts(depth, cl));
+                asked += 1;
+                hits += usize::from(q.mask_answers_held() == held);
+                let mut fresh = charts();
+                fresh.cells.extend(s.added.lock().unwrap().iter().cloned());
+                let want = ask(&svc(fresh), a, cell, opts(depth, cl));
+                assert_eq!(got, want, "round {round} step {step} {question:?}");
+            }
+        }
+        assert!(hits > 20 && hits < asked, "{hits} of {asked}");
+    }
 }
 
 /// Every `.000` file under `dir`, at any depth, sorted.

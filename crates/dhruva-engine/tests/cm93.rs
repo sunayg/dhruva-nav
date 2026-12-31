@@ -992,3 +992,73 @@ fn a_cm93_folder_added_itself_can_be_hidden() {
         dhruva_engine::ChartHereState::On
     );
 }
+
+/// A mask of the chart check over `(south, west, north, east)`.
+fn mask(e: &Engine, a: (f64, f64, f64, f64)) -> dhruva_plugin_protocol::SafetyGrid {
+    let q = e.chart_query_for_tests().expect("the chart-query service");
+    let area = dhruva_plugin_protocol::MaskArea {
+        south_deg: a.0,
+        west_deg: a.1,
+        north_deg: a.2,
+        east_deg: a.3,
+    };
+    let o = dhruva_plugin_protocol::ChartOptions {
+        min_depth_m: 3.0,
+        clearance_m: 0.0,
+    };
+    q.safety_mask(&area, 0.001, &o).expect("a mask")
+}
+
+fn masks_held(e: &Engine) -> usize {
+    e.chart_query_for_tests().unwrap().mask_answers_held()
+}
+
+/// A finished mask is kept, but not past a change of the chart folder.
+#[test]
+fn a_kept_mask_is_dropped_when_a_chart_comes_or_goes() {
+    let f = home_fixture(false);
+    let e = open(&f);
+    let area = (BUOY.0 - 0.01, BUOY.1 - 0.01, BUOY.0 + 0.01, BUOY.1 + 0.01);
+    let without = mask(&e, area);
+    assert_eq!(mask(&e, area), without);
+    assert_eq!(masks_held(&e), 1);
+    let enc = f.charts.join("DH5TEST1.000");
+    write_cell(&enc, CellSpec::default());
+    assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+    let with = mask(&e, area);
+    assert_ne!(with, without, "the new chart is read");
+    assert_eq!(mask(&e, area), with);
+    std::fs::remove_file(&enc).unwrap();
+    assert!(e.set_chart_dirs(vec![f.charts.clone()]).is_empty());
+    assert_eq!(mask(&e, area), without, "the removed chart is not");
+}
+
+/// The same for a CM93 offset, which moves the land of a set.
+#[test]
+fn a_kept_mask_is_dropped_when_a_cm93_offset_moves_the_land() {
+    let idx = home_index();
+    let mut w = cell_writer(idx, true);
+    // A block of land just north east of the buoy.
+    let (lo, hi) = (33000u16, 36000u16);
+    let a = w.edge(&[(lo, lo), (lo, hi), (hi, hi)]);
+    let b = w.edge(&[(hi, hi), (hi, lo), (lo, lo)]);
+    w.object(9, 4, &le(&[2, a, b]), &[]);
+    let f = fixture(&[(rel(idx, '0'), w.bytes())], false);
+    let e = open(&f);
+    let at = buoy_at(idx);
+    let area = (at.lat - 0.02, at.lon - 0.02, at.lat + 0.04, at.lon + 0.04);
+    let before = mask(&e, area);
+    let land = |g: &dhruva_plugin_protocol::SafetyGrid| {
+        g.cells
+            .iter()
+            .any(|b| (0..4).any(|i| (b >> (i * 2)) & 3 == 1))
+    };
+    assert!(land(&before), "the block is seen");
+    assert_eq!(mask(&e, area), before);
+    let key = home_area_key(&e);
+    e.set_cm93_offset(&key, 500.0, 0.0).unwrap();
+    let after = mask(&e, area);
+    assert_ne!(after, before, "the land has moved");
+    e.set_cm93_offset(&key, 0.0, 0.0).unwrap();
+    assert_eq!(mask(&e, area), before);
+}

@@ -12,8 +12,8 @@ use dhruva_plugin_protocol::{
 };
 use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell, Prim, S57Cell};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub fn ll(lat: f64, lon: f64) -> LatLon {
@@ -178,7 +178,14 @@ pub struct Synth {
     pub safety: f64,
     /// Time every `cells_in` takes, to make a call slow.
     pub delay: Duration,
+    /// Cells put on the charts after the start (move `generation` too).
+    pub added: Mutex<Vec<CellRef>>,
+    /// Run inside the next `cells_in`, once: something happens in the
+    /// middle of a call.
+    pub hook: Mutex<Option<Hook>>,
 }
+
+pub type Hook = Box<dyn FnOnce(&Synth) + Send>;
 
 impl Synth {
     pub fn new(cells: Vec<CellRef>) -> Synth {
@@ -188,6 +195,8 @@ impl Synth {
             generation: AtomicU64::new(1),
             safety: 5.0,
             delay: Duration::ZERO,
+            added: Mutex::new(Vec::new()),
+            hook: Mutex::new(None),
         }
     }
 
@@ -213,8 +222,14 @@ impl ChartData for Synth {
         if !self.delay.is_zero() {
             std::thread::sleep(self.delay);
         }
+        let hook = self.hook.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook(self);
+        }
+        let added = self.added.lock().unwrap();
         self.cells
             .iter()
+            .chain(added.iter())
             .filter(|c| c.cell.cell.bounds.intersects(b))
             .cloned()
             .collect()
