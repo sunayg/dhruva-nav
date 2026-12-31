@@ -100,17 +100,17 @@ New in `DhruvaSizes`: `chartPanelMinWidth` 320 / 300, `chartPanelTopGap` 44 / 32
 
 Rules: `side` is `page.width > page.height`. Upright `low = chrome + bars + safe.bottom`; `half = max(low, min(natural, page.height / 2))`; `full = max(half, min(natural, page.height - chartPanelTopGap))`, where `natural = chrome + content + safe.bottom`, or no limit when `content` is null. Side width is `max(0.46 * w, chartPanelMinWidth)`, at most `0.6 * w`, where `w = page.width - safe.right`. `snap` goes one step in the direction of a fling over 300 px/s, else to the nearest.
 
-- [ ] **Step 1: failing tests** in `chart_panel_size_test.dart`, for both densities:
+- [x] **Step 1: failing tests** in `chart_panel_size_test.dart`, for both densities:
   - `upright_half_is_half_the_page`: page 411 × 731, bars 84, chrome 140, content null: half 365.5, full 731 − top gap.
   - `short_content_stops_short`: content 60: half and full are both 200 + safe.bottom, and never under low.
   - `side_width`: page 731 × 411: 336.26. Page 592 × 320 Comfortable: 320. Page 480 × 300: 288.
   - `three_buttons`: `safe` right 48 on its side: `free(half).right` is the panel's left edge and the panel ends at `page.width - 48`; `safe` bottom 48 upright: low grows by 48.
   - `heights_never_cross`: over pages 300 to 1400 by 280 to 1400 in steps of 60, with chrome 120 to 400 (200 % text): low ≤ half ≤ full ≤ page height, and `free` is never negative.
   - `snap`: 40 % of the way without a fling goes back; the same with a fling up goes on.
-- [ ] **Step 2:** `flutter test test/layout/chart_panel_size_test.dart` fails: no such file.
-- [ ] **Step 3:** write `ChartPanelSize`. `low` is capped at the page height.
-- [ ] **Step 4:** the tests pass.
-- [ ] **Step 5:** commit "Phone panels: heights and width".
+- [x] **Step 2:** `flutter test test/layout/chart_panel_size_test.dart` fails: no such file.
+- [x] **Step 3:** write `ChartPanelSize`. `low` is capped at the page height.
+- [x] **Step 4:** the tests pass.
+- [x] **Step 5:** commit "Phone panels: heights and width".
 
 ### Task 2: The panel and its controller
 
@@ -142,7 +142,7 @@ class ChartPanelHandle extends StatelessWidget { const ChartPanelHandle({require
 ```
 `open` completes when the entry goes, however it goes. A replaced entry completes with null.
 
-- [ ] **Step 1: failing tests:**
+- [x] **Step 1: failing tests:**
   - `pan_behind`: a drag above the panel moves a counter-widget behind it at low, half and full.
   - `drag_handle`: the handle drags to low, half and full; a drag on the header does the same; a drag on the body scrolls the body.
   - `tap_handle`: low, half, full, half.
@@ -153,10 +153,10 @@ class ChartPanelHandle extends StatelessWidget { const ChartPanelHandle({require
   - `sizes`: at 360 × 592 and 592 × 320, 100 % and 200 % text, both densities, with `safe` 0 and 48: no overflow, header buttons at least `tapFloor`, title not under the man overboard button.
   - `night`: `expectNoWhite`.
   - `reduced_motion`: with `disableAnimations` a height change is there in one frame.
-- [ ] **Step 2:** they fail.
-- [ ] **Step 3:** write it. The panel is a `Positioned` in the caller's Stack; the body's `Navigator` keeps a `GlobalKey` so that turning keeps its state; the fade is a `ShaderMask` on the panel's own colour only while more is below.
-- [ ] **Step 4:** they pass.
-- [ ] **Step 5:** commit "Phone panels: a panel over the live chart".
+- [x] **Step 2:** they fail.
+- [x] **Step 3:** write it. The panel is a `Positioned` in the caller's Stack; the body's `Navigator` keeps a `GlobalKey` so that turning keeps its state; the fade is a `ShaderMask` on the panel's own colour only while more is below.
+- [x] **Step 4:** they pass.
+- [x] **Step 5:** commit "Phone panels: a panel over the live chart".
 
 ### Task 3: The chart page hosts it, for marks, places and Info
 
@@ -166,7 +166,7 @@ class ChartPanelHandle extends StatelessWidget { const ChartPanelHandle({require
 
 Goes in the panel: a mark, a man overboard mark, the menu of a place, Info, Position, Charts on screen, the CM93 shift.
 
-- [ ] **Step 1: failing tests:**
+- [x] **Step 1: failing tests:**
   - `map_never_resizes`: camera centre and zoom are equal before and after open, low, full, close.
   - `chart_moves_with_a_mark_open`: a drag pans the map by the same pixels, and the mark stays open.
   - `tap_keeps_it`: a tap on open water leaves the panel; a tap on another mark replaces it.
@@ -176,10 +176,10 @@ Goes in the panel: a mark, a man overboard mark, the menu of a place, Info, Posi
   - `mob_closes_it` and `alarm_closes_it`: each closes the panel before its own screen shows, and it is not back afterwards. Failure path: with `close` throwing in the entry's `onCovers`, the alarm screen still shows.
   - `back_order`: Back goes from place menu page to its opener, then closes, then does what it does today with no panel.
   - `keyboard`: Rename from a mark at 411 × 731 keeps the field above the keyboard, and the panel comes back to its height.
-- [ ] **Step 2:** they fail.
-- [ ] **Step 3:** place `ChartPanel` in a Stack around the chart column and the bottom figures, under the strips. `_uncover` takes the free `Rect` and moves the camera left or up, whichever is less. `_onBack` asks `controller.back()`, then `close()`, at the place where `_short` was. `_checkViewArea` closes it for an alarm, man overboard, route drawing and placing.
-- [ ] **Step 4:** they pass, and so do the wide tests, unedited.
-- [ ] **Step 5:** commit "Phone panels: marks, places and Info over a live chart".
+- [x] **Step 2:** they fail.
+- [x] **Step 3:** place `ChartPanel` in a Stack around the chart column and the bottom figures, under the strips. `_uncover` takes the free `Rect` and moves the camera left or up, whichever is less. `_onBack` asks `controller.back()`, then `close()`, at the place where `_short` was. `_checkViewArea` closes it for an alarm, man overboard, route drawing and placing.
+- [x] **Step 4:** they pass, and so do the wide tests, unedited.
+- [x] **Step 5:** commit "Phone panels: marks, places and Info over a live chart".
 
 ### Task 4: Plugin panels
 
@@ -187,7 +187,7 @@ Goes in the panel: a mark, a man overboard mark, the menu of a place, Info, Posi
 
 **Produces:** `String? panelSummary(UiNodeDto tree, String Function(UiCellDto) text)` in `panel_view.dart`. One field `({String plugin, String panel})? _panelPlugin` replaces `_short`, `_sheetPlugin` and `_sheetPanel`.
 
-- [ ] **Step 1: failing tests:**
+- [x] **Step 1: failing tests:**
   - `summary`: a tree with a `look` = `big` rows of three gives "Thu 18:23 · 2 h 36 min · 16.6 nm"; without one, null.
   - `turned_and_closed` (P19): open on its side, turn upright: it is there. Close, turn: it is not, and `setOpenPluginPanel(null)` was the last call.
   - `told_while_low`: at low and while a place is picked, the engine is still told that the plugin's panel is open, so its drawing stays.
@@ -196,10 +196,10 @@ Goes in the panel: a mark, a man overboard mark, the menu of a place, Info, Posi
   - `swap`: `open-panel` from another plugin replaces it; `close-panel` closes it; one closed by the person is not opened again within the existing two seconds rule.
   - `pinned_whole`: at 411 × 731, 360 × 592, 731 × 411 and with 200 % text, no figure of the `big` rows and no pinned button is cut at half (P29).
   - `time_bar_rides`: with a timed plugin, the time bar is just above the panel at half and full upright, its slider works, and it is under the panel at low.
-- [ ] **Step 2:** they fail.
-- [ ] **Step 3:** `_openPluginPanel` and `_openButtonPanel` open one entry with `ownHeader`; `_panelHasRoom` starts with `isWide(context) &&`. The time bar keeps its `GlobalKey` and leaves an empty box of its height in the column, so the map keeps its size. Delete `showPluginPanelSheet`, `_shortSheet`, `_removeSheet`, `_takeTapBehindSheet` and, if nothing else uses it, `_TapSheetRoute`.
-- [ ] **Step 4:** they pass.
-- [ ] **Step 5:** commit "Phone panels: plugin panels, one state whichever way the phone is held".
+- [x] **Step 2:** they fail.
+- [x] **Step 3:** `_openPluginPanel` and `_openButtonPanel` open one entry with `ownHeader`; `_panelHasRoom` starts with `isWide(context) &&`. The time bar keeps its `GlobalKey` and leaves an empty box of its height in the column, so the map keeps its size. Delete `showPluginPanelSheet`, `_shortSheet`, `_removeSheet`, `_takeTapBehindSheet` and, if nothing else uses it, `_TapSheetRoute`.
+- [x] **Step 4:** they pass.
+- [x] **Step 5:** commit "Phone panels: plugin panels, one state whichever way the phone is held".
 
 ### Task 5: Choosing an area, and tides
 
@@ -207,17 +207,17 @@ Goes in the panel: a mark, a man overboard mark, the menu of a place, Info, Posi
 
 **Produces:** `frameView({required Size chart, required Rect free, required MapCamera before, required double margin})`, instead of `coveredBottom`.
 
-- [ ] **Step 1: failing tests:**
+- [x] **Step 1: failing tests:**
   - `frame_beside`: on its side the dashed frame lies inside `free(half)`, left of the panel.
   - `frame_follows`: raising or lowering the panel moves the frame and sends one new box after the drag ends, none during it.
   - `not_low`: an area panel can't go to low, because the frame and its button belong together.
   - `closing_restores_the_camera`: as today.
   - `tide_opens_and_scrubs`: the station opens at half, a drag on the curve moves the time and not the panel, a drag on the chart pans.
   - `tide_side`: at 731 × 411 the panel is on the right in Comfortable and Compact alike; `_tidePanelId` is used only when wide.
-- [ ] **Step 2:** they fail.
-- [ ] **Step 3:** give the area panel an entry with a lowest height of half (`lowest`).
-- [ ] **Step 4:** they pass.
-- [ ] **Step 5:** commit "Phone panels: choosing an area and tides".
+- [x] **Step 2:** they fail.
+- [x] **Step 3:** give the area panel an entry with a lowest height of half (`lowest`).
+- [x] **Step 4:** they pass.
+- [x] **Step 5:** commit "Phone panels: choosing an area and tides".
 
 ### Task 6: Fit a found route
 
@@ -225,11 +225,11 @@ Goes in the panel: a mark, a man overboard mark, the menu of a place, Info, Posi
 
 **Produces:** `Engine::plugin_layer_bounds(&self, plugin: &str, layer: &str) -> Option<Bounds>`, and `BoundsDto? pluginLayerBounds(String plugin, String layer)` in `EngineApi`.
 
-- [ ] **Step 1: failing tests.** Rust: bounds of lines, points and polygons together; a layer across 180° gives west > east and the narrow span; an empty, unknown or hidden layer gives `None`; a position that is not a number is left out. Dart: `fits_once` (into `free(half)`, with a margin of `sizes.gapLarge`); `same_node_id_does_not`; `hand_moved_since_the_press_does_not`; `not_on_a_laptop`; `unknown_layer_does_nothing`. Test kit: `fit` on anything but a `look` = `big` `Rows` is a warning.
-- [ ] **Step 2:** they fail.
-- [ ] **Step 3:** write it. Add the hint to the table in the guide.
-- [ ] **Step 4:** they pass.
-- [ ] **Step 5:** commit "Plugins: fit what was found into the free part of the chart".
+- [x] **Step 1: failing tests.** Rust: bounds of lines, points and polygons together; a layer across 180° gives west > east and the narrow span; an empty, unknown or hidden layer gives `None`; a position that is not a number is left out. Dart: `fits_once` (into `free(half)`, with a margin of `sizes.gapLarge`); `same_node_id_does_not`; `hand_moved_since_the_press_does_not`; `not_on_a_laptop`; `unknown_layer_does_nothing`. Test kit: `fit` on anything but a `look` = `big` `Rows` is a warning.
+- [x] **Step 2:** they fail.
+- [x] **Step 3:** write it. Add the hint to the table in the guide.
+- [x] **Step 4:** they pass.
+- [x] **Step 5:** commit "Plugins: fit what was found into the free part of the chart".
 
 In `sunayg/dhruva-routing`, after this is merged: put `fit` on the answer's `big` rows, with an id that is new for each found route, and pin the new nav revision.
 
@@ -249,6 +249,15 @@ In `sunayg/dhruva-routing`, after this is merged: put `fit` on the answer's `big
 3. **A plugin stops or is switched off while its panel is low or while a place is picked:** the panel says so or closes, and the chart takes taps again. Task 4: add `stopped_while_picking`.
 4. **The keyboard with the phone on its side:** the field being typed in is in view. Task 4: add `side_keyboard` at 731 × 411 with 250 px of keyboard.
 5. **A window dragged across the wide limit with a panel open** (Linux): it moves to the other place once, not twice, and its future completes once. Task 4: add `crosses_wide`.
+
+## As built
+
+Extras beyond the plan above:
+
+- The time bar rides on the panel's top edge at half and full.
+- A full Get forecast panel leaves a third of the page to the chart.
+- A found route is fitted into the free part of the chart (plugin hint `fit`).
+- Back goes a page back in the panel, then closes it, then says "Press again to leave".
 
 ## With other work at the same time
 

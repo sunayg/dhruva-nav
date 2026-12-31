@@ -71,6 +71,23 @@ Once a position comes in, the centre button keeps the boat in the middle
 of the chart. Pan the chart by hand and it stops following; tap the
 centre button to follow again.
 
+## Panels on a phone
+
+On a narrow window, what you open on the chart (a mark, **Info**,
+**Charts on screen**, a tide station, a plugin's page and so on) is a panel
+over a live chart. Drag the chart to move it behind the panel, pinch to
+zoom, and tap or hold as usual. A tap on the chart does not close the panel;
+**×** does.
+
+The panel has three heights: low (the title and main button, with your
+instruments in view under it), half and full. Drag its handle or title, or
+tap the handle for the next height. With the phone upright, the time bar, when
+it shows, sits on top of a panel at half or full. With the phone on its side
+the panel is on the right and is either low or full.
+
+**Back** goes back a page in the panel, then closes it. On the bare chart it
+says `Press again to leave`.
+
 ## When the position is old
 
 If no position comes for 15 seconds, or the device GPS goes off, Dhruva

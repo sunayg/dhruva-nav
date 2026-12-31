@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:widgetbook/widgetbook.dart';
 
 import 'look.dart';
+import 'panel_use_cases.dart';
 import 'plugin_use_cases.dart';
 import 'use_cases.dart';
 
@@ -18,7 +19,7 @@ class DhruvaWidgetbook extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Widgetbook.material(
-    directories: [...directories, ...pluginDirectories],
+    directories: [...directories, ...pluginDirectories, ...panelDirectories],
     addons: [
       ColourModeAddon(),
       DensityAddon(),
