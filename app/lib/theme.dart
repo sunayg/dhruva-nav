@@ -266,6 +266,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mobArrowSounding,
     required this.mobArrowLarge,
     required this.mobFigure,
+    required this.mobDrawingFloor,
+    required this.mobFiguresWidth,
     required this.mobStripMaxHeight,
     required this.tideMarker,
     required this.tideGraphHeight,
@@ -397,6 +399,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobArrowSounding: 112,
     mobArrowLarge: 320,
     mobFigure: 48,
+    mobDrawingFloor: 64,
+    mobFiguresWidth: 300,
     mobStripMaxHeight: 280,
     tideMarker: 48,
     tideGraphHeight: 220,
@@ -528,6 +532,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mobArrowSounding: 96,
     mobArrowLarge: 280,
     mobFigure: 40,
+    mobDrawingFloor: 56,
+    mobFiguresWidth: 260,
     mobStripMaxHeight: 200,
     tideMarker: 40,
     tideGraphHeight: 160,
@@ -746,6 +752,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The bearing and distance numbers on the MOB screen.
   final double mobFigure;
+
+  /// The MOB screen's drawing shrinks to make room for the figures; below
+  /// this it is left out and only its words stay. Grows with the text.
+  final double mobDrawingFloor;
+
+  /// The room the MOB figures need to stand beside the drawing, at text 100 %.
+  final double mobFiguresWidth;
 
   /// The tallest the MOB strip grows; more lines scroll inside it, so the
   /// strip never pushes the chart or the MOB button off a short screen.
