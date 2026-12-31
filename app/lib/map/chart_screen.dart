@@ -1461,7 +1461,7 @@ class _ChartScreenState extends State<ChartScreen> {
         (_areaEdit != null ||
             _placePick != null ||
             _shownBarUp ||
-            (_edit != null && !(wide && !_sidebarTooNarrow)));
+            (_edit != null && !_editAtSide && !(wide && !_sidebarTooNarrow)));
     final below = _timeBarHeight + (barUp ? _barsHeight : 0.0);
     final maxHeight = math.max(
       page.height - below - sizes.gap,
@@ -5535,6 +5535,7 @@ class _ChartScreenState extends State<ChartScreen> {
             simulating: widget.api.simulating.value,
             page: page!,
             placing: _placing,
+            figures: _figuresShown,
             onBottomHeight: (height) {
               if (_placing) {
                 _panelHeight = height;
@@ -5547,6 +5548,15 @@ class _ChartScreenState extends State<ChartScreen> {
                 ? PlaceMarkPanel(
                     onPlace: _placePicked,
                     onCancel: widget.mob.cancelPlacing,
+                  )
+                // Only the room the phone's own bar takes.
+                : !_figuresShown
+                ? ColoredBox(
+                    color: theme.scaffoldBackgroundColor,
+                    child: SizedBox(
+                      width: double.infinity,
+                      height: MediaQuery.paddingOf(context).bottom,
+                    ),
                   )
                 : Material(
                     color: theme.scaffoldBackgroundColor,
@@ -6099,17 +6109,13 @@ class _ChartScreenState extends State<ChartScreen> {
                   ),
                   // The time bar: under the chart, above the instrument strip
                   // (which is outside this column), so it covers no strip.
-                  // It stays while a route or area is drawn: the chart time
-                  // may not be now, and that must stay in view.
-                  // While an area is chosen it steps aside (see
-                  // [_timeBarAside]).
+                  // See [_timeBarShown].
                   MeasureProbe(
                     measure: (box) => box.size.height,
                     onMeasured: (h) => _timeBarHeight = h,
                     child: ListenableBuilder(
                       listenable: Listenable.merge([_tidePrefs, _chartTime]),
-                      builder: (context, _) =>
-                          _viewArea != null && _timeBarAside
+                      builder: (context, _) => !_timeBarShown
                           ? const SizedBox.shrink()
                           : TimeBar(
                               key: _timeBarKey,
@@ -6144,8 +6150,10 @@ class _ChartScreenState extends State<ChartScreen> {
                                 ),
                               // The shown route's name, Close and Follow.
                               if (_shownBarUp) _shownRouteBar(_shownRoute!),
-                              // On a wide window the bar is in the sidebar instead.
+                              // On a wide window the bar is in the sidebar
+                              // instead, on a phone on its side down the left.
                               if (_edit != null &&
+                                  !_editAtSide &&
                                   !(wide && !_sidebarTooNarrow))
                                 _editBar(sidebar: false),
                             ],
@@ -6163,17 +6171,59 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The sidebar has no room beside the chart, so a route is edited under it.
   bool _sidebarTooNarrow = false;
 
+  // Whether the time bar and the boat's figures are on the page: the one
+  // place for each.
+
+  /// Not while a route is drawn (the edit bar says a time that is not now),
+  /// nor while an area is chosen (see [_timeBarAside]).
+  bool get _timeBarShown =>
+      _edit == null && !(_viewArea != null && _timeBarAside);
+
+  /// Not while a route is drawn on a phone, unless a route is followed:
+  /// those numbers are steered by.
+  bool get _figuresShown =>
+      _edit == null ||
+      isWide(context) ||
+      _activeRoute != null ||
+      _follow != null;
+
+  /// A phone on its side draws with the edit bar down the left.
+  bool get _editAtSide {
+    final size = MediaQuery.sizeOf(context);
+    return !isWide(context) &&
+        size.width > size.height &&
+        isShortScreen(context);
+  }
+
   /// The route edit bar: under the chart, or (wide) in the sidebar.
-  Widget _editBar({required bool sidebar}) => _withBearings(
-    (mode) => RouteEditBar(
-      edit: _edit!,
-      api: widget.api,
-      bearings: mode,
-      inSidebar: sidebar,
-      onDone: _finishEdit,
-      onCancel: _cancelEdit,
-    ),
-  );
+  Widget _editBar({required bool sidebar, bool atSide = false}) =>
+      _withBearings(
+        (mode) => ListenableBuilder(
+          listenable: Listenable.merge([_tidePrefs, _chartTime]),
+          builder: (context, _) => RouteEditBar(
+            edit: _edit!,
+            api: widget.api,
+            bearings: mode,
+            inSidebar: sidebar,
+            atSide: atSide,
+            chartTime: _chartTime.time.isNow
+                ? null
+                : chartTimeText(
+                    _chartTime.time,
+                    PanelUnits.fromPrefs(_tidePrefs.value),
+                  ),
+            gaps: [
+              for (final g in _chartTime.gaps)
+                (
+                  g.plugin,
+                  fieldGapText(g, PanelUnits.fromPrefs(_tidePrefs.value)),
+                ),
+            ],
+            onDone: _finishEdit,
+            onCancel: _cancelEdit,
+          ),
+        ),
+      );
 
   /// On a wide window the chart and the sidebar side by side. The sidebar
   /// folds by itself when the chart would be left under
@@ -6182,7 +6232,24 @@ class _ChartScreenState extends State<ChartScreen> {
   Widget _withSidebar(bool wide, Widget chart) {
     if (!wide) {
       _sidebarOpen = false;
-      return chart;
+      // The column is outside the page, so its sheets and messages never
+      // cover it. (The page keeps its state: see [_scaffoldKey].)
+      final atSide = _edit != null && !_placing && _editAtSide;
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (atSide) _editBar(sidebar: false, atSide: true),
+          Expanded(
+            child: Builder(
+              builder: (context) => MediaQuery.removePadding(
+                context: context,
+                removeLeft: atSide,
+                child: chart,
+              ),
+            ),
+          ),
+        ],
+      );
     }
     final sizes = DhruvaSizes.of(context);
     final foldedListenable =
@@ -6257,6 +6324,7 @@ class _SafetyStrips extends StatefulWidget {
     required this.page,
     required this.bottom,
     required this.placing,
+    required this.figures,
     required this.onBottomHeight,
   });
 
@@ -6275,6 +6343,10 @@ class _SafetyStrips extends StatefulWidget {
   /// must show its buttons, and the page keep room for MOB, whatever the
   /// strips take.
   final bool placing;
+
+  /// [bottom] shows the figures. Without them it is only the phone's inset,
+  /// and nothing of their first row is kept.
+  final bool figures;
 
   /// The height [bottom] has, told after each change.
   final ValueChanged<double> onBottomHeight;
@@ -6397,8 +6469,12 @@ class _SafetyStripsState extends State<_SafetyStrips> {
       delegate: _SafetyLayout(
         beside: beside,
         // Measured from the real layout; the theme's number until then.
-        floor: _floor ?? sizes.instrumentFloor,
-        minInstruments: sizes.gapSmall + MediaQuery.paddingOf(context).bottom,
+        floor: widget.figures
+            ? _floor ?? sizes.instrumentFloor
+            : MediaQuery.paddingOf(context).bottom,
+        minInstruments:
+            (widget.figures ? sizes.gapSmall : 0) +
+            MediaQuery.paddingOf(context).bottom,
         pageMin: _mobRoom(sizes),
         // On a wide window the sidebar, with its MOB, is in the page.
         pageMinBelow: isWide(context) ? sidebarFloor(sizes) : 0,
@@ -6432,7 +6508,7 @@ class _SafetyStripsState extends State<_SafetyStrips> {
             },
             // The panel is laid out as it is: its words give way by
             // themselves, its buttons never.
-            child: widget.placing
+            child: widget.placing || !widget.figures
                 ? widget.bottom
                 : LayoutBuilder(
                     builder: (context, room) => FollowLinePlace(

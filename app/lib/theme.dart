@@ -313,6 +313,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.dashOff,
     required this.editCancelWidth,
     required this.editDoneWidth,
+    required this.editSideWidth,
     required this.editTextMaxScreenFraction,
     required this.legendSwatchGap,
     required this.legendBarWidth,
@@ -444,6 +445,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     dashOff: 8,
     editCancelWidth: 110,
     editDoneWidth: 140,
+    editSideWidth: 144,
     editTextMaxScreenFraction: 0.13,
     legendSwatchGap: 4,
     legendBarWidth: 190,
@@ -575,6 +577,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     dashOff: 6,
     editCancelWidth: 110,
     editDoneWidth: 140,
+    editSideWidth: 128,
     editTextMaxScreenFraction: 0.13,
     legendSwatchGap: 4,
     legendBarWidth: 190,
@@ -866,6 +869,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// minimum widths.
   final double editCancelWidth;
   final double editDoneWidth;
+
+  /// The least width of the route edit bar down the side of a phone on its
+  /// side; longer labels widen it.
+  final double editSideWidth;
 
   /// The most of the screen's height the edit bar's text above those
   /// buttons takes, but never under [bigButton] and [gap]; more (large text) scrolls,
