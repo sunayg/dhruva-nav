@@ -354,22 +354,27 @@ class PanelRows extends StatelessWidget {
   /// Rows that open something end in an arrow, and keep no room for a tick.
   bool get _opens => hasHint(node, 'opens', 'more');
 
+  /// Rows that only tell (`look` = `facts`): nothing to press or point at.
+  bool get _facts => hasHint(node, 'look', 'facts');
+
   /// How many detail cells stand in columns; null without a good hint.
   int? get _columns =>
       [1, 2, 3].where((n) => hasHint(node, 'columns', '$n')).firstOrNull;
 
   /// A row's tap target, marked as picked for a screen reader.
-  Widget _tappable(UiRowDto r, Widget child) => Semantics(
-    selected: r.id == node.pickedRow,
-    child: Material(
-      type: MaterialType.transparency,
-      child: InkWell(
-        key: Key('pickRow_${r.id}'),
-        onTap: onPick == null ? null : () => onPick!(r.id),
-        child: child,
-      ),
-    ),
-  );
+  Widget _tappable(UiRowDto r, Widget child) => _facts
+      ? child
+      : Semantics(
+          selected: r.id == node.pickedRow,
+          child: Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              key: Key('pickRow_${r.id}'),
+              onTap: onPick == null ? null : () => onPick!(r.id),
+              child: child,
+            ),
+          ),
+        );
 
   /// The rows side by side, each a small title over a large value; they wrap
   /// when there is no room.
@@ -477,7 +482,7 @@ class PanelRows extends StatelessWidget {
     final heads = [
       for (var i = 0; i < count; i++) i < words.length ? words[i].trim() : '',
     ];
-    final lead = _opens ? 0.0 : sizes.gapLarge * 2;
+    final lead = _opens || _facts ? 0.0 : sizes.gapLarge * 2;
     final trail = _opens ? IconTheme.of(context).size ?? sizes.icon : 0.0;
     final base = DefaultTextStyle.of(context).style;
     final bold = MediaQuery.boldTextOf(context);
@@ -593,7 +598,7 @@ class PanelRows extends StatelessWidget {
             padding: EdgeInsets.symmetric(vertical: sizes.shortGap),
             child: Row(
               children: [
-                if (!_opens)
+                if (!_opens && !_facts)
                   SizedBox(
                     width: t.lead,
                     child: r.id == node.pickedRow
@@ -657,7 +662,7 @@ class PanelRows extends StatelessWidget {
             builder: (context, box) => Row(
               children: [
                 // The picked row is marked by shape, not colour alone.
-                if (!_opens)
+                if (!_opens && !_facts)
                   SizedBox(
                     width: sizes.gapLarge * 2,
                     child: picked ? const Icon(Icons.check) : null,

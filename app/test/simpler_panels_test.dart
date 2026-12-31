@@ -7,8 +7,8 @@
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/panel_rows.dart';
 import 'package:dhruva/plugins/panel_view.dart';
+import 'package:dhruva/plugins/panel_widgets.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
-import 'package:dhruva/widgets/choice_menu.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -361,7 +361,7 @@ void main() {
         selected: 1,
       ),
     ]);
-    expect(find.byType(ChoiceButton), findsNothing);
+    expect(find.byType(PanelChoiceList), findsNothing);
     for (var i = 0; i < 5; i++) {
       final b = find.byKey(Key('choiceSegment_days_$i'));
       expect(tester.getSize(b).height, greaterThanOrEqualTo(v.floor));
@@ -394,7 +394,7 @@ void main() {
     await close(tester);
   });
 
-  eachVariant('a choice whose labels do not fit is the drop-down', (
+  eachVariant('a choice whose labels do not fit is a list with a tick', (
     tester,
     v,
   ) async {
@@ -405,42 +405,43 @@ void main() {
       choice('many', const ['1', '2', '3', '4', '5', '6']),
       choice('one', const ['Only']),
     ]);
-    expect(find.byType(ChoiceButton), findsNWidgets(3));
+    expect(find.byType(PanelChoiceList), findsNWidgets(3));
     await close(tester);
     await open(tester, v, [
       choice('words', const ['North', 'South', 'East']),
     ], textScale: 3);
-    expect(find.byType(ChoiceButton), findsOneWidget);
+    expect(find.byType(PanelChoiceList), findsOneWidget);
     expect(tester.takeException(), isNull);
     await close(tester);
   });
 
-  eachVariant('a quiet button is plain text, the same size to tap', (
-    tester,
-    v,
-  ) async {
-    await open(tester, v, [
-      _node('t', UiKindDto.text, text: 'Some words'),
-      _node(
-        'more',
-        UiKindDto.button,
-        label: 'More',
-        hints: const {'look': 'quiet'},
-      ),
-    ]);
-    // It starts where the words above it do.
-    expect(
-      tester.getRect(find.text('More')).left,
-      closeTo(tester.getRect(find.text('Some words')).left, 0.5),
-    );
-    final b = find.byKey(const Key('panelButton_more'));
-    expect(tester.widget(b), isA<TextButton>());
-    expect(tester.getSize(b).height, greaterThanOrEqualTo(v.floor));
-    await tester.tap(b);
-    await tester.pump();
-    expect(api.uiActions.single.action.kind, UiActionKind.press);
-    await close(tester);
-  });
+  eachVariant(
+    'a quiet button is outlined at its own width, the same size to tap',
+    (tester, v) async {
+      await open(tester, v, [
+        _node('t', UiKindDto.text, text: 'Some words'),
+        _node(
+          'more',
+          UiKindDto.button,
+          label: 'More',
+          hints: const {'look': 'quiet'},
+        ),
+      ]);
+      // It starts where the words above it do.
+      final b = find.byKey(const Key('panelButton_more'));
+      expect(
+        tester.getRect(b).left,
+        closeTo(tester.getRect(find.text('Some words')).left, 0.5),
+      );
+      expect(tester.getSize(b).width, lessThan(phone.width / 2));
+      expect(tester.widget(b), isA<OutlinedButton>());
+      expect(tester.getSize(b).height, greaterThanOrEqualTo(v.floor));
+      await tester.tap(b);
+      await tester.pump();
+      expect(api.uiActions.single.action.kind, UiActionKind.press);
+      await close(tester);
+    },
+  );
 
   eachVariant('rows that open something end in an arrow', (tester, v) async {
     await open(tester, v, [
