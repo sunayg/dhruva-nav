@@ -1121,6 +1121,21 @@ void main() {
           expect(settings, findsOneWidget);
         });
 
+        testWidgets('a_tall_keyboard_on_a_short_screen_$name', (tester) async {
+          await app(
+            tester,
+            linux: linux,
+            size: size,
+            view: const Size(412, 640),
+          );
+          await openFromSettings(tester);
+          // More than the sheet's four fifths of the screen.
+          tester.view.viewInsets = const FakeViewPadding(bottom: 520);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(find.byKey(const Key('backButton')), findsOneWidget);
+        });
+
         testWidgets('large_text_on_a_small_phone_$name', (tester) async {
           api.s52RestoreErrorText = 'bad';
           await app(

@@ -58,6 +58,7 @@ Future<bool> showChartLook({
     builder: (sheet) {
       final media = MediaQuery.of(sheet);
       final keyboard = media.viewInsets.bottom;
+      final sizes = DhruvaSizes.of(sheet);
       return PopScope<bool>(
         canPop: false,
         // Back and a tap on the map both come here.
@@ -67,11 +68,15 @@ Future<bool> showChartLook({
         child: Padding(
           padding: EdgeInsets.only(bottom: keyboard),
           child: ConstrainedBox(
-            // Half the screen; with the keyboard up, leave the strips room.
+            // Half the screen; with the keyboard up, leave the strips room,
+            // and never less than the header and a row.
             constraints: BoxConstraints(
-              maxHeight: math.min(
-                media.size.height * 0.5,
-                media.size.height * 0.8 - keyboard,
+              maxHeight: math.max(
+                sizes.button * 2 + sizes.gap,
+                math.min(
+                  media.size.height * 0.5,
+                  media.size.height * 0.8 - keyboard,
+                ),
               ),
             ),
             child: ChartLookPanel(
