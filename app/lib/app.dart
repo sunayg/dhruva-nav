@@ -502,46 +502,53 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
                     child: SafeArea(bottom: false, child: strips),
                   ),
                 Expanded(
-                  child: MediaQuery.removePadding(
-                    context: context,
-                    removeTop: shown && !beside,
-                    removeLeft: shown && beside,
-                    child: Stack(
-                      children: [
-                        if (child != null)
-                          MobScope(
-                            onPress: _mob.press,
-                            child: ChartStripsScope(
-                              link: _chartStrips,
-                              child: child,
+                  // A page's barrier hides from screen readers what is painted
+                  // before it, up to the nearest container: without this one
+                  // that took the strips above too.
+                  child: Semantics(
+                    container: true,
+                    explicitChildNodes: true,
+                    child: MediaQuery.removePadding(
+                      context: context,
+                      removeTop: shown && !beside,
+                      removeLeft: shown && beside,
+                      child: Stack(
+                        children: [
+                          if (child != null)
+                            MobScope(
+                              onPress: _mob.press,
+                              child: ChartStripsScope(
+                                link: _chartStrips,
+                                child: child,
+                              ),
+                            ),
+                          // Over a dialog, pop-up menu or sheet without its own
+                          // MOB (they cover the MOB button): the one MOB, at
+                          // the covered MOB's place (the sidebar's, the chart's
+                          // or a page header's).
+                          Positioned.fill(
+                            child: DialogMob(link: _mobLink, onMob: _mob.press),
+                          ),
+                          Positioned.fill(
+                            child: AlarmOverlay(
+                              watch: _watch,
+                              api: widget.api,
+                              mode: _mode,
+                              onMob: _mob.press,
                             ),
                           ),
-                        // Over a dialog, pop-up menu or sheet without its own
-                        // MOB (they cover the MOB button): the one MOB, at
-                        // the covered MOB's place (the sidebar's, the chart's
-                        // or a page header's).
-                        Positioned.fill(
-                          child: DialogMob(link: _mobLink, onMob: _mob.press),
-                        ),
-                        Positioned.fill(
-                          child: AlarmOverlay(
-                            watch: _watch,
-                            api: widget.api,
-                            mode: _mode,
-                            onMob: _mob.press,
+                          Positioned.fill(
+                            child: MobOverlay(
+                              navigatorKey: _mobNavKey,
+                              mob: _mob,
+                              bearings: _bearingsNotifier,
+                              gpsOff: widget.gpsOff,
+                              onPlaceByHand: _placeByHand,
+                              onChart: _showChart,
+                            ),
                           ),
-                        ),
-                        Positioned.fill(
-                          child: MobOverlay(
-                            navigatorKey: _mobNavKey,
-                            mob: _mob,
-                            bearings: _bearingsNotifier,
-                            gpsOff: widget.gpsOff,
-                            onPlaceByHand: _placeByHand,
-                            onChart: _showChart,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),
