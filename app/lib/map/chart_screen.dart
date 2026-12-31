@@ -1660,7 +1660,12 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _panelSized(ChartPanelSize size) {
     if (!mounted) return;
+    final rider = _panelSize?.rider;
     setState(() => _panelSize = size);
+    // The time bar's height is known only once it is on the panel.
+    if (_viewArea case final area? when area.over && rider != size.rider) {
+      _reframeForBar(area);
+    }
     _keepSpotClear();
   }
 
@@ -5047,6 +5052,8 @@ class _ChartScreenState extends State<ChartScreen> {
       chrome: 0,
       sizes: sizes,
       keepFree: _areaKeepsFree,
+      // The time bar lies on the panel while the chart time is not now.
+      rider: _timeBarAside ? 0 : (_panelSize?.rider ?? 0),
     );
     return frameView(
       chart: chart,
@@ -5086,6 +5093,8 @@ class _ChartScreenState extends State<ChartScreen> {
       entry: over ? _panel.entry : null,
       frame: frame,
       chart: chart,
+      before: camera,
+      drawnBack: view,
       controller: ViewAreaController(
         map: _map,
         frame: () =>
@@ -5198,6 +5207,25 @@ class _ChartScreenState extends State<ChartScreen> {
     open.chart = chart;
     if (same) return;
     setState(() => open.frame = frame);
+    open.controller.moved();
+  }
+
+  /// As [_reframe], and while the chart is as opening left it, it is drawn
+  /// back again so that all that was on screen is still in the frame.
+  void _reframeForBar(_ViewArea open) {
+    final at = open.drawnBack;
+    final camera = _map.camera;
+    if (at == null ||
+        camera.center != at.centre ||
+        camera.zoom != at.zoom ||
+        MediaQuery.viewInsetsOf(context).bottom > 0) {
+      _reframe(open, open.chart);
+      return;
+    }
+    final v = _frameOver(open.chart, open.before);
+    setState(() => open.frame = v.frame);
+    _map.move(v.centre, v.zoom);
+    open.drawnBack = (zoom: v.zoom, centre: v.centre);
     open.controller.moved();
   }
 
@@ -7680,6 +7708,8 @@ class _ViewArea {
     required this.entry,
     required this.frame,
     required this.chart,
+    required this.before,
+    required this.drawnBack,
     required this.controller,
   });
 
@@ -7696,6 +7726,10 @@ class _ViewArea {
 
   /// The chart's size the frame was worked out for.
   Size chart;
+
+  /// The camera when it opened, and where opening moved it to.
+  final MapCamera before;
+  ({double zoom, LatLng centre})? drawnBack;
   final ViewAreaController controller;
 }
 

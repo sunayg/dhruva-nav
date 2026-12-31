@@ -406,6 +406,68 @@ void main() {
       });
     });
 
+    for (final v in variants.where((v) => v.mode == ColourModeDto.day)) {
+      testWidgets(
+        'the frame is clear of the time bar on the panel [${v.name}]',
+        (tester) async {
+          showFields();
+          api.pluginLayerList = [
+            const PluginLayerInfoDto(
+              plugin: 'org.example.other',
+              layer: 'boats',
+              name: 'Boats',
+              on_: true,
+              opacity: 1,
+              stopped: false,
+              timed: true,
+              timeState: 0,
+            ),
+          ];
+          api.chartTimeMs = api.pluginNowMs + 3600000;
+          if (v.linux) {
+            debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+          }
+          try {
+            final map = await open(
+              tester,
+              ui: v.density == UiDensity.compact
+                  ? UiSize.compact
+                  : UiSize.comfortable,
+              at: const LatLng(50, -4),
+              zoom: 8,
+            );
+            expect(bar, findsOneWidget);
+            final shown = tester.getRect(frame);
+            expect(
+              shown.bottom,
+              lessThanOrEqualTo(tester.getRect(bar).top + 0.5),
+            );
+            expect(
+              tester.getRect(bar).bottom,
+              moreOrLessEquals(tester.getRect(sheet).top),
+            );
+            // All that was on screen is still in the frame.
+            final at =
+                tester.getTopLeft(find.byType(FlutterMap)) +
+                map.camera.latLngToScreenOffset(const LatLng(50, -4));
+            expect(shown.contains(at), isTrue);
+            await tester.tap(
+              find.descendant(
+                of: sheet,
+                matching: find.byKey(const Key('pluginPanelClose')),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(map.camera.zoom, closeTo(8, 0.05));
+            expect(map.camera.center.latitude, closeTo(50, 0.05));
+            expect(map.camera.center.longitude, closeTo(-4, 0.05));
+          } finally {
+            debugDefaultTargetPlatformOverride = null;
+          }
+        },
+      );
+    }
+
     group('the area item goes from the open panel (#350)', () {
       final short = _pluginPanel;
       final side = find.byKey(const Key('pluginSidePanel'));
