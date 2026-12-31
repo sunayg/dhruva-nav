@@ -397,16 +397,18 @@ void main() {
     // The colours are the last thing in the menu.
     final last = find.byKey(const Key('colourChoice_night'));
     expect(last.hitTestable(), findsNothing);
-    final cue = find.descendant(
+    final fade = find.descendant(
       of: _sidebar,
-      matching: find.byKey(const Key('moreBelowCue')),
+      matching: find.byKey(const Key('moreBelowFade')),
     );
-    expect(cue, findsOneWidget);
-    for (var i = 0; i < 4 && last.hitTestable().evaluate().isEmpty; i++) {
-      await tester.tap(cue);
-      await settleSome(tester);
-    }
+    expect(fade, findsOneWidget);
+    await tester.drag(
+      find.byKey(const Key('menuPlace_settings')),
+      const Offset(0, -2000),
+    );
+    await settleSome(tester);
     expect(last.hitTestable(), findsOneWidget);
+    expect(fade, findsNothing);
   });
 
   test('openPlace_is_exported', () {

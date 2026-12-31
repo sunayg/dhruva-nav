@@ -7,6 +7,7 @@ import '../engine/engine_api.dart';
 import '../plugins/field_format.dart';
 import '../plugins/place_fields.dart';
 import '../plugins/place_pick.dart' show PickedPlaceResult;
+import '../layout/sidebar.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../widgets/position_text.dart';
@@ -125,11 +126,31 @@ String? alsoHereText(List<ChartObjectDto> objects, ChartObjectDto? main) {
   return notices.isEmpty ? null : 'Also here: ${notices.join('; ')}';
 }
 
+/// The object that heads the sheet: the one the tap was for, but never
+/// plain land where there is water depth at the point.
+ChartObjectDto? headObjectOf(
+  List<ChartObjectDto> objects,
+  int? i,
+  double? depthMinM,
+  double? depthMaxM,
+) {
+  final main = mainObjectOf(objects, i);
+  final water = depthMinM != null && (depthMaxM ?? depthMinM) > 0;
+  return water && main?.name == null && main?.classAcronym == 'LNDARE'
+      ? null
+      : main;
+}
+
 /// The sheet's title: the name (or what it is) of the object the tap was
 /// for; in open water the depth.
 String? chartObjectsTitle(ObjectsAtDto found) {
   if (found.cell == null) return null;
-  final main = mainObjectOf(found.objects, found.main);
+  final main = headObjectOf(
+    found.objects,
+    found.main,
+    found.depthMinM,
+    found.depthMaxM,
+  );
   if (main != null) return main.name ?? main.kind ?? main.className;
   final minM = found.depthMinM;
   return minM == null ? null : depthText(minM, found.depthMaxM);
@@ -214,7 +235,12 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
     super.dispose();
   }
 
-  ChartObjectDto? get _main => mainObjectOf(widget.objects, widget.main);
+  ChartObjectDto? get _main => headObjectOf(
+    widget.objects,
+    widget.main,
+    widget.depthMinM,
+    widget.depthMaxM,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -222,65 +248,96 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
     final cell = widget.cell;
     return SafeArea(
       // One list: it scrolls together on a short screen or with large text.
-      child: ListView(
-        shrinkWrap: true,
-        children: [
-          if (cell != null) ...[
-            // Under the title, which is in the sheet's header.
-            ..._warnings(context, cell),
-            ..._summary(context),
-          ],
-          if (widget.places.isNotEmpty) ...[
-            if (widget.place case final place?)
-              _PlaceHead(place: place, title: widget.title),
-            PlaceButtons(
-              buttons: widget.places,
-              onPress: (b) => widget.onPlace?.call(b),
+      child: ValueListenableBuilder(
+        valueListenable: widget.fields,
+        builder: (context, fields, _) => _list(context, sizes, cell, fields),
+      ),
+    );
+  }
+
+  /// The sheet's list; its rows are built as they come into view.
+  Widget _list(
+    BuildContext context,
+    DhruvaSizes sizes,
+    CellSummaryDto? cell,
+    NamedFieldBlocks fields,
+  ) {
+    final footers = [for (final (_, b) in fields) ...b.footers];
+    return ListView(
+      shrinkWrap: true,
+      children: [
+        if (cell != null) ...[
+          // Under the title, which is in the sheet's header.
+          ..._warnings(context, cell),
+          ..._summary(context),
+        ],
+        for (final (name, block) in fields)
+          _FieldsHere(name: name, block: block),
+        if (fields.isEmpty && _hadFields)
+          Padding(
+            key: const Key('fieldsNone'),
+            padding: EdgeInsets.fromLTRB(
+              _side(context),
+              0,
+              _side(context),
+              sizes.gapSmall,
             ),
-          ],
-          if (widget.offers case final offers?)
-            Padding(
-              padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
-              child: LayoutBuilder(
-                builder: (context, box) => Align(
-                  alignment: Alignment.centerLeft,
-                  child: offers(context, box.maxWidth),
-                ),
-              ),
-            ),
-          ValueListenableBuilder(
-            valueListenable: widget.fields,
-            builder: (context, fields, _) => Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final (name, block) in fields)
-                  _FieldsHere(name: name, block: block),
-                if (fields.isEmpty && _hadFields)
-                  Padding(
-                    key: const Key('fieldsNone'),
-                    padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gapSmall),
-                    child: Text(
-                      'No data here at this time',
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
-                  ),
-              ],
+            child: Text(
+              'No data here at this time',
+              style: Theme.of(context).textTheme.titleMedium,
             ),
           ),
-          if (cell != null) ...[
-            ListTile(
-              key: const Key('chartDetails'),
-              minTileHeight: sizes.sheetRow,
-              contentPadding: const EdgeInsets.symmetric(horizontal: 24),
-              title: const Text('Details'),
-              trailing: Icon(_details ? Icons.expand_less : Icons.expand_more),
-              onTap: () => setState(() => _details = !_details),
+        if (widget.places.isNotEmpty) ...[
+          if (widget.place case final place?)
+            _PlaceHead(place: place, title: widget.title),
+          PlaceButtons(
+            buttons: widget.places,
+            onPress: (b) => widget.onPlace?.call(b),
+          ),
+        ],
+        if (widget.offers case final offers?)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              _side(context),
+              0,
+              _side(context),
+              sizes.gap,
             ),
-            if (_details) ..._detailRows(context, cell),
+            child: LayoutBuilder(
+              builder: (context, box) => Align(
+                alignment: Alignment.centerLeft,
+                child: offers(context, box.maxWidth),
+              ),
+            ),
+          ),
+        if (cell != null || footers.isNotEmpty) ...[
+          ListTile(
+            key: const Key('chartDetails'),
+            minTileHeight: sizes.sheetRow,
+            contentPadding: EdgeInsets.symmetric(horizontal: _side(context)),
+            title: const Text('Details'),
+            trailing: Icon(_details ? Icons.expand_less : Icons.expand_more),
+            onTap: () => setState(() => _details = !_details),
+          ),
+          if (_details) ...[
+            for (final f in footers)
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  _side(context),
+                  0,
+                  _side(context),
+                  sizes.gapSmall,
+                ),
+                child: Text(
+                  f,
+                  key: const Key('fieldsFooter'),
+                  style: sizes.rowDetail(Theme.of(context).textTheme),
+                ),
+              ),
+            if (cell != null) ..._detailRows(context, cell),
           ],
         ],
-      ),
+      ],
     );
   }
 
@@ -293,7 +350,7 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
         if (widget.objects.any((o) => o.areaIndex == i)) widget.areas[i],
     ];
     Widget line(String text, {Color? colour}) => Padding(
-      padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+      padding: EdgeInsets.fromLTRB(_side(context), 0, _side(context), 8),
       child: Text(
         text,
         style: theme.textTheme.bodyMedium?.copyWith(color: colour),
@@ -326,14 +383,15 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
     final minM = widget.depthMinM;
     final depth = minM == null ? null : depthText(minM, widget.depthMaxM);
     Widget padded(Widget child) => Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 24),
+      padding: EdgeInsets.symmetric(horizontal: _side(context)),
       child: child,
     );
     Widget small(String text) =>
-        padded(Text(text, style: theme.textTheme.bodyMedium));
+        padded(Text(text, style: sizes.rowDetail(theme.textTheme)));
     List<Widget> value(List<String> lines, [String? caption]) => [
       SizedBox(height: sizes.gap),
-      for (final l in lines) padded(Text(l, style: theme.textTheme.titleLarge)),
+      for (final l in lines)
+        padded(Text(l, style: sizes.figure(theme.textTheme))),
       if (caption != null) small(caption),
     ];
     // What a boat must not miss is never only under Details.
@@ -342,8 +400,13 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
         ? null
         : Padding(
             key: const Key('alsoHere'),
-            padding: EdgeInsets.fromLTRB(24, sizes.gap, 24, 0),
-            child: Text(notices, style: theme.textTheme.titleMedium),
+            padding: EdgeInsets.fromLTRB(
+              _side(context),
+              sizes.gap,
+              _side(context),
+              0,
+            ),
+            child: Text(notices, style: sizes.rowTitle(theme.textTheme)),
           );
     if (main == null) {
       return [
@@ -394,7 +457,7 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
     return [
       if (main != null)
         Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+          padding: EdgeInsets.fromLTRB(_side(context), 0, _side(context), 8),
           child: _Facts(object: main, type: true),
         ),
       for (final o in others)
@@ -407,7 +470,12 @@ class _ChartObjectsSheetState extends State<ChartObjectsSheet> {
               _ObjectRow(object: o, rowHeight: sizes.sheetRow),
         ],
       Padding(
-        padding: EdgeInsets.fromLTRB(24, sizes.gapSmall, 24, sizes.gap),
+        padding: EdgeInsets.fromLTRB(
+          _side(context),
+          sizes.gapSmall,
+          _side(context),
+          sizes.gap,
+        ),
         child: Text(
           cell.sourceLabel ??
               '${cell.name} · edition ${cell.edition}'
@@ -442,9 +510,17 @@ String depthText(double minM, double? maxM) {
   return '${n(minM)} to ${n(maxM)} m';
 }
 
-/// A position as the sheet of a place writes it.
-String placePositionText(LatLonDto p) =>
-    '${formatLat(p.lat)} ${formatLon(p.lon)}';
+/// A position as the sheet of a place writes it. It wraps only between
+/// latitude and longitude, never inside one.
+String placePositionText(LatLonDto p) {
+  String whole(String s) => s.replaceAll(' ', '\u00a0');
+  return '${whole(formatLat(p.lat))} ${whole(formatLon(p.lon))}';
+}
+
+/// The words' margin: in the sidebar, that of every other page.
+double _side(BuildContext context) => SidebarScope.maybeOf(context) == null
+    ? 24
+    : DhruvaSizes.of(context).pagePad;
 
 /// Where the place buttons are for: the mark's name with its position under
 /// it, or the position alone.
@@ -461,7 +537,12 @@ class _PlaceHead extends StatelessWidget {
     final name = place.name == title ? null : place.name;
     final position = placePositionText(place.at);
     return Padding(
-      padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
+      padding: EdgeInsets.fromLTRB(
+        _side(context),
+        0,
+        _side(context),
+        sizes.gap,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -471,13 +552,15 @@ class _PlaceHead extends StatelessWidget {
             // A very long name must not push the buttons far away.
             maxLines: 3,
             overflow: TextOverflow.ellipsis,
-            style: theme.textTheme.headlineSmall,
+            style: name == null
+                ? sizes.rowTitle(theme.textTheme)
+                : sizes.sectionTitle(theme.textTheme),
           ),
           if (name != null)
             Text(
               position,
               key: const Key('placePosition'),
-              style: theme.textTheme.titleMedium,
+              style: sizes.rowTitle(theme.textTheme),
             ),
         ],
       ),
@@ -497,7 +580,12 @@ class PlaceButtons extends StatelessWidget {
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     return Padding(
-      padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gap),
+      padding: EdgeInsets.fromLTRB(
+        _side(context),
+        0,
+        _side(context),
+        sizes.gap,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         spacing: sizes.gapSmall,
@@ -524,8 +612,8 @@ class PlaceButtons extends StatelessWidget {
   }
 }
 
-/// Under the plugin's name, one line for each thing, "what · value", then
-/// the model and run once at the foot. Directions are true; wind and waves
+/// One line for each thing, "what · value", under the plugin's name as a
+/// small caption, then where they are from in few words. Directions are true; wind and waves
 /// are where they come from, a current where it goes.
 class _FieldsHere extends StatelessWidget {
   const _FieldsHere({required this.name, required this.block});
@@ -539,11 +627,16 @@ class _FieldsHere extends StatelessWidget {
     final sizes = DhruvaSizes.of(context);
     return Padding(
       key: Key('fieldsHere_${block.plugin}'),
-      padding: EdgeInsets.fromLTRB(24, 0, 24, sizes.gapSmall),
+      padding: EdgeInsets.fromLTRB(
+        _side(context),
+        0,
+        _side(context),
+        sizes.gapSmall,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(name, style: theme.textTheme.headlineSmall),
+          Text(name, style: theme.textTheme.bodySmall),
           SizedBox(height: sizes.gapSmall),
           for (final l in block.lines)
             Padding(
@@ -554,23 +647,26 @@ class _FieldsHere extends StatelessWidget {
                 children: [
                   SizedBox(
                     width: sizes.tile * 1.6,
-                    child: Text(l.label, style: theme.textTheme.bodyMedium),
+                    child: Text(
+                      l.label,
+                      style: sizes.rowDetail(theme.textTheme),
+                    ),
                   ),
                   Expanded(
                     child: Text(
                       l.value,
                       key: Key('fieldValue_${l.label}'),
-                      style: theme.textTheme.titleMedium,
+                      style: sizes.rowTitle(theme.textTheme),
                     ),
                   ),
                 ],
               ),
             ),
           SizedBox(height: sizes.shortGap),
-          for (final f in block.footers)
+          for (final f in block.sources)
             Text(
               f,
-              key: const Key('fieldsFooter'),
+              key: const Key('fieldsSource'),
               style: theme.textTheme.bodySmall,
             ),
         ],
@@ -604,10 +700,15 @@ class _ObjectRow extends StatelessWidget {
               ),
           ],
         ),
-        tilePadding: const EdgeInsets.symmetric(horizontal: 24),
+        tilePadding: EdgeInsets.symmetric(horizontal: _side(context)),
         shape: const Border(),
         collapsedShape: const Border(),
-        childrenPadding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+        childrenPadding: EdgeInsets.fromLTRB(
+          _side(context),
+          0,
+          _side(context),
+          8,
+        ),
         expandedAlignment: Alignment.centerLeft,
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
         children: [_Facts(object: object)],
@@ -668,7 +769,10 @@ class _AreaHeader extends StatelessWidget {
     final sizes = DhruvaSizes.of(context);
     final onAdjust = this.onAdjust;
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: 24, vertical: sizes.gapSmall),
+      padding: EdgeInsets.symmetric(
+        horizontal: _side(context),
+        vertical: sizes.gapSmall,
+      ),
       // The button is under the name: beside it, large text has no room.
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

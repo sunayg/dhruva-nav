@@ -186,16 +186,16 @@ class JobCard extends StatelessWidget {
                 children: [
                   Text(
                     job.name,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: jobInTrouble(job) ? warning : null,
-                    ),
+                    style: sizes
+                        .rowTitle(theme.textTheme)
+                        ?.copyWith(color: jobInTrouble(job) ? warning : null),
                   ),
                   if (bar != null)
                     Padding(
                       padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
                       child: bar,
                     ),
-                  Text(line, style: theme.textTheme.bodyMedium),
+                  Text(line, style: sizes.rowDetail(theme.textTheme)),
                 ],
               ),
             ),

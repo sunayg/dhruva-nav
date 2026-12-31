@@ -133,7 +133,7 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
           child: Text(
             _c.result?.message ?? 'The import could not start.',
             key: const Key('importError'),
-            style: text.titleMedium,
+            style: DhruvaSizes.of(context).rowDetail(text),
           ),
         );
       }
@@ -197,7 +197,7 @@ class _CheckBody extends StatelessWidget {
           Text(
             'Your original files stay where they are.',
             key: const Key('importOriginals'),
-            style: text.bodyLarge,
+            style: sizes.rowDetail(text),
           ),
           SizedBox(height: sizes.sectionGap),
           FilledButton(
@@ -362,7 +362,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
             children: [
               Text(
                 _c.finishing ? 'Moving charts into place…' : 'Copying charts…',
-                style: text.headlineSmall,
+                style: sizes.sectionTitle(text),
               ),
               SizedBox(height: sizes.gap),
               LinearProgressIndicator(
@@ -373,7 +373,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
               SizedBox(height: sizes.gap),
               Text(
                 '${formatBytes(_c.bytesDone)} of ${formatBytes(_c.bytesTotal)}',
-                style: text.bodyLarge,
+                style: sizes.rowDetail(text),
               ),
               SizedBox(height: sizes.gapSmall),
               if (_c.currentFile.isNotEmpty)
@@ -382,13 +382,13 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
                   key: const Key('importFile'),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: text.bodyLarge,
+                  style: sizes.rowDetail(text),
                 ),
               if (left != null)
                 Text(
                   formatTimeLeft(left),
                   key: const Key('importTimeLeft'),
-                  style: text.bodyLarge,
+                  style: sizes.rowDetail(text),
                 ),
               SizedBox(height: sizes.sectionGap),
               OutlinedButton(
@@ -403,7 +403,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
               SizedBox(height: sizes.gap),
               Text(
                 'Goes on if you leave Dhruva or lock the phone.',
-                style: text.bodyMedium,
+                style: sizes.rowDetail(text),
               ),
             ],
           ),
@@ -446,12 +446,12 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
             children: [
               Text(
                 added == null ? 'No charts added' : 'Import done',
-                style: text.headlineSmall,
+                style: sizes.sectionTitle(text),
               ),
               SizedBox(height: sizes.gap),
               for (final (i, (key, line)) in lines.indexed) ...[
                 if (i > 0) SizedBox(height: sizes.gapSmall),
-                Text(line, key: Key(key), style: text.titleMedium),
+                Text(line, key: Key(key), style: sizes.rowDetail(text)),
               ],
               SizedBox(height: sizes.sectionGap),
               if (unreadable > 0 && problems != null) ...[
@@ -476,17 +476,21 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Import stopped', style: text.headlineSmall),
+              Text('Import stopped', style: sizes.sectionTitle(text)),
               SizedBox(height: sizes.gap),
               Text(
                 '${formatBytes(_c.stoppedBytesDone)} of '
                 '${formatBytes(_c.stoppedBytesTotal)} copied.',
                 key: const Key('importStoppedLine'),
-                style: text.titleMedium,
+                style: sizes.rowDetail(text),
               ),
               if (why != null) ...[
                 SizedBox(height: sizes.gapSmall),
-                Text(why, key: const Key('importError'), style: text.bodyLarge),
+                Text(
+                  why,
+                  key: const Key('importError'),
+                  style: sizes.rowDetail(text),
+                ),
               ],
               SizedBox(height: sizes.sectionGap),
               FilledButton(
@@ -508,7 +512,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
               SizedBox(height: sizes.gap),
               Text(
                 'Your original files stay where they are.',
-                style: text.bodyLarge,
+                style: sizes.rowDetail(text),
               ),
             ],
           ),
@@ -522,7 +526,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
             children: [
               Text(
                 failed ? 'Import stopped' : 'Import cancelled',
-                style: text.headlineSmall,
+                style: sizes.sectionTitle(text),
               ),
               SizedBox(height: sizes.gap),
               if (failed)
@@ -530,10 +534,10 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
                   Text(
                     m,
                     key: const Key('importError'),
-                    style: text.titleMedium,
+                    style: sizes.rowDetail(text),
                   ),
               for (final f in result?.failedFiles ?? const <String>[])
-                Text('Could not copy: $f', style: text.bodyLarge),
+                Text('Could not copy: $f', style: sizes.rowDetail(text)),
               SizedBox(height: sizes.gap),
               const Text(_nothingAdded, key: Key('importNothingAdded')),
               SizedBox(height: sizes.sectionGap),
@@ -569,13 +573,17 @@ class _Row extends StatelessWidget {
       padding: EdgeInsets.symmetric(vertical: DhruvaSizes.of(context).rowPadV),
       child: Row(
         children: [
-          Expanded(child: Text(label, style: text.bodyLarge)),
+          Expanded(
+            child: Text(label, style: DhruvaSizes.of(context).rowDetail(text)),
+          ),
           Flexible(
             child: Text(
               value,
               key: valueKey,
               textAlign: TextAlign.end,
-              style: text.titleMedium,
+              style: DhruvaSizes.of(context)
+                  .rowDetail(text)
+                  ?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
         ],

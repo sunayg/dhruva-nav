@@ -11,6 +11,7 @@ import 'package:dhruva/plugins/place_pick.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:material_ui/material_ui.dart';
@@ -75,6 +76,12 @@ void main() {
   tearDown(() => api.close());
 
   Future<void> tapInMenu(WidgetTester tester, Key key) async {
+    // A plugin's panel beside the chart folds the sidebar.
+    final folded = find.byKey(const Key('sidebarOpen')).hitTestable();
+    if (folded.evaluate().isNotEmpty) {
+      await tester.tap(folded);
+      await tester.pumpAndSettle();
+    }
     final menu = find.byKey(const Key('menuButton')).hitTestable();
     if (menu.evaluate().isNotEmpty) {
       await tester.tap(menu);
@@ -149,7 +156,14 @@ void main() {
         if (size == _narrow) {
           expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
         }
-        expect(find.text('Tap a place or a mark'), findsOneWidget);
+        expect(
+          find.text(
+            size == _wide
+                ? 'To: click the chart or a mark'
+                : 'To: tap the chart or a mark',
+          ),
+          findsOneWidget,
+        );
         final at = middle(tester) + const Offset(40, -60);
         final want = placeAt(tester, at);
         await tapChart(tester, at);
@@ -170,6 +184,30 @@ void main() {
       },
     );
   }
+
+  testWidgets('beside the chart the bar lies over it, and the row is marked', (
+    tester,
+  ) async {
+    await pumpChart(tester, _wide);
+    await tapInMenu(tester, _row);
+    final chart = tester.getRect(find.byType(FlutterMap));
+    await tester.tap(find.byKey(_pick));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(FlutterMap)), chart);
+    expect(tester.getRect(find.byKey(_bar)).bottom, closeTo(chart.bottom, 1));
+    bool marked() => tester
+        .widgetList<Semantics>(
+          find.ancestor(
+            of: find.byKey(_pick),
+            matching: find.byType(Semantics),
+          ),
+        )
+        .any((s) => s.properties.selected == true);
+    expect(marked(), isTrue);
+    await tester.tap(find.byKey(const Key('placePickCancel')));
+    await tester.pumpAndSettle();
+    expect(marked(), isFalse);
+  });
 
   testWidgets('a tap near two marks takes the nearer, with its own position', (
     tester,
@@ -269,23 +307,25 @@ void main() {
   });
 
   for (final size in [_wide, _narrow]) {
-    for (final back in [false, true]) {
-      testWidgets(
-        '${back ? 'Back' : 'Cancel'} sends nothing and the panel is back, ${size.width}',
-        (tester) async {
-          await startPick(tester, size: size);
-          if (back) {
+    for (final way in ['Cancel', 'Back', 'Escape']) {
+      testWidgets('$way sends nothing and the panel is back, ${size.width}', (
+        tester,
+      ) async {
+        await startPick(tester, size: size);
+        switch (way) {
+          case 'Back':
             await tester.binding.handlePopRoute();
-          } else {
+          case 'Escape':
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          default:
             await tester.tap(find.byKey(const Key('placePickCancel')));
-          }
-          await tester.pumpAndSettle();
-          expect(find.byKey(_bar), findsNothing);
-          expect(api.uiActions, isEmpty);
-          expect(find.byKey(_pick), findsOneWidget);
-          expect(find.text('Not set'), findsOneWidget);
-        },
-      );
+        }
+        await tester.pumpAndSettle();
+        expect(find.byKey(_bar), findsNothing);
+        expect(api.uiActions, isEmpty);
+        expect(find.byKey(_pick), findsOneWidget);
+        expect(find.text('Not set'), findsOneWidget);
+      });
     }
   }
 

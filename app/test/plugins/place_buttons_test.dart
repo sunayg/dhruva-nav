@@ -8,7 +8,6 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
-import 'package:dhruva/widgets/position_text.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -225,7 +224,7 @@ void main() {
       const where = Key('placePosition');
       String text(Key key) =>
           (find.byKey(key).evaluate().single.widget as Text).data!;
-      String position(LatLonDto p) => '${formatLat(p.lat)} ${formatLon(p.lon)}';
+      String position(LatLonDto p) => placePositionText(p);
 
       both('the sheet with place buttons is headed by the mark\'s name, its '
           'position under it', (tester) async {

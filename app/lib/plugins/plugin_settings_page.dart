@@ -2,7 +2,7 @@
 
 /// One plugin's page under Plugins: what it is, what it may do (each
 /// permission can be turned off), and Remove. A plugin's own settings are in
-/// its own screen (its Menu panel, and [PluginFormPage]); only for a plugin
+/// its own screen (its Menu panel, and [PluginSettingsForm]); only for a plugin
 /// with no Menu panel are they here too.
 library;
 
@@ -236,20 +236,18 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
   }
 }
 
-/// The settings form a plugin declares, opened from the Settings button in
-/// its own screen.
-class PluginFormPage extends StatefulWidget {
-  const PluginFormPage({super.key, required this.api, required this.id});
+/// The settings form a plugin declares, shown inside its own panel.
+class PluginSettingsForm extends StatefulWidget {
+  const PluginSettingsForm({super.key, required this.api, required this.id});
 
   final EngineApi api;
   final String id;
 
   @override
-  State<PluginFormPage> createState() => _PluginFormPageState();
+  State<PluginSettingsForm> createState() => _PluginSettingsFormState();
 }
 
-class _PluginFormPageState extends State<PluginFormPage> {
-  String _name = 'Plugin';
+class _PluginSettingsFormState extends State<PluginSettingsForm> {
   String? _schema;
   String _values = '{}';
   String? _error;
@@ -276,14 +274,10 @@ class _PluginFormPageState extends State<PluginFormPage> {
   }
 
   Future<void> _load() async {
-    var name = _name;
     String? schema;
     var values = '{}';
     String? error;
     try {
-      for (final p in await widget.api.plugins()) {
-        if (p.id == widget.id) name = p.name;
-      }
       schema = widget.api.pluginSettingsSchema(widget.id);
       if (schema != null) values = await widget.api.pluginSettings(widget.id);
     } catch (e) {
@@ -291,7 +285,6 @@ class _PluginFormPageState extends State<PluginFormPage> {
     }
     if (!mounted) return;
     setState(() {
-      _name = name;
       _schema = schema;
       _values = values;
       _error = error;
@@ -302,33 +295,21 @@ class _PluginFormPageState extends State<PluginFormPage> {
   @override
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
-    return DhruvaPage(
-      api: widget.api,
-      title: _name,
-      child: SingleChildScrollView(
-        padding: EdgeInsets.all(sizes.pagePad),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            if (_error != null)
-              plainNotice(context, _error!, key: const Key('pluginError'))
-            else if (_schema != null)
-              SchemaForm(
-                key: ValueKey(_schema),
-                schemaJson: _schema!,
-                valuesJson: _values,
-                onSave: (json) async {
-                  await widget.api.pluginSetSettings(widget.id, json);
-                },
-              )
-            else if (_loaded)
-              Text(
-                'Turn the plugin on to see its settings.',
-                style: sizes.rowDetail(Theme.of(context).textTheme),
-              ),
-          ],
-        ),
-      ),
+    if (_error != null) {
+      return plainNotice(context, _error!, key: const Key('pluginError'));
+    }
+    if (_schema != null) {
+      return SchemaForm(
+        key: ValueKey(_schema),
+        schemaJson: _schema!,
+        valuesJson: _values,
+        onSave: (json) => widget.api.pluginSetSettings(widget.id, json),
+      );
+    }
+    if (!_loaded) return const SizedBox.shrink();
+    return Text(
+      'Turn the plugin on to see its settings.',
+      style: sizes.rowDetail(Theme.of(context).textTheme),
     );
   }
 }

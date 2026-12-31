@@ -441,6 +441,44 @@ class _MarksLayerState extends State<MarksLayer> {
     return Alignment(1 - 2 * x / _markWidth, 1 - 2 * y / height);
   }
 
+  /// A saved man overboard mark's name: its number and the time of the
+  /// press (the engine's `mob_mark_name`).
+  static final _mobName = RegExp(r'^MOB \d+ (\d\d:\d\dZ?)$');
+
+  /// A mark's name under its symbol: one line, cut with an ellipsis. A man
+  /// overboard mark's time is never cut: the number goes, and the rest may
+  /// be wider than the mark's box.
+  Widget _nameText(BuildContext context, String name, TextStyle style) {
+    final time = _mobName.firstMatch(name)?.group(1);
+    var shown = name;
+    if (time != null) {
+      final p = TextPainter(
+        text: TextSpan(
+          text: name,
+          style: DefaultTextStyle.of(context).style.merge(style),
+        ),
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      if (p.width > _markWidth) shown = 'MOB $time';
+      p.dispose();
+    }
+    final text = Text(
+      shown,
+      maxLines: 1,
+      softWrap: false,
+      overflow: time == null ? TextOverflow.ellipsis : TextOverflow.visible,
+      textAlign: TextAlign.center,
+      style: style,
+    );
+    if (time == null) return text;
+    return SizedBox(
+      height: _nameHeight(context, style),
+      child: OverflowBox(maxWidth: double.infinity, child: text),
+    );
+  }
+
   /// The height of one line of a name at the current text size.
   double _nameHeight(BuildContext context, TextStyle style) {
     final line = TextPainter(
@@ -516,13 +554,7 @@ class _MarksLayerState extends State<MarksLayer> {
                       top: _symbolSize,
                       left: 0,
                       right: 0,
-                      child: Text(
-                        m.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: nameStyle,
-                      ),
+                      child: _nameText(context, m.name, nameStyle),
                     ),
                 ],
               ),

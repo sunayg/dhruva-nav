@@ -575,11 +575,9 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
         horizontal: sizes.pagePad,
         vertical: sizes.gap,
       ),
-      child: Text(text, key: key, style: theme.textTheme.bodyLarge),
+      child: Text(text, key: key, style: sizes.rowDetail(theme.textTheme)),
     );
-    final bold = theme.textTheme.titleSmall?.copyWith(
-      fontWeight: FontWeight.w800,
-    );
+    final bold = sizes.sectionTitle(theme.textTheme);
     Widget heading(String text) => Padding(
       padding: EdgeInsets.fromLTRB(sizes.pagePad, sizes.gap, sizes.pagePad, 0),
       child: Text(text, style: bold),
@@ -601,30 +599,35 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     ];
 
     /// The title of the mode, a quiet line under it and the other mode.
-    Widget header(
-      String title,
-      Key? lineKey,
-      String? line,
-      Widget other,
-    ) => Padding(
-      padding: EdgeInsets.fromLTRB(sizes.pagePad, sizes.gap, sizes.pagePad, 0),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: bold),
-                if (line != null)
-                  Text(line, key: lineKey, style: theme.textTheme.bodyMedium),
-              ],
-            ),
+    Widget header(String title, Key? lineKey, String? line, Widget other) =>
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            sizes.pagePad,
+            sizes.gap,
+            sizes.pagePad,
+            0,
           ),
-          SizedBox(width: sizes.gapSmall),
-          other,
-        ],
-      ),
-    );
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: bold),
+                    if (line != null)
+                      Text(
+                        line,
+                        key: lineKey,
+                        style: sizes.rowDetail(theme.textTheme),
+                      ),
+                  ],
+                ),
+              ),
+              SizedBox(width: sizes.gapSmall),
+              other,
+            ],
+          ),
+        );
     Widget modeButton(Key key, String text, {required bool all}) => TextButton(
       key: key,
       style: TextButton.styleFrom(
@@ -789,7 +792,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           child: Text(
             _refreshNote!,
             key: const Key('refreshNote'),
-            style: theme.textTheme.bodyMedium,
+            style: sizes.rowDetail(theme.textTheme),
           ),
         ),
     ];
@@ -869,7 +872,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
                 : Text(
                     'Updated ${formatEdition(date)}',
                     key: const Key('listDate'),
-                    style: theme.textTheme.bodyMedium,
+                    style: sizes.rowDetail(theme.textTheme),
                   ),
           ),
           TextButton(
@@ -913,9 +916,12 @@ class _PlaceRow extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(place.name, style: theme.textTheme.titleMedium),
+                    Text(place.name, style: sizes.rowTitle(theme.textTheme)),
                     if (place.within.isNotEmpty)
-                      Text(place.within, style: theme.textTheme.bodyMedium),
+                      Text(
+                        place.within,
+                        style: sizes.rowDetail(theme.textTheme),
+                      ),
                   ],
                 ),
               ),
@@ -980,12 +986,15 @@ class _RegionTile extends StatelessWidget {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(region.title, style: theme.textTheme.titleMedium),
+                      Text(
+                        region.title,
+                        style: sizes.rowTitle(theme.textTheme),
+                      ),
                       Text(
                         source.planningOnly
                             ? 'Planning only'
                             : sourceLine(source),
-                        style: theme.textTheme.bodyMedium,
+                        style: sizes.rowDetail(theme.textTheme),
                       ),
                     ],
                   ),
@@ -997,17 +1006,19 @@ class _RegionTile extends StatelessWidget {
                       ? Text(
                           formatBytes(region.bytes.toInt()),
                           textAlign: TextAlign.end,
-                          style: theme.textTheme.bodyMedium,
+                          style: sizes.rowDetail(theme.textTheme),
                         )
                       : Text(
                           status,
                           key: Key('rowStatus_${region.key}'),
                           textAlign: TextAlign.end,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: j != null && jobInTrouble(j)
-                                ? warning
-                                : null,
-                          ),
+                          style: sizes
+                              .rowDetail(theme.textTheme)
+                              ?.copyWith(
+                                color: j != null && jobInTrouble(j)
+                                    ? warning
+                                    : null,
+                              ),
                         ),
                 ),
                 if (j == null && onDevice)

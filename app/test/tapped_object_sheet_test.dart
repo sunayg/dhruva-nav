@@ -371,13 +371,14 @@ void main() {
                 'org.example.weather',
                 [FieldLine('Wind', '18 kn from 240°')],
                 ['GFS, run 18Z'],
+                sources: ['GFS · Wed 02:00'],
               ),
             ),
           ],
         );
         expect(find.text('18 kn from 240°'), findsOneWidget);
         expect(y(tester, 'Weather'), greaterThan(y(tester, 'Depth here')));
-        expect(y(tester, 'Details'), greaterThan(y(tester, 'GFS, run 18Z')));
+        expect(y(tester, 'Details'), greaterThan(y(tester, 'GFS · Wed 02:00')));
       });
 
       testWidgets('large text on a small screen scrolls_$name', (tester) async {

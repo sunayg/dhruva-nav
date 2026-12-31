@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
@@ -37,6 +39,10 @@ class DhruvaPage extends StatelessWidget {
     return _fullPage(context);
   }
 
+  /// Puts the Back button's sign on the page's margin.
+  static double _backInset(DhruvaSizes sizes) =>
+      math.max(0, sizes.pagePad - (sizes.button - sizes.icon) / 2);
+
   /// In the sidebar: ‹, the title and the actions, then the page. The
   /// SIMULATOR banner and the MOB button are the window's own, above the
   /// chart and at the top of the sidebar; no scaffold chrome.
@@ -49,7 +55,7 @@ class DhruvaPage extends StatelessWidget {
         children: [
           Padding(
             padding: EdgeInsets.fromLTRB(
-              sizes.pageHeaderPad,
+              _backInset(sizes),
               sizes.pageHeaderPad,
               sizes.pageHeaderPad,
               0,
@@ -101,7 +107,7 @@ class DhruvaPage extends StatelessWidget {
               children: [
                 Padding(
                   padding: EdgeInsets.fromLTRB(
-                    DhruvaSizes.of(context).pageHeaderPad,
+                    _backInset(DhruvaSizes.of(context)),
                     DhruvaSizes.of(context).pageHeaderPad,
                     DhruvaSizes.of(context).pageHeaderPad,
                     0,

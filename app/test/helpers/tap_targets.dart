@@ -18,7 +18,8 @@ void expectTargetsAtLeast(WidgetTester tester, double min, String where) {
     ...find.byType(Switch).evaluate(),
     ...find.byType(Slider).evaluate(),
     ...find.byType(ListTile).evaluate(),
-    ...find.byType(InkWell).evaluate(),
+    // A predicate: a page row's ink is an InkWell of its own kind.
+    ...find.byWidgetPredicate((w) => w is InkWell).evaluate(),
   ];
   expect(targets, isNotEmpty, reason: where);
   for (final e in targets) {

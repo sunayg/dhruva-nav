@@ -201,6 +201,56 @@ void main() {
     expect(key('folderPath'), findsNothing);
   });
 
+  testWidgets('a chart with a title shows it, its code under it', (
+    tester,
+  ) async {
+    harbour();
+    ChartInfoDto kap(String file, String name) => ChartInfoDto(
+      path: '$lib/Harbour/$file',
+      name: name,
+      kind: ChartKindDto.bsb,
+      south: 0,
+      west: 0,
+      north: 1,
+      east: 1,
+      scale: 45000,
+    );
+    f.api.chartList = [
+      kap('11001_1.kap', 'Approaches to the Sound'),
+      kap('US4AA1AA.000', 'US4AA1AA'),
+    ];
+    await open(tester);
+    expect(find.text('Approaches to the Sound'), findsOneWidget);
+    expect(
+      find.text('11001_1 · Approach\u00a0·\u00a01:45,000'),
+      findsOneWidget,
+    );
+    expect(find.text('US4AA1AA'), findsOneWidget);
+    expect(find.text('Approach · 1:45,000'), findsOneWidget);
+  });
+
+  testWidgets('a chart with a title is found by its code too', (tester) async {
+    harbour(n: 13);
+    f.api.chartList = [
+      ...f.api.chartList,
+      const ChartInfoDto(
+        path: '$lib/Harbour/11001_1.kap',
+        name: 'Approaches',
+        kind: ChartKindDto.bsb,
+        south: 0,
+        west: 0,
+        north: 1,
+        east: 1,
+        scale: 45000,
+      ),
+    ];
+    await open(tester);
+    await tester.enterText(key('chartSearch'), '11001');
+    await tester.pumpAndSettle();
+    expect(find.byType(ListTile), findsOneWidget);
+    expect(find.text('Approaches'), findsOneWidget);
+  });
+
   testWidgets('two folders of one name show the path', (tester) async {
     f.api.dirs = ['/a/maps', '/b/maps'];
     await open(tester, path: '/b/maps');

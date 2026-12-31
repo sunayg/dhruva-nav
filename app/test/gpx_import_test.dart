@@ -277,6 +277,41 @@ void main() {
           );
         });
 
+        // The words of two rows are about as far apart whether the names
+        // take one line or several.
+        testWidgets('rows_are_evenly_spaced_whatever_the_names', (
+          tester,
+        ) async {
+          final long = List.filled(12, 'long name').join(' ');
+          PreviewItemDto mark(int i, String name) =>
+              PreviewItemDto(index: i, name: name, points: 1);
+          api.gpxPreviewResult = GpxPreviewDto(
+            fileName: 'trip.gpx',
+            waypoints: [
+              mark(0, 'A'),
+              mark(1, 'B'),
+              mark(2, '$long one'),
+              mark(3, '$long two'),
+            ],
+            routes: const [],
+            tracks: const [],
+            problems: const [],
+          );
+          await app(tester);
+          await openPreview(tester);
+          double between(String a, String b) =>
+              tester.getRect(find.text(b)).top -
+              tester.getRect(find.text(a)).bottom;
+          final short = between('A', 'B');
+          final tall = between('$long one', '$long two');
+          expect(
+            tester.getSize(find.text('$long one')).height,
+            greaterThan(tester.getSize(find.text('A')).height),
+            reason: 'the long name takes more than one line',
+          );
+          expect((short - tall).abs(), lessThanOrEqualTo(4));
+        });
+
         testWidgets('duplicates_greyed_with_reason_and_unchecked', (
           tester,
         ) async {
