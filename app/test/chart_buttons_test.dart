@@ -12,6 +12,7 @@ import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
@@ -638,7 +639,46 @@ void main() {
     await tester.binding.handlePopRoute();
     await settle(tester);
     expect(api.uiActions.map((a) => a.node), ['back']);
-    expect(find.byKey(const Key('shortSheet')), findsOneWidget);
+    expect(_pluginPanel, findsOneWidget);
+
+    // The plugin shows the page under it: now Back closes the panel, then
+    // asks, then leaves.
+    api.panels[(_id, _list)] = node('root', UiKindDto.column);
+    api.emitPluginEvent(
+      const PluginEventDto(
+        kind: PluginEventKind.panelChanged,
+        plugin: _id,
+        panel: _list,
+        extensions: [],
+        names: [],
+      ),
+    );
+    await settle(tester);
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async {
+        calls.add(call.method);
+        return null;
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(_pluginPanel, findsNothing);
+    expect(find.text('Press again to leave'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(find.text('Press again to leave'), findsOneWidget);
+    expect(calls, isNot(contains('SystemNavigator.pop')));
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(calls, contains('SystemNavigator.pop'));
   });
 
   eachVariant('an alarm closes a panel opened from a button', (

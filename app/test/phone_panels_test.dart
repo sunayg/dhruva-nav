@@ -594,7 +594,16 @@ void main() {
         expect(_panel, findsNothing);
         expect(find.byKey(const Key('tapMarker')), findsNothing);
         expect(calls, isNot(contains('SystemNavigator.pop')));
+        expect(find.text('Press again to leave'), findsNothing);
       }
+      // Esc never leaves the app.
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.text('Press again to leave'), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(find.text('Press again to leave'), findsOneWidget);
+      expect(calls, isNot(contains('SystemNavigator.pop')));
       await tester.binding.handlePopRoute();
       await tester.pump();
       expect(calls, contains('SystemNavigator.pop'));
