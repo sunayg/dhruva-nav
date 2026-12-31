@@ -280,6 +280,9 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Whether that panel is really beside the chart (there may be no room),
   /// and the plugin whose panel is up as a sheet.
   final _sideShown = ValueNotifier<bool>(false);
+
+  /// The open plugin panel's way one page back, if it has one.
+  final _panelBack = PanelBack();
   String? _sheetPlugin;
 
   /// The panel of the modal sheet, while [_removeSheet] is set.
@@ -1290,16 +1293,41 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// Escape closes the menu of a place.
+  /// Escape closes the menu of a place, else goes a page back in the plugin
+  /// panel on the chart. A sheet, page or dialog over the chart takes it
+  /// itself, as does a field being typed in.
   bool _onKey(KeyEvent e) {
     if (e is! KeyDownEvent || !mounted) return false;
-    if (e.logicalKey == LogicalKeyboardKey.escape && _placeMenu != null) {
+    if (e.logicalKey != LogicalKeyboardKey.escape) return false;
+    if (_placeMenu != null) {
       _closePlaceMenu();
-      _escapeUsed = e;
-      return true;
+    } else {
+      final back = _panelBackNow;
+      final focus = FocusManager.instance.primaryFocus;
+      if (back == null ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          focus?.context?.findAncestorWidgetOfExactType<EditableText>() !=
+              null) {
+        return false;
+      }
+      back();
     }
-    return false;
+    _escapeUsed = e;
+    return true;
   }
+
+  /// The panel's way back, unless something else has Back first: a mode on
+  /// the chart, the alarm or MOB, or a page in the sidebar.
+  VoidCallback? get _panelBackNow =>
+      _edit != null ||
+          _areaEdit != null ||
+          _placePick != null ||
+          widget.mob.placingId != null ||
+          widget.mob.active ||
+          widget.watch.showAlarmScreen ||
+          (_places?.usable == true && (_places!.navigator?.canPop() ?? false))
+      ? null
+      : _panelBack.go;
 
   /// The marks may have changed: the marks layer asks the engine again.
   void _reloadMarks() => setState(() => _marksVersion++);
@@ -1979,6 +2007,7 @@ class _ChartScreenState extends State<ChartScreen> {
                       },
                       pickPlace: (node) => _pickForShort(open, node),
                       picking: _pickingIn(open.plugin, open.panel),
+                      back: _panelBack,
                       pickArea: _pickArea,
                       live: _live,
                       units: PanelUnits.fromPrefs(prefs),
@@ -3989,6 +4018,8 @@ class _ChartScreenState extends State<ChartScreen> {
       _closePlaceMenu();
     } else if (_cm93Sheet case final sheet?) {
       sheet.close();
+    } else if (_panelBackNow case final back?) {
+      back();
     } else if (_viewArea != null) {
       _closeViewArea();
     } else if (_placing) {
@@ -4498,6 +4529,7 @@ class _ChartScreenState extends State<ChartScreen> {
           },
           onActed: () => _pressed(open.plugin),
           viewArea: open.controller,
+          back: _panelBack,
           live: _live,
           units: PanelUnits.fromPrefs(prefs),
         ),
@@ -5310,6 +5342,7 @@ class _ChartScreenState extends State<ChartScreen> {
           bearings: mode,
           pickPlace: (node) => _pickPlace(side.plugin, side.panel, node),
           picking: _pickingIn(side.plugin, side.panel),
+          back: _panelBack,
           pickArea: _pickArea,
           live: _live,
           onActed: () => _pressed(side.plugin),
