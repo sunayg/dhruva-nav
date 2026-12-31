@@ -527,6 +527,9 @@ void main() {
       await controller.start('osm-kap', 'job1', metered: false);
       api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
       await tester.pump(const Duration(milliseconds: 50));
+      // Leaving takes two: the first only asks.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(names(), contains('moveToBack'));
@@ -548,6 +551,9 @@ void main() {
       await controller.start('osm-kap', 'job1', metered: false);
       api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
       await tester.pump(const Duration(milliseconds: 50));
+      // Leaving takes two: the first only asks.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(names(), contains('moveToBack'));
@@ -556,6 +562,9 @@ void main() {
 
     testWidgets('leaves_when_nothing_runs', (tester) async {
       await pumpApp(tester);
+      // Leaving takes two: the first only asks.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(names(), isNot(contains('moveToBack')));
@@ -568,6 +577,9 @@ void main() {
       api.emitDownload(job('job1', JobPhaseDto.downloading, done: 10));
       api.emitDownload(job('job1', JobPhaseDto.done, done: 100));
       await tester.pump(const Duration(milliseconds: 50));
+      // Leaving takes two: the first only asks.
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(names(), isNot(contains('moveToBack')));

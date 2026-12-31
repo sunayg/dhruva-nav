@@ -30,6 +30,13 @@ String formatLat(double lat, {int decimals = 2}) =>
 String formatLon(double lon, {int decimals = 2}) =>
     _dm(lon, 'E', 'W', 3, decimals);
 
+/// Both on a line, "18°55.20′ N 072°49.80′ E": it wraps only between
+/// latitude and longitude, never inside one, so no letter stands alone.
+String positionText(double lat, double lon) {
+  String whole(String s) => s.replaceAll(' ', '\u00a0');
+  return '${whole(formatLat(lat))} ${whole(formatLon(lon))}';
+}
+
 /// The local time of [ms] (UTC milliseconds) as "14:32": when the last
 /// position came, for one that is old.
 String formatFixTime(int ms) {

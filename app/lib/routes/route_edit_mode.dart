@@ -17,6 +17,7 @@ import '../settings/ui_prefs.dart';
 import '../widgets/instrument_strip.dart';
 import '../theme.dart';
 import '../widgets/quiet_row.dart' show MainButton;
+import '../widgets/side_strips.dart' show ScrollWithCue;
 import 'leg_text.dart';
 
 /// The route being built or edited on the chart. Route points are copies
@@ -223,6 +224,9 @@ class RouteEditBar extends StatefulWidget {
     required this.onDone,
     required this.onCancel,
     this.inSidebar = false,
+    this.atSide = false,
+    this.chartTime,
+    this.gaps = const [],
     this.bearings = BearingMode.trueOnly,
   });
 
@@ -237,6 +241,15 @@ class RouteEditBar extends StatefulWidget {
 
   /// In the sidebar, as a column.
   final bool inSidebar;
+
+  /// Down the left of a phone on its side, as a narrow column.
+  final bool atSide;
+
+  /// The chart time's words, while it is not now: the time bar is away.
+  final String? chartTime;
+
+  /// Where a layer's data has ended, by plugin: the time bar's warnings.
+  final List<(String, String)> gaps;
 
   @override
   State<RouteEditBar> createState() => _RouteEditBarState();
@@ -423,9 +436,39 @@ class _RouteEditBarState extends State<RouteEditBar> {
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: edit,
-    builder: (context, _) =>
-        widget.inSidebar ? _column(context) : _row(context),
+    builder: (context, _) => widget.inSidebar
+        ? _column(context)
+        : widget.atSide
+        ? _side(context)
+        : _row(context),
   );
+
+  /// What the time bar would have warned of.
+  Widget _warning(BuildContext context, Key key, String words) {
+    final theme = Theme.of(context);
+    return Text(
+      words,
+      key: key,
+      textAlign: widget.atSide || !widget.inSidebar ? TextAlign.center : null,
+      style: theme.textTheme.bodyMedium?.copyWith(
+        color:
+            theme.extension<DhruvaColors>()?.warning ?? theme.colorScheme.error,
+        fontWeight: FontWeight.bold,
+      ),
+    );
+  }
+
+  /// The chart time, while it is not now.
+  Widget? _timeLine(BuildContext context) => switch (widget.chartTime) {
+    final words? => _warning(context, const Key('editChartTime'), words),
+    null => null,
+  };
+
+  /// Data that has ended.
+  List<Widget> _gapLines(BuildContext context) => [
+    for (final (plugin, words) in widget.gaps)
+      _warning(context, Key('fieldGap_$plugin'), words),
+  ];
 
   /// "Click" on a laptop's wide layout; a phone or tablet is tapped.
   String _tap(BuildContext context) =>
@@ -433,10 +476,8 @@ class _RouteEditBarState extends State<RouteEditBar> {
       ? 'Click'
       : 'Tap';
 
-  /// Under the chart. The text has the bar's whole width, so on a phone it
-  /// stays short and the chart keeps its room (#129).
-  Widget _row(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
+  /// The total, the points and the last leg, or the selected point.
+  List<Widget> _words(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final selected = edit.selected;
     final n = edit.points.length;
@@ -470,6 +511,32 @@ class _RouteEditBarState extends State<RouteEditBar> {
           line('Drag to move, ${_tap(context).toLowerCase()} to delete'),
       ];
     }
+    final time = _timeLine(context);
+    final gaps = _gapLines(context);
+    // At the side the words scroll early: the total (or the point) is kept
+    // above all but the warnings of missing data.
+    // There it also stays on one line, a little smaller if it must, so half
+    // of it is never faded out. (The hint with no points is a sentence.)
+    final first = n == 0
+        ? words.first
+        : Padding(
+            // Clear of the scroll bar.
+            padding: EdgeInsets.symmetric(
+              horizontal: DhruvaSizes.of(context).gapSmall,
+            ),
+            child: FittedBox(fit: BoxFit.scaleDown, child: words.first),
+          );
+    return widget.atSide
+        ? [...gaps, first, ?time, ...words.skip(1)]
+        : [?time, ...gaps, ...words];
+  }
+
+  /// Under the chart. The text has the bar's whole width, so on a phone it
+  /// stays short and the chart keeps its room (#129).
+  Widget _row(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final selected = edit.selected;
+    final words = _words(context);
     return Material(
       color: Theme.of(context).scaffoldBackgroundColor,
       child: SafeArea(
@@ -489,8 +556,11 @@ class _RouteEditBarState extends State<RouteEditBar> {
                     sizes.bigButton + sizes.gap,
                   ),
                 ),
-                child: SingleChildScrollView(
-                  primary: false,
+                // Faded, so a row that does not fit is not cut through.
+                child: ScrollWithCue(
+                  shrinkWrap: true,
+                  fade: true,
+                  background: Theme.of(context).scaffoldBackgroundColor,
                   // Side by side when they fit.
                   child: Wrap(
                     alignment: WrapAlignment.center,
@@ -528,6 +598,132 @@ class _RouteEditBarState extends State<RouteEditBar> {
                       ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Down the side: the words at the top, scrolling if they are long, and
+  /// the buttons one under the other at the bottom, Done last.
+  Widget _side(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
+    final selected = edit.selected;
+    final style = OutlinedButton.styleFrom(
+      minimumSize: Size(sizes.tapFloor, sizes.button),
+      padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+    );
+    // As wide as the longest label asks, so none is cut or wrapped.
+    double labelWidth(String words) {
+      final painter = TextPainter(
+        text: TextSpan(text: words, style: theme.textTheme.labelLarge),
+        textDirection: TextDirection.ltr,
+        textScaler: MediaQuery.textScalerOf(context),
+      )..layout();
+      final width = painter.width.ceilToDouble();
+      painter.dispose();
+      return width;
+    }
+
+    final icon = (IconTheme.of(context).size ?? 24) + sizes.gapSmall;
+    final width = math.max(
+      sizes.editSideWidth,
+      [
+            labelWidth('Cancel'),
+            labelWidth('Undo') + icon,
+            labelWidth('Delete') + icon,
+          ].reduce(math.max) +
+          2 * sizes.gap +
+          2 * sizes.gapSmall,
+    );
+    final buttons = selected == null
+        ? [
+            OutlinedButton.icon(
+              key: const Key('undoPointButton'),
+              style: style,
+              onPressed: edit.canUndo ? edit.undo : null,
+              icon: const Icon(Icons.undo),
+              label: const Text('Undo'),
+            ),
+            OutlinedButton(
+              key: const Key('cancelEditButton'),
+              style: style,
+              onPressed: widget.onCancel,
+              child: const Text('Cancel'),
+            ),
+            MainButton(
+              key: const Key('doneButton'),
+              minimumSize: Size(sizes.tapFloor, sizes.bigButton),
+              onPressed: edit.points.isEmpty ? null : widget.onDone,
+              label: FittedBox(
+                fit: BoxFit.scaleDown,
+                // The size alone: a whole style would take the button's colour.
+                child: Text(
+                  'Done',
+                  style: TextStyle(
+                    fontSize: theme.textTheme.headlineSmall?.fontSize,
+                  ),
+                ),
+              ),
+            ),
+          ]
+        : [
+            OutlinedButton(
+              key: const Key('editSelectedClose'),
+              style: style,
+              onPressed: () => edit.select(null),
+              child: const Text('Close'),
+            ),
+            _delete(context, selected),
+          ];
+    final inner = width - 2 * sizes.gapSmall;
+    return Material(
+      color: theme.scaffoldBackgroundColor,
+      child: SafeArea(
+        right: false,
+        child: SizedBox(
+          width: width,
+          child: Padding(
+            padding: EdgeInsets.all(sizes.gapSmall),
+            child: LayoutBuilder(
+              builder: (context, box) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    // Faded, not the "More below" bar: it would cover what
+                    // little there is room for.
+                    child: ScrollWithCue(
+                      fade: true,
+                      background: theme.scaffoldBackgroundColor,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: _words(context),
+                      ),
+                    ),
+                  ),
+                  SizedBox(height: sizes.gapSmall),
+                  // Only a very low window with huge text shrinks them.
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxHeight: math.max(0, box.maxHeight - sizes.gapSmall),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: SizedBox(
+                        width: inner,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          spacing: sizes.gapSmall,
+                          children: buttons,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -670,6 +866,8 @@ class _RouteEditBarState extends State<RouteEditBar> {
                     key: const Key('editTotal'),
                     style: theme.textTheme.titleMedium,
                   ),
+                  ?_timeLine(context),
+                  ..._gapLines(context),
                 ],
               ),
             ),

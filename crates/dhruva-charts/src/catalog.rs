@@ -14,6 +14,7 @@ use crate::chart_list::{
     OpenFailures, Opener, Record, file_stamps,
 };
 use crate::cm93::Cm93Set;
+use crate::copies::copies;
 use crate::enc::{EncChart, PREPARED_CACHE_BYTES, PreparedCache};
 use crate::error::{ChartError, catch_panic};
 use crate::mbtiles::MbTilesChart;
@@ -197,6 +198,35 @@ impl Catalog {
         report
     }
 
+    /// Take out the ENC cells their producer has cancelled, with every
+    /// copy of a cell whose newest copy is cancelled: an older one must not
+    /// come back. A chart taken out is used nowhere (not drawn, tapped,
+    /// listed or checked against); the scan's errors still name it.
+    ///
+    /// Every way a catalog is built from files ends here, so nothing that
+    /// reads one has to know. The saved list keeps the records.
+    fn leave_out_cancelled(&mut self) {
+        let sources = self.sources();
+        let mut out: Vec<bool> = sources
+            .iter()
+            .map(|s| {
+                issue_errors(&s.info().path, s.as_ref())
+                    .iter()
+                    .any(|(_, e)| matches!(e, ChartError::Cancelled(_)))
+            })
+            .collect();
+        if !out.contains(&true) {
+            return;
+        }
+        for g in copies(&sources) {
+            if out[g[0]] {
+                g.iter().for_each(|&i| out[i] = true);
+            }
+        }
+        let mut out = out.into_iter();
+        self.entries.retain(|_| out.next() != Some(true));
+    }
+
     /// The scan of [`Catalog::scan_with_options`] with the list in `list`.
     fn scan_with_list(
         dirs: &[PathBuf],
@@ -326,6 +356,7 @@ impl Catalog {
                 eprintln!("dhruva: chart list not saved ({}): {e}", list.display());
             }
         }
+        report.catalog.leave_out_cancelled();
         report
     }
 
@@ -353,8 +384,10 @@ impl Catalog {
                 }
             })
             .collect();
+        let mut catalog = Catalog { entries, failures };
+        catalog.leave_out_cancelled();
         Some(SavedCatalog {
-            catalog: Catalog { entries, failures },
+            catalog,
             errors: list.errors,
         })
     }
@@ -432,7 +465,9 @@ impl Catalog {
     /// [`Catalog::scan`] with another way to open files. Test hook.
     #[doc(hidden)]
     pub fn scan_with(dirs: &[PathBuf], open: &FileOpener) -> ScanReport {
-        Self::scan_walk(dirs, open, None)
+        let mut report = Self::scan_walk(dirs, open, None);
+        report.catalog.leave_out_cancelled();
+        report
     }
 
     /// The walk of every scan; `folders` to fingerprint folders and skip

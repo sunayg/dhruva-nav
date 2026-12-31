@@ -85,7 +85,7 @@ void main() {
     // A point's note is plugin text, so it is quoted like the draft's note.
     expect(find.text('“Horta, stop 12 h, leave Wed 07:00”'), findsOneWidget);
     // Positions are in the app's format (degrees and minutes).
-    expect(find.text('40°00.00′ N 020°00.00′ W'), findsOneWidget);
+    expect(find.text('40°00.00′\u00a0N 020°00.00′\u00a0W'), findsOneWidget);
     expect(find.textContaining('2027-01-16 13:30'), findsOneWidget);
     expect(find.textContaining('Finish'), findsWidgets);
     expect(find.textContaining('2027-01-17 13:30'), findsOneWidget);

@@ -235,7 +235,8 @@ void main() {
           await _settle(tester);
           await check(
             tester,
-            texts: [find.text('Rename route')],
+            // Low over the keyboard: no title, the field with the buttons.
+            texts: [if (size.height >= 500) find.text('Rename route')],
             buttons: [find.byKey(const Key('okButton'))],
           );
           final field = find.byKey(const Key('nameField'));

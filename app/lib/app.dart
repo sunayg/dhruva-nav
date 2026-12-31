@@ -144,7 +144,7 @@ class DhruvaApp extends StatefulWidget {
   State<DhruvaApp> createState() => _DhruvaAppState();
 }
 
-class _DhruvaAppState extends State<DhruvaApp> {
+class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
   /// Which colours to show. Made after the watches, so its first question
   /// knows of a restored alarm.
   late final ColoursController _colours;
@@ -162,6 +162,20 @@ class _DhruvaAppState extends State<DhruvaApp> {
 
   /// The chart's safety strips, drawn above a full page too (#124).
   final _chartStrips = ChartStripsLink();
+
+  /// The MOB screen's own Navigator, for its question.
+  final _mobNavKey = GlobalKey<NavigatorState>();
+
+  /// System Back closes the question on the MOB screen. The app's Navigator
+  /// is under that screen and would take it; this is asked first, being
+  /// registered before the app is built.
+  @override
+  Future<bool> didPopRoute() async {
+    final mob = _mobNavKey.currentState;
+    if (mob == null || !mob.canPop()) return false;
+    await mob.maybePop();
+    return true;
+  }
 
   /// Reaches the pages (pop back to the chart to pick a point).
   final _navKey = GlobalKey<NavigatorState>();
@@ -192,6 +206,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _hub = AlarmHub(
       service: widget.alarmService ?? defaultAlarmService(),
       player: widget.alarmPlayer ?? defaultAlarmPlayer(),
@@ -244,6 +259,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _lifecycle.dispose();
     _gpsLink?.dispose();
     HardwareKeyboard.instance.removeHandler(_mob.handleKey);
@@ -486,45 +502,53 @@ class _DhruvaAppState extends State<DhruvaApp> {
                     child: SafeArea(bottom: false, child: strips),
                   ),
                 Expanded(
-                  child: MediaQuery.removePadding(
-                    context: context,
-                    removeTop: shown && !beside,
-                    removeLeft: shown && beside,
-                    child: Stack(
-                      children: [
-                        if (child != null)
-                          MobScope(
-                            onPress: _mob.press,
-                            child: ChartStripsScope(
-                              link: _chartStrips,
-                              child: child,
+                  // A page's barrier hides from screen readers what is painted
+                  // before it, up to the nearest container: without this one
+                  // that took the strips above too.
+                  child: Semantics(
+                    container: true,
+                    explicitChildNodes: true,
+                    child: MediaQuery.removePadding(
+                      context: context,
+                      removeTop: shown && !beside,
+                      removeLeft: shown && beside,
+                      child: Stack(
+                        children: [
+                          if (child != null)
+                            MobScope(
+                              onPress: _mob.press,
+                              child: ChartStripsScope(
+                                link: _chartStrips,
+                                child: child,
+                              ),
+                            ),
+                          // Over a dialog, pop-up menu or sheet without its own
+                          // MOB (they cover the MOB button): the one MOB, at
+                          // the covered MOB's place (the sidebar's, the chart's
+                          // or a page header's).
+                          Positioned.fill(
+                            child: DialogMob(link: _mobLink, onMob: _mob.press),
+                          ),
+                          Positioned.fill(
+                            child: AlarmOverlay(
+                              watch: _watch,
+                              api: widget.api,
+                              mode: _mode,
+                              onMob: _mob.press,
                             ),
                           ),
-                        // Over a dialog, pop-up menu or sheet without its own
-                        // MOB (they cover the MOB button): the one MOB, at
-                        // the covered MOB's place (the sidebar's, the chart's
-                        // or a page header's).
-                        Positioned.fill(
-                          child: DialogMob(link: _mobLink, onMob: _mob.press),
-                        ),
-                        Positioned.fill(
-                          child: AlarmOverlay(
-                            watch: _watch,
-                            api: widget.api,
-                            mode: _mode,
-                            onMob: _mob.press,
+                          Positioned.fill(
+                            child: MobOverlay(
+                              navigatorKey: _mobNavKey,
+                              mob: _mob,
+                              bearings: _bearingsNotifier,
+                              gpsOff: widget.gpsOff,
+                              onPlaceByHand: _placeByHand,
+                              onChart: _showChart,
+                            ),
                           ),
-                        ),
-                        Positioned.fill(
-                          child: MobOverlay(
-                            mob: _mob,
-                            bearings: _bearingsNotifier,
-                            gpsOff: widget.gpsOff,
-                            onPlaceByHand: _placeByHand,
-                            onChart: _showChart,
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ),

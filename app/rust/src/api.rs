@@ -6,7 +6,7 @@
 //! plus optional fields so the Dart side needs no code generator of its own.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -2651,6 +2651,9 @@ pub struct DoneCountsDto {
     pub added: u64,
     /// Files in the archive that are not chart files.
     pub skipped: u64,
+    /// The names of the cells their producer has cancelled: left out, and
+    /// in neither count above.
+    pub cancelled: Vec<String>,
     /// Files the scan could not read.
     pub unreadable: u64,
     /// The first of those, as `file: why`.
@@ -2664,6 +2667,7 @@ impl From<DoneCounts> for DoneCountsDto {
         DoneCountsDto {
             added: c.added,
             skipped: c.skipped,
+            cancelled: c.cancelled,
             unreadable: c.unreadable,
             unreadable_files: c.unreadable_files,
             bytes: c.bytes,
@@ -3269,6 +3273,16 @@ impl DhruvaEngine {
             .charts_here(view_area(lat, lon, south, west, north, east, z))
             .into_iter()
             .map(Into::into)
+            .collect()
+    }
+
+    /// The place of each chart of `folder` that has one, by the chart's
+    /// path. Not sync: looking places up takes a moment.
+    pub fn chart_places(&self, folder: String) -> HashMap<String, String> {
+        self.engine
+            .chart_places(Path::new(&folder))
+            .into_iter()
+            .map(|(p, place)| (p.to_string_lossy().into_owned(), place))
             .collect()
     }
 
@@ -9410,6 +9424,7 @@ mod tests {
         done.counts = Some(dhruva_engine::DoneCounts {
             added: 300,
             skipped: 2,
+            cancelled: vec!["US2EC03M".into()],
             unreadable: 1,
             unreadable_files: vec!["L16-8-16_16.kap: bad header".into()],
             bytes: 1_600_000_000,
@@ -9418,6 +9433,7 @@ mod tests {
         assert_eq!((c.added, c.skipped, c.unreadable), (300, 2, 1));
         assert_eq!(c.unreadable_files, ["L16-8-16_16.kap: bad header"]);
         assert_eq!(c.bytes, 1_600_000_000);
+        assert_eq!(c.cancelled, ["US2EC03M"]);
 
         for (p, want) in [
             (JobPhase::Queued, JobPhaseDto::Queued),

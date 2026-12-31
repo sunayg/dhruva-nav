@@ -17,6 +17,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../settings/old_charts.dart';
 import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
@@ -948,6 +949,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
     ].join(', ');
     final files = counts?.unreadableFiles ?? const <String>[];
     final more = (counts?.unreadable.toInt() ?? 0) - files.length;
+    final old = counts?.cancelled.length ?? 0;
     final credit =
         installed?.attribution ??
         (_forms.isEmpty ? null : _forms[_form].source.attribution);
@@ -981,6 +983,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
       if (counts != null) ...[
         if (counts.skipped > BigInt.zero)
           KvRow('Skipped (not chart files)', '${counts.skipped}'),
+        if (old > 0)
+          Text(oldChartsLine(old), key: const Key('oldCharts'), style: small),
         if (counts.unreadable > BigInt.zero)
           KvRow('Could not be read', '${counts.unreadable}'),
         for (final f in files) Text(f, style: small),
@@ -1034,7 +1038,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
     final theme = Theme.of(context);
     final reason = _reason;
     final listed = widget.region != null;
-    if (!listed && reason == null) return const [];
+    final old = _done?.counts?.cancelled ?? const <String>[];
+    if (!listed && reason == null && old.isEmpty) return const [];
     final pad = EdgeInsets.symmetric(horizontal: sizes.pagePad);
     return [
       InkWell(
@@ -1073,6 +1078,17 @@ class _DownloadScreenState extends State<DownloadScreen> {
                     key: const Key('failReason'),
                     style: DhruvaSizes.of(context).rowDetail(theme.textTheme),
                   ),
+                ],
+              ),
+            ),
+          if (old.isNotEmpty)
+            Padding(
+              padding: EdgeInsets.symmetric(vertical: sizes.rowPadV),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Left out', style: sizes.rowTitle(theme.textTheme)),
+                  Text(old.join(', '), style: sizes.rowDetail(theme.textTheme)),
                 ],
               ),
             ),

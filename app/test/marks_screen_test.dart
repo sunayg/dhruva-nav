@@ -471,7 +471,7 @@ void main() {
           await openMarks(tester);
           expect(find.text('Anchorage'), findsOneWidget);
           expect(find.text('Fuel dock'), findsOneWidget);
-          expect(find.textContaining('18°55.20′ N'), findsWidgets);
+          expect(find.textContaining('18°55.20′\u00a0N'), findsWidgets);
           // Cancel keeps it.
           await deleteVia(tester, 'Anchorage', 'm1');
           expect(find.byType(AlertDialog), findsOneWidget);

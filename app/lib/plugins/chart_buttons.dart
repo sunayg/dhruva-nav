@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /// The buttons plugins put on the chart, bottom left, two rows with the rest
-/// under "More" (warnings never go there), and the colour scale over them while colours are
-/// drawn. A plugin gives words and values; the look is Dhruva's.
+/// under "More" (warnings never go there), and the colour scale over them
+/// while colours are drawn. On a low chart the scale and all but warnings are
+/// behind one small button. A plugin gives words and values; the look is
+/// Dhruva's.
 library;
 
 import 'dart:math' as math;
@@ -24,7 +26,14 @@ class ChartButtons extends StatelessWidget {
     required this.cells,
     required this.onPress,
     this.keyPrefix = 'chartButton',
+    this.hidden = const [],
+    this.colours,
   });
+
+  /// Buttons a low chart has no room for, and its colour scale: one small
+  /// button opens them.
+  final List<ChartButtonDto> hidden;
+  final Widget? colours;
 
   /// Keys each button `<prefix>_<plugin>_<id>`.
   final String keyPrefix;
@@ -49,11 +58,16 @@ class ChartButtons extends StatelessWidget {
       ((width + sizes.gapSmall) / (sizes.chartButtonWidth + sizes.gapSmall))
           .floor(),
     );
+    final small = hidden.isNotEmpty || colours != null;
     // Where not even one fits, one that has to be seen takes what there is.
-    if (across < 1 && width >= sizes.button && buttons.any(mustBeSeen)) {
+    if (across < 1 &&
+        width >= sizes.button &&
+        (small || buttons.any(mustBeSeen))) {
       across = 1;
     }
-    if (buttons.isEmpty || across < 1) return const SizedBox.shrink();
+    if ((buttons.isEmpty && !small) || across < 1) {
+      return const SizedBox.shrink();
+    }
     final chipWidth = math.min(sizes.chartButtonWidth, width);
     final room = across * _rows;
     final more = buttons.length > room;
@@ -74,13 +88,16 @@ class ChartButtons extends StatelessWidget {
         spacing: sizes.gapSmall,
         runSpacing: sizes.gapSmall,
         children: [
+          // First: where there is no room for both, the warnings stay in
+          // view and this one is a drag away.
+          if (small) _smallButton(context, chipWidth, width),
           for (final b in shown)
             _button(context, b, () => onPress(b), chipWidth, width),
           if (rest.isNotEmpty)
             _Chip(
               key: const Key('chartButtonsMore'),
               width: chipWidth,
-              onPressed: () => _showRest(context, rest),
+              onPressed: () => _showRest(context, rest, title: 'More'),
               child: const Text('More'),
             ),
         ],
@@ -217,29 +234,81 @@ class ChartButtons extends StatelessWidget {
     );
   }
 
-  void _showRest(BuildContext context, List<ChartButtonDto> rest) {
+  /// Named for the first button behind it, in that button's own words.
+  Widget _smallButton(BuildContext context, double least, double room) {
+    final sizes = DhruvaSizes.of(context);
+    final first = hidden.firstOrNull;
+    final caution = Theme.of(context).extension<DhruvaColors>()!.warning;
+    final InlineSpan words = first == null
+        ? const TextSpan(text: 'Colours')
+        : cells(first.plugin).line(first.label, caution);
+    var wide = least;
+    if (first != null && _largeText(context)) {
+      wide = (_oneLine(context, first).width + sizes.gapLarge).clamp(
+        math.min(least, room),
+        room,
+      );
+    }
+    return _Chip(
+      key: const Key('chartButtonsRest'),
+      width: wide,
+      onPressed: () =>
+          _showRest(context, hidden, title: words.toPlainText(), over: colours),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: Text.rich(
+              words,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+            ),
+          ),
+          Icon(Icons.expand_less, size: sizes.gapLarge),
+        ],
+      ),
+    );
+  }
+
+  void _showRest(
+    BuildContext context,
+    List<ChartButtonDto> rest, {
+    required String title,
+    Widget? over,
+  }) {
     final sizes = DhruvaSizes.of(context);
     showDhruvaSheet<void>(
-      title: 'More',
+      title: title,
       context: context,
+      // With the colour key, as tall as it needs: more of it is in sight.
+      isScrollControlled: over != null,
       builder: (sheet) => SafeArea(
         child: Padding(
           padding: EdgeInsets.all(sizes.gap),
-          child: Wrap(
-            spacing: sizes.gapSmall,
-            runSpacing: sizes.gapSmall,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: sizes.gap,
             children: [
-              for (final b in rest)
-                _button(
-                  context,
-                  b,
-                  () {
-                    Navigator.of(sheet).pop();
-                    onPress(b);
-                  },
-                  null,
-                  MediaQuery.sizeOf(sheet).width - 2 * sizes.gap,
-                ),
+              ?over,
+              Wrap(
+                spacing: sizes.gapSmall,
+                runSpacing: sizes.gapSmall,
+                children: [
+                  for (final b in rest)
+                    _button(
+                      context,
+                      b,
+                      () {
+                        Navigator.of(sheet).pop();
+                        onPress(b);
+                      },
+                      null,
+                      MediaQuery.sizeOf(sheet).width - 2 * sizes.gap,
+                    ),
+                ],
+              ),
             ],
           ),
         ),

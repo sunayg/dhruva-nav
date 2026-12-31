@@ -834,6 +834,8 @@ void main() {
       await tester.tap(find.byKey(const Key('backButton')));
       await tester.pumpAndSettle();
       await back(tester);
+      expect(service.backgrounds, 0, reason: 'the first only asks');
+      await back(tester);
 
       expect(platformCalls, isNot(contains('SystemNavigator.pop')));
       expect(service.backgrounds, 1);
@@ -858,6 +860,8 @@ void main() {
     testWidgets('back_when_disarmed_leaves_app', (tester) async {
       await pumpApp(tester);
       await mockPlatform(tester);
+      await back(tester);
+      expect(platformCalls, isNot(contains('SystemNavigator.pop')));
       await back(tester);
       expect(platformCalls, contains('SystemNavigator.pop'));
       expect(service.backgrounds, 0);

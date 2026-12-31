@@ -537,6 +537,20 @@ void main() {
     expect(k('problemFilesPage'), findsOneWidget);
   });
 
+  testWidgets('a cancelled chart is no problem file', (tester) async {
+    api.chartErrorList = [
+      problem('/c/a.kap'),
+      const ChartErrorDto(
+        path: '/c/US2EC03M.001',
+        message: 'chart cancelled: x',
+        noAccess: false,
+        kind: ChartProblemDto.cancelled,
+      ),
+    ];
+    await pump(tester, UiDensity.comfortable);
+    expect(find.text('1 problem file'), findsOneWidget);
+  });
+
   testWidgets('a_change_in_the_charts_shows', (tester) async {
     await pump(tester, UiDensity.comfortable);
     expect(k('noChartsText'), findsOneWidget);

@@ -336,6 +336,9 @@ abstract class EngineApi {
     int z,
   );
 
+  /// The place of each chart of [folder] that has one, by the chart's path.
+  Future<Map<String, String>> chartPlaces(String folder);
+
   /// Whether any `type=overlay` pack is selected.
   bool overlayPacksOn();
 
@@ -1292,6 +1295,9 @@ class BridgeEngineApi extends EngineApi {
     east: east,
     z: z,
   );
+  @override
+  Future<Map<String, String>> chartPlaces(String folder) =>
+      _engine.chartPlaces(folder: folder);
   @override
   bool overlayPacksOn() => _engine.overlayPacksOn();
   @override

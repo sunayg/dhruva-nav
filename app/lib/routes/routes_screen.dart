@@ -571,7 +571,6 @@ class _RoutesScreenState extends State<RoutesScreen> {
           return QuietRow(
             key: Key('routeRow_${r.id}'),
             title: r.name,
-            fullWhenOpen: true,
             detailLead: active ? 'Following' : null,
             mainFirst: !active,
             detail:

@@ -28,6 +28,7 @@ use dhruva_download::range_reader::RangeReader;
 use dhruva_download::sources::{self, ArchiveKind, ListError, Pack, Source, SourceList};
 use serde::{Deserialize, Serialize};
 
+use crate::chart_problem::{ChartProblem, chart_problem};
 use crate::engine::{Engine, EngineEvent, Inner, InstallPause, OpenHooks, lock};
 use crate::error::EngineError;
 use crate::import::{self, Record, margin_bytes};
@@ -224,6 +225,9 @@ pub struct DoneCounts {
     pub added: u64,
     /// Files in the archive that are not chart files (not kept).
     pub skipped: u64,
+    /// The names of the cells their producer has cancelled: left out, and
+    /// not counted as added or unreadable.
+    pub cancelled: Vec<String>,
     /// Files in the pack's folder the scan could not read.
     pub unreadable: u64,
     /// The first of those, as "<file below the folder>: <why>".
@@ -2475,7 +2479,18 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     // The catalog moves to the new files before the old ones are deleted.
     inner.rescan_library();
     // `charts` is taken and let go before `state`: never both at once.
-    let (added, errors) = inner.charts_below(&dest);
+    let (added, mut errors) = inner.charts_below(&dest);
+    let mut cancelled = Vec::new();
+    errors.retain(|(p, why)| {
+        let gone = chart_problem(why) == ChartProblem::Cancelled;
+        if gone {
+            // The update file's stem is the cell's name.
+            cancelled.extend(p.file_stem().map(|n| n.to_string_lossy().into_owned()));
+        }
+        !gone
+    });
+    cancelled.sort();
+    cancelled.dedup();
     // The pack is in place: the old edition, then the job folder and the
     // archive go. If the old edition cannot be deleted, the job folder
     // stays, and the next start tries again.
@@ -2493,6 +2508,7 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
             j.counts = Some(DoneCounts {
                 added,
                 skipped,
+                cancelled,
                 unreadable: errors.len() as u64,
                 unreadable_files: errors
                     .iter()
