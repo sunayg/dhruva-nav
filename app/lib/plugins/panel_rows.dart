@@ -188,9 +188,7 @@ class CellContext {
         return ms == null ? PanelUnits.noTime : units.dateTime(ms);
       case UiCellKind.position:
         final p = c.at;
-        return p == null
-            ? PanelUnits.noTime
-            : '${formatLat(p.lat)} ${formatLon(p.lon)}';
+        return p == null ? PanelUnits.noTime : positionText(p.lat, p.lon);
       case UiCellKind.text:
         return c.text ?? '';
       case UiCellKind.age:

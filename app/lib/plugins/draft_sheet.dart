@@ -151,8 +151,7 @@ class DraftSheetBody extends StatelessWidget {
 }
 
 /// Where a point is, in the app's position format (degrees and minutes).
-String _position(DraftPointDto p) =>
-    '${formatLat(p.at.lat)} ${formatLon(p.at.lon)}';
+String _position(DraftPointDto p) => positionText(p.at.lat, p.at.lon);
 
 /// One point of the draft: its name (and time, in the user's zone, if it has
 /// one), where it is, and its note. A time that cannot be shown is "—".

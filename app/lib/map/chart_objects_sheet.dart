@@ -512,10 +512,7 @@ String depthText(double minM, double? maxM) {
 
 /// A position as the sheet of a place writes it. It wraps only between
 /// latitude and longitude, never inside one.
-String placePositionText(LatLonDto p) {
-  String whole(String s) => s.replaceAll(' ', '\u00a0');
-  return '${whole(formatLat(p.lat))} ${whole(formatLon(p.lon))}';
-}
+String placePositionText(LatLonDto p) => positionText(p.lat, p.lon);
 
 /// The words' margin: in the sidebar, that of every other page.
 double _side(BuildContext context) => SidebarScope.maybeOf(context) == null

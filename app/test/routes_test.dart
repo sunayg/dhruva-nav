@@ -1516,7 +1516,7 @@ void main() {
       Text name() => tester.widget<Text>(find.text(long));
       expect((name().maxLines, name().overflow), (1, TextOverflow.ellipsis));
       await tapRoute(tester, 'r1');
-      expect(name().maxLines, 2);
+      expect(name().maxLines, isNull);
       await tapRoute(tester, 'r1');
       expect(name().maxLines, 1);
     });

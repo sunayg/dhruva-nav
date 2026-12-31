@@ -1293,6 +1293,9 @@ const double alarmScaleMost = 2.2;
 /// The share of the window's height the grown drawing or arrow may take.
 const double alarmDrawingShare = 0.45;
 
+/// Text scaled beyond this is large: list rows give a name a second line.
+const largeTextScale = 1.3;
+
 /// Below this screen height every safety strip uses compact type and gaps,
 /// so they all fit with room left for the chart.
 const double shortScreenBelow = 720;
