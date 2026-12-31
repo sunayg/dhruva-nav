@@ -31,6 +31,7 @@ class ChartPanelEntry<T> {
     this.bodyScrolls = false,
     this.start = PanelHeight.half,
     this.lowest = PanelHeight.low,
+    this.keepFree = 0,
     this.onCovers,
   });
 
@@ -57,16 +58,27 @@ class ChartPanelEntry<T> {
   final PanelHeight start;
   final PanelHeight lowest;
 
+  /// The share of the page a full panel leaves to the chart, for a page that
+  /// is worked with the chart.
+  final double keepFree;
+
   /// Told the part of the screen the panel covers, when that changes.
   final void Function(Rect panel)? onCovers;
 }
 
 class _Open<T> {
-  _Open(this.entry) : height = _atLeast(entry.start, entry.lowest);
+  _Open(this.entry)
+    : height = _atLeast(entry.start, entry.lowest),
+      lowest = entry.lowest,
+      keepFree = entry.keepFree;
 
   final ChartPanelEntry<T> entry;
   final _done = Completer<T?>();
   PanelHeight height;
+
+  /// As the entry asked, until [ChartPanelController.limit].
+  PanelHeight lowest;
+  double keepFree;
 
   /// Its route is in the Navigator.
   bool routed = false;
@@ -99,23 +111,37 @@ class ChartPanelController extends ChangeNotifier {
   _Open<Object?>? get _top => _pages.isEmpty ? null : _pages.last;
 
   bool get isOpen => _pages.isNotEmpty;
+
+  /// The entry of the page on top.
+  Object? get entry => _top?.entry;
   bool get canGoBack => _pages.length > 1;
 
   /// The height of the page on top; [PanelHeight.half] while closed.
   PanelHeight get height {
     final top = _top;
     if (top == null) return PanelHeight.half;
-    return _held ? top.entry.lowest : top.height;
+    return _held ? top.lowest : top.height;
   }
 
   set height(PanelHeight h) {
     final top = _top;
     if (top == null) return;
-    final to = _atLeast(h, top.entry.lowest);
+    final to = _atLeast(h, top.lowest);
     if (!_held && to == top.height) return;
     // A height chosen during a pick is the one to keep.
     _held = false;
     top.height = to;
+    _changed();
+  }
+
+  /// Changes what the page on top may be, while it stays open.
+  void limit({PanelHeight lowest = PanelHeight.low, double keepFree = 0}) {
+    final top = _top;
+    if (top == null) return;
+    top
+      ..lowest = lowest
+      ..keepFree = keepFree
+      ..height = _atLeast(top.height, lowest);
     _changed();
   }
 
@@ -374,14 +400,15 @@ class _ChartPanelState extends State<ChartPanel> {
       side: side,
       rider: widget.rider == null ? 0 : _riderHeight,
       keep: top.keep,
+      keepFree: top.keepFree,
     );
     final state = _panel.height;
     final target =
-        _drag?.clamp(size.heightOf(top.entry.lowest), size.full) ??
+        _drag?.clamp(size.heightOf(top.lowest), size.full) ??
         size.heightOf(state);
     final low = _drag == null
         ? state == PanelHeight.low
-        : top.entry.lowest == PanelHeight.low && target <= size.low + 0.5;
+        : top.lowest == PanelHeight.low && target <= size.low + 0.5;
     if (top.header != null) {
       _report(top, size, size.heightOf(state), chrome, low);
     }
@@ -812,7 +839,7 @@ class _ChartPanelState extends State<ChartPanel> {
     if (top == null || top != _dragged) return;
     _moved += up;
     setState(() {
-      _drag = (drag + up).clamp(size.heightOf(top.entry.lowest), size.full);
+      _drag = (drag + up).clamp(size.heightOf(top.lowest), size.full);
     });
   }
 

@@ -236,7 +236,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.mapButtonGap,
     required this.pickRadius,
     required this.sheetMaxScreenFraction,
-    required this.viewAreaSheetFraction,
     required this.chartCardMaxWidth,
     required this.chartCardRowWidth,
     required this.chartCardMinWidth,
@@ -369,7 +368,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 16,
     pickRadius: 24,
     sheetMaxScreenFraction: 0.6,
-    viewAreaSheetFraction: 0.5,
     chartCardMaxWidth: 440,
     chartCardRowWidth: 360,
     chartCardMinWidth: 160,
@@ -502,7 +500,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     mapButtonGap: 8,
     pickRadius: 20,
     sheetMaxScreenFraction: 0.6,
-    viewAreaSheetFraction: 0.5,
     chartCardMaxWidth: 400,
     chartCardRowWidth: 320,
     chartCardMinWidth: 140,
@@ -679,10 +676,6 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// screen height, so the strips and the SIMULATOR banner above it stay
   /// in view; a longer list scrolls inside it.
   final double sheetMaxScreenFraction;
-
-  /// How much of the chart the panel that picks an area from the view
-  /// covers.
-  final double viewAreaSheetFraction;
 
   /// The "No charts yet" card on the chart: its widest, the width from which
   /// its words and buttons share a row (grows with the text size), the

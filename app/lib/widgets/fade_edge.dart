@@ -11,9 +11,12 @@ import '../theme.dart';
 /// it while its scroll view has more below, so that a row cut in half reads
 /// as "there is more" and not as the end.
 class FadeEdge extends StatefulWidget {
-  const FadeEdge({super.key, required this.child});
+  const FadeEdge({super.key, this.on = true, required this.child});
 
   final Widget child;
+
+  /// False shows no fade, and the child keeps its state.
+  final bool on;
 
   @override
   State<FadeEdge> createState() => _FadeEdgeState();
@@ -41,6 +44,7 @@ class _FadeEdgeState extends State<FadeEdge> {
 
   @override
   Widget build(BuildContext context) {
+    final more = widget.on && _more;
     final fade = DhruvaSizes.of(context).tapFloor;
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (n) => n.depth == 0 && _see(n.metrics),
@@ -60,13 +64,13 @@ class _FadeEdgeState extends State<FadeEdge> {
                 colors: [
                   const Color(0xFF000000),
                   const Color(0xFF000000),
-                  Color(_more ? 0x00000000 : 0xFF000000),
+                  Color(more ? 0x00000000 : 0xFF000000),
                 ],
                 stops: [0, 1 - math.min(1, fade / math.max(1, rect.height)), 1],
               ).createShader(rect),
               child: widget.child,
             ),
-            if (_more) const SizedBox.shrink(key: Key('moreBelow')),
+            if (more) const SizedBox.shrink(key: Key('moreBelow')),
           ],
         ),
       ),

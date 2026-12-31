@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// An area item with the hint `area` = `view`: the panel is a sheet that is
-/// not modal, the chart above it stays live, and the box under the dashed
-/// frame goes to the plugin when the chart comes to rest and before anything
+/// An area item with the hint `area` = `view`: the chart beside or above the
+/// panel stays live, and the box under the dashed frame goes to the plugin when the chart comes to rest and before anything
 /// else done in the panel.
 library;
 
@@ -50,20 +49,20 @@ LatLng _centreFor(Crs crs, LatLng target, double zoom, Offset fromTarget) {
 }
 
 /// The frame on screen and the camera that shows [before] inside it. The
-/// frame has the shape of [chart] and sits above [coveredBottom].
+/// frame has the shape of [chart] and sits in [free], the part of the chart
+/// the panel leaves.
 ({Rect frame, double zoom, LatLng centre}) frameView({
   required Size chart,
-  required double coveredBottom,
+  required Rect free,
   required MapCamera before,
   required double margin,
 }) {
-  final free = Size(
-    math.max(1, chart.width - 2 * margin),
-    math.max(1, chart.height - coveredBottom - 2 * margin),
+  final scale = math.min(
+    math.max(1, free.width - 2 * margin) / chart.width,
+    math.max(1, free.height - 2 * margin) / chart.height,
   );
-  final scale = math.min(free.width / chart.width, free.height / chart.height);
   final frame = Rect.fromCenter(
-    center: Offset(chart.width / 2, (chart.height - coveredBottom) / 2),
+    center: free.center,
     width: chart.width * scale,
     height: chart.height * scale,
   );

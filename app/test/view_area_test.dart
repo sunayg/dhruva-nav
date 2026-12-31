@@ -90,7 +90,7 @@ void main() {
     test('frameView keeps all that was on screen', () {
       final v = frameView(
         chart: chart,
-        coveredBottom: 400,
+        free: Offset.zero & const Size(400, 400),
         before: before,
         margin: 8,
       );
@@ -106,10 +106,18 @@ void main() {
       }
     });
 
+    test('frameView sits in the free part left of a panel', () {
+      const free = Rect.fromLTWH(0, 0, 200, 800);
+      final v = frameView(chart: chart, free: free, before: before, margin: 8);
+      expect(v.frame.center, free.center);
+      expect(v.frame.width, closeTo(184, 0.001));
+      expect(v.frame.width / v.frame.height, closeTo(0.5, 0.001));
+    });
+
     test('beside the chart the frame is the whole chart', () {
       final v = frameView(
         chart: chart,
-        coveredBottom: 0,
+        free: Offset.zero & chart,
         before: before,
         margin: 0,
       );
@@ -205,7 +213,7 @@ void main() {
 
     List<UiActionDto> sent() => [for (final a in api.uiActions) a.action];
 
-    final sheet = find.byKey(const Key('viewAreaSheet'));
+    final sheet = _pluginPanel;
     final frame = find.byKey(const Key('viewAreaFrame'));
 
     Future<void> pan(WidgetTester tester) async {
@@ -463,7 +471,6 @@ void main() {
               expect(fields, findsOneWidget);
               expect(bar, findsOneWidget);
               expect(frame, findsNothing);
-              expect(sheet, findsNothing);
               final panel = size == wide ? side : short;
               expect(panel, findsOneWidget);
               expect(
@@ -537,7 +544,7 @@ void main() {
         await open(tester);
         api.panels[(_plugin, 'main')] = list;
         await changed(tester, kind: PluginEventKind.hostRestarted);
-        expect(sheet, findsNothing);
+        expect(frame, findsNothing);
         expect(short, findsOneWidget);
         expect(fields, findsOneWidget);
       });
@@ -587,7 +594,6 @@ void main() {
           expect(sheet, findsOneWidget);
           expect(frame, findsOneWidget);
           expect(fields, findsNothing);
-          expect(short, findsNothing);
         });
       }
 
@@ -600,7 +606,6 @@ void main() {
         expect(sheet, findsOneWidget);
         expect(frame, findsOneWidget);
         expect(fields, findsNothing);
-        expect(short, findsNothing);
       });
     });
 
@@ -727,6 +732,233 @@ void main() {
       );
     });
 
+    final handle = find.byKey(const Key('chartPanelHandle'));
+    UiSize sizeOf(Variant v) =>
+        v.density == UiDensity.compact ? UiSize.compact : UiSize.comfortable;
+
+    /// [eachVariant], with the platform put back before the test ends.
+    Future<void> onPlatform(Variant v, Future<void> Function() body) async {
+      if (v.linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      try {
+        await body();
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    }
+
+    for (final v in variants) {
+      testWidgets('frame_beside [${v.name}]', (tester) async {
+        await onPlatform(v, () async {
+          await open(
+            tester,
+            size: const Size(731, 411),
+            ui: sizeOf(v),
+            mode: v.mode,
+          );
+          final panel = tester.getRect(sheet);
+          final rect = tester.getRect(frame);
+          expect(panel.right, 731);
+          expect(panel.top, 0);
+          expect(panel.left, greaterThan(0));
+          expect(rect.right, lessThanOrEqualTo(panel.left));
+          expect(rect.left, greaterThanOrEqualTo(0));
+          expect(rect.top, greaterThanOrEqualTo(0));
+          expect(rect.bottom, lessThanOrEqualTo(411));
+          final mob = find.byKey(const Key('mobButton'));
+          expect(mob, findsOneWidget);
+          expect(mob.hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        });
+      });
+
+      testWidgets('frame_follows [${v.name}]', (tester) async {
+        await onPlatform(v, () async {
+          final map = await open(tester, ui: sizeOf(v), mode: v.mode);
+          await tester.pump(viewAreaRest * 2);
+          final half = tester.getRect(sheet);
+          final was = tester.getRect(frame);
+          final centre = map.camera.center;
+          final zoom = map.camera.zoom;
+
+          Future<void> drag(double dy) async {
+            api.uiActions.clear();
+            final g = await tester.startGesture(tester.getCenter(handle));
+            for (var i = 0; i < 8; i++) {
+              await g.moveBy(Offset(0, dy / 8));
+              await tester.pump(viewAreaRest);
+            }
+            expect(tester.getRect(frame), isNotNull);
+            expect(sent(), isEmpty, reason: 'none during the drag');
+            await g.up();
+            await tester.pumpAndSettle();
+            await tester.pump(viewAreaRest * 2);
+          }
+
+          await drag(-400);
+          final full = tester.getRect(sheet);
+          final small = tester.getRect(frame);
+          expect(full.top, lessThan(half.top));
+          expect(small.bottom, lessThanOrEqualTo(full.top));
+          expect(small.height, lessThan(was.height));
+          // Still a frame to see and use, not a sliver under the strips.
+          expect(small.height, greaterThanOrEqualTo(2 * v.floor));
+          expect(sent().single.kind, UiActionKind.setArea);
+          expect(map.camera.center, centre);
+          expect(map.camera.zoom, zoom);
+
+          await drag(400);
+          expect(tester.getRect(frame), was);
+          expect(sent().single.kind, UiActionKind.setArea);
+          expect(tester.takeException(), isNull);
+        });
+      });
+
+      testWidgets('not_low [${v.name}]', (tester) async {
+        await onPlatform(v, () async {
+          await open(tester, ui: sizeOf(v), mode: v.mode);
+          final half = tester.getRect(sheet);
+          await tester.fling(handle, const Offset(0, 500), 2000);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(sheet), half);
+          // Half, full, half: never low.
+          await tester.tap(handle);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(sheet).top, lessThan(half.top));
+          await tester.tap(handle);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(sheet), half);
+          expect(frame, findsOneWidget);
+        });
+      });
+
+      testWidgets('closing_restores_the_camera [${v.name}]', (tester) async {
+        await onPlatform(v, () async {
+          final map = await open(
+            tester,
+            ui: sizeOf(v),
+            mode: v.mode,
+            at: const LatLng(50, -4),
+            zoom: 8,
+          );
+          // Also after a look at the full panel and back.
+          await tester.tap(handle);
+          await tester.pumpAndSettle();
+          await tester.tap(handle);
+          await tester.pumpAndSettle();
+          await tester.tap(find.byKey(const Key('pluginPanelClose')));
+          await tester.pumpAndSettle();
+          expect(sheet, findsNothing);
+          expect(frame, findsNothing);
+          expect(map.camera.zoom, closeTo(8, 0.05));
+          expect(map.camera.center.latitude, closeTo(50, 0.05));
+          expect(map.camera.center.longitude, closeTo(-4, 0.05));
+        });
+      });
+
+      for (final what in ['alarm', 'mob']) {
+        testWidgets('${what}_mid_drag_closes_the_area [${v.name}]', (
+          tester,
+        ) async {
+          await onPlatform(v, () async {
+            api.fix = const PositionFixDto(
+              pos: LatLonDto(lat: 18.92, lon: 72.83),
+              sogKn: 1,
+              cogDeg: 1,
+              accuracyM: 5,
+              timeMs: 1766000000000,
+              source: FixSourceDto.device,
+            );
+            await open(tester, ui: sizeOf(v), mode: v.mode);
+            final g = await tester.startGesture(tester.getCenter(handle));
+            await g.moveBy(const Offset(0, -40));
+            await g.moveBy(const Offset(0, -40));
+            await tester.pump();
+            if (what == 'alarm') {
+              api.emitAnchor(
+                const AnchorStateDto(
+                  kind: AnchorStateKind.dragging,
+                  isAlarm: true,
+                  distanceM: 60,
+                  bearingDeg: 0,
+                ),
+              );
+            } else {
+              final hold = await tester.startGesture(
+                tester.getCenter(find.byKey(const Key('mobButton'))),
+              );
+              await tester.pump(mobHoldDuration);
+              await hold.up();
+            }
+            await tester.pump(const Duration(milliseconds: 100));
+            await g.moveBy(const Offset(0, -40));
+            await g.up();
+            await tester.pump(const Duration(milliseconds: 500));
+            expect(find.byKey(const Key('chartPanel')), findsNothing);
+            expect(frame, findsNothing);
+            expect(tester.takeException(), isNull);
+            if (what == 'alarm') {
+              api.emitAnchor(
+                const AnchorStateDto(
+                  kind: AnchorStateKind.disarmed,
+                  isAlarm: false,
+                  distanceM: 0,
+                  bearingDeg: 0,
+                ),
+              );
+              await tester.pump(const Duration(seconds: 1));
+              expect(find.byKey(const Key('chartPanel')), findsNothing);
+              expect(frame, findsNothing);
+            }
+          });
+        });
+      }
+
+      testWidgets('the_same_page_becomes_ordinary [${v.name}]', (tester) async {
+        await onPlatform(v, () async {
+          await open(tester, ui: sizeOf(v), mode: v.mode);
+          final state = tester.state(find.byType(PluginPanelView));
+          final half = tester.getRect(sheet);
+
+          Future<void> page(UiNodeDto tree) async {
+            api.panels[(_plugin, 'main')] = tree;
+            api.emitPluginEvent(
+              const PluginEventDto(
+                kind: PluginEventKind.panelChanged,
+                plugin: _plugin,
+                panel: 'main',
+                extensions: [],
+                names: [],
+              ),
+            );
+            await tester.pumpAndSettle();
+          }
+
+          await page(_node('root', UiKindDto.column));
+          expect(frame, findsNothing);
+          expect(tester.state(find.byType(PluginPanelView)), same(state));
+          await tester.fling(handle, const Offset(0, 500), 2000);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(sheet).height, lessThan(half.height));
+
+          // And back: it takes the area again, and leaves low.
+          api.uiActions.clear();
+          await page(_tree());
+          expect(frame, findsOneWidget);
+          expect(tester.state(find.byType(PluginPanelView)), same(state));
+          expect(tester.getRect(sheet), half);
+          expect(
+            tester.getRect(frame).bottom,
+            lessThanOrEqualTo(tester.getRect(sheet).top),
+          );
+          await tester.pump(viewAreaRest * 2);
+          expect(sent().single.kind, UiActionKind.setArea);
+          await tester.fling(handle, const Offset(0, 500), 2000);
+          await tester.pumpAndSettle();
+          expect(tester.getRect(sheet), half);
+        });
+      });
+    }
+
     testWidgets('Back closes it', (tester) async {
       await open(tester);
       await tester.binding.handlePopRoute();
@@ -797,7 +1029,7 @@ void main() {
 
     testWidgets('without the hint the area field is as today', (tester) async {
       await open(tester, tree: _tree(hint: false));
-      expect(sheet, findsNothing);
+      expect(frame, findsNothing);
       expect(_pluginPanel, findsOneWidget);
       expect(find.byKey(const Key('areaDraw_area')), findsOneWidget);
       expect(sent(), isEmpty);
@@ -826,9 +1058,10 @@ void main() {
       expect(mob.hitTestable(), findsOneWidget);
       expect(tester.getRect(mob).top, greaterThanOrEqualTo(0));
       expect(tester.getRect(sheet).bottom, lessThanOrEqualTo(420));
+      // On its side the panel is at the right, the frame left of it.
       expect(
-        tester.getRect(frame).bottom,
-        lessThanOrEqualTo(tester.getRect(sheet).top + 0.5),
+        tester.getRect(frame).right,
+        lessThanOrEqualTo(tester.getRect(sheet).left + 0.5),
       );
       // What is framed now is what the plugin has.
       expect(sent().length, greaterThan(before));
@@ -853,6 +1086,17 @@ void main() {
       expect(tester.getRect(frame), was);
       expect(sent().length, before);
       expect(tester.getRect(sheet).top, greaterThanOrEqualTo(0));
+    });
+
+    testWidgets('turning to a wide window moves the area beside the chart', (
+      tester,
+    ) async {
+      await open(tester);
+      tester.view.physicalSize = const Size(1400, 800);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('chartPanel')), findsNothing);
+      expect(find.byKey(const Key('pluginSidePanel')), findsOneWidget);
+      expect(tester.getRect(frame), tester.getRect(find.byType(FlutterMap)));
     });
 
     testWidgets('opened again beside the chart, it still follows the chart', (
