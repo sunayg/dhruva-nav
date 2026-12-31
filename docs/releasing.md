@@ -11,10 +11,15 @@ is a navigation app.
 
 - The minor number (0.2, 0.3…) goes up for any new feature, the patch
   number (0.2.1…) for fixes only.
+- Test builds that only the maintainer tries are `-alpha.N`. They are not
+  tagged or published.
 - Builds for the closed test in Google Play are `-beta.N`
   (`v0.2.0-beta.1`, `v0.2.0-beta.2`…). When testers are happy, the same
   code is tagged without the suffix (`v0.2.0`; only the version line
   changes) and promoted in Play.
+- Alpha and beta builds of one version share one count, so the Android
+  version code always goes up: after `1.0.0-alpha.9` comes
+  `1.0.0-beta.10`, never `1.0.0-beta.1`.
 - 1.0 is kept for plugins.
 - The watch app and the plugins keep their own versions. The plugin
   interface has its own version number.
@@ -64,7 +69,7 @@ is a navigation app.
 5. Publish the draft by hand. Only then can users see it.
 
 A tag with a dash, such as `v0.2.0-beta.1`, makes a pre-release. Only
-`-beta.N` and `-rc.N` (N from 1 to 48) are accepted.
+`-alpha.N`, `-beta.N` and `-rc.N` (N from 1 to 48) are accepted.
 
 ## Android version code
 
@@ -74,7 +79,7 @@ build they install. A release takes it from its tag
 
     major * 1000000 + minor * 10000 + patch * 100 + stage
 
-`stage` is N for `-beta.N`, 50 + N for `-rc.N` and 99 for the final
+`stage` is N for `-alpha.N` and `-beta.N`, 50 + N for `-rc.N` and 99 for the final
 release. So `v0.2.0-beta.1` is 20001, `v0.2.0-rc.1` is 20051 and `v0.2.0`
 is 20099. Minor and patch stay below 100.
 
