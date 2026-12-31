@@ -929,10 +929,12 @@ class _ChartPanelState extends State<ChartPanel> {
     if (velocity.abs() <= panelFlingVelocity) {
       // A slow drag that lands on the same height changes nothing.
       if (size.heightOf(to) == size.heightOf(from)) to = from;
-      // Short content can make half no taller than low: the panel cannot
-      // follow the finger then, so the finger's way decides.
+      // Short content, or a page made low by a strip and the time bar, can
+      // make half no taller than low: the panel cannot follow the finger
+      // between the two, so the finger's way decides. Not where it was
+      // drawn up past them: that is full.
       final far = _moved.abs() > DhruvaSizes.of(context).tapFloor;
-      if (far && size.half <= size.low) {
+      if (far && size.half <= size.low && size.heightOf(to) <= size.half) {
         to = _moved < 0 ? PanelHeight.low : PanelHeight.half;
       }
     }
