@@ -1055,7 +1055,9 @@ class _ClearedPanelState extends State<_ClearedPanel> {
           alignment: Alignment.centerLeft,
           heightFactor: 1,
           child: SizedBox(
-            width: calm ? look.sizes.panelWidth : double.infinity,
+            width: calm && !isLargeWindow(context)
+                ? look.sizes.panelWidth
+                : double.infinity,
             height: look.sizes.alarmButton,
             child: child,
           ),
@@ -1063,56 +1065,73 @@ class _ClearedPanelState extends State<_ClearedPanel> {
       );
     }
 
+    // As after an anchor alarm: one column in the middle of a large window.
+    final middle = calm && isLargeWindow(context);
+    final header = Text('MOB cleared', style: look.title);
+    final children = [
+      if (track != null)
+        Padding(
+          padding: EdgeInsets.only(top: look.sizes.gapLarge),
+          child: Text(track, style: look.notice),
+        ),
+      if (skipped.isNotEmpty)
+        Padding(
+          padding: EdgeInsets.only(top: look.sizes.gapLarge),
+          child: Text(
+            'MOB ${skipped.join(', ')} had no position and was not saved.',
+            style: look.notice,
+          ),
+        ),
+      if (route != null) ...[
+        Padding(
+          padding: EdgeInsets.only(top: look.sizes.gapLarge),
+          child: Text('Resume $route?', style: look.title),
+        ),
+        if (_error != null)
+          Padding(
+            padding: EdgeInsets.only(top: look.sizes.gapLarge),
+            child: Text(_error!, style: look.notice),
+          ),
+        button(
+          const Key('resumeRouteButton'),
+          'Resume',
+          () => _answer(api.resumeSuspendedRoute, 'resume the route'),
+          // Filled at night too, to stand apart from Not now.
+          style: look.silenceButton,
+        ),
+        button(
+          const Key('notNowButton'),
+          'Not now',
+          () => _answer(api.discardSuspendedRoute, 'drop the route'),
+          style: look.chartButton,
+          main: false,
+        ),
+      ] else
+        button(const Key('mobClearedOk'), 'OK', widget.onDone),
+    ];
     return _Frame(
       key: const Key('mobClearedPanel'),
       api: api,
       calm: calm,
+      large: middle,
       wide: _isWideFrame(context),
-      header: Text('MOB cleared', style: look.title),
+      header: middle ? null : header,
       // The next man overboard needs no answer first. Where the MOB screen
       // has it. No tooltip: there is no Overlay above this panel.
       corner: MobButton(onPressed: widget.mob.press, tooltip: false),
-      children: [
-        if (track != null)
-          Padding(
-            padding: EdgeInsets.only(top: look.sizes.gapLarge),
-            child: Text(track, style: look.notice),
-          ),
-        if (skipped.isNotEmpty)
-          Padding(
-            padding: EdgeInsets.only(top: look.sizes.gapLarge),
-            child: Text(
-              'MOB ${skipped.join(', ')} had no position and was not saved.',
-              style: look.notice,
-            ),
-          ),
-        if (route != null) ...[
-          Padding(
-            padding: EdgeInsets.only(top: look.sizes.gapLarge),
-            child: Text('Resume $route?', style: look.title),
-          ),
-          if (_error != null)
-            Padding(
-              padding: EdgeInsets.only(top: look.sizes.gapLarge),
-              child: Text(_error!, style: look.notice),
-            ),
-          button(
-            const Key('resumeRouteButton'),
-            'Resume',
-            () => _answer(api.resumeSuspendedRoute, 'resume the route'),
-            // Filled at night too, to stand apart from Not now.
-            style: look.silenceButton,
-          ),
-          button(
-            const Key('notNowButton'),
-            'Not now',
-            () => _answer(api.discardSuspendedRoute, 'drop the route'),
-            style: look.chartButton,
-            main: false,
-          ),
-        ] else
-          button(const Key('mobClearedOk'), 'OK', widget.onDone),
-      ],
+      children: middle
+          ? [
+              Center(
+                child: SizedBox(
+                  width: look.sizes.choiceColumn,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [header, ...children],
+                  ),
+                ),
+              ),
+            ]
+          : children,
     );
   }
 }

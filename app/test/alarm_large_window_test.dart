@@ -7,7 +7,10 @@ library;
 
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/mob/mob_button.dart';
+import 'package:dhruva/mob/mob_watch.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
 import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -221,6 +224,35 @@ void main() {
       expect(font(tester, '0.42 nm'), 48);
     }
   });
+
+  for (final ui in [UiSize.compact, UiSize.comfortable]) {
+    testWidgets('MOB cleared is one column in the middle (${ui.name})', (
+      tester,
+    ) async {
+      api
+        ..mob = _mob
+        ..clearMobTrack = MobClearTrackDto.saved;
+      const size = Size(1366, 768);
+      await app(tester, size, ui: ui);
+      await overboard(tester);
+      await tester.ensureVisible(clear);
+      await tick(tester);
+      final hold = await tester.startGesture(tester.getCenter(clear));
+      await tester.pump(mobHoldDuration);
+      await hold.up();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('Clear'));
+      await tester.pumpAndSettle();
+      final ok = tester.getRect(find.byKey(const Key('mobClearedOk')));
+      final sizes = DhruvaSizes.of(tester.element(find.text('MOB cleared')));
+      expect(ok.center.dx, closeTo(size.width / 2, 1));
+      expect(ok.width, sizes.choiceColumn);
+      expect(ok.height, greaterThanOrEqualTo(sizes.alarmButton));
+      expect(tester.getRect(find.text('MOB cleared')).left, ok.left);
+      // The next man overboard still needs no answer first.
+      expect(find.byType(MobButton).hitTestable(), findsOneWidget);
+    });
+  }
 
   testWidgets('Clear MOB is a stadium', (tester) async {
     await app(tester, const Size(412, 915));
