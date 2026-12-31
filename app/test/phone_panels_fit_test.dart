@@ -88,6 +88,17 @@ UiNodeDto _tree([String? id]) => _node(
   ],
 );
 
+/// A short form: one button, so the panel at half is only as tall as it
+/// needs; the answer [id] makes it taller.
+UiNodeDto _short([String? id]) {
+  final long = _tree(id).children;
+  return _node(
+    'root',
+    UiKindDto.column,
+    children: long.take(id == null ? 1 : 12).toList(),
+  );
+}
+
 const _route = BoundsDto(south: 19.5, west: 73, north: 20.5, east: 74);
 
 PluginEventDto _event(PluginEventKind kind, {String? layer}) => PluginEventDto(
@@ -270,6 +281,36 @@ void main() {
         } finally {
           debugDefaultTargetPlatformOverride = null;
         }
+      });
+    }
+
+    // The answer grows the panel: the route is fitted above where it ends.
+    for (final order in ['tree_first', 'layer_first', 'layer_long_before']) {
+      testWidgets('a_short_form_that_grows_${order}_$n', (tester) async {
+        await start(tester, size, tree: _short());
+        final low = tester.getRect(_panel).top;
+        await press(tester);
+        void tree() {
+          api.panels[(_plugin, 'main')] = _short('a1');
+          api.emitPluginEvent(_event(PluginEventKind.panelChanged));
+        }
+
+        switch (order) {
+          case 'tree_first':
+            tree();
+            await tester.pump(const Duration(milliseconds: 50));
+            layer(_route);
+          case 'layer_first':
+            layer(_route);
+            tree();
+          case 'layer_long_before':
+            layer(_route);
+            await tester.pump(const Duration(milliseconds: 1500));
+            tree();
+        }
+        await longAfter(tester);
+        expect(tester.getRect(_panel).top, lessThan(low - 40));
+        fills(box(tester, _route), above(tester), sizes.gapLarge);
       });
     }
 

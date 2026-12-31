@@ -1683,6 +1683,7 @@ class _ChartScreenState extends State<ChartScreen> {
         return null;
       }
     },
+    panelSize: () => _panelSize,
     fit: _fitFound,
   );
 
