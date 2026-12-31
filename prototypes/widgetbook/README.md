@@ -31,6 +31,8 @@ that does not exist in Dart yet is often faster as a single HTML file.
   routing panels, after the HTML mocks in `docs/superpowers/specs/`.
 - `lib/plugin_use_cases.dart`: their played flows and problem cases, and
   a knobs use case each (server answer, file, route case, run time).
+- `lib/panel_use_cases.dart`: `ChartPanel`, the panel over the chart on a
+  narrow window, at its three heights (a knob).
 - `tool/frb_web_int.sh`: the bridge patch (see below).
 - `tool/serve.py`: serves the build gzipped, on one address.
 
