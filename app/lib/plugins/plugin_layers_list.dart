@@ -114,8 +114,11 @@ class _PluginChartControlsState extends State<PluginChartControls> {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
     var shown = true;
+    // One whose drawing goes with its panel has no switch.
+    var goes = false;
     try {
       shown = widget.api.pluginShown(widget.plugin);
+      goes = widget.api.pluginGoesWithPanel(widget.plugin);
     } catch (e) {
       debugPrint('Could not read the switch: $e');
     }
@@ -124,16 +127,17 @@ class _PluginChartControlsState extends State<PluginChartControls> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SwitchListTile(
-          key: const Key('pluginPanelShown'),
-          contentPadding: EdgeInsets.zero,
-          minTileHeight: sizes.button,
-          materialTapTargetSize: MaterialTapTargetSize.padded,
-          title: const Text('Show on the chart'),
-          value: shown,
-          onChanged: (on) =>
-              _run(() => widget.api.setPluginShown(widget.plugin, on)),
-        ),
+        if (!goes)
+          SwitchListTile(
+            key: const Key('pluginPanelShown'),
+            contentPadding: EdgeInsets.zero,
+            minTileHeight: sizes.button,
+            materialTapTargetSize: MaterialTapTargetSize.padded,
+            title: const Text('Show on the chart'),
+            value: shown,
+            onChanged: (on) =>
+                _run(() => widget.api.setPluginShown(widget.plugin, on)),
+          ),
         if (_error != null)
           plainNotice(context, _error!, key: const Key('pluginShownError')),
         if (shown && _layers.isNotEmpty) ...[

@@ -239,9 +239,39 @@ impl Engine {
     }
 
     /// The person's one switch for a plugin: on until they say otherwise.
+    /// A plugin whose drawing goes with its panel has no switch: on.
     pub fn plugin_shown(&self, plugin: &str) -> bool {
         self.plugin_manager()
-            .is_none_or(|m| !m.fields().is_hidden(plugin))
+            .is_none_or(|m| m.fields().goes_with_panel(plugin) || !m.fields().is_hidden(plugin))
+    }
+
+    /// Whether what `plugin` draws is on the chart now. For one whose
+    /// drawing goes with its panel
+    /// ([`plugin_goes_with_panel`](Self::plugin_goes_with_panel)): while its
+    /// panel is open. For any other: while the person's switch is on.
+    pub fn plugin_on_chart(&self, plugin: &str) -> bool {
+        self.plugin_manager()
+            .is_none_or(|m| m.fields().draws(plugin))
+    }
+
+    /// Whether a panel of `plugin` said that its drawing goes with it (hint
+    /// `on-chart` = `while-open` on the root of the panel's tree).
+    pub fn plugin_goes_with_panel(&self, plugin: &str) -> bool {
+        self.plugin_manager()
+            .is_some_and(|m| m.fields().goes_with_panel(plugin))
+    }
+
+    /// Which plugin's panel the person has open. Cheap when nothing changed.
+    /// Not kept over restarts.
+    pub fn set_open_plugin_panel(&self, plugin: Option<&str>) {
+        let Some(m) = self.plugin_manager() else {
+            return;
+        };
+        for id in m.fields().set_open_panel(plugin) {
+            m.shared
+                .inbox
+                .push_ctl(super::supervisor::Cmd::ShownChanged(id));
+        }
     }
 
     /// Turn a plugin's fields, layers and buttons on or off. Kept over
@@ -312,7 +342,7 @@ impl Engine {
     pub fn plugin_chart_buttons(&self) -> Vec<super::ChartButton> {
         self.plugin_manager().map_or_else(Vec::new, |m| {
             let mut buttons = m.shared.buttons.list();
-            buttons.retain(|b| !m.fields().is_hidden(&b.plugin));
+            buttons.retain(|b| m.fields().draws(&b.plugin));
             buttons
         })
     }
@@ -491,7 +521,7 @@ impl Engine {
             let (plugin, panel) = (&list.plugin, &list.panel);
             let heard = states.get(plugin) == Some(&PluginState::Running)
                 && offered.iter().any(|o| o.0 == *plugin && o.1 == *panel);
-            let drawn = !m.fields().is_hidden(plugin)
+            let drawn = m.fields().draws(plugin)
                 && m.store()
                     .map(|s| s.layer_pref(plugin, &list.layer))
                     .unwrap_or_default()
@@ -536,7 +566,7 @@ impl Engine {
             .filter(|p| {
                 states.get(&p.plugin) == Some(&PluginState::Running)
                     && offered.iter().any(|o| o.0 == p.plugin && o.1 == p.panel)
-                    && !m.fields().is_hidden(&p.plugin)
+                    && m.fields().draws(&p.plugin)
                     && m.shared.layers.stats(&p.plugin, &p.layer).is_some()
                     && m.store()
                         .map(|s| s.layer_pref(&p.plugin, &p.layer))
@@ -828,7 +858,7 @@ impl Engine {
         let mut all: Vec<i64> = self
             .plugin_layers()
             .into_iter()
-            .filter(|l| l.on && l.timed && self.plugin_shown(&l.plugin))
+            .filter(|l| l.on && l.timed && self.plugin_on_chart(&l.plugin))
             .flat_map(|l| self.plugin_layer_times(&l.plugin, &l.layer))
             .collect();
         all.sort_unstable();
@@ -856,7 +886,7 @@ impl Engine {
             .store()
             .map(|s| s.layer_pref(plugin, layer))
             .unwrap_or_default();
-        if !pref.on || m.fields().is_hidden(plugin) {
+        if !pref.on || !m.fields().draws(plugin) {
             return Ok(None);
         }
         let log = |line: &str| m.log_line(line);

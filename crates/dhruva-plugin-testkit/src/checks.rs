@@ -156,13 +156,23 @@ pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
 /// - on a date and time: `look` = `time` or `when`; with `look` = `when`,
 ///   `now` = `yes` or `no` and `until` = UTC milliseconds; with `now`,
 ///   `first` = `HH:MM`;
-/// - on a choice: `look` = `chips`.
+/// - on a choice: `look` = `chips`;
+/// - on a panel's root only: `on-chart` = `while-open`.
 pub fn unknown_hints(panel: &str, root: &UiNode) -> Vec<String> {
+    unknown_hints_in(panel, root, true)
+}
+
+/// [`unknown_hints`] for a node that may not be the panel's root (one sent
+/// with `update-node`).
+pub(crate) fn unknown_hints_in(panel: &str, root: &UiNode, is_root: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut todo = vec![root];
     while let Some(n) = todo.pop() {
         for (name, value) in &n.hints {
-            if !known_hint(n, name, value) {
+            // Says something about the whole plugin, on a root only.
+            let goes = name == "on-chart" && value == "while-open";
+            let at_root = is_root && std::ptr::eq(n, root);
+            if !(known_hint(n, name, value) || goes && at_root) {
                 out.push(format!(
                     "panel {panel:?}: hint {name:?} on node {:?} is not known",
                     n.id
@@ -374,6 +384,24 @@ mod tests {
             .map(|(a, b)| (a.to_string(), b.to_string()))
             .collect();
         unknown_hints("main", &n).len()
+    }
+
+    #[test]
+    fn on_chart_is_known_on_a_panels_root_only() {
+        let goes = |value: &str| {
+            let mut n = UiNode::new("n", UiKind::Column, vec![]);
+            n.hints = vec![("on-chart".into(), value.into())];
+            n
+        };
+        assert!(unknown_hints("main", &goes("while-open")).is_empty());
+        assert_eq!(unknown_hints("main", &goes("always")).len(), 1);
+        let root = UiNode::new("root", UiKind::Column, vec![goes("while-open")]);
+        assert_eq!(unknown_hints("main", &root).len(), 1);
+        // A node sent on its own that is not the root.
+        assert_eq!(
+            unknown_hints_in("main", &goes("while-open"), false).len(),
+            1
+        );
     }
 
     #[test]

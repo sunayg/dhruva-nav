@@ -316,6 +316,13 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The panel a chart button opened as a short sheet over the live chart.
   ({String plugin, String panel})? _short;
 
+  /// The plugin whose panel is away while the box it asked for is drawn.
+  String? _areaPlugin;
+
+  /// The plugin whose panel the engine was last told is open.
+  String? _toldOpenPlugin;
+  bool _openPluginCheckDue = false;
+
   /// The panel beside the chart was opened by a chart button.
   bool _sideFromButton = false;
 
@@ -1476,6 +1483,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   @override
   void dispose() {
+    if (_toldOpenPlugin != null) _setOpenPlugin(null);
     _undoTimer?.cancel();
     for (final l in _colourNotice) {
       l.removeListener(_sayColoursSoon);
@@ -1715,6 +1723,41 @@ class _ChartScreenState extends State<ChartScreen> {
       _short?.plugin ??
       (_sideShown.value ? _pluginSide?.plugin : null);
 
+  /// The plugin whose panel is open, for what it draws on the chart. Unlike
+  /// [_openPanelPlugin], a panel is open while there is no room for it beside
+  /// the chart, and while it is away for a place or a box picked for it.
+  String? get _drawingPanelPlugin =>
+      _placePick?.plugin ??
+      _sheetPlugin ??
+      _short?.plugin ??
+      _viewArea?.plugin ??
+      _pluginSide?.plugin ??
+      _areaPlugin;
+
+  /// Looks after the next frame, when all that one action changes (a pick
+  /// ends and its sheet comes back) has changed.
+  void _checkOpenPluginSoon() {
+    if (_openPluginCheckDue) return;
+    _openPluginCheckDue = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _openPluginCheckDue = false;
+      if (!mounted) return;
+      final open = _drawingPanelPlugin;
+      if (open == _toldOpenPlugin) return;
+      _toldOpenPlugin = open;
+      _setOpenPlugin(open);
+    });
+  }
+
+  void _setOpenPlugin(String? plugin) {
+    try {
+      widget.api.setOpenPluginPanel(plugin);
+    } catch (e) {
+      // Plugins are an extra: the chart is unaffected.
+      debugPrint('Could not say which plugin panel is open: $e');
+    }
+  }
+
   void _readChartButtons() {
     if (!mounted) return;
     try {
@@ -1722,7 +1765,8 @@ class _ChartScreenState extends State<ChartScreen> {
       setState(() {
         _chartButtons = list;
         // Switched off: its panel goes with its buttons, unless it is the
-        // one with the switch, which stays to turn it on again.
+        // one with the switch, which stays to turn it on again. (A plugin
+        // whose drawing goes with its panel has no switch: always shown.)
         if (_short case final open?
             when !widget.api.pluginShown(open.plugin) &&
                 !_pluginPanels.any(
@@ -4514,7 +4558,7 @@ class _ChartScreenState extends State<ChartScreen> {
       // The sheet covers the chart, so it closes while the box is drawn and
       // opens again after.
       pickArea: (initial) async {
-        final box = await _pickArea(initial);
+        final box = await _pickArea(initial, plugin: p.plugin);
         if (mounted) _openPluginPanel(p);
         return box;
       },
@@ -4542,7 +4586,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// An [initial] box in view is shown again, the chart moved to it when its
   /// corners can't both be dragged; one out of view starts afresh where the
   /// chart is. Answers the box, or null when cancelled.
-  Future<GeoBoxDto?> _pickArea(GeoBoxDto? initial) {
+  Future<GeoBoxDto?> _pickArea(GeoBoxDto? initial, {String? plugin}) {
     // Editing a route takes the chart's taps: one mode at a time.
     if (_edit != null || _placePick != null) return Future.value(null);
     if (_areaDone case final c? when !c.isCompleted) c.complete(null);
@@ -4580,6 +4624,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     _chartTime.stopPlay();
     setState(() {
+      _areaPlugin = plugin;
       _areaEdit?.dispose();
       _areaEdit = edit;
     });
@@ -4630,7 +4675,10 @@ class _ChartScreenState extends State<ChartScreen> {
     final edit = _areaEdit;
     if (edit == null) return;
     final box = save ? edit.box : null;
-    setState(() => _areaEdit = null);
+    setState(() {
+      _areaEdit = null;
+      _areaPlugin = null;
+    });
     edit.dispose();
     final done = _areaDone;
     _areaDone = null;
@@ -5303,6 +5351,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final wide = isWide(context);
     final initial = _startCentre;
     _tellStrips();
+    _checkOpenPluginSoon();
     // A mode took the chart: the menu of a place goes.
     if (_placeMenu != null && _modeHasChart) {
       WidgetsBinding.instance.addPostFrameCallback((_) {

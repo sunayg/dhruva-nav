@@ -115,7 +115,9 @@ class ChartTimeController extends ChangeNotifier {
       final s = await api.chartTimeSteps();
       if (_disposed || gen != _gen) return;
       fields = f;
-      timedPlugin = p.any((l) => l.on_ && l.timed && api.pluginShown(l.plugin));
+      timedPlugin = p.any(
+        (l) => l.on_ && l.timed && api.pluginOnChart(l.plugin),
+      );
       steps = s;
       var t = api.chartTime();
       if (!visible) {
