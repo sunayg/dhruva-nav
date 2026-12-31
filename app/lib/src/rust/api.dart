@@ -1477,6 +1477,9 @@ class ChartHereDto {
   final String folder;
   final String folderName;
 
+  /// How many charts that folder holds, on screen or not.
+  final int folderTotal;
+
   /// A `type=overlay` pack: drawn on top of the other charts.
   final bool onTop;
 
@@ -1488,6 +1491,7 @@ class ChartHereDto {
     required this.state,
     required this.folder,
     required this.folderName,
+    required this.folderTotal,
     required this.onTop,
     this.place,
   });
@@ -1498,6 +1502,7 @@ class ChartHereDto {
       state.hashCode ^
       folder.hashCode ^
       folderName.hashCode ^
+      folderTotal.hashCode ^
       onTop.hashCode ^
       place.hashCode;
 
@@ -1510,6 +1515,7 @@ class ChartHereDto {
           state == other.state &&
           folder == other.folder &&
           folderName == other.folderName &&
+          folderTotal == other.folderTotal &&
           onTop == other.onTop &&
           place == other.place;
 }

@@ -852,6 +852,8 @@ pub struct ChartHere {
     /// The folder the chart is in (its file's parent), and its name.
     pub folder: PathBuf,
     pub folder_name: String,
+    /// How many charts that folder holds, listed here or not.
+    pub folder_total: u32,
     /// A `type=overlay` pack: drawn on top of the other charts.
     pub on_top: bool,
     /// The town nearest the chart's middle; `None` when none is near, and
@@ -916,6 +918,16 @@ fn folder_of(folders: &[PathBuf], path: &Path) -> PathBuf {
         .max_by_key(|f| f.components().count())
         .cloned()
         .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default())
+}
+
+/// The folder [`Engine::charts_here`] lists the chart at `path` under: as
+/// [`folder_of`], but quick with many charts and folders.
+fn holding_folder<'a>(known: &HashSet<&Path>, path: &'a Path) -> &'a Path {
+    let parent = path.parent().unwrap_or(Path::new(""));
+    parent
+        .ancestors()
+        .find(|a| known.contains(a))
+        .unwrap_or(parent)
 }
 
 /// What the names of the chart folders depend on, besides the given ones:
@@ -1119,6 +1131,8 @@ struct Charts {
     /// The chart folders (the automatic groups' folders, made whether or
     /// not those groups are on); see [`folder_of`]. Rebuilt on each install.
     folders: Vec<PathBuf>,
+    /// How many charts each folder of [`Engine::charts_here`] holds.
+    folder_totals: HashMap<PathBuf, u32>,
     /// CM93 cells reported as bad, per set root: what is listed and what
     /// was seen (see [`Charts::cm93_cells_bad`]). Bounded; cleared by the
     /// next scan.
@@ -1881,6 +1895,15 @@ impl Charts {
         let charts = self.catalog.charts();
         self.folders = dhruva_charts::auto_groups::chart_folders(&dirs, &charts);
         self.name_hints = name_hints(&dirs, &self.library, &self.folders, &charts);
+        let known: HashSet<&Path> = self.folders.iter().map(PathBuf::as_path).collect();
+        let mut totals: HashMap<&Path, u32> = HashMap::new();
+        for c in charts.iter().filter(|c| c.kind != ChartKind::Basemap) {
+            *totals.entry(holding_folder(&known, &c.path)).or_default() += 1;
+        }
+        self.folder_totals = totals
+            .into_iter()
+            .map(|(f, n)| (f.to_path_buf(), n))
+            .collect();
         let mut auto = if self.auto_on {
             dhruva_charts::auto_groups::auto_groups(&dirs, &charts)
         } else {
@@ -3032,6 +3055,7 @@ impl Engine {
                 off_unreadable: false,
                 hidden_unreadable: false,
                 seen_on: HashSet::new(),
+                folder_totals: HashMap::new(),
                 scan_errors: Vec::new(),
                 hidden,
                 first_scan_done: false,
@@ -5251,6 +5275,13 @@ impl Engine {
             .iter()
             .map(|f| shown_name(&names.0, &names.1, f))
             .collect();
+        let totals: Vec<u32> = {
+            let c = lock(&self.inner.charts);
+            folders
+                .iter()
+                .map(|f| c.folder_totals.get(f).copied().unwrap_or(0))
+                .collect()
+        };
         let mut places = lock(&self.inner.places);
         here.into_iter()
             .map(|h| {
@@ -5261,6 +5292,7 @@ impl Engine {
                     state: h.state,
                     folder: folders[h.folder].clone(),
                     folder_name: folder_names[h.folder].clone(),
+                    folder_total: totals[h.folder],
                     on_top: h.overlay,
                 }
             })
@@ -5348,15 +5380,11 @@ impl Engine {
                 } else {
                     ChartHereState::ZoomIn
                 };
-                // As [`folder_of`], but quick with many charts and folders.
                 let parent = p.parent().unwrap_or(Path::new(""));
                 let folder = match by_parent.get(parent.as_os_str()) {
                     Some(&id) => id,
                     None => {
-                        let f = parent
-                            .ancestors()
-                            .find(|a| known.contains(a))
-                            .unwrap_or(parent);
+                        let f = holding_folder(&known, p);
                         let id = *ids.entry(f.to_path_buf()).or_insert_with(|| {
                             found.push(f.to_path_buf());
                             found.len() - 1

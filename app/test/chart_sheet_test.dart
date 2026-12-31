@@ -93,6 +93,7 @@ class _Api extends FakeEngineApi {
               : c.state,
           folder: c.folder,
           folderName: c.folderName,
+          folderTotal: c.folderTotal,
           onTop: c.onTop,
           place: c.place,
         ),
@@ -107,7 +108,9 @@ ChartHereDto here(
   int scale = 50000,
   String? name,
   String? place,
+  int total = 1,
 }) => ChartHereDto(
+  folderTotal: total,
   folder: path.substring(0, path.lastIndexOf('/')),
   folderName: path.split('/')[path.split('/').length - 2],
   onTop: false,
@@ -223,8 +226,8 @@ void main() {
   testWidgets('a folder with one chart on screen of more can be opened', (
     tester,
   ) async {
-    api.dirs = ['/c/sea'];
-    api.chartList = [here('/c/sea/s.kap').info, here('/c/sea/far/t.kap').info];
+    // The second chart is off the screen: the engine counts it.
+    api.base = [here('/c/sea/s.kap', total: 2)];
     await pumpPanel(tester);
     expect(says(row('/c/sea'), '1 chart'), findsOneWidget);
     await tester.tap(row('/c/sea'));

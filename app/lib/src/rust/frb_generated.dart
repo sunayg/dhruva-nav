@@ -10168,15 +10168,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ChartHereDto dco_decode_chart_here_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 6)
-      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
     return ChartHereDto(
       info: dco_decode_chart_info_dto(arr[0]),
       state: dco_decode_chart_here_state_dto(arr[1]),
       folder: dco_decode_String(arr[2]),
       folderName: dco_decode_String(arr[3]),
-      onTop: dco_decode_bool(arr[4]),
-      place: dco_decode_opt_String(arr[5]),
+      folderTotal: dco_decode_u_32(arr[4]),
+      onTop: dco_decode_bool(arr[5]),
+      place: dco_decode_opt_String(arr[6]),
     );
   }
 
@@ -13619,6 +13620,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_state = sse_decode_chart_here_state_dto(deserializer);
     var var_folder = sse_decode_String(deserializer);
     var var_folderName = sse_decode_String(deserializer);
+    var var_folderTotal = sse_decode_u_32(deserializer);
     var var_onTop = sse_decode_bool(deserializer);
     var var_place = sse_decode_opt_String(deserializer);
     return ChartHereDto(
@@ -13626,6 +13628,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       state: var_state,
       folder: var_folder,
       folderName: var_folderName,
+      folderTotal: var_folderTotal,
       onTop: var_onTop,
       place: var_place,
     );
@@ -18314,6 +18317,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_chart_here_state_dto(self.state, serializer);
     sse_encode_String(self.folder, serializer);
     sse_encode_String(self.folderName, serializer);
+    sse_encode_u_32(self.folderTotal, serializer);
     sse_encode_bool(self.onTop, serializer);
     sse_encode_opt_String(self.place, serializer);
   }

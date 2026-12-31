@@ -2067,6 +2067,7 @@ void main() {
         state: ChartHereStateDto.on_,
         folder: '/c/west',
         folderName: 'west',
+        folderTotal: 1,
         onTop: false,
       ),
     ];

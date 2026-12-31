@@ -11857,6 +11857,7 @@ impl SseDecode for crate::api::ChartHereDto {
         let mut var_state = <crate::api::ChartHereStateDto>::sse_decode(deserializer);
         let mut var_folder = <String>::sse_decode(deserializer);
         let mut var_folderName = <String>::sse_decode(deserializer);
+        let mut var_folderTotal = <u32>::sse_decode(deserializer);
         let mut var_onTop = <bool>::sse_decode(deserializer);
         let mut var_place = <Option<String>>::sse_decode(deserializer);
         return crate::api::ChartHereDto {
@@ -11864,6 +11865,7 @@ impl SseDecode for crate::api::ChartHereDto {
             state: var_state,
             folder: var_folder,
             folder_name: var_folderName,
+            folder_total: var_folderTotal,
             on_top: var_onTop,
             place: var_place,
         };
@@ -16878,6 +16880,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::ChartHereDto {
             self.state.into_into_dart().into_dart(),
             self.folder.into_into_dart().into_dart(),
             self.folder_name.into_into_dart().into_dart(),
+            self.folder_total.into_into_dart().into_dart(),
             self.on_top.into_into_dart().into_dart(),
             self.place.into_into_dart().into_dart(),
         ]
@@ -20112,6 +20115,7 @@ impl SseEncode for crate::api::ChartHereDto {
         <crate::api::ChartHereStateDto>::sse_encode(self.state, serializer);
         <String>::sse_encode(self.folder, serializer);
         <String>::sse_encode(self.folder_name, serializer);
+        <u32>::sse_encode(self.folder_total, serializer);
         <bool>::sse_encode(self.on_top, serializer);
         <Option<String>>::sse_encode(self.place, serializer);
     }

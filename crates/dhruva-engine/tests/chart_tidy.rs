@@ -877,3 +877,27 @@ fn unreadable_hidden_charts_are_kept() {
     assert!(notices(&e).is_empty());
     assert_eq!(w.setting("hidden_charts").as_deref(), Some("not json"));
 }
+
+#[test]
+fn a_chart_here_says_how_many_its_folder_holds() {
+    let mut w = World::new();
+    // A listed folder with a folder per cell, as a NOAA set unpacks.
+    let set = w.folder("noaa");
+    for cell in ["one", "two"] {
+        std::fs::create_dir_all(set.join(cell)).unwrap();
+        solid_kap(&set.join(cell).join("a.kap"), 50_000);
+    }
+    w.kap("single", "b.kap");
+    w.seed_dirs();
+    let e = w.open();
+    let here = e.charts_here(ViewArea {
+        centre: HERE,
+        bounds: tile_bounds(tile_at(HERE, 15)),
+        z: 15,
+    });
+    assert_eq!(here.len(), 3);
+    for c in here {
+        let n = if c.folder == set { 2 } else { 1 };
+        assert_eq!(c.folder_total, n, "{:?}", c.folder);
+    }
+}

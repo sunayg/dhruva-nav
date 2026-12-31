@@ -19,6 +19,7 @@ ChartHereDto chart(String name, [ChartHereStateDto? state]) => ChartHereDto(
   state: state ?? ChartHereStateDto.on_,
   folder: '/a',
   folderName: 'a',
+  folderTotal: 1,
   onTop: false,
 );
 

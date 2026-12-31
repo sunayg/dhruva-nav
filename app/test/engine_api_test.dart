@@ -517,6 +517,7 @@ void main() {
         state: ChartHereStateDto.on_,
         folder: '/c/KAP',
         folderName: 'KAP',
+        folderTotal: 1,
         onTop: false,
       ),
     ];

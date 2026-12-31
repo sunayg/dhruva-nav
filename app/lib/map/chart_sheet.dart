@@ -102,9 +102,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
   /// The folders on screen and their charts, topmost first.
   Map<String, List<ChartHereDto>> _folders = const {};
 
-  /// How many charts each folder holds, on screen or not; null: not read.
-  Map<String, int>? _totals;
-
   /// What lies over each covered chart, as [EngineApi.chartsUnder] says it.
   Map<String, String> _under = const {};
 
@@ -136,7 +133,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
     if (up != null) up(true);
     _sub = widget.api.events().listen((e) {
       if (e.kind == EngineEventKind.chartsChanged && mounted) {
-        _totals = null;
         setState(_read);
       }
     });
@@ -181,7 +177,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
       _folders = foldersOnScreen(
         api.chartsHere(lat, lon, b.south, b.west, b.north, b.east, z),
       );
-      _totals ??= _countCharts();
       for (final c in _folders.values.expand((f) => f)) {
         if (c.state != ChartHereStateDto.off) _onState[c.info.path] = c.state;
       }
@@ -201,26 +196,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
             debugPrint('Could not read what covers what: $e');
           },
         );
-  }
-
-  /// A chart belongs to the deepest chart folder that holds it, or else to
-  /// the folder it lies in (as the engine has it).
-  Map<String, int> _countCharts() {
-    final dirs = widget.api.chartDirs()
-      ..sort((a, b) => b.length.compareTo(a.length));
-    final n = <String, int>{};
-    for (final c in widget.api.charts()) {
-      if (c.kind == ChartKindDto.basemap) continue;
-      var folder = c.path.substring(0, c.path.lastIndexOf('/'));
-      for (final d in dirs) {
-        if (c.path.startsWith('$d/')) {
-          folder = d;
-          break;
-        }
-      }
-      n[folder] = (n[folder] ?? 0) + 1;
-    }
-    return n;
   }
 
   /// The switches and their rows move at once; the save follows (not on the
@@ -267,6 +242,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
             : ChartHereStateDto.off,
         folder: c.folder,
         folderName: c.folderName,
+        folderTotal: c.folderTotal,
         onTop: c.onTop,
         place: c.place,
       );
@@ -298,7 +274,7 @@ class _ChartsPanelState extends State<ChartsPanel> {
     String folder,
     List<ChartHereDto> charts,
   ) {
-    final total = math.max(_totals?[folder] ?? 0, charts.length);
+    final total = math.max(charts.first.folderTotal, charts.length);
     final on = charts.any((c) => c.state != ChartHereStateDto.off);
     return ChartSwitchRow(
       key: Key('folderRow_$folder'),

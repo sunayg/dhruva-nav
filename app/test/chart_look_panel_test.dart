@@ -191,6 +191,7 @@ ChartHereDto _here(
 }) => ChartHereDto(
   folder: '/c/Harbour pictures',
   folderName: 'Harbour pictures',
+  folderTotal: 1,
   state: state,
   onTop: false,
   info: ChartInfoDto(

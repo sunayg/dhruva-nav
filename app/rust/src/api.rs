@@ -1988,6 +1988,8 @@ pub struct ChartHereDto {
     /// The folder the chart is in, and its name (the user's, or its own).
     pub folder: String,
     pub folder_name: String,
+    /// How many charts that folder holds, on screen or not.
+    pub folder_total: u32,
     /// A `type=overlay` pack: drawn on top of the other charts.
     pub on_top: bool,
     /// The town nearest the chart's middle, when one is near.
@@ -2005,6 +2007,7 @@ impl From<ChartHere> for ChartHereDto {
             },
             folder: c.folder.to_string_lossy().into_owned(),
             folder_name: c.folder_name,
+            folder_total: c.folder_total,
             on_top: c.on_top,
             place: c.place,
         }
