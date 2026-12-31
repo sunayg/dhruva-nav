@@ -15,22 +15,23 @@ import '../gps/gps_off.dart';
 import '../layout/places.dart';
 import '../plugins/plugins_screen.dart';
 import '../tides/tide_prefs.dart';
+import '../theme.dart';
 import '../tides/tide_settings_screen.dart';
 import '../widgets/dhruva_page.dart';
 import 'about_page.dart';
 import 'chart_import_controller.dart';
 import 'colours.dart';
 import 'chart_set.dart';
-import 'chart_settings_page.dart';
 import 'display_settings_page.dart';
 import 'gps_settings_page.dart';
+import 'my_charts_page.dart';
 import 'settings_deps.dart';
 import 'settings_platform.dart';
 import 'settings_summary.dart';
 import 'settings_widgets.dart';
 import 'ui_prefs.dart';
 
-/// Settings: a short list of pages (Charts, GPS, Display, Tides, Plugins
+/// Settings: a short list of pages (My charts, GPS, Display, Tides, Plugins
 /// and About), each with one grey line of what is set.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({
@@ -50,9 +51,11 @@ class SettingsScreen extends StatefulWidget {
     this.downloads,
     this.network,
     this.onShowOnChart,
+    this.onShowFolder,
     this.chart,
     this.gpsOff,
     this.onTurnOnGps,
+    this.onChartSettings,
   });
 
   final EngineApi api;
@@ -91,12 +94,18 @@ class SettingsScreen extends StatefulWidget {
   /// Move the chart to a pack's area (Get charts' "Show on chart").
   final void Function(PackBoxDto area, String? folder)? onShowOnChart;
 
+  /// A chart folder's "Show" (see [SettingsDeps.onShowFolder]).
+  final void Function(PackBoxDto area, String folder)? onShowFolder;
+
   /// Get charts beside the chart (see [SettingsDeps.chart]).
   final ChartLink Function()? chart;
 
   /// For Settings › GPS (see [SettingsDeps.gpsOff]).
   final ValueListenable<GpsOff?>? gpsOff;
   final VoidCallback? onTurnOnGps;
+
+  /// Opens Chart settings over the map, from this page. No row without it.
+  final Future<void> Function(BuildContext page)? onChartSettings;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -109,9 +118,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       widget.platform ?? DefaultSettingsPlatform();
   late final Future<String> _version = _platform.version();
   StreamSubscription<EngineEventDto>? _sub;
-  int _groups = 0;
 
-  /// The rows of the Charts page: sets and folders.
+  /// The rows of My charts: sets and folders.
   int _folders = 0;
   int _plugins = 0;
 
@@ -132,6 +140,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     downloads: widget.downloads,
     network: widget.network,
     onShowOnChart: widget.onShowOnChart,
+    onShowFolder: widget.onShowFolder,
     chart: widget.chart,
     gpsOff: widget.gpsOff,
     onTurnOnGps: widget.onTurnOnGps,
@@ -143,8 +152,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _sub = widget.api.events().listen((e) {
       if (!mounted) return;
       if (e.kind == EngineEventKind.chartsChanged ||
-          e.kind == EngineEventKind.tidesChanged ||
-          e.kind == EngineEventKind.plugins) {
+          e.kind == EngineEventKind.plugins ||
+          // The depths are in the data file: it may be lost, or open later.
+          e.kind == EngineEventKind.dataStore) {
         _refresh();
       }
     });
@@ -166,14 +176,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Future<void> _loadGroups() async {
     try {
-      final n = (await widget.api.listChartGroups()).length;
-      if (mounted && n != _groups) setState(() => _groups = n);
-    } catch (e) {
-      debugPrint('Dhruva: no chart group count: $e');
-    }
-    try {
       final sets = await widget.api.librarySets();
-      final n = chartSetsOf(widget.api, sets: sets, sources: const []).length;
+      final n = chartSetsOf(
+        widget.api,
+        sets: sets,
+        sources: const [],
+        withHidden: false,
+      ).length;
       if (mounted && n != _folders) setState(() => _folders = n);
     } catch (e) {
       debugPrint('Dhruva: no chart set count: $e');
@@ -199,15 +208,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  int _tideFiles() {
+  /// The detail and the safety depth in force, or that the depths were
+  /// lost.
+  Widget _lookLine(BuildContext context) {
+    String? line;
+    var warn = false;
     try {
-      return [
-        for (final s in widget.api.tideSources())
-          if (!s.builtin || s.enabled) s,
-      ].length;
-    } catch (_) {
-      return 0;
+      if (widget.api.s52RestoreError() == null) {
+        final s = widget.api.s52Settings();
+        line = chartLookLine(s);
+        warn = s.category == DisplayCategoryDto.base;
+      } else {
+        line = 'Back to the defaults. Check them.';
+        warn = true;
+      }
+    } catch (e) {
+      // The row still opens the panel, which says why.
+      debugPrint('Dhruva: no chart settings line: $e');
     }
+    return Text(
+      line ?? '',
+      key: const Key('settingsRowLine_chartLook'),
+      style: warn
+          ? TextStyle(
+              color: Theme.of(context).extension<DhruvaColors>()!.warning,
+            )
+          : null,
+    );
   }
 
   @override
@@ -219,14 +246,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
       title: 'Settings',
       child: ListView(
         children: [
+          if (widget.onChartSettings case final open?)
+            _row('chartLook', 'Chart settings', _lookLine(context), () async {
+              await open(context);
+              if (mounted) setState(() {});
+            }),
           _row(
             'charts',
-            'Charts',
+            'My charts',
             Text(
-              chartsSummary(folders: _folders, groups: _groups),
+              chartsSummary(folders: _folders),
               key: const Key('settingsRowLine_charts'),
             ),
-            () => _open(ChartSettingsPage(deps: _deps)),
+            () => _open(MyChartsPage(deps: _deps)),
           ),
           _row(
             'gps',
@@ -264,10 +296,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ListenableBuilder(
               listenable: tidePrefs,
               builder: (context, _) => Text(
-                tidesSummary(
-                  files: _tideFiles(),
-                  feet: tidePrefs.value.unit == HeightUnit.feet,
-                ),
+                tidesSummary(on: tidePrefs.value.layerOn),
                 key: const Key('settingsRowLine_tides'),
               ),
             ),

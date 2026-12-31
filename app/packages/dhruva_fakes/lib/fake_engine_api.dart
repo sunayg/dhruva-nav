@@ -871,8 +871,15 @@ class FakeEngineApi extends EngineApi {
     return n;
   }
 
+  /// What [takeChartNotice] gives, first first, each once.
+  final chartNotices = <ChartNoticeDto>[];
+
   @override
-  Future<void> setChartOn(String path, bool on, double lat, double lon) async {
+  ChartNoticeDto? takeChartNotice() =>
+      chartNotices.isEmpty ? null : chartNotices.removeAt(0);
+
+  @override
+  Future<void> setChartOn(String path, bool on) async {
     final p = _norm(path);
     if (on) {
       switchedOff.remove(p);
@@ -883,12 +890,7 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  Future<void> setFolderOn(
-    String folder,
-    bool on,
-    double lat,
-    double lon,
-  ) async {
+  Future<void> setFolderOn(String folder, bool on) async {
     final fail = failFolder;
     if (fail != null) {
       failFolder = null;
@@ -933,6 +935,10 @@ class FakeEngineApi extends EngineApi {
   bool anyChartSwitched() => anySwitched || switchedOff.isNotEmpty;
 
   @override
+  List<String> switchedOffCharts() =>
+      switchedOff.difference(hidden).toList()..sort();
+
+  @override
   List<ChartHereDto> chartsHere(
     double lat,
     double lon,
@@ -944,6 +950,24 @@ class FakeEngineApi extends EngineApi {
   ) {
     calls.add('chartsHere $z');
     return List.of(chartsHereList);
+  }
+
+  /// What [chartsUnder] answers, and the zoom of every request.
+  Map<String, String> chartsUnderMap = {};
+  final chartsUnderRequests = <int>[];
+
+  @override
+  Future<Map<String, String>> chartsUnder(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  ) async {
+    chartsUnderRequests.add(z);
+    return Map.of(chartsUnderMap);
   }
 
   @override
@@ -1014,7 +1038,15 @@ class FakeEngineApi extends EngineApi {
   final coverageRequests = <(double, double, int)>[];
 
   @override
-  Future<ViewCoverageDto> viewCoverage(double lat, double lon, int z) async {
+  Future<ViewCoverageDto> viewCoverage(
+    double lat,
+    double lon,
+    double south,
+    double west,
+    double north,
+    double east,
+    int z,
+  ) async {
     coverageRequests.add((lat, lon, z));
     final set = coverage;
     if (set != null) return set;

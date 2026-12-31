@@ -47,3 +47,14 @@ Future<List<ChartErrorDto>> changeChartDirs(
   await refreshLibraryDirs(api, platform);
   return api.setChartDirs(change(api.chartDirs()));
 });
+
+/// [p] without repeated or trailing slashes or "." parts, as the engine
+/// normalises chart paths.
+String normPath(String p) {
+  final abs = p.startsWith('/');
+  final parts = [
+    for (final s in p.split('/'))
+      if (s.isNotEmpty && s != '.') s,
+  ];
+  return (abs ? '/' : '') + parts.join('/');
+}

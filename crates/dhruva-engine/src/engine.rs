@@ -140,7 +140,7 @@
 //!   position, is not given to the route follower or the track recorder.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -152,14 +152,15 @@ use std::thread::JoinHandle;
 use chrono::{DateTime, Duration, Utc};
 use dhruva_charts::auto_groups as auto_group_ids;
 use dhruva_charts::builtin_basemap;
-use dhruva_charts::quilt::{too_far_out, too_rough};
+use dhruva_charts::quilt::{stack_key, too_far_out, too_rough};
 use dhruva_charts::{
     Band, Catalog, ChartGroup, ChartInfo, ChartKind, ChartSource, Drawn, GroupElement,
-    PREPARED_CACHE_BYTES, Quilt, QuiltSettings, ScanOptions, TileRenderer,
+    PREPARED_CACHE_BYTES, QuiltSettings, ScanOptions, TileRenderer,
 };
 use dhruva_core::WmmModel;
 use dhruva_core::{
     ColourMode, LatLon, M_PER_NM, TileId, distance_nm, lonlat_to_world_px, norm_lon,
+    world_px_to_lonlat,
 };
 use dhruva_s52::{
     CacheKey, DRAW_LIST_CACHE_BYTES, DrawList, DrawListCache, Library, PickRequest, RasterClip,
@@ -173,6 +174,7 @@ use uuid::Uuid;
 
 use crate::anchor::{AnchorConfig, AnchorState, AnchorWatch};
 use crate::chart_problem::{CM93_SKIPPED, OPEN_FAILED, VECTOR_FAILED};
+use crate::chart_tidy::{self, ChartNotice};
 use crate::colours::{self, ColoursAsk, ColoursNow, Sight};
 use crate::data_slot::{
     Aux, DataSlot, DataStoreCause, DataStoreError, MISSING_NOTICE, MainOpen, OPENING_MESSAGE,
@@ -190,6 +192,7 @@ use crate::mob::{
 use crate::mob_sidecar;
 use crate::model::{Route, RouteSummary, Track, TrackPoint, TrackSummary, Waypoint};
 use crate::motion::{Motion, MotionSmoother};
+use crate::places;
 use crate::position::{FixSource, PositionFix, SimConfig, Simulator};
 use crate::safety_split::split;
 use crate::safety_store::{
@@ -841,7 +844,7 @@ pub struct ViewArea {
     pub z: u8,
 }
 
-/// One chart in the "Charts here" list.
+/// One chart in the "Charts on screen" list.
 #[derive(Clone, Debug)]
 pub struct ChartHere {
     pub info: ChartInfo,
@@ -849,22 +852,23 @@ pub struct ChartHere {
     /// The folder the chart is in (its file's parent), and its name.
     pub folder: PathBuf,
     pub folder_name: String,
+    /// How many charts that folder holds, listed here or not.
+    pub folder_total: u32,
     /// A `type=overlay` pack: drawn on top of the other charts.
     pub on_top: bool,
-    /// The chart's folder holds every chart that is on at the centre, so
-    /// the folder cannot be switched off as a whole (the charts in it
-    /// may, one at a time, while another stays on).
-    pub folder_holds_last: bool,
+    /// The town nearest the chart's middle; `None` when none is near, and
+    /// for a CM93 set or a chart covering a large area.
+    pub place: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChartHereState {
+    /// Drawn at this zoom.
     On,
-    OnlyChartHere,
-    NotDrawnAtThisZoom,
-    /// Switched off by the user (saved).
+    /// On, but drawn only closer in.
+    ZoomIn,
+    /// Switched off (or hidden in Settings).
     Off,
-    HiddenInSettings,
 }
 
 /// Why the map may show no chart at a point: see [`Engine::view_coverage`].
@@ -881,7 +885,7 @@ pub enum ViewCoverage {
         folder_name: String,
         bounds: dhruva_core::Bounds,
     },
-    /// Only charts the user switched off cover the point: their folders
+    /// Every chart that touches the view is switched off: their folders
     /// and names, in path order.
     Off { folders: Vec<(PathBuf, String)> },
     /// No chart of the active group covers the point.
@@ -914,6 +918,103 @@ fn folder_of(folders: &[PathBuf], path: &Path) -> PathBuf {
         .max_by_key(|f| f.components().count())
         .cloned()
         .unwrap_or_else(|| path.parent().map(Path::to_path_buf).unwrap_or_default())
+}
+
+/// The folder [`Engine::charts_here`] lists the chart at `path` under: as
+/// [`folder_of`], but quick with many charts and folders.
+fn holding_folder<'a>(known: &HashSet<&Path>, path: &'a Path) -> &'a Path {
+    path.ancestors()
+        .find(|a| known.contains(a))
+        .or_else(|| path.parent())
+        .unwrap_or(Path::new(""))
+}
+
+/// What the names of the chart folders depend on, besides the given ones:
+/// worked out on each scan.
+#[derive(Clone, Debug, Default)]
+struct NameHints {
+    /// A chart set's only chart folder, deeper than the set's: the set's
+    /// folder, whose name it takes (one thing, one name).
+    as_set: HashMap<PathBuf, PathBuf>,
+    /// The folders that are some chart's chart folder.
+    holding: HashSet<PathBuf>,
+}
+
+/// The name shown for chart folder `folder`: its set's when it is all the
+/// set holds; else the one it was given, or its own. An "ENC_ROOT" (the
+/// folder a NOAA zip unpacks to) says nothing, so it takes the name of the
+/// folder round it.
+fn shown_name(given: &HashMap<PathBuf, String>, hints: &NameHints, folder: &Path) -> String {
+    if let Some(set) = hints.as_set.get(folder) {
+        return shown_name(given, hints, set);
+    }
+    if let Some(n) = given.get(folder) {
+        return n.clone();
+    }
+    let own = own_folder_name(folder);
+    match folder.parent() {
+        Some(p) if own.eq_ignore_ascii_case("ENC_ROOT") && p.file_name().is_some() => {
+            let parent = shown_name(given, hints, p);
+            // The parent has charts of its own: keep the two apart.
+            if hints.holding.contains(p) {
+                format!("{parent} (ENC)")
+            } else {
+                parent
+            }
+        }
+        _ => own,
+    }
+}
+
+/// The [`NameHints`] of `charts`. A chart set is a listed folder of `dirs`,
+/// or a folder directly inside a `library` folder.
+fn name_hints(
+    dirs: &[PathBuf],
+    library: &[PathBuf],
+    folders: &[PathBuf],
+    charts: &[&ChartInfo],
+) -> NameHints {
+    let library: Vec<PathBuf> = library.iter().map(|l| normalise(l)).collect();
+    let listed: Vec<PathBuf> = dirs
+        .iter()
+        .map(|d| normalise(d))
+        .filter(|d| !library.contains(d))
+        .collect();
+    let mut holding = HashSet::new();
+    // Each parent directory once.
+    let mut seen: HashSet<&Path> = HashSet::new();
+    for c in charts {
+        // A CM93 set's path is its own folder, not a file in one.
+        if c.kind != ChartKind::Basemap
+            && (c.kind == ChartKind::Cm93 || seen.insert(c.path.parent().unwrap_or(&c.path)))
+        {
+            holding.insert(folder_of(folders, &c.path));
+        }
+    }
+    let mut sets: HashMap<PathBuf, Vec<&PathBuf>> = HashMap::new();
+    for folder in &holding {
+        let in_library = library.iter().filter_map(|l| {
+            let first = folder.strip_prefix(l).ok()?.components().next()?;
+            Some(l.join(first))
+        });
+        let set = listed
+            .iter()
+            .filter(|d| folder.starts_with(d))
+            .cloned()
+            .chain(in_library)
+            .max_by_key(|d| d.components().count());
+        if let Some(set) = set {
+            sets.entry(set).or_default().push(folder);
+        }
+    }
+    let as_set = sets
+        .into_iter()
+        .filter_map(|(set, held)| match held[..] {
+            [only] if *only != set => Some((only.clone(), set)),
+            _ => None,
+        })
+        .collect();
+    NameHints { as_set, holding }
 }
 
 /// A folder's own name: its last part.
@@ -974,8 +1075,23 @@ struct Charts {
     /// could not be read. Made active again by the next scan that has it.
     /// Cleared by any pick.
     pending_auto: Option<String>,
+    /// The stored switched-off charts or hidden charts could not be
+    /// parsed. That value is kept: the tidy does not write over it.
+    off_unreadable: bool,
+    hidden_unreadable: bool,
+    /// Charts that were on in a catalog of this run (or the saved chart
+    /// list): one that comes back is not new.
+    seen_on: HashSet<PathBuf>,
+    /// What the scan of the catalog could not read, files and folders.
+    scan_errors: Vec<PathBuf>,
     /// The last group notice, until taken.
     notice: Option<GroupNotice>,
+    /// What clearing the old chart settings has to say, until taken.
+    chart_notices: BTreeSet<ChartNotice>,
+    /// The folders the installed catalog was scanned from.
+    scanned_dirs: Vec<PathBuf>,
+    /// `off` holds new files that are not saved yet.
+    off_unsaved: bool,
     hidden: HashSet<PathBuf>,
     /// The first scan has finished (installed or dropped), its event has
     /// been sent and its prepared cells pruned.
@@ -1001,6 +1117,7 @@ struct Charts {
     off: HashSet<PathBuf>,
     /// Names the user gave chart folders (`KEY_FOLDER_NAMES`).
     folder_names: HashMap<PathBuf, String>,
+    name_hints: NameHints,
     /// The saved folder order (`KEY_FOLDER_ORDER`), as stored: it may name
     /// folders that are not there now.
     folder_order: Vec<PathBuf>,
@@ -1013,13 +1130,8 @@ struct Charts {
     /// The chart folders (the automatic groups' folders, made whether or
     /// not those groups are on); see [`folder_of`]. Rebuilt on each install.
     folders: Vec<PathBuf>,
-    /// The quilts "Charts here" picks with: only the charts hidden in
-    /// Settings and the failed ones are out (not the ones switched off for
-    /// the session, nor the overlay packs that are off). These are the
-    /// renderer's own quilts while that makes no difference, so no second
-    /// `Quilt::new` is built then.
-    listing_chart_quilt: Arc<Quilt>,
-    listing_overlay_quilt: Arc<Quilt>,
+    /// How many charts each folder of [`Engine::charts_here`] holds.
+    folder_totals: HashMap<PathBuf, u32>,
     /// CM93 cells reported as bad, per set root: what is listed and what
     /// was seen (see [`Charts::cm93_cells_bad`]). Bounded; cleared by the
     /// next scan.
@@ -1158,12 +1270,10 @@ impl Charts {
 
     /// The automatic groups take the names the user gave their folders.
     fn name_auto_groups(&mut self) {
-        let names = &self.folder_names;
+        let (names, hints) = (&self.folder_names, &self.name_hints);
         let named = |g: &mut ChartGroup| {
-            if let Some(n) = g.elements.first().and_then(|e| names.get(&e.path)) {
-                g.name = n.clone();
-            } else if let Some(e) = g.elements.first() {
-                g.name = own_folder_name(&e.path);
+            if let Some(e) = g.elements.first() {
+                g.name = shown_name(names, hints, &e.path);
             }
         };
         self.auto.iter_mut().for_each(named);
@@ -1194,9 +1304,8 @@ impl Charts {
         self.drawing_changed();
     }
 
-    /// The renderer and the "Charts here" quilts, from the current state.
+    /// The renderer, from the current state.
     fn rebuild_quilts(&mut self) {
-        let (overlays, others) = self.catalog.split_overlay_paths();
         let (rank, folder_rank, bands) = self.ranks_and_bands();
         // Until the user has dragged, no ranks: every rank rule is as before.
         let rank = if self.folder_order.is_empty() {
@@ -1214,22 +1323,6 @@ impl Charts {
             self.catalog.clone(),
             settings(self.effective_hidden()),
         ));
-        let settings_hidden: HashSet<PathBuf> =
-            self.hidden.union(&self.failed_cells).cloned().collect();
-        // The renderer's chart quilt hides the overlay packs and what is off.
-        self.listing_chart_quilt = if others.iter().all(|p| !self.off.contains(p)) {
-            renderer.chart_quilt()
-        } else {
-            let hidden = settings_hidden.union(&overlays).cloned().collect();
-            Arc::new(self.catalog.quilt(settings(hidden)))
-        };
-        // Its overlay quilt hides everything else, and the overlay packs off.
-        self.listing_overlay_quilt = if overlays.iter().all(|p| !self.off.contains(p)) {
-            renderer.overlay_quilt()
-        } else {
-            let hidden = settings_hidden.union(&others).cloned().collect();
-            Arc::new(self.catalog.quilt(settings(hidden)))
-        };
         self.renderer = renderer;
         self.folder_rank = folder_rank;
         self.band_kinds = bands
@@ -1383,17 +1476,6 @@ impl Charts {
         (rank, folder_rank, bands)
     }
 
-    /// The charts that are on and under `centre`: in the active group, not
-    /// hidden, failed or switched off. Packs drawn on top count.
-    fn on_at(&self, centre: LatLon) -> Vec<PathBuf> {
-        self.catalog
-            .charts()
-            .into_iter()
-            .filter(|i| self.can_draw(i) && i.bounds.contains(centre))
-            .map(|i| i.path.clone())
-            .collect()
-    }
-
     /// Record that the vector chart at `path` could not be loaded: listed
     /// in the chart errors and left out of the quilt. True when it is new
     /// (the caller then sends `ChartsChanged`).
@@ -1523,7 +1605,17 @@ impl Charts {
         drawn: DrawErrors,
         pause: Option<&(dyn Fn() + Send + Sync)>,
     ) {
-        self.catalog = catalog;
+        let old = std::mem::replace(&mut self.catalog, catalog);
+        self.seen_on.extend(
+            old.charts()
+                .into_iter()
+                .filter(|i| i.kind != ChartKind::Basemap && !self.off.contains(&i.path))
+                .map(|i| i.path.clone()),
+        );
+        let missed = std::mem::replace(
+            &mut self.scan_errors,
+            errors.iter().map(|(p, _)| p.clone()).collect(),
+        );
         self.errors = errors;
         self.errors.extend(drawn.lines());
         // Still failing: left out, as when drawing found them.
@@ -1531,6 +1623,17 @@ impl Charts {
         self.cm93_bad = drawn.cm93;
         self.scanned = true;
         self.rebuild_auto();
+        // Before the quilts are built, so no frame shows them.
+        let fresh = chart_tidy::new_in_off_folders(
+            &old.charts(),
+            &self.catalog.charts(),
+            &self.off,
+            &self.seen_on,
+            &missed,
+            |p| folder_of(&self.folders, p),
+        );
+        self.off_unsaved |= !fresh.is_empty();
+        self.off.extend(fresh);
         if let Some(g) = self
             .group
             .as_ref()
@@ -1551,6 +1654,7 @@ impl Charts {
     /// group is settled.
     fn install_early(&mut self, catalog: Arc<Catalog>, errors: Vec<(PathBuf, String)>) {
         self.catalog = catalog;
+        self.scan_errors = errors.iter().map(|(p, _)| p.clone()).collect();
         self.errors = errors;
         self.failed_cells.clear();
         self.cm93_bad.clear();
@@ -1584,6 +1688,83 @@ impl Charts {
             self.rebuild();
         }
         extra
+    }
+
+    /// After a scan has ended and the group is settled: if any of the old
+    /// chart settings (folder order, group, automatic groups switch, hidden
+    /// charts) is saved, save what they showed as switched-off charts and
+    /// clear them, in one step. Nothing changes if the save fails; the next
+    /// scan tries again. Also saves new files that started off. Called with
+    /// `data` (`store`) and `charts` both held, `data` first. Returns what
+    /// could not be saved (also listed in `errors`).
+    ///
+    /// Nothing is cleared while a group waits for its folder
+    /// (`pending_auto`), or over switches that could not be read.
+    fn tidy_after_scan(&mut self, store: &Store, db_path: &Path) -> Vec<(PathBuf, String)> {
+        // A catalog of other folders (main opened late) would miss charts.
+        if self.scanned_dirs != self.dirs {
+            return Vec::new();
+        }
+        let wait = self.pending_auto.is_some() || self.off_unreadable;
+        let saved = [
+            KEY_FOLDER_ORDER,
+            KEY_GROUP_ACTIVE,
+            KEY_GROUPS_AUTO,
+            KEY_HIDDEN,
+        ]
+        .iter()
+        .filter(|k| !(self.hidden_unreadable && **k == KEY_HIDDEN))
+        .try_fold(false, |any, k| {
+            Ok::<_, EngineError>(any || (!wait && store.get_setting(k)?.is_some()))
+        });
+        let result = match saved {
+            Err(e) => Err(e),
+            Ok(true) => {
+                let tidy = chart_tidy::tidy(
+                    &self.catalog.charts(),
+                    &self.off,
+                    &self.hidden,
+                    self.group.as_ref(),
+                    &self.folder_order,
+                );
+                store
+                    .tidy_charts(&tidy.off, self.hidden_unreadable)
+                    .map(|()| {
+                        self.off_unsaved = false;
+                        self.tidied(tidy);
+                        self.rebuild();
+                    })
+            }
+            Ok(false) if self.off_unsaved && !self.off_unreadable => {
+                let mut list: Vec<&PathBuf> = self.off.iter().collect();
+                list.sort();
+                serde_json::to_string(&list)
+                    .map_err(|e| EngineError::Store(e.to_string()))
+                    .and_then(|json| store.set_setting(KEY_CHARTS_OFF, &json))
+                    .map(|()| self.off_unsaved = false)
+            }
+            Ok(false) => Ok(()),
+        };
+        let Err(e) = result else { return Vec::new() };
+        let line = (
+            db_path.to_path_buf(),
+            format!("could not save the chart settings: {e}"),
+        );
+        self.errors.push(line.clone());
+        vec![line]
+    }
+
+    /// Take up a saved `tidy`: its charts are off, the old settings gone.
+    /// The caller rebuilds.
+    fn tidied(&mut self, tidy: chart_tidy::Tidy) {
+        self.off.extend(tidy.off);
+        self.chart_notices.extend(tidy.notices);
+        self.hidden.clear();
+        self.folder_order.clear();
+        self.group = None;
+        self.pending_auto = None;
+        self.auto_on = true;
+        self.rebuild_auto();
     }
 
     /// Whether the scan could not see folder `folder`: a folder it could
@@ -1712,6 +1893,16 @@ impl Charts {
             .collect();
         let charts = self.catalog.charts();
         self.folders = dhruva_charts::auto_groups::chart_folders(&dirs, &charts);
+        self.name_hints = name_hints(&dirs, &self.library, &self.folders, &charts);
+        let known: HashSet<&Path> = self.folders.iter().map(PathBuf::as_path).collect();
+        let mut totals: HashMap<&Path, u32> = HashMap::new();
+        for c in charts.iter().filter(|c| c.kind != ChartKind::Basemap) {
+            *totals.entry(holding_folder(&known, &c.path)).or_default() += 1;
+        }
+        self.folder_totals = totals
+            .into_iter()
+            .map(|(f, n)| (f.to_path_buf(), n))
+            .collect();
         let mut auto = if self.auto_on {
             dhruva_charts::auto_groups::auto_groups(&dirs, &charts)
         } else {
@@ -1737,63 +1928,84 @@ fn forget_group(store: &Store, db_path: &Path, extra: &mut Vec<(PathBuf, String)
     }
 }
 
-/// What `charts_here` reads of the chart state, copied under the lock.
-struct HereSnapshot {
-    /// Each folder's place in the person's folder order, top first. Unlike
-    /// [`Charts::folder_rank`] it counts folders that are switched off, so
-    /// a hidden folder keeps its row.
-    folder_place: HashMap<PathBuf, u32>,
-    group: Option<ChartGroup>,
-    hidden: HashSet<PathBuf>,
-    failed: HashSet<PathBuf>,
-    off: HashSet<PathBuf>,
-    overlays: HashSet<PathBuf>,
-    folder_names: HashMap<PathBuf, String>,
-    folders: Vec<PathBuf>,
-    only_here: Option<PathBuf>,
-    last_folder: Option<PathBuf>,
+/// One chart touching the view, for [`Engine::charts_here`].
+struct Here {
+    source: Arc<dyn ChartSource>,
+    state: ChartHereState,
+    /// Index into [`StackedHere::folders`].
+    folder: usize,
+    overlay: bool,
 }
 
-/// The most tiles "Charts here" looks at.
-const MAX_LISTING_TILES: u64 = 100;
+/// What [`Engine::stacked_here`] finds.
+struct StackedHere {
+    /// Top drawn first, not yet by folder.
+    charts: Vec<Here>,
+    /// The folders of those charts, each once.
+    folders: Vec<PathBuf>,
+    /// What [`shown_name`] takes.
+    names: (HashMap<PathBuf, String>, NameHints),
+}
 
-/// The tiles of `bounds` at zoom `z`, or at the highest lower zoom where
-/// they number at most [`MAX_LISTING_TILES`].
-fn visible_tiles(bounds: dhruva_core::Bounds, z: u8) -> Vec<TileId> {
-    let mut z = z.min(22);
-    loop {
-        let n = 1u64 << z;
-        let last = n - 1;
-        let lons: Vec<(f64, f64)> = if bounds.west <= bounds.east {
-            vec![(bounds.west, bounds.east)]
-        } else {
-            vec![(bounds.west, 180.0), (-180.0, bounds.east)]
-        };
-        let px = |lat: f64, lon: f64| lonlat_to_world_px(LatLon { lat, lon }, z);
-        let tile = |v: f64| ((v / 256.0).floor().max(0.0) as u64).min(last);
-        let (mut y0, mut y1) = (tile(px(bounds.north, 0.0).1), tile(px(bounds.south, 0.0).1));
-        if y0 > y1 {
-            std::mem::swap(&mut y0, &mut y1);
-        }
-        let xs: Vec<(u64, u64)> = lons
-            .iter()
-            .map(|&(w, e)| (tile(px(0.0, w).0), tile(px(0.0, e).0)))
-            .map(|(a, b)| (a.min(b), a.max(b)))
-            .collect();
-        let count: u64 = xs.iter().map(|&(a, b)| (b - a + 1) * (y1 - y0 + 1)).sum();
-        if count <= MAX_LISTING_TILES || z == 0 {
-            return xs
-                .iter()
-                .flat_map(|&(a, b)| (a..=b).flat_map(move |x| (y0..=y1).map(move |y| (x, y))))
-                .map(|(x, y)| TileId {
-                    z,
-                    x: x as u32,
-                    y: y as u32,
-                })
-                .collect();
-        }
-        z -= 1;
+/// [`Engine::charts_under`] samples this many points across and down.
+const UNDER_ACROSS: u32 = 12;
+const UNDER_DOWN: u32 = 20;
+
+/// A chart taller or wider than this has no place: its middle says nothing.
+const MAX_PLACE_SPAN_DEG: f64 = 3.0;
+/// The furthest a chart's place may be from its middle.
+const MAX_PLACE_NM: f64 = 10.0;
+/// Most chart places kept.
+const MAX_PLACES_KEPT: usize = 20_000;
+
+/// Chart middles (in thousandths of a degree) and the places found for them.
+type PlaceCache = HashMap<(i32, i32), Option<&'static str>>;
+
+/// The town nearest the chart's middle, when that says something.
+fn chart_place(kept: &mut PlaceCache, info: &ChartInfo) -> Option<String> {
+    let b = &info.bounds;
+    if info.kind == ChartKind::Cm93
+        || b.north - b.south > MAX_PLACE_SPAN_DEG
+        || b.lon_span_deg() > MAX_PLACE_SPAN_DEG
+    {
+        return None;
     }
+    let at = LatLon {
+        lat: (b.south + b.north) / 2.0,
+        lon: norm_lon(b.west + b.lon_span_deg() / 2.0),
+    };
+    let key = (
+        (at.lat * 1000.0).round() as i32,
+        (at.lon * 1000.0).round() as i32,
+    );
+    if kept.len() >= MAX_PLACES_KEPT && !kept.contains_key(&key) {
+        kept.clear();
+    }
+    kept.entry(key)
+        .or_insert_with(|| places::nearest_town(at, MAX_PLACE_NM))
+        .map(str::to_owned)
+}
+
+/// The points of `view` that [`Engine::charts_under`] looks at: the middles
+/// of an even grid on the screen.
+fn sample_points(view: ViewArea) -> Vec<LatLon> {
+    let z = view.z.min(22);
+    let b = view.bounds;
+    let px = |lat, lon| lonlat_to_world_px(LatLon { lat, lon }, z);
+    let (west, top) = px(b.north, b.west);
+    let (mut east, bottom) = px(b.south, b.east);
+    if b.west > b.east {
+        east += f64::from(1u32 << z) * 256.0;
+    }
+    let mut out = Vec::with_capacity((UNDER_ACROSS * UNDER_DOWN) as usize);
+    for j in 0..UNDER_DOWN {
+        let y = top + (bottom - top) * (f64::from(j) + 0.5) / f64::from(UNDER_DOWN);
+        for i in 0..UNDER_ACROSS {
+            let x = west + (east - west) * (f64::from(i) + 0.5) / f64::from(UNDER_ACROSS);
+            out.push(world_px_to_lonlat(x, y, z));
+        }
+    }
+    out
 }
 
 /// A path as chart paths are formed (folder joined with the entries found):
@@ -1887,6 +2099,8 @@ pub(crate) struct Inner {
     /// Where the user's `WMM.COF` lives.
     model_path: PathBuf,
     charts: Mutex<Charts>,
+    /// Places of charts already looked up ([`chart_place`]).
+    places: Mutex<PlaceCache>,
     /// Signalled when `first_scan_done` is set.
     first_scan: Condvar,
     /// Held for a whole `set_chart_dirs` so two rescans do not interleave.
@@ -2716,7 +2930,6 @@ impl Engine {
             },
         ));
 
-        let renderer_quilts = (renderer.chart_quilt(), renderer.overlay_quilt());
         let aux = Aux::new(db_path.clone(), OPENING_MESSAGE);
         // A third one, for plugin reads only: a plugin can never hold the
         // connection a route, chart or MOB path waits for.
@@ -2818,6 +3031,7 @@ impl Engine {
             before_chart_scan: hooks.before_chart_scan.clone(),
             model: RwLock::new(model),
             model_path,
+            places: Mutex::default(),
             charts: Mutex::new(Charts {
                 dirs: dirs.clone(),
                 renderer,
@@ -2834,6 +3048,14 @@ impl Engine {
                 library_out: Vec::new(),
                 pending_auto: None,
                 notice: None,
+                chart_notices: BTreeSet::new(),
+                scanned_dirs: Vec::new(),
+                off_unsaved: false,
+                off_unreadable: false,
+                hidden_unreadable: false,
+                seen_on: HashSet::new(),
+                folder_totals: HashMap::new(),
+                scan_errors: Vec::new(),
                 hidden,
                 first_scan_done: false,
                 s52,
@@ -2842,6 +3064,7 @@ impl Engine {
                 failed_cells: HashSet::new(),
                 off: HashSet::new(),
                 folder_names: HashMap::new(),
+                name_hints: NameHints::default(),
                 folder_order: Vec::new(),
                 bands: vec![Band {
                     charts: HashSet::new(),
@@ -2850,8 +3073,6 @@ impl Engine {
                 band_kinds: vec![ChartBand { vector: false }],
                 folder_rank: HashMap::new(),
                 folders: Vec::new(),
-                listing_chart_quilt: renderer_quilts.0,
-                listing_overlay_quilt: renderer_quilts.1,
                 cm93_bad: HashMap::new(),
             }),
             first_scan: Condvar::new(),
@@ -2941,6 +3162,10 @@ impl Engine {
                 )
             })
             .map_err(|e| EngineError::Store(format!("cannot start the data-open thread: {e}")))?;
+        // The town names for the chart list, read before they are asked for.
+        let _ = std::thread::Builder::new()
+            .name("dhruva-places".into())
+            .spawn(places::warm);
         // A locked safety file is tried again in the background.
         let (safety_stop, safety_rx) = mpsc::channel::<()>();
         let safety_thread = if safety_waiting {
@@ -3826,6 +4051,12 @@ impl Engine {
         lock(&self.inner.charts).notice.take()
     }
 
+    /// What clearing the old chart settings has to say, one at a time,
+    /// each once.
+    pub fn take_chart_notice(&self) -> Option<ChartNotice> {
+        lock(&self.inner.charts).chart_notices.pop_first()
+    }
+
     /// Test hook: while on, every write to the safety file fails.
     #[doc(hidden)]
     pub fn fail_safety_writes(&self, on: bool) {
@@ -4481,6 +4712,7 @@ impl Engine {
         data.store()?.set_setting(KEY_HIDDEN, &json)?;
         {
             let mut c = lock(&self.inner.charts);
+            c.hidden_unreadable = false;
             c.hidden = set;
             c.rebuild();
         }
@@ -4527,12 +4759,9 @@ impl Engine {
 
     /// Switch a chart or pack on or off; saved, so it stays so after a
     /// restart (every chart starts on). A store error is returned and
-    /// nothing changes. `centre` is the middle of the map: the last chart
-    /// that is on and covers it cannot be switched off
-    /// (`InvalidInput("only chart here")`, so the group never leaves the
-    /// map empty). Packs drawn on top count as charts. An unknown path (or
-    /// a base map) is `InvalidInput`.
-    pub fn set_chart_on(&self, path: &Path, on: bool, centre: LatLon) -> Result<()> {
+    /// nothing changes. Every chart may be off, also the last one here. An
+    /// unknown path (or a base map) is `InvalidInput`.
+    pub fn set_chart_on(&self, path: &Path, on: bool) -> Result<()> {
         let path = normalise(path);
         {
             let c = lock(&self.inner.charts);
@@ -4548,14 +4777,13 @@ impl Engine {
                 )));
             }
         }
-        self.save_switch(&[path], on, centre)
+        self.save_switch(&[path], on)
     }
 
     /// Switch every chart in folder `folder` (charts whose file is right
-    /// in it) on or off, saved, as [`Engine::set_chart_on`]: the last
-    /// charts that are on at `centre` cannot all go off. A folder with no
-    /// chart is `InvalidInput`.
-    pub fn set_folder_on(&self, folder: &Path, on: bool, centre: LatLon) -> Result<()> {
+    /// in it) on or off, saved, as [`Engine::set_chart_on`]. A folder with
+    /// no chart is `InvalidInput`.
+    pub fn set_folder_on(&self, folder: &Path, on: bool) -> Result<()> {
         let folder = normalise(folder);
         let members = lock(&self.inner.charts).charts_in_folder(&folder);
         if members.is_empty() {
@@ -4564,7 +4792,7 @@ impl Engine {
                 folder.display()
             )));
         }
-        self.save_switch(&members, on, centre)
+        self.save_switch(&members, on)
     }
 
     /// The name shown for chart folder `folder`: the one it was given, or
@@ -4572,10 +4800,7 @@ impl Engine {
     pub fn chart_folder_name(&self, folder: &Path) -> String {
         let folder = normalise(folder);
         let c = lock(&self.inner.charts);
-        c.folder_names
-            .get(&folder)
-            .cloned()
-            .unwrap_or_else(|| own_folder_name(&folder))
+        shown_name(&c.folder_names, &c.name_hints, &folder)
     }
 
     /// Give chart folder `folder` a name, saved: shown in "Charts here", in
@@ -4601,42 +4826,65 @@ impl Engine {
         Ok(())
     }
 
-    /// Mark charts `paths` on or off, save the list, then redraw. Switching
-    /// off is refused when it would leave no chart on at `centre` where one
-    /// is now. Nothing is sent or redrawn when nothing changes, and nothing
-    /// changes when the save fails.
-    fn save_switch(&self, paths: &[PathBuf], on: bool, centre: LatLon) -> Result<()> {
+    /// Mark charts `paths` on or off, save the list, then redraw. Nothing
+    /// is sent or redrawn when nothing changes, and nothing changes when
+    /// the save fails.
+    ///
+    /// While a group waits for its folder, this choice ends the waiting:
+    /// the old settings are cleared in the same save, without the group.
+    fn save_switch(&self, paths: &[PathBuf], on: bool) -> Result<()> {
         // `data` before `charts`, as every setter: the saved list and the
         // one in use stay the same.
         let mut data = lock_data(&self.inner.data);
-        let mut set = {
-            let c = lock(&self.inner.charts);
-            if !on {
-                let here = c.on_at(centre);
-                if !here.is_empty() && here.iter().all(|p| paths.contains(p)) {
-                    return Err(EngineError::InvalidInput("only chart here".into()));
-                }
+        let mark = |set: &mut HashSet<PathBuf>| {
+            let mut changed = false;
+            for p in paths {
+                changed |= if on {
+                    set.remove(p)
+                } else {
+                    set.insert(p.clone())
+                };
             }
-            c.off.clone()
+            changed
         };
-        let mut changed = false;
-        for p in paths {
-            changed |= if on {
-                set.remove(p)
-            } else {
-                set.insert(p.clone())
+        let (mut set, tidy, keep_hidden) = {
+            let c = lock(&self.inner.charts);
+            let tidy = c.pending_auto.is_some().then(|| {
+                chart_tidy::tidy(
+                    &c.catalog.charts(),
+                    &c.off,
+                    &c.hidden,
+                    None,
+                    &c.folder_order,
+                )
+            });
+            let set: HashSet<PathBuf> = match &tidy {
+                Some(t) => t.off.iter().cloned().collect(),
+                None => c.off.clone(),
             };
-        }
-        if !changed {
+            (set, tidy, c.hidden_unreadable)
+        };
+        if !mark(&mut set) && tidy.is_none() {
             return Ok(());
         }
-        let mut list: Vec<&PathBuf> = set.iter().collect();
+        let mut list: Vec<PathBuf> = set.into_iter().collect();
         list.sort();
-        let json = serde_json::to_string(&list).map_err(|e| EngineError::Store(e.to_string()))?;
-        data.store()?.set_setting(KEY_CHARTS_OFF, &json)?;
+        if tidy.is_some() {
+            data.store()?.tidy_charts(&list, keep_hidden)?;
+        } else {
+            let json =
+                serde_json::to_string(&list).map_err(|e| EngineError::Store(e.to_string()))?;
+            data.store()?.set_setting(KEY_CHARTS_OFF, &json)?;
+        }
         {
+            // A scan may have switched new files off meanwhile: change the
+            // set as it is now.
             let mut c = lock(&self.inner.charts);
-            c.off = set;
+            if let Some(t) = tidy {
+                c.tidied(t);
+            }
+            mark(&mut c.off);
+            c.off_unreadable = false;
             c.rebuild();
         }
         drop(data);
@@ -4701,20 +4949,25 @@ impl Engine {
         Some((near, lowest))
     }
 
-    /// Why the map may show no chart at `at`, zoom `z`, in the active
-    /// group. Base maps do not count; packs drawn on top do.
-    /// [`ViewCoverage::Shown`] when a chart that is on draws there;
-    /// [`ViewCoverage::ZoomIn`] when charts that are on cover the point but
-    /// none draws at `z` (a pack is not drawn far out of its own zoom
-    /// levels); [`ViewCoverage::Off`] when only charts the user switched
-    /// off cover it (not those hidden in Settings or failed); else
-    /// [`ViewCoverage::Nothing`].
-    pub fn view_coverage(&self, at: LatLon, z: u8) -> ViewCoverage {
-        let z = z.min(MAX_ZOOM);
-        let (catalog, quilts, on_here, off_folders, on_charts, names, chart_folders) = {
+    /// Why the map may show no chart in `view` (at its centre and zoom),
+    /// in the active group. Base maps do not count; packs drawn on top do.
+    /// [`ViewCoverage::Off`] when charts touch the view and every one is
+    /// switched off (failed and Settings-hidden ones aside); else, at the centre,
+    /// [`ViewCoverage::Shown`] when a chart that is on draws there,
+    /// [`ViewCoverage::ZoomIn`] when charts that are on cover it but none
+    /// draws at this zoom (a pack is not drawn far out of its own zoom
+    /// levels), and [`ViewCoverage::Nothing`] when no chart covers it. A
+    /// switched-off chart at the centre, with another on in the view, gives
+    /// [`ViewCoverage::Shown`]: there is nothing to say.
+    pub fn view_coverage(&self, view: ViewArea) -> ViewCoverage {
+        let at = view.centre;
+        let z = view.z.min(MAX_ZOOM);
+        let (catalog, quilts, on_here, off_here, off_folders, on_charts, names, chart_folders) = {
             let c = lock(&self.inner.charts);
             let hidden = c.effective_hidden();
             let mut on_here = false;
+            let mut off_here = false;
+            let mut on_in_view = false;
             let mut off_folders: Vec<PathBuf> = Vec::new();
             // Every chart that is on in the group: (path, bounds).
             let mut on_charts: Vec<(PathBuf, dhruva_core::Bounds)> = Vec::new();
@@ -4728,44 +4981,54 @@ impl Engine {
                     continue;
                 }
                 let here = i.bounds.contains(at);
+                let in_view = here || i.bounds.intersects(&view.bounds);
                 if !hidden.contains(&i.path) {
                     on_charts.push((i.path.clone(), i.bounds));
                     on_here |= here;
-                } else if here
+                    on_in_view |= in_view;
+                } else if in_view
                     && c.off.contains(&i.path)
                     && !c.hidden.contains(&i.path)
                     && !c.failed_cells.contains(&i.path)
                 {
+                    off_here |= here;
                     off_folders.push(folder_of(&c.folders, &i.path));
                 }
+            }
+            if on_in_view {
+                off_folders.clear();
             }
             (
                 c.catalog.clone(),
                 [c.renderer.chart_quilt(), c.renderer.overlay_quilt()],
                 on_here,
+                off_here,
                 off_folders,
                 on_charts,
-                c.folder_names.clone(),
+                (c.folder_names.clone(), c.name_hints.clone()),
                 c.folders.clone(),
             )
         };
-        let name = |f: &Path| names.get(f).cloned().unwrap_or_else(|| own_folder_name(f));
-        if !on_here {
+        let name = |f: &Path| shown_name(&names.0, &names.1, f);
+        if !off_folders.is_empty() {
             let mut folders = off_folders;
             folders.sort();
             folders.dedup();
-            return if folders.is_empty() {
-                ViewCoverage::Nothing
+            return ViewCoverage::Off {
+                folders: folders
+                    .into_iter()
+                    .map(|f| {
+                        let n = name(&f);
+                        (f, n)
+                    })
+                    .collect(),
+            };
+        }
+        if !on_here {
+            return if off_here {
+                ViewCoverage::Shown
             } else {
-                ViewCoverage::Off {
-                    folders: folders
-                        .into_iter()
-                        .map(|f| {
-                            let n = name(&f);
-                            (f, n)
-                        })
-                        .collect(),
-                }
+                ViewCoverage::Nothing
             };
         }
         // The charts the renderer would draw in the tile holding the point.
@@ -4968,124 +5231,196 @@ impl Engine {
         })
     }
 
-    /// The charts of the active group that cover `view.centre`, and every
-    /// chart the quilt picks for the visible tiles (at most 100: the zoom
-    /// is lowered until they fit), most detailed first. Failed charts are
-    /// left out (they are in `chart_errors`).
-    pub fn charts_here(&self, view: ViewArea) -> Vec<ChartHere> {
-        // Take what is needed under the lock, then pick without it.
-        let (catalog, chart_q, over_q, draw_q, snap) = {
-            let c = lock(&self.inner.charts);
-            let (overlays, _) = c.catalog.split_overlay_paths();
-            let on_here = c.on_at(view.centre);
-            let only_here = match on_here.as_slice() {
-                [one] => Some(one.clone()),
-                _ => None,
-            };
-            // The one folder all the charts on at the centre are in.
-            let mut on_folders = on_here.iter().map(|p| folder_of(&c.folders, p));
-            let last_folder = on_folders
-                .next()
-                .filter(|first| on_folders.all(|f| &f == first));
-            (
-                c.catalog.clone(),
-                c.listing_chart_quilt.clone(),
-                c.listing_overlay_quilt.clone(),
-                (c.renderer.chart_quilt(), c.renderer.overlay_quilt()),
-                HereSnapshot {
-                    folder_place: c.effective_folder_order().into_iter().zip(0u32..).collect(),
-                    group: c.group.clone(),
-                    hidden: c.hidden.clone(),
-                    failed: c.failed_cells.clone(),
-                    off: c.off.clone(),
-                    overlays,
-                    folder_names: c.folder_names.clone(),
-                    folders: c.folders.clone(),
-                    only_here,
-                    last_folder,
-                },
-            )
-        };
-        // What the renderer draws, from its own quilts: a chart switched off
-        // changes the range of the ones beside it. The listing quilts only
-        // decide which rows there are.
-        let tiles = visible_tiles(view.bounds, view.z);
-        let picked_by = |quilts: [&Arc<Quilt>; 2]| -> HashSet<PathBuf> {
-            let mut set = HashSet::new();
-            for t in &tiles {
-                for q in quilts {
-                    set.extend(
-                        catalog
-                            .charts_for(*t, q)
-                            .iter()
-                            .map(|c| c.info())
-                            .filter(|i| i.kind != ChartKind::Basemap)
-                            .map(|i| i.path.clone()),
-                    );
-                }
-            }
-            set
-        };
-        let listed = picked_by([&chart_q, &over_q]);
-        let drawn = if Arc::ptr_eq(&chart_q, &draw_q.0) && Arc::ptr_eq(&over_q, &draw_q.1) {
-            listed.clone()
-        } else {
-            picked_by([&draw_q.0, &draw_q.1])
-        };
-        let mut out: Vec<ChartHere> = catalog
+    /// The charts switched off (those hidden in Settings and failed ones
+    /// aside), in path order. Cheap: for a list of what is hidden.
+    pub fn switched_off_charts(&self) -> Vec<PathBuf> {
+        let c = lock(&self.inner.charts);
+        let mut off: Vec<PathBuf> = c
+            .catalog
             .charts()
             .into_iter()
-            .filter(|i| i.kind != ChartKind::Basemap && !snap.failed.contains(&i.path))
-            .filter(|i| {
-                listed.contains(&i.path)
-                    || drawn.contains(&i.path)
-                    || (i.bounds.contains(view.centre)
-                        && snap
-                            .group
-                            .as_ref()
-                            .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g)))
+            .map(|i| &i.path)
+            .filter(|p| {
+                c.off.contains(*p) && !c.hidden.contains(*p) && !c.failed_cells.contains(*p)
             })
-            .map(|i| {
-                let p = &i.path;
-                let state = if snap.hidden.contains(p) {
-                    ChartHereState::HiddenInSettings
-                } else if snap.off.contains(p) {
-                    ChartHereState::Off
-                } else if snap.only_here.as_ref() == Some(p) {
-                    ChartHereState::OnlyChartHere
-                } else if !drawn.contains(p) {
-                    ChartHereState::NotDrawnAtThisZoom
-                } else {
-                    ChartHereState::On
-                };
-                let folder = folder_of(&snap.folders, p);
+            .cloned()
+            .collect();
+        off.sort();
+        off
+    }
+
+    /// Every chart of the active group whose box touches `view` (base maps
+    /// and failed charts are not listed), top drawn first and hidden ones at
+    /// the place they would have; the charts of one folder together, at the
+    /// place of its top one.
+    pub fn charts_here(&self, view: ViewArea) -> Vec<ChartHere> {
+        let StackedHere {
+            charts: mut here,
+            folders,
+            names,
+        } = self.stacked_here(view);
+        // The folders in the order their first (top) chart comes.
+        let mut order: Vec<Option<usize>> = vec![None; folders.len()];
+        let mut next = 0;
+        for h in &here {
+            order[h.folder].get_or_insert_with(|| {
+                next += 1;
+                next
+            });
+        }
+        // Stable: in a folder the draw order stays.
+        here.sort_by_key(|h| order[h.folder]);
+        let folder_names: Vec<String> = folders
+            .iter()
+            .map(|f| shown_name(&names.0, &names.1, f))
+            .collect();
+        let totals: Vec<u32> = {
+            let c = lock(&self.inner.charts);
+            folders
+                .iter()
+                .map(|f| c.folder_totals.get(f).copied().unwrap_or(0))
+                .collect()
+        };
+        let mut places = lock(&self.inner.places);
+        here.into_iter()
+            .map(|h| {
+                let info = h.source.info().clone();
                 ChartHere {
-                    info: i.clone(),
-                    state,
-                    folder_name: snap
-                        .folder_names
-                        .get(&folder)
-                        .cloned()
-                        .unwrap_or_else(|| own_folder_name(&folder)),
-                    folder_holds_last: snap.last_folder.as_ref() == Some(&folder),
-                    folder,
-                    on_top: snap.overlays.contains(p),
+                    place: chart_place(&mut places, &info),
+                    info,
+                    state: h.state,
+                    folder: folders[h.folder].clone(),
+                    folder_name: folder_names[h.folder].clone(),
+                    folder_total: totals[h.folder],
+                    on_top: h.overlay,
                 }
             })
+            .collect()
+    }
+
+    /// The charts that are drawn and yet seen nowhere in `view`, each with
+    /// the folder that covers most of it (which may be its own). Sampled;
+    /// empty when it cannot be told cheaply. It may decode tiles: keep it
+    /// off the UI thread.
+    pub fn charts_under(&self, view: ViewArea) -> HashMap<PathBuf, PathBuf> {
+        let StackedHere {
+            charts, folders, ..
+        } = self.stacked_here(view);
+        let drawn: Vec<&Here> = charts
+            .iter()
+            .filter(|h| h.state == ChartHereState::On)
             .collect();
-        // By folder (the person's order, top first; a folder with no place
-        // goes last), then most detailed first. Switched-off folders keep
-        // their place.
-        let place = |c: &ChartHere| {
-            snap.folder_place
-                .get(&c.folder)
-                .copied()
-                .unwrap_or(u32::MAX)
+        let sources: Vec<Arc<dyn ChartSource>> = drawn.iter().map(|h| h.source.clone()).collect();
+        let Some(hidden) =
+            dhruva_charts::under::hidden_under(&sources, &sample_points(view), view.z.min(22))
+        else {
+            return HashMap::new();
         };
-        out.sort_by(|a, b| {
-            (place(a), a.info.scale, &a.info.path).cmp(&(place(b), b.info.scale, &b.info.path))
+        hidden
+            .into_iter()
+            .filter_map(|(chart, covers)| {
+                let mut count: BTreeMap<&Path, usize> = BTreeMap::new();
+                for c in covers {
+                    *count.entry(&folders[drawn[c].folder]).or_default() += 1;
+                }
+                let (folder, _) = count.into_iter().max_by_key(|&(_, n)| n)?;
+                Some((sources[chart].info().path.clone(), folder.to_path_buf()))
+            })
+            .collect()
+    }
+
+    /// The charts touching `view`, top drawn first.
+    fn stacked_here(&self, view: ViewArea) -> StackedHere {
+        // Take what is needed under the lock, then work without it.
+        let (catalog, quilts, group, hidden, failed, off, names, folders, place) = {
+            let c = lock(&self.inner.charts);
+            // Only a saved folder order says anything here.
+            let place: HashMap<PathBuf, u32> = if c.folder_order.is_empty() {
+                HashMap::new()
+            } else {
+                c.effective_folder_order().into_iter().zip(0u32..).collect()
+            };
+            (
+                c.catalog.clone(),
+                [c.renderer.chart_quilt(), c.renderer.overlay_quilt()],
+                c.group.clone(),
+                c.hidden.clone(),
+                c.failed_cells.clone(),
+                c.off.clone(),
+                (c.folder_names.clone(), c.name_hints.clone()),
+                c.folders.clone(),
+                place,
+            )
+        };
+        let known: HashSet<&Path> = folders.iter().map(PathBuf::as_path).collect();
+        // Each parent directory's folder, so it is worked out once.
+        let mut by_parent: HashMap<std::ffi::OsString, usize> = HashMap::new();
+        let mut found: Vec<PathBuf> = Vec::new();
+        let mut ids: HashMap<PathBuf, usize> = HashMap::new();
+        let z = view.z.min(MAX_ZOOM);
+        let mut here: Vec<_> = catalog
+            .sources()
+            .into_iter()
+            .filter(|c| {
+                let i = c.info();
+                i.kind != ChartKind::Basemap
+                    && i.bounds.intersects(&view.bounds)
+                    && !failed.contains(&i.path)
+                    && group
+                        .as_ref()
+                        .is_none_or(|g| dhruva_charts::quilt::in_group(&i.path, g))
+            })
+            .map(|source| {
+                let p = &source.info().path;
+                let state = if hidden.contains(p) || off.contains(p) {
+                    ChartHereState::Off
+                } else if quilts[usize::from(source.is_overlay_pack())].draws(source.as_ref(), z) {
+                    ChartHereState::On
+                } else {
+                    ChartHereState::ZoomIn
+                };
+                let parent = p.parent().unwrap_or(Path::new(""));
+                // A CM93 set is a folder itself, and may be a chart folder:
+                // its parent says nothing then.
+                let own = known.contains(p.as_path());
+                let folder = match by_parent.get(parent.as_os_str()) {
+                    Some(&id) if !own => id,
+                    _ => {
+                        let f = holding_folder(&known, p);
+                        let id = *ids.entry(f.to_path_buf()).or_insert_with(|| {
+                            found.push(f.to_path_buf());
+                            found.len() - 1
+                        });
+                        if !own {
+                            by_parent.insert(parent.as_os_str().to_owned(), id);
+                        }
+                        id
+                    }
+                };
+                let overlay = source.is_overlay_pack();
+                let key = (
+                    Reverse(place.get(&found[folder]).copied().unwrap_or(u32::MAX)),
+                    stack_key(source.info(), overlay, z),
+                );
+                let h = Here {
+                    source,
+                    state,
+                    folder,
+                    overlay,
+                };
+                (key, h)
+            })
+            .collect();
+        // Greatest first; the path settles what is left.
+        here.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.source.info().path.cmp(&a.1.source.info().path))
         });
-        out
+        StackedHere {
+            charts: here.into_iter().map(|(_, h)| h).collect(),
+            folders: found,
+            names,
+        }
     }
 
     /// How many areas of the CM93 set at `set_root` have an offset. 0 for
@@ -6598,6 +6933,9 @@ fn first_scan(
         // generation bumps (settings) do not count: the renderer is built
         // here, from the settings as they are now.
         let fresh = !c.scanned;
+        if fresh {
+            c.scanned_dirs = dirs.clone();
+        }
         if fresh && kept.is_some() && Arc::ptr_eq(&c.catalog, &scanned.catalog) {
             // Its errors are the list's; cells that failed since stay.
             c.scanned = true;
@@ -6618,6 +6956,7 @@ fn first_scan(
         match data.store() {
             Ok(store) => {
                 c.settle_after_install(&scanned.unreadable, store, &inner.db_path);
+                c.tidy_after_scan(store, &inner.db_path);
             }
             // As `set_chart_dirs` reports it.
             Err(e) => c.errors.push((inner.db_path.clone(), e.to_string())),
@@ -6960,6 +7299,8 @@ struct MainSettings {
     detail: i8,
     hidden: HashSet<PathBuf>,
     off: HashSet<PathBuf>,
+    hidden_unreadable: bool,
+    off_unreadable: bool,
     folder_names: HashMap<PathBuf, String>,
     folder_order: Vec<PathBuf>,
     auto_on: bool,
@@ -7010,20 +7351,24 @@ fn read_main_settings(store: &Store) -> MainSettings {
             }),
         None => 0,
     };
+    let mut hidden_unreadable = false;
     let hidden: HashSet<PathBuf> = match get(KEY_HIDDEN) {
         Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
             .map(|v| v.iter().map(|p| normalise(p)).collect())
             .unwrap_or_else(|e| {
                 eprintln!("dhruva: stored hidden charts are unreadable ({e}): {json}");
+                hidden_unreadable = true;
                 HashSet::new()
             }),
         None => HashSet::new(),
     };
+    let mut off_unreadable = false;
     let off: HashSet<PathBuf> = match get(KEY_CHARTS_OFF) {
         Some(json) => serde_json::from_str::<Vec<PathBuf>>(&json)
             .map(|v| v.iter().map(|p| normalise(p)).collect())
             .unwrap_or_else(|e| {
                 eprintln!("dhruva: stored chart switches are unreadable ({e}): {json}");
+                off_unreadable = true;
                 HashSet::new()
             }),
         None => HashSet::new(),
@@ -7114,6 +7459,8 @@ fn read_main_settings(store: &Store) -> MainSettings {
         recording,
         dirs,
         detail,
+        hidden_unreadable,
+        off_unreadable,
         hidden,
         off,
         folder_names,
@@ -7276,6 +7623,8 @@ impl Inner {
             c.detail = settings.detail;
             c.hidden = settings.hidden;
             c.off = settings.off;
+            c.hidden_unreadable = settings.hidden_unreadable;
+            c.off_unreadable = settings.off_unreadable;
             c.folder_names = settings.folder_names;
             c.folder_order = settings.folder_order;
             c.library_out = library_out;
@@ -8189,6 +8538,7 @@ impl Inner {
         // the anchor tick and `push_fix`.
         {
             let mut c = lock(&self.charts);
+            c.scanned_dirs = dirs.clone();
             c.dirs = dirs;
             c.install(
                 scanned.catalog.clone(),
@@ -8203,7 +8553,12 @@ impl Inner {
             let mut c = lock(&self.charts);
             match data.store() {
                 Ok(store) => {
-                    errors.extend(c.settle_after_install(&scanned.unreadable, store, &self.db_path))
+                    errors.extend(c.settle_after_install(
+                        &scanned.unreadable,
+                        store,
+                        &self.db_path,
+                    ));
+                    errors.extend(c.tidy_after_scan(store, &self.db_path));
                 }
                 Err(e) => {
                     // As the first scan reports it.

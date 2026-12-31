@@ -13,6 +13,7 @@ import 'package:dhruva/plugins/off_frame.dart';
 import 'package:dhruva/plugins/panel_view.dart';
 import 'package:dhruva/plugins/panel_widgets.dart' show flattenPanel;
 import 'package:dhruva/plugins/place_pick.dart';
+import 'package:dhruva/plugins/plugin_settings_page.dart';
 import 'package:dhruva/plugins/plugins_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
@@ -1043,6 +1044,245 @@ void main() {
           await expectNoWhite(tester, v);
         });
       }
+    }
+  });
+
+  group('its own settings', () {
+    const schema =
+        '{"type":"object","properties":{"step":{"type":"integer",'
+        '"title":"Ring step","default":1}}}';
+    const theSwitch = Key('pluginPanelShown');
+    const layers = Key('pluginLayers');
+    const settings = Key('pluginPanelSettings');
+    const layerSwitch = Key('pluginLayer_${ringsId}_ring');
+    const opacity = Key('pluginLayerOpacity_${ringsId}_ring');
+    const row = PluginPanelInfoDto(
+      menu: true,
+      plugin: ringsId,
+      panel: _panel,
+      title: 'Rings panel',
+    );
+
+    setUp(() {
+      api.pluginPanelList = [row];
+      api.panels[(ringsId, _panel)] = n(
+        'root',
+        UiKindDto.column,
+        children: [n('t', UiKindDto.text, text: 'Panel body')],
+      );
+    });
+
+    void withLayer() => api.pluginLayerList = const [
+      PluginLayerInfoDto(
+        plugin: ringsId,
+        layer: 'ring',
+        name: 'Ring',
+        on_: true,
+        opacity: 1,
+        stopped: false,
+        timed: false,
+        timeState: 0,
+      ),
+    ];
+
+    Future<void> tapKey(WidgetTester tester, Key key) async {
+      await tester.ensureVisible(find.byKey(key));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(key));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> pumpApp(WidgetTester tester, Size size, UiSize ui) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(key: UniqueKey(), api: api, initialSize: ui),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+
+    testWidgets('the switch is first, and brings it back after a restart', (
+      tester,
+    ) async {
+      withLayer();
+      await pumpApp(tester, const Size(500, 900), UiSize.comfortable);
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+      expect(
+        tester.getTopLeft(find.byKey(theSwitch)).dy,
+        lessThan(tester.getTopLeft(find.text('Panel body')).dy),
+      );
+      await tapKey(tester, theSwitch);
+      expect(api.pluginShown(ringsId), isFalse);
+      expect(find.byKey(theSwitch), findsOneWidget);
+
+      await pumpApp(tester, const Size(500, 900), UiSize.comfortable);
+      await tapInMenu(tester, panelRowKey);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<SwitchListTile>(find.byKey(theSwitch)).value,
+        isFalse,
+      );
+      await tapKey(tester, theSwitch);
+      expect(api.pluginShown(ringsId), isTrue);
+    });
+
+    testWidgets('a stopped plugin keeps the switch, to hide what it drew', (
+      tester,
+    ) async {
+      withLayer();
+      api.pluginPanelList = [
+        const PluginPanelInfoDto(
+          menu: true,
+          plugin: ringsId,
+          panel: _panel,
+          title: 'Rings panel',
+          stopped: PluginStoppedDto(
+            state: PluginStateDto.stopped,
+            reason: 'crashed: boom',
+            lowStorage: false,
+          ),
+        ),
+      ];
+      await pumpPage(tester, variants.first, Scaffold(body: view()));
+      await tester.pumpAndSettle();
+      expect(find.text('Range rings has stopped'), findsOneWidget);
+      await tapKey(tester, theSwitch);
+      expect(api.pluginShown(ringsId), isFalse);
+    });
+
+    testWidgets('Layers only with layers, each with on, off and opacity', (
+      tester,
+    ) async {
+      await pumpPage(tester, variants.first, Scaffold(body: view()));
+      await tester.pumpAndSettle();
+      expect(find.byKey(layers), findsNothing);
+      expect(find.byKey(theSwitch), findsNothing, reason: 'nothing drawn');
+
+      withLayer();
+      api.emitChartButtonsChanged();
+      await tester.pumpAndSettle();
+      expect(find.byKey(layerSwitch), findsNothing, reason: 'folded');
+      await tapKey(tester, layers);
+      // The slider runs 10% to 100%; letting go saves.
+      final slider = tester.widget<Slider>(
+        find.descendant(of: find.byKey(opacity), matching: find.byType(Slider)),
+      );
+      expect((slider.min, slider.max), (0.1, 1.0));
+      slider.onChangeEnd!(0.5);
+      await tester.pumpAndSettle();
+      expect(api.pluginLayerList.single.opacity, 0.5);
+      await tapKey(tester, layerSwitch);
+      expect(api.pluginLayerList.single.on_, isFalse);
+      expect(find.byKey(opacity), findsNothing);
+    });
+
+    testWidgets('a layer of a stopped plugin says (stopped)', (tester) async {
+      api.pluginLayerList = const [
+        PluginLayerInfoDto(
+          plugin: ringsId,
+          layer: 'ring',
+          name: 'Ring',
+          on_: true,
+          opacity: 1,
+          stopped: true,
+          timed: false,
+          timeState: 0,
+        ),
+      ];
+      await pumpPage(tester, variants.first, Scaffold(body: view()));
+      await tester.pumpAndSettle();
+      await tapKey(tester, layers);
+      expect(find.text('Ring (stopped)'), findsOneWidget);
+    });
+
+    testWidgets('Settings only with a form, and it opens the form', (
+      tester,
+    ) async {
+      await pumpPage(tester, variants.first, Scaffold(body: view()));
+      expect(find.byKey(settings), findsNothing);
+
+      api.settingsSchemas[ringsId] = schema;
+      api.setPluginState(ringsId, PluginStateDto.running);
+      await tester.pumpAndSettle();
+      await tapKey(tester, settings);
+      expect(find.byType(PluginFormPage), findsOneWidget);
+      await tester.enterText(find.byKey(const Key('field_step')), '3');
+      await tapKey(tester, const Key('settingsSave'));
+      expect(await api.pluginSettings(ringsId), '{"step":3}');
+    });
+
+    testWidgets('its page under Plugins has none of the three', (tester) async {
+      withLayer();
+      api.settingsSchemas[ringsId] = schema;
+      await pumpPage(
+        tester,
+        variants.first,
+        PluginSettingsPage(api: api, id: ringsId),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(theSwitch), findsNothing);
+      expect(find.byKey(layers), findsNothing);
+      expect(find.byKey(const Key('field_step')), findsNothing);
+      expect(find.text('Settings'), findsNothing);
+    });
+
+    testWidgets('a plugin with no Menu panel has them on its page', (
+      tester,
+    ) async {
+      withLayer();
+      api.settingsSchemas[ringsId] = schema;
+      api.pluginPanelList = [];
+      await pumpPage(
+        tester,
+        variants.first,
+        PluginSettingsPage(api: api, id: ringsId),
+      );
+      await tester.pumpAndSettle();
+      for (final key in [theSwitch, layers, const Key('field_step')]) {
+        await tester.scrollUntilVisible(
+          find.byKey(key),
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(find.byKey(key), findsOneWidget);
+      }
+    });
+
+    eachVariant('the screen with Settings and Layers open', (tester, v) async {
+      withLayer();
+      api.settingsSchemas[ringsId] = schema;
+      await pumpPage(tester, v, Scaffold(body: view(onClose: () {})));
+      await tester.pumpAndSettle();
+      await tapKey(tester, layers);
+      expect(tester.takeException(), isNull);
+      expectFloor(tester, v.floor, 'own settings ${v.name}');
+      await expectNoWhite(tester, v);
+    });
+
+    for (final ui in [UiSize.compact, UiSize.comfortable]) {
+      testWidgets('200 % text on 360 x 640, ${ui.name}', (tester) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        withLayer();
+        api.settingsSchemas[ringsId] = schema;
+        await pumpApp(tester, const Size(360, 640), ui);
+        // The chart's instrument strip does not fit at this size before
+        // anything is opened; only what comes after counts here.
+        tester.takeException();
+        await tapInMenu(tester, panelRowKey);
+        await tester.pumpAndSettle();
+        await tapKey(tester, layers);
+        expect(find.byKey(layerSwitch), findsOneWidget);
+        expect(find.byKey(settings).hitTestable(), findsOneWidget);
+        expect(find.byKey(const Key('mobButton')).hitTestable(), findsWidgets);
+        expect(tester.takeException(), isNull);
+        await tapKey(tester, settings);
+        expect(find.byType(PluginFormPage), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
     }
   });
 

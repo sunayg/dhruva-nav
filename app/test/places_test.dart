@@ -30,7 +30,7 @@ import 'fakes/test_view.dart';
 final _mob = find.byKey(const Key('mobButton'));
 final _sidebar = find.byKey(const Key('sidebar'));
 final _settingsPage = find.byKey(const Key('settingsPage'));
-final _chartSettings = find.byKey(const Key('chartSettingsPage'));
+final _chartSettings = find.byKey(const Key('myChartsPage'));
 
 const _cell = CellSummaryDto(
   name: 'US5NY1BE',

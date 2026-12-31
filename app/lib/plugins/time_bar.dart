@@ -25,8 +25,8 @@ import 'panel_units.dart';
 import 'field_format.dart';
 
 /// Reads the field layers, the steps and the chart time, and moves the
-/// chart time. One for the chart screen; the Layers sheet tells it when it
-/// switched a field layer (the engine sends no event for that).
+/// chart time. One for the chart screen, which tells it to read again on the
+/// plugin system's events.
 class ChartTimeController extends ChangeNotifier {
   ChartTimeController({
     required this.api,

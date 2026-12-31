@@ -4,11 +4,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme.dart';
 
-/// What the chart sheet and the "No charts in …" message call "no group".
-const allChartsName = 'All charts';
-
 /// The chart screen's group button: the layers icon only, in every size.
-/// Tap to choose a chart group. A round button in Comfortable; in Compact a
+/// Tap for "Charts on screen". A round button in Comfortable; in Compact a
 /// slim one in the style of the map toolbar.
 class GroupButton extends StatelessWidget {
   const GroupButton({super.key, required this.onPressed, this.marked = false});
@@ -65,12 +62,3 @@ class GroupButton extends StatelessWidget {
     );
   }
 }
-
-/// What the chart sheet pops for "All charts" (a group id is never empty).
-const allChartsChoice = '';
-
-/// The chart sheet's "Get charts" button popped it: open Get charts.
-const getChartsChoice = 'get-charts';
-
-/// The chart sheet's "Chart settings" row popped it: open Chart settings.
-const chartSettingsChoice = 'chart-settings';

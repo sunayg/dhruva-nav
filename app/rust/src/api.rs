@@ -5,6 +5,7 @@
 //! strings, paths are strings. Enums with data are flattened into a `kind`
 //! plus optional fields so the Dart side needs no code generator of its own.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -17,14 +18,14 @@ use dhruva_engine::import::{ImportError, ImportPlan, SourceEntry, margin_bytes};
 use dhruva_engine::import_job::{self, JobEnd};
 use dhruva_engine::places::{self, Place};
 use dhruva_engine::{
-    AnchorConfig, AnchorState, CellSummary, ChartCard, ChartHere, ChartHereState, ChartObject,
-    ChartProblem, Cm93AreaInfo, ColoursAsk, ColoursNow, DataStoreCause, DataStoreError, DoneCounts,
-    DownloadJob, Engine, EngineConfig, EngineError, EngineEvent, FixSource, FollowStatus,
-    GroupNotice, HandColour, ImportState, InstalledPack, JobPhase, MarkItem, MarkView, MobCause,
-    MobClearReport, MobClearTrack, MobMark, MobState, ModelInfo, ModelSource, NO_ACCESS_PREFIX,
-    ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PlaceFrom, PositionFix, Prim, Route,
-    RouteSummary, SimConfig, SunEvent, Track, TrackPoint, TrackSummary, Variation, VariationSource,
-    ViewArea, ViewCoverage, Waypoint, chart_problem,
+    AnchorConfig, AnchorState, CellSummary, ChartCard, ChartHere, ChartHereState, ChartNotice,
+    ChartObject, ChartProblem, Cm93AreaInfo, ColoursAsk, ColoursNow, DataStoreCause,
+    DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
+    FixSource, FollowStatus, GroupNotice, HandColour, ImportState, InstalledPack, JobPhase,
+    MarkItem, MarkView, MobCause, MobClearReport, MobClearTrack, MobMark, MobState, ModelInfo,
+    ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PlaceFrom,
+    PositionFix, Prim, Route, RouteSummary, SimConfig, SunEvent, Track, TrackPoint, TrackSummary,
+    Variation, VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -1949,15 +1950,35 @@ impl From<GroupNotice> for GroupNoticeDto {
     }
 }
 
-/// How a chart stands in the "Charts here" list.
+fn view_area(lat: f64, lon: f64, south: f64, west: f64, north: f64, east: f64, z: u8) -> ViewArea {
+    ViewArea {
+        centre: LatLon { lat, lon },
+        bounds: dhruva_core::Bounds {
+            south,
+            west,
+            north,
+            east,
+        },
+        z,
+    }
+}
+
+/// How a chart stands in the "Charts on screen" list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChartHereStateDto {
+    /// Drawn at this zoom.
     On,
-    OnlyChartHere,
-    NotDrawnAtThisZoom,
+    /// On, but drawn only closer in.
+    ZoomIn,
     /// Switched off by the user (saved).
     Off,
-    HiddenInSettings,
+}
+
+/// What clearing the old chart settings has to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChartNoticeDto {
+    OrderCleared,
+    GroupCleared,
 }
 
 #[derive(Debug, Clone)]
@@ -1967,11 +1988,12 @@ pub struct ChartHereDto {
     /// The folder the chart is in, and its name (the user's, or its own).
     pub folder: String,
     pub folder_name: String,
+    /// How many charts that folder holds, on screen or not.
+    pub folder_total: u32,
     /// A `type=overlay` pack: drawn on top of the other charts.
     pub on_top: bool,
-    /// The folder holds every chart on at the centre: it cannot be
-    /// switched off as a whole.
-    pub folder_holds_last: bool,
+    /// The town nearest the chart's middle, when one is near.
+    pub place: Option<String>,
 }
 
 impl From<ChartHere> for ChartHereDto {
@@ -1980,15 +2002,14 @@ impl From<ChartHere> for ChartHereDto {
             info: c.info.into(),
             state: match c.state {
                 ChartHereState::On => ChartHereStateDto::On,
-                ChartHereState::OnlyChartHere => ChartHereStateDto::OnlyChartHere,
-                ChartHereState::NotDrawnAtThisZoom => ChartHereStateDto::NotDrawnAtThisZoom,
+                ChartHereState::ZoomIn => ChartHereStateDto::ZoomIn,
                 ChartHereState::Off => ChartHereStateDto::Off,
-                ChartHereState::HiddenInSettings => ChartHereStateDto::HiddenInSettings,
             },
             folder: c.folder.to_string_lossy().into_owned(),
             folder_name: c.folder_name,
+            folder_total: c.folder_total,
             on_top: c.on_top,
-            folder_holds_last: c.folder_holds_last,
+            place: c.place,
         }
     }
 }
@@ -3177,32 +3198,27 @@ impl DhruvaEngine {
         self.engine.take_group_notice().map(Into::into)
     }
 
-    /// Switch a chart on or off, saved. `lat`/`lon` is the map centre.
-    /// Not sync: it writes the data file.
-    pub fn set_chart_on(
-        &self,
-        path: String,
-        on: bool,
-        lat: f64,
-        lon: f64,
-    ) -> Result<(), BridgeError> {
-        Ok(self
-            .engine
-            .set_chart_on(std::path::Path::new(&path), on, LatLon { lat, lon })?)
+    /// What clearing the old chart settings has to say, one at a time,
+    /// each once.
+    #[frb(sync)]
+    pub fn take_chart_notice(&self) -> Option<ChartNoticeDto> {
+        self.engine.take_chart_notice().map(|n| match n {
+            ChartNotice::OrderCleared => ChartNoticeDto::OrderCleared,
+            ChartNotice::GroupCleared => ChartNoticeDto::GroupCleared,
+        })
     }
 
-    /// Switch every chart in a folder on or off, saved. `lat`/`lon` is the
-    /// map centre.
-    pub fn set_folder_on(
-        &self,
-        folder: String,
-        on: bool,
-        lat: f64,
-        lon: f64,
-    ) -> Result<(), BridgeError> {
+    /// Switch a chart on or off, saved.
+    /// Not sync: it writes the data file.
+    pub fn set_chart_on(&self, path: String, on: bool) -> Result<(), BridgeError> {
+        Ok(self.engine.set_chart_on(std::path::Path::new(&path), on)?)
+    }
+
+    /// Switch every chart in a folder on or off, saved.
+    pub fn set_folder_on(&self, folder: String, on: bool) -> Result<(), BridgeError> {
         Ok(self
             .engine
-            .set_folder_on(std::path::Path::new(&folder), on, LatLon { lat, lon })?)
+            .set_folder_on(std::path::Path::new(&folder), on)?)
     }
 
     /// Name a chart folder, saved; a blank name goes back to its own.
@@ -3223,7 +3239,8 @@ impl DhruvaEngine {
         self.engine.any_chart_switched()
     }
 
-    /// The charts covering the view, with how each stands.
+    /// Every chart touching the view, top drawn first, a folder's charts
+    /// together.
     #[allow(clippy::too_many_arguments)]
     #[frb(sync)]
     pub fn charts_here(
@@ -3237,18 +3254,30 @@ impl DhruvaEngine {
         z: u8,
     ) -> Vec<ChartHereDto> {
         self.engine
-            .charts_here(ViewArea {
-                centre: LatLon { lat, lon },
-                bounds: dhruva_core::Bounds {
-                    south,
-                    west,
-                    north,
-                    east,
-                },
-                z,
-            })
+            .charts_here(view_area(lat, lon, south, west, north, east, z))
             .into_iter()
             .map(Into::into)
+            .collect()
+    }
+
+    /// The charts drawn but seen nowhere in the view, each with the folder
+    /// that covers most of it. Not sync: it may decode tiles.
+    #[allow(clippy::too_many_arguments)]
+    pub fn charts_under(
+        &self,
+        lat: f64,
+        lon: f64,
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+        z: u8,
+    ) -> HashMap<String, String> {
+        let text = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+        self.engine
+            .charts_under(view_area(lat, lon, south, west, north, east, z))
+            .into_iter()
+            .map(|(chart, folder)| (text(chart), text(folder)))
             .collect()
     }
 
@@ -3260,6 +3289,16 @@ impl DhruvaEngine {
     /// Outside -5..=5 is InvalidInput.
     pub fn set_chart_detail(&self, d: i8) -> Result<(), BridgeError> {
         Ok(self.engine.set_chart_detail(d)?)
+    }
+
+    /// The charts switched off, those hidden in Settings aside.
+    #[frb(sync)]
+    pub fn switched_off_charts(&self) -> Vec<String> {
+        self.engine
+            .switched_off_charts()
+            .into_iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
     }
 
     #[frb(sync)]
@@ -3283,10 +3322,22 @@ impl DhruvaEngine {
         self.engine.group_covers(id.as_deref(), LatLon { lat, lon })
     }
 
-    /// Why the map may show no chart at the point, at tile zoom `z`, in the
-    /// active group.
-    pub fn view_coverage(&self, lat: f64, lon: f64, z: u8) -> ViewCoverageDto {
-        self.engine.view_coverage(LatLon { lat, lon }, z).into()
+    /// Why the map may show no chart in the view (at its centre and tile
+    /// zoom `z`), in the active group.
+    #[allow(clippy::too_many_arguments)]
+    pub fn view_coverage(
+        &self,
+        lat: f64,
+        lon: f64,
+        south: f64,
+        west: f64,
+        north: f64,
+        east: f64,
+        z: u8,
+    ) -> ViewCoverageDto {
+        self.engine
+            .view_coverage(view_area(lat, lon, south, west, north, east, z))
+            .into()
     }
 
     /// Where to look instead when none of `folder`'s charts would draw in
@@ -7686,6 +7737,7 @@ mod tests {
         );
         call!("chart_detail", e.chart_detail());
         call!("hidden_charts", e.hidden_charts());
+        call!("switched_off_charts", e.switched_off_charts());
         call!(
             "push_fix",
             e.push_fix(PositionFixDto {

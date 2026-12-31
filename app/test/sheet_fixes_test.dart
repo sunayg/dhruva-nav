@@ -170,7 +170,7 @@ void main() {
       await pumpApp(tester, size);
       await tester.tap(find.byKey(const Key('groupButton')));
       await tester.pumpAndSettle();
-      expectTitleBesideMob(tester, 'Charts');
+      expectTitleBesideMob(tester, 'Charts on screen');
     });
 
     testWidgets('mark_sheet_title_is_its_name_once_$n', (tester) async {

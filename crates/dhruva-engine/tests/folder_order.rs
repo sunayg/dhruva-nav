@@ -214,10 +214,6 @@ impl World {
         }
         e
     }
-    fn rescan(&self, e: &Engine) {
-        let errs = e.set_chart_dirs(self.dirs());
-        assert!(errs.is_empty(), "{errs:?}");
-    }
 }
 
 /// The last part of each path.
@@ -551,52 +547,6 @@ fn no_charts_is_one_base_band() {
             .unwrap()
             .is_some()
     );
-}
-
-#[test]
-fn order_survives_restart() {
-    let w = World::new();
-    w.kap("a", 10_000);
-    w.kap("b", 20_000);
-    w.kap("c", 30_000);
-    {
-        let e = w.open();
-        assert_eq!(order(&e), ["a", "b", "c"]);
-        set(&e, &w, &["c", "a", "b"]);
-    }
-    let e = w.open();
-    assert_eq!(order(&e), ["c", "a", "b"]);
-}
-
-#[test]
-fn missing_folder_skipped_and_returns_in_place() {
-    let w = World::new();
-    w.kap("a", 10_000);
-    w.kap("b", 20_000);
-    w.kap("c", 30_000);
-    let e = w.open();
-    set(&e, &w, &["b", "a", "c"]);
-    std::fs::remove_dir_all(w.folder("a")).unwrap();
-    w.rescan(&e);
-    assert_eq!(order(&e), ["b", "c"]);
-    let stored = stored_order(&w).expect("saved");
-    assert!(stored.contains("/charts/a"), "{stored}");
-    w.kap("a", 10_000);
-    w.rescan(&e);
-    assert_eq!(order(&e), ["b", "a", "c"]);
-}
-
-#[test]
-fn new_folder_takes_default_place() {
-    let w = World::new();
-    w.kap("a", 50_000);
-    w.kap("b", 20_000);
-    let e = w.open();
-    set(&e, &w, &["a", "b"]);
-    w.kap("n", 30_000);
-    w.rescan(&e);
-    // By default b, n, a: n goes before a, the first placed folder after it.
-    assert_eq!(order(&e), ["n", "a", "b"]);
 }
 
 #[test]

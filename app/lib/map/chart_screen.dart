@@ -33,10 +33,8 @@ import '../routes/shown_route_bar.dart';
 import '../routes/leg_text.dart';
 import '../settings/gps_settings_page.dart';
 import '../settings/chart_import_controller.dart';
-import '../settings/chart_settings_page.dart';
 import '../settings/chart_view.dart';
 import '../settings/colours.dart';
-import '../settings/depths_page.dart';
 import '../settings/s52_settings_store.dart' show s52StripText;
 import '../settings/settings_deps.dart';
 import '../settings/settings_platform.dart';
@@ -89,12 +87,12 @@ import '../widgets/page_strips.dart';
 import '../widgets/side_strips.dart';
 import '../widgets/simulator_banner.dart';
 import 'bounds.dart';
+import 'chart_look_panel.dart';
 import 'chart_objects_sheet.dart';
 import 'chart_sheet.dart';
 import 'chart_card.dart';
 import 'cm93_offset_sheet.dart';
 import 'engine_tile_provider.dart';
-import 'group_button.dart';
 import 'map_buttons.dart';
 import 'message_bar.dart';
 import 'main_menu.dart';
@@ -454,20 +452,8 @@ class _ChartScreenState extends State<ChartScreen> {
   /// finishes after a newer one (or a change) is dropped.
   int _routeRead = 0;
 
-  /// The chart groups in order and the active one (null: all charts).
-  List<ChartGroupDto> _groups = const [];
-
-  /// The automatic groups, one per chart folder, after the hand-made ones.
-  List<ChartGroupDto> _autoGroups = const [];
-
-  /// The engine's active group id as last read.
-  String? _activeRaw;
-
-  /// [_activeGroup], for the Charts place in the sidebar to follow.
-  final _activeNote = ValueNotifier<String?>(null);
-
   /// The chart's view, for the Charts place in the sidebar: it reads
-  /// "Charts here" again when this has been still for a moment.
+  /// its list again when this has been still for a moment.
   late final _cameraNote = ValueNotifier<MapCamera>(_firstCamera());
 
   /// Where the chart looks before the map is up.
@@ -485,15 +471,6 @@ class _ChartScreenState extends State<ChartScreen> {
       ),
     );
   }
-
-  bool _groupsLoaded = false;
-
-  /// The active group; none when it no longer exists. Until the hand-made
-  /// groups have arrived the engine's answer is trusted.
-  String? get _activeGroup =>
-      !_groupsLoaded || _allGroups.any((g) => g.id == _activeRaw)
-      ? _activeRaw
-      : null;
 
   /// The credits of downloaded packs, by chart box. Read at start and on
   /// each chartsChanged; a map move only checks the boxes.
@@ -517,8 +494,13 @@ class _ChartScreenState extends State<ChartScreen> {
   /// left: the card leaves it to them.
   final _bottomLeftHeight = ValueNotifier<double>(0);
 
-  /// Some charts are switched off for this session (the group button's
-  /// mark). Read at start and on each chartsChanged.
+  /// Every chart here is hidden: said on the map while the panel is closed.
+  bool _allHidden = false;
+
+  /// How many "Charts on screen" panels are up.
+  final _panels = ValueNotifier<int>(0);
+
+  /// Some charts are hidden (the Charts button's mark). Read at start and on each chartsChanged.
   bool _chartsSwitched = false;
 
   /// The mark being placed, as last seen: the chart moves to it when that
@@ -849,7 +831,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void _afterCrossing() {
     _reloadMarks();
     unawaited(_readActiveRoute());
-    _readGroups();
+    _readSwitched();
     _readBands();
   }
 
@@ -957,7 +939,7 @@ class _ChartScreenState extends State<ChartScreen> {
     unawaited(_readCredits());
     unawaited(_readCard());
     _readBands();
-    _readGroups();
+    _readSwitched();
     _readS52RestoreError();
     _readDataStoreError();
     unawaited(_readPlugins());
@@ -1029,51 +1011,40 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// The groups and the active one as the engine has them now. A group
-  /// that no longer exists is not active.
-  void _readGroups() {
-    unawaited(_loadGroups());
+  /// Whether any chart is hidden, for the Charts button's mark.
+  void _readSwitched() {
     try {
-      _autoGroups = widget.api.listAutoChartGroups();
-      final active = widget.api.activeChartGroup();
-      _activeRaw = active;
-      _activeNote.value = _activeGroup;
       _chartsSwitched = widget.api.anyChartSwitched();
     } on BridgeError {
       // Keep what is shown.
     }
   }
 
-  /// The hand-made groups come off the UI isolate (they are read from the
-  /// data file): until they arrive the previous list stays shown.
-  Future<void> _loadGroups() async {
-    final List<ChartGroupDto> groups;
+  /// The charts touching the view as last known, world maps left out.
+  List<ChartHereDto> _chartsInView() {
+    final at = _mapReady ? _map.camera.center : _startCentre;
+    final zoom = _mapReady ? _map.camera.zoom.round() : _startZoom.round();
+    final view = _mapReady ? _map.camera.visibleBounds : LatLngBounds(at, at);
     try {
-      groups = await widget.api.listChartGroups();
+      return [
+        for (final c in widget.api.chartsHere(
+          at.latitude,
+          at.longitude,
+          view.south,
+          view.west,
+          view.north,
+          view.east,
+          zoom,
+        ))
+          if (c.info.kind != ChartKindDto.basemap) c,
+      ];
     } on BridgeError {
-      return; // Keep what is shown.
+      return const [];
     }
-    if (!mounted) return;
-    setState(() {
-      _groups = groups;
-      _groupsLoaded = true;
-      _activeNote.value = _activeGroup;
-    });
   }
 
-  /// The hand-made groups, then the automatic ones: the order of the sheet
-  /// and of keys 1-9.
-  List<ChartGroupDto> get _allGroups => [..._groups, ..._autoGroups];
-
-  String get _groupName {
-    for (final g in _allGroups) {
-      if (g.id == _activeGroup) return g.name;
-    }
-    return allChartsName;
-  }
-
-  Future<void> _openGroups() async {
-    _readGroups();
+  Future<void> _openCharts() async {
+    _readSwitched();
     if (opensInSidebar(context)) {
       await _openChartsPlace();
       return;
@@ -1097,109 +1068,51 @@ class _ChartScreenState extends State<ChartScreen> {
     final choice = await showChartSheet(
       context,
       api: widget.api,
-      active: _activeGroup,
       centre: centre,
       bounds: bounds,
       zoom: zoom,
-      tidePrefs: _tidePrefs,
-      chartTime: _chartTime,
-      mode: widget.mode,
       getCharts: widget.downloads != null,
+      onUp: _panelUp,
     );
-    if (mounted) setState(_readGroups);
     if (!mounted) return;
+    setState(_readSwitched);
     if (choice == getChartsChoice) {
       _openGetCharts(centre);
       return;
     }
-    if (choice == chartSettingsChoice) {
-      unawaited(_openChartSettings(context));
-      return;
-    }
-    if (choice == null) {
-      // Switches may have changed in the sheet: say if that emptied the
-      // map, but not that there was never a chart here.
-      await _sayWhyEmpty(quietWhenNothing: true);
-      return;
-    }
-    await _switchGroup(choice == allChartsChoice ? null : choice);
+    // Switches may have changed there: say if charts show only closer in.
+    await _sayZoomIn();
   }
 
-  /// The Charts place, in the sidebar (wide). A group is switched at once and
-  /// the place stays open; it reads "Charts here" again as the chart moves.
+  /// "Charts on screen" in the sidebar (wide): it stays while the chart is
+  /// used, and reads its list again as the chart moves.
   Future<void> _openChartsPlace() async {
     await openPlace<void>(
       context,
-      (page) => DhruvaPage(
+      (_) => DhruvaPage(
         api: widget.api,
-        title: 'On the chart',
-        child: ValueListenableBuilder<String?>(
-          valueListenable: _activeNote,
-          builder: (context, active, _) => ChartsPanel(
-            api: widget.api,
-            active: active,
-            camera: _cameraNote,
-            tidePrefs: _tidePrefs,
-            chartTime: _chartTime,
-            mode: widget.mode,
-            onGroup: (id) => unawaited(_switchGroup(id)),
-            onGetCharts: widget.downloads == null
-                ? null
-                : () => _openGetCharts(_cameraNote.value.center),
-            onChartSettings: () => _openChartSettings(page),
-          ),
+        title: 'Charts on screen',
+        child: ChartsPanel(
+          api: widget.api,
+          camera: _cameraNote,
+          onUp: _panelUp,
+          onGetCharts: widget.downloads == null
+              ? null
+              : () => _openGetCharts(_cameraNote.value.center),
         ),
       ),
     );
     if (!mounted) return;
-    setState(_readGroups);
-    // Switches may have changed there: say if that emptied the map, but not
-    // that there was never a chart here.
-    await _sayWhyEmpty(quietWhenNothing: true);
+    setState(_readSwitched);
+    await _sayZoomIn();
   }
 
-  Future<void> _openChartSettings(BuildContext from) =>
-      openPlace<void>(from, (page) => ChartSettingsPage(deps: _settingsDeps()));
-
-  /// Why the active automatic group was dropped, once per notice.
-  void _sayGroupNotice() {
-    final GroupNoticeDto? notice;
-    try {
-      notice = widget.api.takeGroupNotice();
-    } on BridgeError {
-      return;
-    }
-    if (notice == null || !mounted) return;
-    _say(switch (notice.kind) {
-      GroupNoticeKind.gone =>
-        'Group ${notice.name} is gone: showing all charts',
-      GroupNoticeKind.unreadable =>
-        "Group ${notice.name} can't be read: showing all charts",
+  /// A panel came or went. That is told while the tree is built or taken
+  /// down, so the card follows once the frame is done.
+  void _panelUp(bool up) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _panels.value += up ? 1 : -1;
     });
-  }
-
-  /// True when the group was switched. [onSwitched] runs after a switch
-  /// with whether a why-empty message was shown.
-  Future<bool> _switchGroup(
-    String? id, {
-    void Function(bool said)? onSwitched,
-    bool nameGroup = false,
-  }) async {
-    if (id == _activeGroup) return false;
-    try {
-      await widget.api.setActiveChartGroup(id);
-    } on BridgeError catch (e) {
-      if (!mounted) return false;
-      // E.g. the group was deleted meanwhile: show what the engine has.
-      setState(_readGroups);
-      _sayFailed(e);
-      return false;
-    }
-    if (!mounted) return false;
-    setState(_readGroups);
-    final said = await _sayWhyEmpty(nameGroup: nameGroup);
-    if (mounted) onSwitched?.call(said);
-    return true;
   }
 
   /// The engine is asked about the card this long after the chart moves.
@@ -1217,8 +1130,19 @@ class _ChartScreenState extends State<ChartScreen> {
       // Only a hint: without an answer there is no card.
       debugPrint('Could not read the chart card: $e');
     }
-    if (!mounted || read != _cardRead || card == _card) return;
-    setState(() => _card = card);
+    if (!mounted || read != _cardRead) return;
+    var hidden = false;
+    if (_chartsSwitched) {
+      final here = _chartsInView();
+      hidden =
+          here.isNotEmpty &&
+          here.every((c) => c.state == ChartHereStateDto.off);
+    }
+    if (card == _card && hidden == _allHidden) return;
+    setState(() {
+      _card = card;
+      _allHidden = hidden;
+    });
   }
 
   /// The card to show now. It is no safety strip: it gives way while a route
@@ -1239,6 +1163,30 @@ class _ChartScreenState extends State<ChartScreen> {
       ? null
       : _card;
 
+  /// The card for hidden charts. It gives way where the other card does,
+  /// but not to a MOB: the person needs the charts then.
+  bool get _hiddenCardShown =>
+      _allHidden &&
+      _panels.value == 0 &&
+      _edit == null &&
+      _areaEdit == null &&
+      _viewArea == null &&
+      _placePick == null &&
+      !_placing &&
+      !widget.watch.showAlarmScreen;
+
+  /// "Show" on that card: the folders here are switched on.
+  Future<void> _showHidden() async {
+    final folders = {for (final c in _chartsInView()) c.folder};
+    try {
+      for (final f in folders) {
+        await widget.api.setFolderOn(f, true);
+      }
+    } on BridgeError catch (e) {
+      if (mounted) _sayFailed(e);
+    }
+  }
+
   /// The card at the top of the chart, in a chart [height] high.
   Widget _noChartCard(double height) => ListenableBuilder(
     listenable: Listenable.merge([
@@ -1246,8 +1194,19 @@ class _ChartScreenState extends State<ChartScreen> {
       widget.watch,
       _bottomLeftHeight,
       _onGetCharts,
+      _panels,
     ]),
     builder: (context, _) {
+      if (_hiddenCardShown) {
+        final sizes = DhruvaSizes.of(context);
+        return Padding(
+          padding: EdgeInsets.only(bottom: sizes.gapSmall),
+          child: HiddenChartsCard(
+            maxHeight: height - 2 * sizes.gap - _bottomLeftHeight.value,
+            onShow: () => unawaited(_showHidden()),
+          ),
+        );
+      }
       final card = _cardShown;
       if (card == null) return const SizedBox.shrink();
       final sizes = DhruvaSizes.of(context);
@@ -1265,68 +1224,44 @@ class _ChartScreenState extends State<ChartScreen> {
     },
   );
 
-  /// When the map shows no chart of the active group, say why: charts
-  /// drawn only closer in (with their folder's outline and "Zoom"),
-  /// charts switched off (with "Switch on"), or no chart here at all
-  /// (unless [quietWhenNothing]). With [nameGroup] (a key switch, which
-  /// shows no group button text) the zoom-in and switched-off messages
-  /// start with the group's name.
-  Future<bool> _sayWhyEmpty({
-    bool quietWhenNothing = false,
-    bool nameGroup = false,
-  }) async {
+  /// When the charts here are drawn only closer in, say so, with their
+  /// folder's outline and "Zoom".
+  Future<void> _sayZoomIn() async {
     final at = _mapReady ? _map.camera.center : _startCentre;
     final zoom = _mapReady ? _map.camera.zoom.round() : _startZoom.round();
+    final view = _mapReady ? _map.camera.visibleBounds : LatLngBounds(at, at);
     final ViewCoverageDto why;
     try {
-      why = await widget.api.viewCoverage(at.latitude, at.longitude, zoom);
+      why = await widget.api.viewCoverage(
+        at.latitude,
+        at.longitude,
+        view.south,
+        view.west,
+        view.north,
+        view.east,
+        zoom,
+      );
     } on BridgeError {
-      return false;
+      return;
     }
-    if (!mounted) return false;
-    switch (why.kind) {
-      case ViewCoverageKind.shown:
-        return false;
-      case ViewCoverageKind.nothing:
-        if (quietWhenNothing) return false;
-        // The card says it already: one notice, not two.
-        await _readCard();
-        if (!mounted || _cardShown != null) return false;
-        _say('No charts in $_groupName cover this area');
-        return true;
-      case ViewCoverageKind.zoomIn:
-        final folder = why.folder;
-        if (folder == null) return false;
-        final area = LatLngBounds(
-          LatLng(why.south, why.west),
-          LatLng(why.north, why.east),
-        );
-        _folderOutline.value = area;
-        _say(
-          nameGroup
-              ? '$_groupName: zoom in to see your charts'
-              : 'Zoom in to see your charts',
-          duration: const Duration(seconds: 10),
-          action: (label: 'Zoom', onPressed: () => _zoomTo(area, why.zoom)),
-        ).closed.then((_) {
-          if (_folderOutline.value == area) _folderOutline.value = null;
-        });
-        return true;
-      case ViewCoverageKind.off:
-        final folders = why.offFolders;
-        if (folders.isEmpty) return false;
-        _say(
-          nameGroup
-              ? '$_groupName: your charts here are switched off'
-              : 'Your charts here are switched off',
-          duration: const Duration(seconds: 10),
-          action: (
-            label: 'Switch on',
-            onPressed: () => _switchFoldersOn(folders),
-          ),
-        );
-        return true;
+    // Nothing here and switched off are said by the cards.
+    if (!mounted || why.kind != ViewCoverageKind.zoomIn || why.folder == null) {
+      return;
     }
+    final area = LatLngBounds(
+      LatLng(why.south, why.west),
+      LatLng(why.north, why.east),
+    );
+    _folderOutline.value = area;
+    unawaited(
+      _say(
+        'Zoom in to see your charts',
+        duration: const Duration(seconds: 10),
+        action: (label: 'Zoom', onPressed: () => _zoomTo(area, why.zoom)),
+      ).closed.then((_) {
+        if (_folderOutline.value == area) _folderOutline.value = null;
+      }),
+    );
   }
 
   /// Show a folder's area: fitted to the screen, but never further out
@@ -1347,49 +1282,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  Future<void> _switchFoldersOn(List<ChartFolderDto> folders) async {
-    final at = _mapReady ? _map.camera.center : _startCentre;
-    try {
-      for (final f in folders) {
-        await widget.api.setFolderOn(f.path, true, at.latitude, at.longitude);
-      }
-    } on BridgeError catch (e) {
-      if (!mounted) return;
-      _say(
-        isDataFileError(widget.api, e)
-            ? notAvailable
-            : 'Could not switch the charts on: '
-                  '${e.message.isEmpty ? e.kind.name : e.message}',
-      );
-    }
-  }
-
-  static const _digitKeys = [
-    LogicalKeyboardKey.digit0,
-    LogicalKeyboardKey.digit1,
-    LogicalKeyboardKey.digit2,
-    LogicalKeyboardKey.digit3,
-    LogicalKeyboardKey.digit4,
-    LogicalKeyboardKey.digit5,
-    LogicalKeyboardKey.digit6,
-    LogicalKeyboardKey.digit7,
-    LogicalKeyboardKey.digit8,
-    LogicalKeyboardKey.digit9,
-  ];
-  static const _numpadKeys = [
-    LogicalKeyboardKey.numpad0,
-    LogicalKeyboardKey.numpad1,
-    LogicalKeyboardKey.numpad2,
-    LogicalKeyboardKey.numpad3,
-    LogicalKeyboardKey.numpad4,
-    LogicalKeyboardKey.numpad5,
-    LogicalKeyboardKey.numpad6,
-    LogicalKeyboardKey.numpad7,
-    LogicalKeyboardKey.numpad8,
-    LogicalKeyboardKey.numpad9,
-  ];
-
-  /// Keys 0-9 as in OpenCPN: 0 is all charts, 1-9 the groups in order.
+  /// Escape closes the menu of a place.
   bool _onKey(KeyEvent e) {
     if (e is! KeyDownEvent || !mounted) return false;
     if (e.logicalKey == LogicalKeyboardKey.escape && _placeMenu != null) {
@@ -1397,36 +1290,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _escapeUsed = e;
       return true;
     }
-    var n = _digitKeys.indexOf(e.logicalKey);
-    if (n < 0) n = _numpadKeys.indexOf(e.logicalKey);
-    if (n < 0) return false;
-    // Not while typing, nor with a dialog, sheet or other page on top.
-    if (!(ModalRoute.of(context)?.isCurrent ?? false)) return false;
-    final focus = FocusManager.instance.primaryFocus?.context;
-    if (focus != null &&
-        (focus.widget is EditableText ||
-            focus.findAncestorWidgetOfExactType<EditableText>() != null)) {
-      return false;
-    }
-    if (_edit != null) return false;
-    _readGroups();
-    final all = _allGroups;
-    if (n > all.length) return false;
-    unawaited(_switchByKey(n == 0 ? null : all[n - 1].id));
-    return true;
-  }
-
-  /// A key switch has no button text to show the group: say it. The group
-  /// is named after the switch, from the engine's active group.
-  Future<void> _switchByKey(String? id) async {
-    // A why-empty message names the group and keeps its action.
-    await _switchGroup(
-      id,
-      nameGroup: true,
-      onSwitched: (said) {
-        if (!said) _say('Group: $_groupName');
-      },
-    );
+    return false;
   }
 
   /// The marks may have changed: the marks layer asks the engine again.
@@ -1646,7 +1510,7 @@ class _ChartScreenState extends State<ChartScreen> {
     unawaited(_userMoved.close());
     _menuTick.dispose();
     _recordingState.dispose();
-    _activeNote.dispose();
+    _panels.dispose();
     _cameraNote.dispose();
     _ownSidebarFolded.dispose();
     _anchorPreview.dispose();
@@ -1746,12 +1610,12 @@ class _ChartScreenState extends State<ChartScreen> {
         setState(() {
           _chartsGeneration++;
           _readBands();
-          _readGroups();
+          _readSwitched();
           unawaited(_readCredits());
           _readS52RestoreError();
         });
         unawaited(_readCard());
-        _sayGroupNotice();
+        _sayDataNotices();
       case EngineEventKind.dataChanged:
         // Marks, routes or tracks changed (an import). The charts are not
         // redrawn: the generation stays as it is.
@@ -2576,8 +2440,32 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     final note = _readFollowNote();
     if (note != null) lines.add(note);
+    var groupsGone = false;
+    try {
+      // What the change to the new chart order has to say, each once.
+      for (var n = widget.api.takeChartNotice(); n != null;) {
+        switch (n) {
+          case ChartNoticeDto.orderCleared:
+            lines.add(
+              'Dhruva now orders charts by itself, the most detailed on top.',
+            );
+          case ChartNoticeDto.groupCleared:
+            groupsGone = true;
+            lines.add('Chart groups are gone. The same charts still show.');
+        }
+        n = widget.api.takeChartNotice();
+      }
+    } catch (e) {
+      debugPrint('Could not read the chart notices: $e');
+    }
     if (lines.isEmpty) return;
-    _say(lines.join('\n'), duration: const Duration(seconds: 8));
+    _say(
+      lines.join('\n'),
+      duration: const Duration(seconds: 8),
+      action: groupsGone
+          ? (label: 'Charts', onPressed: () => unawaited(_openCharts()))
+          : null,
+    );
   }
 
   /// The follow note if it is new (not the one last shown), else null.
@@ -4299,7 +4187,7 @@ class _ChartScreenState extends State<ChartScreen> {
         anchorArmed: widget.watch.armed,
         showCharts: showCharts,
         onPlace: (p) => choose(switch (p) {
-          MenuPlace.charts => _openGroups,
+          MenuPlace.charts => _openCharts,
           MenuPlace.marks => _openMarks,
           MenuPlace.routes => _openRoutes,
           MenuPlace.tracks => _openTracks,
@@ -4873,6 +4761,21 @@ class _ChartScreenState extends State<ChartScreen> {
     if (folder != null) unawaited(_zoomToPack(folder, b));
   }
 
+  /// "Show" on a chart folder: go to its charts with "Charts on screen"
+  /// open, where it can be switched on.
+  Future<void> _showFolder(PackBoxDto b, String folder) async {
+    _showBounds(
+      BoundsDto(
+        south: b.southDeg,
+        west: b.westDeg,
+        north: b.northDeg,
+        east: b.eastDeg,
+      ),
+    );
+    await _zoomToPack(folder, b);
+    if (mounted) await _openCharts();
+  }
+
   /// A pack of detailed charts draws nothing when its whole area is on
   /// screen: go where the engine says they do, unless the map has moved.
   Future<void> _zoomToPack(String folder, PackBoxDto area) async {
@@ -4908,6 +4811,7 @@ class _ChartScreenState extends State<ChartScreen> {
     downloads: widget.downloads,
     network: widget.network,
     onShowOnChart: _showPackArea,
+    onShowFolder: _showFolder,
     chart: _chartLink,
     gpsOff: widget.gpsOff,
     onTurnOnGps: widget.onTurnOnGps,
@@ -4945,19 +4849,26 @@ class _ChartScreenState extends State<ChartScreen> {
           network: widget.network,
           mapCentre: () => _mapReady ? _map.camera.center : _startCentre,
           onShowOnChart: _showPackArea,
+          onShowFolder: _showFolder,
           chart: _chartLink,
           gpsOff: widget.gpsOff,
           onTurnOnGps: widget.onTurnOnGps,
+          onChartSettings: _openChartLook,
         ),
       ),
     );
   }
 
-  /// The depth settings, straight from the restore strip.
-  void _openDepths() {
-    unawaited(
-      openPlace<void>(context, (page) => DepthsPage(deps: _settingsDeps())),
+  /// Chart settings over the map, from the Settings page [page] or, without
+  /// one, from the restore strip. Back from a sheet opens Settings again.
+  Future<void> _openChartLook([BuildContext? page]) async {
+    final back = await showChartLook(
+      from: page ?? context,
+      chart: context,
+      api: widget.api,
+      camera: _cameraNote,
     );
+    if (back && page != null && mounted) _openSettings();
   }
 
   void _openAnchor() {
@@ -5341,7 +5252,10 @@ class _ChartScreenState extends State<ChartScreen> {
     if (widget.watch.restoreError != null)
       RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
     if (_s52RestoreError != null)
-      S52RestoreStrip(safetyM: _s52SafetyM, onOpen: _openDepths),
+      S52RestoreStrip(
+        safetyM: _s52SafetyM,
+        onOpen: () => unawaited(_openChartLook()),
+      ),
     if (widget.watch.monitorLost) const MonitorLostStrip(),
     if (widget.watch.armed)
       AnchorStrip(watch: widget.watch, onTap: _openAnchor),
@@ -5921,7 +5835,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                   following: _following,
                                   old: _old,
                                   noFix: _fix == null,
-                                  onGroup: _openGroups,
+                                  onGroup: _openCharts,
                                   groupMarked: _chartsSwitched,
                                   onMenu: _openMenu,
                                   onCentre: _onCentrePressed,
@@ -6547,8 +6461,8 @@ class MonitorLostStrip extends StatelessWidget {
 
 /// The saved depth settings (shallow, safety, deep) could not be read, so
 /// the charts use the defaults, which may be shallower than the boat
-/// needs. It can't be closed. "Depths" (or a tap on it) opens Settings >
-/// Charts > Depths; a save there clears it.
+/// needs. It can't be closed. "Depths" (or a tap on it) opens Chart
+/// settings; a depth saved there clears it.
 class S52RestoreStrip extends StatelessWidget {
   const S52RestoreStrip({
     super.key,

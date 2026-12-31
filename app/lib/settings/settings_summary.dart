@@ -5,12 +5,9 @@ import 'ui_prefs.dart';
 
 String _count(int n, String one, String many) => n == 1 ? '1 $one' : '$n $many';
 
-/// The grey line under Charts: "3 folders · 2 groups".
-String chartsSummary({required int folders, required int groups}) {
-  if (folders == 0) return 'No folders';
-  final f = _count(folders, 'folder', 'folders');
-  return groups == 0 ? f : '$f · ${_count(groups, 'group', 'groups')}';
-}
+/// The grey line under My charts: "3 folders".
+String chartsSummary({required int folders}) =>
+    folders == 0 ? 'No folders' : _count(folders, 'folder', 'folders');
 
 /// The grey line under GPS.
 String gpsSummary({required bool simulating, required bool boatGps}) =>
@@ -37,14 +34,8 @@ String displaySummary({
   return '$size · $b';
 }
 
-/// The grey line under Tides: "2 tide files · metres". The built-in set
-/// counts as a file when it is on.
-String tidesSummary({required int files, required bool feet}) {
-  final f = files == 0
-      ? 'No tide files'
-      : _count(files, 'tide file', 'tide files');
-  return '$f · ${feet ? 'feet' : 'metres'}';
-}
+/// The grey line under Tides: whether they show on the chart.
+String tidesSummary({required bool on}) => on ? 'On' : 'Off';
 
 /// The grey line under Plugins: "2 plugins".
 String pluginsSummary(int installed) =>
@@ -56,12 +47,15 @@ String depthText(double m) {
   return t.endsWith('.0') ? t.substring(0, t.length - 2) : t;
 }
 
-/// The grey line under Depths: "Safety depth 3 m".
+/// The safety depth in force: "Safety depth 3 m".
 String depthsLine(S52SettingsDto s) => 'Safety depth ${depthText(s.safetyM)} m';
 
-/// The grey line under Detail.
-String detailLine(DisplayCategoryDto c) => switch (c) {
-  DisplayCategoryDto.base => 'Least. Buoys and lights are hidden.',
-  DisplayCategoryDto.standard => 'Standard',
-  DisplayCategoryDto.other => 'All',
-};
+/// The grey line under Chart settings.
+String chartLookLine(S52SettingsDto s) {
+  final detail = switch (s.category) {
+    DisplayCategoryDto.base => 'Least',
+    DisplayCategoryDto.standard => 'Standard',
+    DisplayCategoryDto.other => 'All',
+  };
+  return 'Detail $detail · ${depthsLine(s)}';
+}

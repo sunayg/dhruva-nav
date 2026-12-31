@@ -547,6 +547,13 @@ impl MbTilesChart {
 }
 
 impl ChartSource for MbTilesChart {
+    fn decode_cost(&self, z: u8) -> u32 {
+        match self.candidate_levels(z).first() {
+            Some(&l) if l > z => 1 << (2 * u32::from(l - z)),
+            _ => 1,
+        }
+    }
+
     fn info(&self) -> &ChartInfo {
         &self.info
     }

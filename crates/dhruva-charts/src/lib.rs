@@ -17,6 +17,7 @@ pub mod palette;
 pub mod quilt;
 pub mod render;
 pub mod source;
+pub mod under;
 
 pub use basemap_gshhs::GshhsBasemap;
 pub use basemap_shp::ShapeBasemap;

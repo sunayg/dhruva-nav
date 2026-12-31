@@ -262,6 +262,28 @@ fn stopped_plugin_layer_kept_and_marked() {
     assert!(!r.layer(B, RING).unwrap().stopped);
 }
 
+/// Its page is the only place left to hide what a stopped plugin drew: the
+/// app must be told, or the tiles it holds stay on the chart.
+#[test]
+fn switching_off_a_stopped_plugin_hides_its_layer_and_tells_the_app() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, vec![dot(10.0, 10.0)]).unwrap();
+    h.send(&FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Trap,
+        text: "boom".into(),
+    });
+    wait_until("stopped", || {
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+    let rx = r.engine.subscribe();
+    r.engine.set_plugin_shown(A, false).unwrap();
+    let (x, y, _, _) = tile_at(10.0, 10.0, 6);
+    assert!(r.tile(A, RING, 6, x, y).is_none(), "hidden");
+    wait_until("the app is told", || changed(&rx) > 0);
+}
+
 #[test]
 fn turned_off_plugin_layer_removed() {
     let r = Rig::new(vec![plug(A), plug(B)]);

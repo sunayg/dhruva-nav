@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 /// The key of the page each Settings row opens.
 const settingsPageKeys = {
-  'charts': 'chartSettingsPage',
+  'charts': 'myChartsPage',
   'gps': 'gpsSettingsPage',
   'display': 'displaySettingsPage',
   'tides': 'tideSettingsPage',

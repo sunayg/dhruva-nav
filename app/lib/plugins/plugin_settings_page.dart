@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// One plugin's page: what it is, what it may do (each permission can be
-/// turned off), its settings page, and Remove.
+/// One plugin's page under Plugins: what it is, what it may do (each
+/// permission can be turned off), and Remove. A plugin's own settings are in
+/// its own screen (its Menu panel, and [PluginFormPage]); only for a plugin
+/// with no Menu panel are they here too.
 library;
 
 import 'dart:async';
@@ -12,6 +14,7 @@ import '../engine/engine_api.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'plugin_icon.dart';
+import 'plugin_layers_list.dart';
 import 'plugin_widgets.dart';
 import 'schema_form.dart';
 
@@ -31,6 +34,9 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
   String? _schema;
   String _values = '{}';
   String? _error;
+
+  /// The plugin has a Menu panel, where its own settings are.
+  bool _screen = false;
   StreamSubscription<EngineEventDto>? _sub;
 
   EngineApi get _api => widget.api;
@@ -60,7 +66,9 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
     String? schema;
     var values = '{}';
     String? error;
+    var screen = false;
     try {
+      screen = _api.pluginPanels().any((p) => p.plugin == widget.id && p.menu);
       final all = await _api.plugins();
       for (final p in all) {
         if (p.id == widget.id) plugin = p;
@@ -76,6 +84,7 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
     setState(() {
       _plugin = plugin;
       _schema = schema;
+      _screen = screen;
       _values = values;
       _error = error;
       _loaded = true;
@@ -187,22 +196,25 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
                   value: p.noticesMuted,
                   onChanged: (m) => _run(() => _api.pluginMuteNotices(p.id, m)),
                 ),
-              const PluginHeading('Settings'),
-              if (_schema == null)
-                Text(
-                  'Settings show while the plugin is running.',
-                  key: const Key('noSettings'),
-                  style: detail,
-                )
-              else
-                SchemaForm(
-                  key: ValueKey(_schema),
-                  schemaJson: _schema!,
-                  valuesJson: _values,
-                  onSave: (json) async {
-                    await _api.pluginSetSettings(p.id, json);
-                  },
-                ),
+              if (!_screen) ...[
+                const PluginHeading('Settings'),
+                PluginChartControls(api: _api, plugin: p.id),
+                if (_schema == null)
+                  Text(
+                    'Settings show while the plugin is running.',
+                    key: const Key('noSettings'),
+                    style: detail,
+                  )
+                else
+                  SchemaForm(
+                    key: ValueKey(_schema),
+                    schemaJson: _schema!,
+                    valuesJson: _values,
+                    onSave: (json) async {
+                      await _api.pluginSetSettings(p.id, json);
+                    },
+                  ),
+              ],
               SizedBox(height: sizes.sectionGap),
               if (p.builtIn)
                 Text('A built-in plugin cannot be removed.', style: detail)
@@ -217,6 +229,103 @@ class _PluginSettingsPageState extends State<PluginSettingsPage> {
                   ),
                 ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The settings form a plugin declares, opened from the Settings button in
+/// its own screen.
+class PluginFormPage extends StatefulWidget {
+  const PluginFormPage({super.key, required this.api, required this.id});
+
+  final EngineApi api;
+  final String id;
+
+  @override
+  State<PluginFormPage> createState() => _PluginFormPageState();
+}
+
+class _PluginFormPageState extends State<PluginFormPage> {
+  String _name = 'Plugin';
+  String? _schema;
+  String _values = '{}';
+  String? _error;
+  bool _loaded = false;
+  StreamSubscription<EngineEventDto>? _sub;
+
+  @override
+  void initState() {
+    super.initState();
+    _sub = widget.api.events().listen((e) {
+      if (e.kind == EngineEventKind.plugins &&
+          e.plugin?.kind == PluginEventKind.stateChanged &&
+          mounted) {
+        _load();
+      }
+    });
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    var name = _name;
+    String? schema;
+    var values = '{}';
+    String? error;
+    try {
+      for (final p in await widget.api.plugins()) {
+        if (p.id == widget.id) name = p.name;
+      }
+      schema = widget.api.pluginSettingsSchema(widget.id);
+      if (schema != null) values = await widget.api.pluginSettings(widget.id);
+    } catch (e) {
+      error = errorText(e);
+    }
+    if (!mounted) return;
+    setState(() {
+      _name = name;
+      _schema = schema;
+      _values = values;
+      _error = error;
+      _loaded = true;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    return DhruvaPage(
+      api: widget.api,
+      title: _name,
+      child: SingleChildScrollView(
+        padding: EdgeInsets.all(sizes.pagePad),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (_error != null)
+              plainNotice(context, _error!, key: const Key('pluginError'))
+            else if (_schema != null)
+              SchemaForm(
+                key: ValueKey(_schema),
+                schemaJson: _schema!,
+                valuesJson: _values,
+                onSave: (json) async {
+                  await widget.api.pluginSetSettings(widget.id, json);
+                },
+              )
+            else if (_loaded)
+              Text(
+                'Settings show while the plugin is running.',
+                style: sizes.rowDetail(Theme.of(context).textTheme),
+              ),
           ],
         ),
       ),

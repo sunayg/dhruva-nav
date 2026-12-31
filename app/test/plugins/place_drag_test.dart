@@ -578,6 +578,9 @@ void main() {
                 );
                 await settle(tester);
                 await open(tester);
+                // Under "Show on the chart" it may start below the fold.
+                await tester.ensureVisible(find.byKey(pickFrom));
+                await tester.pumpAndSettle();
                 await tester.tap(find.byKey(pickFrom));
                 await tester.pumpAndSettle();
                 final chart = tester.getRect(find.byType(FlutterMap));
