@@ -17,10 +17,12 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/chart_panel.dart';
 import '../layout/places.dart';
 import '../mob/mob_scope.dart';
 import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
+import '../widgets/fade_edge.dart';
 import 'tide_layer.dart' show formatHeight, heightFactor;
 import 'tide_prefs.dart';
 
@@ -80,8 +82,9 @@ String _until(int ms) {
 
 String _kn(double v) => '${v.abs().toStringAsFixed(1)} kn';
 
-/// Opens the panel for [id]: in Compact [openSide] puts it beside the
-/// chart; in Comfortable it is a bottom sheet. The sheet is never taller
+/// Opens the panel for [id]. On a narrow window it is the panel over the
+/// live chart. On a wide one without the sidebar, in Compact [openSide] puts
+/// it beside the chart and in Comfortable it is a bottom sheet, never taller
 /// than `sheetMaxScreenFraction` of the screen, like the other sheets, so
 /// the strips and the SIMULATOR banner at the top stay in view. It is
 /// draggable, so it cannot use `showDhruvaSheet`; its header carries the
@@ -109,6 +112,21 @@ Future<void> showTidePanel(
     ownHeader: true,
   );
   if (inSidebar != null) return inSidebar;
+  final inPanel = openSheetInChartPanel<void>(
+    context,
+    (sheet) => TidePanel(
+      api: api,
+      stationId: id,
+      prefs: prefs,
+      at: at,
+      inChartPanel: true,
+      mobInHeader: true,
+      onClose: () => Navigator.of(sheet).pop(),
+    ),
+    ownHeader: true,
+    bodyScrolls: true,
+  );
+  if (inPanel != null) return inPanel;
   final sizes = DhruvaSizes.of(context);
   if (sizes.isCompact) {
     openSide(id);
@@ -252,6 +270,7 @@ class TidePanel extends StatefulWidget {
     this.onBack,
     this.scrollController,
     this.mobInHeader = false,
+    this.inChartPanel = false,
     this.now,
     this.deviceOffset,
     this.at,
@@ -271,6 +290,10 @@ class TidePanel extends StatefulWidget {
   /// every other sheet. Only for the bottom sheet: the side panel sits
   /// beside the chart, whose own button stays in view.
   final bool mobInHeader;
+
+  /// In the panel over the live chart: the header drags it, and a drag along
+  /// the curve moves the time of this panel only.
+  final bool inChartPanel;
 
   /// The clock; tests set it. UTC.
   final DateTime Function()? now;
@@ -328,7 +351,35 @@ class _TidePanelState extends State<TidePanel> {
     return off.inMilliseconds;
   }
 
-  int? get _chosen => widget.at?.value;
+  /// The time dragged to on the curve; null to follow the time bar. It is
+  /// this panel's only: nothing on the chart moves with it.
+  int? _scrub;
+
+  /// Where the curve's time axis starts, as last painted.
+  double _plotLeft = 0;
+
+  int? get _chosen => _scrub ?? widget.at?.value;
+
+  void _barMoved() {
+    _scrub = null;
+    _chosenChanged();
+  }
+
+  void _scrubTo(double x, double width) {
+    if (_toMs <= _fromMs || width <= _plotLeft) return;
+    final part = ((x - _plotLeft) / (width - _plotLeft)).clamp(0.0, 1.0);
+    // Never onto the next day: the curve shown stays.
+    _scrub = math.min(_fromMs + (part * (_toMs - _fromMs)).round(), _toMs - 1);
+    _chosenChanged();
+  }
+
+  /// The day changes by hand: the dragged time is not on it.
+  void _dropScrub() {
+    if (_scrub == null) return;
+    _scrub = null;
+    if (_chosen == null) _backAtNowMs = _nowUtc().millisecondsSinceEpoch;
+    _loadNow();
+  }
 
   /// The time the panel is about.
   DateTime _target() => switch (_chosen) {
@@ -341,7 +392,7 @@ class _TidePanelState extends State<TidePanel> {
     super.initState();
     _setDay(_target());
     widget.prefs.addListener(_prefsChanged);
-    widget.at?.addListener(_chosenChanged);
+    widget.at?.addListener(_barMoved);
     _load();
     _loadNow();
     _minute = Timer.periodic(tideNowEvery, (_) => _tick());
@@ -357,13 +408,14 @@ class _TidePanelState extends State<TidePanel> {
       widget.prefs.addListener(_prefsChanged);
     }
     if (old.at != widget.at) {
-      old.at?.removeListener(_chosenChanged);
-      widget.at?.addListener(_chosenChanged);
-      _chosenChanged();
+      old.at?.removeListener(_barMoved);
+      widget.at?.addListener(_barMoved);
+      _barMoved();
     }
     if (old.stationId != widget.stationId || old.api != widget.api) {
       // Nothing of the old station stays, and its late replies are dropped.
       _station++;
+      _scrub = null;
       _now = null;
       _nowFor = null;
       _nowFailed = false;
@@ -381,7 +433,7 @@ class _TidePanelState extends State<TidePanel> {
     _minute?.cancel();
     _lifecycle.dispose();
     widget.prefs.removeListener(_prefsChanged);
-    widget.at?.removeListener(_chosenChanged);
+    widget.at?.removeListener(_barMoved);
     _request++;
     super.dispose();
   }
@@ -509,10 +561,12 @@ class _TidePanelState extends State<TidePanel> {
     _m = next.month;
     _d = next.day;
     _followToday = false;
+    _dropScrub();
     _load();
   }
 
   void _today() {
+    _dropScrub();
     _followToday = true;
     _setDay(_nowUtc());
     _load();
@@ -881,7 +935,7 @@ class _TidePanelState extends State<TidePanel> {
       }
 
       final chosen = _chosen;
-      return SizedBox(
+      final graph = SizedBox(
         key: const Key('tideGraph'),
         height: sizes.tideGraphHeight,
         width: double.infinity,
@@ -911,9 +965,23 @@ class _TidePanelState extends State<TidePanel> {
             eventValues: [for (final e in p.events) e.value],
             zeroLine: isCurrent,
             colors: colors,
+            onPlotLeft: (left) => _plotLeft = left,
             axisColor: theme.colorScheme.onSurface,
             offsetMsAt: offsetAt,
           ),
+        ),
+      );
+      if (!widget.inChartPanel) return graph;
+      // Sideways only: up and down still scrolls the list.
+      return LayoutBuilder(
+        builder: (context, box) => GestureDetector(
+          key: const Key('tideScrub'),
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (d) =>
+              _scrubTo(d.localPosition.dx, box.maxWidth),
+          onHorizontalDragUpdate: (d) =>
+              _scrubTo(d.localPosition.dx, box.maxWidth),
+          child: graph,
         ),
       );
     }
@@ -928,6 +996,7 @@ class _TidePanelState extends State<TidePanel> {
         : 'Distance needs GPS';
 
     final back = widget.onBack;
+    final panel = widget.inChartPanel ? ChartPanelScope.maybeOf(context) : null;
     Widget header = Padding(
       padding: back == null
           ? const EdgeInsets.fromLTRB(16, 16, 16, 0)
@@ -1002,24 +1071,26 @@ class _TidePanelState extends State<TidePanel> {
     // The header stays while the rest scrolls, so MOB never scrolls away.
     // It is part of the scroll view: the sheet drags by it.
     final sheet = theme.bottomSheetTheme;
-    header = PinnedHeaderSliver(
-      child: Material(
-        key: const Key('tideHeader'),
-        color: widget.mobInHeader
-            ? sheet.modalBackgroundColor ??
-                  sheet.backgroundColor ??
-                  theme.colorScheme.surfaceContainerLow
-            : theme.colorScheme.surface,
-        // The sheet's own top corners.
-        borderRadius: widget.mobInHeader
-            ? const BorderRadius.vertical(top: Radius.circular(28))
-            : null,
-        child: Padding(
-          padding: EdgeInsets.only(bottom: sizes.gapSmall),
-          child: header,
-        ),
+    final Widget ground = Material(
+      key: const Key('tideHeader'),
+      color: widget.inChartPanel
+          ? colors.panel.withValues(alpha: 1)
+          : widget.mobInHeader
+          ? sheet.modalBackgroundColor ??
+                sheet.backgroundColor ??
+                theme.colorScheme.surfaceContainerLow
+          : theme.colorScheme.surface,
+      // The sheet's own top corners.
+      borderRadius: widget.mobInHeader && !widget.inChartPanel
+          ? const BorderRadius.vertical(top: Radius.circular(28))
+          : null,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: sizes.gapSmall),
+        child: header,
       ),
     );
+    // Outside the chart panel the handle is just the header.
+    header = PinnedHeaderSliver(child: ChartPanelHandle(child: ground));
 
     final today = Visibility(
       visible: !isToday,
@@ -1041,7 +1112,15 @@ class _TidePanelState extends State<TidePanel> {
 
     final rest = <Widget>[
       if (away != null && big) Text(away, style: small),
-      ...nowBlock(),
+      // One child in the chart panel: a line more or less above the curve
+      // must not rebuild it under the finger.
+      if (widget.inChartPanel)
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: nowBlock(),
+        )
+      else
+        ...nowBlock(),
       if (zoneUnknown)
         Text('Station time zone unknown: times are UTC', style: strong),
       SizedBox(height: sizes.gap),
@@ -1071,6 +1150,23 @@ class _TidePanelState extends State<TidePanel> {
       ),
       if (big) Align(alignment: Alignment.center, child: today),
       graphOrMessage(),
+      // Under the curve, so that it does not move under the finger.
+      if (_scrub != null)
+        Padding(
+          padding: EdgeInsets.only(top: sizes.gapSmall),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: choice(
+              const Key('tideScrubBack'),
+              widget.at?.value == null ? 'Back to now' : 'Back to the time bar',
+              false,
+              () {
+                _scrub = null;
+                _chosenChanged();
+              },
+            ),
+          ),
+        ),
       SizedBox(height: sizes.gapSmall),
       ...events,
       SizedBox(height: sizes.gap),
@@ -1161,7 +1257,7 @@ class _TidePanelState extends State<TidePanel> {
       ),
     ];
 
-    return CustomScrollView(
+    final list = CustomScrollView(
       controller: widget.scrollController,
       slivers: [
         header,
@@ -1177,6 +1273,9 @@ class _TidePanelState extends State<TidePanel> {
         ),
       ],
     );
+    if (!widget.inChartPanel) return list;
+    // Not while low: the header is all that shows, and it must not fade.
+    return FadeEdge(on: !(panel?.isLow ?? false), child: list);
   }
 }
 
@@ -1202,6 +1301,7 @@ class TideGraphPainter extends CustomPainter {
     this.scaleUnit = '',
     this.ringColor,
     this.fontFamily,
+    this.onPlotLeft,
   });
 
   final Int64List timesMs;
@@ -1235,6 +1335,9 @@ class TideGraphPainter extends CustomPainter {
 
   /// The theme's font, for the words on the curve.
   final String? fontFamily;
+
+  /// Told where the time axis starts, for a drag along it.
+  final ValueChanged<double>? onPlotLeft;
 
   Color get gridColor => axisColor.withValues(alpha: 0.3);
 
@@ -1338,6 +1441,7 @@ class TideGraphPainter extends CustomPainter {
       left = math.max(left, tp.width + 6 * unit);
     }
     left = math.min(left, size.width / 3);
+    onPlotLeft?.call(left);
 
     double x(int ms) =>
         left + (ms - fromMs) / (toMs - fromMs) * (size.width - left);

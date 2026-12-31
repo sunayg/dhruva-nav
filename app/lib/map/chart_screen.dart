@@ -819,6 +819,18 @@ class _ChartScreenState extends State<ChartScreen> {
         if (mounted && _wasWide == wide) _movePlugin(plugin, fromButton);
       });
     }
+    final station = !wide
+        ? _tidePanelId
+        : _panel.isOpen && identical(_panel.entry, _station?.entry)
+        ? _station?.id
+        : null;
+    // Beside a narrow chart there is no room: it goes over it.
+    if (!wide) _tidePanelId = null;
+    if (station != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _wasWide == wide) _openStation(station);
+      });
+    }
     if (wide) {
       // Not closed by the person: what tidies up after it stands aside.
       _sheets++;
@@ -3378,6 +3390,10 @@ class _ChartScreenState extends State<ChartScreen> {
     ),
   );
 
+  /// The station open in the panel over the chart, to open it again beside
+  /// a window turned wide.
+  ({String id, Object? entry})? _station;
+
   void _openStation(String id) {
     _closePanel();
     final station = _tides.stations.where((s) => s.info.id == id).firstOrNull;
@@ -3401,6 +3417,7 @@ class _ChartScreenState extends State<ChartScreen> {
         ),
       ),
     );
+    if (!isWide(context)) _station = (id: id, entry: _panel.entry);
   }
 
   void _openPositionPanel() {
