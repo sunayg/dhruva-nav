@@ -382,10 +382,16 @@ chart time; you are not told the place or the value. Name your own fields, or
 with `fields_read` any. Rows say where it was read, and when, above the list.
 
 In a row, a `Cell::Time` within six days of now is written short ("Sun
-09:00"). Cells are joined with commas, and words before a time run into it,
-so `Text("ends")` then `Time` reads "ends Sun 09:00". A chart button writes
-times the same way, with a dot between its other cells. Tables and facts keep
-full dates.
+09:00"). Cells are joined with commas, but with only a space after words that
+come before a time or a number, and on both sides of words between two
+numbers. So `Text("ends")` then `Time` reads "ends Sun 09:00", and `Number`,
+`Text("from")`, `Number` reads "12.0 kn from 225°T". A `Text` that starts
+with a figure ("3 h 20 min") counts as a value, not as words before a number.
+A chart button joins its cells the same way, with a dot in place of the
+comma. Tables and facts keep full dates.
+
+An empty label on a date and time (`look` = `when`), rows or a choice draws
+no line and no gap, and so does an empty off reason.
 
 **Pages.** A panel with several pages sends each as its whole tree. The app
 takes the first item's `id` as the page's name and shows a new page from its
