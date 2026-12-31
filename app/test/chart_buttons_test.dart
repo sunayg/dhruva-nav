@@ -487,6 +487,41 @@ void main() {
     expect(chip('list'), findsOneWidget);
   });
 
+  eachVariant('Back goes one page back in the short sheet, then closes it', (
+    tester,
+    v,
+  ) async {
+    api.chartButtonList = [
+      button('list', [text('3 harbours')], opens: _list),
+    ];
+    await start(tester, v);
+    api.panels[(_id, _list)] = node(
+      'root',
+      UiKindDto.column,
+      children: [
+        const UiNodeDto(
+          id: 'back',
+          kind: UiKindDto.button,
+          label: '‹ Harbours',
+          children: [],
+          facts: [],
+          columns: [],
+          rows: [],
+          options: [],
+          cells: [],
+          hints: [UiHintDto(name: 'nav', value: 'back')],
+          pickRows: [],
+        ),
+      ],
+    );
+    await tester.tap(chip('list'));
+    await settle(tester);
+    await tester.binding.handlePopRoute();
+    await settle(tester);
+    expect(api.uiActions.map((a) => a.node), ['back']);
+    expect(find.byKey(const Key('shortSheet')), findsOneWidget);
+  });
+
   eachVariant('an alarm closes a panel opened from a button', (
     tester,
     v,

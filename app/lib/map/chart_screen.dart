@@ -407,6 +407,10 @@ class _ChartScreenState extends State<ChartScreen> {
         : RecordingState.recording;
   }
 
+  /// Running while "Press again to leave" is up: the next Back leaves.
+  Timer? _leaveAsked;
+  static const _leaveAgainFor = Duration(seconds: 3);
+
   /// The smoothed speed and course the engine shows. Null until the engine
   /// has said: the strip and the boat then use the raw fix.
   MotionDto? _shown;
@@ -777,6 +781,8 @@ class _ChartScreenState extends State<ChartScreen> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    // Another page over the chart: the next Back there starts over.
+    if (ModalRoute.of(context)?.isCurrent == false) _leaveAsked?.cancel();
     // Also when a page or sheet over the chart closes.
     ModalRoute.of(context);
     _sayColoursSoon();
@@ -1526,6 +1532,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _viewTimer?.cancel();
     _sub?.cancel();
     _lifecycle?.dispose();
+    _leaveAsked?.cancel();
     _openedSub?.cancel();
     _tides.dispose();
     for (final f in _placeFields) {
@@ -3177,6 +3184,7 @@ class _ChartScreenState extends State<ChartScreen> {
       widget.mob.placingId != null;
 
   void _onChartDown(PointerDownEvent e) {
+    _leaveAsked?.cancel();
     _downKind = e.kind;
     _downClosedMenu = _placeMenu?.sheet == false;
   }
@@ -4057,7 +4065,12 @@ class _ChartScreenState extends State<ChartScreen> {
   /// * while a download needs the service, go to the background so it
   ///   goes on;
   /// * otherwise leave the app.
+  ///
+  /// The last three leave the chart: they need a second Back while the
+  /// message about it is up.
   void _onBack() {
+    final again = _leaveAsked?.isActive ?? false;
+    _leaveAsked?.cancel();
     if (_placeMenu != null) {
       _closePlaceMenu();
     } else if (_cm93Sheet case final sheet?) {
@@ -4092,7 +4105,17 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     } else if (_shownBarUp) {
       _clearShown();
-    } else if (widget.watch.armed) {
+    } else if (!again) {
+      _say('Press again to leave', duration: _leaveAgainFor);
+      _leaveAsked = Timer(_leaveAgainFor, () {});
+    } else {
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      _leave();
+    }
+  }
+
+  void _leave() {
+    if (widget.watch.armed) {
       widget.watch.moveToBackground();
     } else if (widget.downloads?.moveToBack case final toBack?) {
       // If the move fails, leave as before rather than do nothing.
