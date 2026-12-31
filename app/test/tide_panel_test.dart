@@ -1436,11 +1436,10 @@ void main() {
     for (final size in [UiSize.comfortable, UiSize.compact]) {
       for (final linux in [false, true]) {
         final name = '${size.name}${linux ? '_linux' : ''}';
-        testWidgets('tide_opens_and_scrubs_$name', (tester) async {
+        testWidgets('tide_opens_over_the_chart_$name', (tester) async {
           if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
           try {
             api.tidePredictionResult = prediction();
-            final noon = DateTime.utc(2026, 12, 21).millisecondsSinceEpoch;
             api.tideNowResult = nowDto();
             await pumpApp(
               tester,
@@ -1461,7 +1460,7 @@ void main() {
             expect(mob, findsOneWidget);
             expect(mob.hitTestable(), findsOneWidget);
 
-            final curve = find.byKey(const Key('tideScrub'));
+            final curve = find.byKey(const Key('tideGraph'));
             // At half it is below the fold: the list scrolls to it.
             await tester.scrollUntilVisible(
               curve,
@@ -1472,45 +1471,22 @@ void main() {
             );
             await tester.ensureVisible(curve);
             await tester.pumpAndSettle();
+            // A sideways drag on the curve moves neither panel nor chart,
+            // and asks for no other time.
             final centre = map.camera.center;
             final rect = tester.getRect(curve);
             api.tideNowQueries.clear();
-            final g = await tester.startGesture(
-              Offset(rect.left + rect.width * 0.4, rect.center.dy),
+            await tester.dragFrom(
+              Offset(rect.left + rect.width * 0.3, rect.center.dy),
+              Offset(rect.width * 0.5, 0),
             );
-            await g.moveBy(Offset(rect.width * 0.2, 0));
-            await g.moveBy(Offset(rect.width * 0.2, -30));
-            await tester.pump();
-            final late = api.tideNowQueries.last.$2;
-            await g.moveBy(Offset(-rect.width * 0.5, 0));
-            await g.up();
             await tester.pumpAndSettle();
-            expect(api.tideNowQueries.last.$2, lessThan(late));
-            expect(late, greaterThan(noon - 86400000));
             expect(tester.getRect(chartPanel), half);
+            expect(tester.getRect(curve), rect);
             expect(map.camera.center, centre);
-            expect(find.textContaining(', not now'), findsWidgets);
-            // The chart's own time is not touched.
-            expect(api.chartTimeMs, isNull);
-
-            final back = find.byKey(const Key('tideScrubBack'));
-            await tester.scrollUntilVisible(
-              back,
-              60,
-              scrollable: find
-                  .descendant(of: chartPanel, matching: find.byType(Scrollable))
-                  .first,
-            );
-            await tester.ensureVisible(back);
-            await tester.pumpAndSettle();
-            expect(
-              tester.getSize(back).height,
-              greaterThanOrEqualTo(size == UiSize.compact ? 40 : 48),
-            );
-            await tester.tap(back);
-            await tester.pumpAndSettle();
-            expect(back, findsNothing);
+            expect(api.tideNowQueries, isEmpty);
             expect(find.textContaining(', not now'), findsNothing);
+            expect(api.chartTimeMs, isNull);
 
             await tester.dragFrom(
               Offset(200, half.top - 120),

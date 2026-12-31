@@ -300,8 +300,7 @@ class TidePanel extends StatefulWidget {
   /// beside the chart, whose own button stays in view.
   final bool mobInHeader;
 
-  /// In the panel over the live chart: the header drags it, and a drag along
-  /// the curve moves the time of this panel only.
+  /// In the panel over the live chart: the header drags it.
   final bool inChartPanel;
 
   /// The clock; tests set it. UTC.
@@ -360,35 +359,7 @@ class _TidePanelState extends State<TidePanel> {
     return off.inMilliseconds;
   }
 
-  /// The time dragged to on the curve; null to follow the time bar. It is
-  /// this panel's only: nothing on the chart moves with it.
-  int? _scrub;
-
-  /// Where the curve's time axis starts, as last painted.
-  double _plotLeft = 0;
-
-  int? get _chosen => _scrub ?? widget.at?.value;
-
-  void _barMoved() {
-    _scrub = null;
-    _chosenChanged();
-  }
-
-  void _scrubTo(double x, double width) {
-    if (_toMs <= _fromMs || width <= _plotLeft) return;
-    final part = ((x - _plotLeft) / (width - _plotLeft)).clamp(0.0, 1.0);
-    // Never onto the next day: the curve shown stays.
-    _scrub = math.min(_fromMs + (part * (_toMs - _fromMs)).round(), _toMs - 1);
-    _chosenChanged();
-  }
-
-  /// The day changes by hand: the dragged time is not on it.
-  void _dropScrub() {
-    if (_scrub == null) return;
-    _scrub = null;
-    if (_chosen == null) _backAtNowMs = _nowUtc().millisecondsSinceEpoch;
-    _loadNow();
-  }
+  int? get _chosen => widget.at?.value;
 
   /// The time the panel is about.
   DateTime _target() => switch (_chosen) {
@@ -401,7 +372,7 @@ class _TidePanelState extends State<TidePanel> {
     super.initState();
     _setDay(_target());
     widget.prefs.addListener(_prefsChanged);
-    widget.at?.addListener(_barMoved);
+    widget.at?.addListener(_chosenChanged);
     _load();
     _loadNow();
     _minute = Timer.periodic(tideNowEvery, (_) => _tick());
@@ -417,14 +388,13 @@ class _TidePanelState extends State<TidePanel> {
       widget.prefs.addListener(_prefsChanged);
     }
     if (old.at != widget.at) {
-      old.at?.removeListener(_barMoved);
-      widget.at?.addListener(_barMoved);
-      _barMoved();
+      old.at?.removeListener(_chosenChanged);
+      widget.at?.addListener(_chosenChanged);
+      _chosenChanged();
     }
     if (old.stationId != widget.stationId || old.api != widget.api) {
       // Nothing of the old station stays, and its late replies are dropped.
       _station++;
-      _scrub = null;
       _now = null;
       _nowFor = null;
       _nowFailed = false;
@@ -442,7 +412,7 @@ class _TidePanelState extends State<TidePanel> {
     _minute?.cancel();
     _lifecycle.dispose();
     widget.prefs.removeListener(_prefsChanged);
-    widget.at?.removeListener(_barMoved);
+    widget.at?.removeListener(_chosenChanged);
     _request++;
     super.dispose();
   }
@@ -570,12 +540,10 @@ class _TidePanelState extends State<TidePanel> {
     _m = next.month;
     _d = next.day;
     _followToday = false;
-    _dropScrub();
     _load();
   }
 
   void _today() {
-    _dropScrub();
     _followToday = true;
     _setDay(_nowUtc());
     _load();
@@ -958,7 +926,7 @@ class _TidePanelState extends State<TidePanel> {
       }
 
       final chosen = _chosen;
-      final graph = SizedBox(
+      return SizedBox(
         key: const Key('tideGraph'),
         height: height,
         width: double.infinity,
@@ -988,23 +956,9 @@ class _TidePanelState extends State<TidePanel> {
             eventValues: [for (final e in p.events) e.value],
             zeroLine: isCurrent,
             colors: colors,
-            onPlotLeft: (left) => _plotLeft = left,
             axisColor: theme.colorScheme.onSurface,
             offsetMsAt: offsetAt,
           ),
-        ),
-      );
-      if (!widget.inChartPanel) return graph;
-      // Sideways only: up and down still scrolls the list.
-      return LayoutBuilder(
-        builder: (context, box) => GestureDetector(
-          key: const Key('tideScrub'),
-          behavior: HitTestBehavior.opaque,
-          onHorizontalDragStart: (d) =>
-              _scrubTo(d.localPosition.dx, box.maxWidth),
-          onHorizontalDragUpdate: (d) =>
-              _scrubTo(d.localPosition.dx, box.maxWidth),
-          child: graph,
         ),
       );
     }
@@ -1152,15 +1106,7 @@ class _TidePanelState extends State<TidePanel> {
 
     final value = <Widget>[
       if (away != null && big) Text(away, style: small),
-      // One child in the chart panel: a line more or less above the curve
-      // must not rebuild it under the finger.
-      if (widget.inChartPanel)
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: nowBlock(),
-        )
-      else
-        ...nowBlock(),
+      ...nowBlock(),
       if (zoneUnknown)
         Text('Station time zone unknown: times are UTC', style: strong),
     ];
@@ -1381,7 +1327,6 @@ class TideGraphPainter extends CustomPainter {
     this.scaleUnit = '',
     this.ringColor,
     this.fontFamily,
-    this.onPlotLeft,
   });
 
   final Int64List timesMs;
@@ -1415,9 +1360,6 @@ class TideGraphPainter extends CustomPainter {
 
   /// The theme's font, for the words on the curve.
   final String? fontFamily;
-
-  /// Told where the time axis starts, for a drag along it.
-  final ValueChanged<double>? onPlotLeft;
 
   Color get gridColor => axisColor.withValues(alpha: 0.3);
 
@@ -1521,7 +1463,6 @@ class TideGraphPainter extends CustomPainter {
       left = math.max(left, tp.width + 6 * unit);
     }
     left = math.min(left, size.width / 3);
-    onPlotLeft?.call(left);
 
     double x(int ms) =>
         left + (ms - fromMs) / (toMs - fromMs) * (size.width - left);
