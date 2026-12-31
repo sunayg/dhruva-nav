@@ -35,12 +35,14 @@ UiNodeDto _node(
   String? label,
   GeoBoxDto? area,
   List<UiHintDto> hints = const [],
+  String? off,
 }) => UiNodeDto(
   id: id,
   kind: kind,
   children: children,
   label: label,
   area: area,
+  off: off,
   facts: const [],
   columns: const [],
   rows: const [],
@@ -233,35 +235,35 @@ void main() {
       );
     });
 
+    final bar = find.byKey(const Key('timeBar'));
+    final fields = find.byType(FieldLayers);
+
+    void showFields() {
+      api.pluginNowMs = DateTime.utc(2026, 12, 29, 14).millisecondsSinceEpoch;
+      api.fieldLayerList = [
+        FieldLayerDto(
+          id: 'f',
+          plugin: _plugin,
+          quantity: FieldQuantityDto.wind,
+          source: 'Made up',
+          runMs: api.pluginNowMs,
+          validTimes: Int64List.fromList([
+            api.pluginNowMs,
+            api.pluginNowMs + 3600000,
+          ]),
+          on_: true,
+          look: FieldLookDto.barbs,
+          looks: const [FieldLookDto.barbs],
+          wash: true,
+          marks: false,
+          inRangeAtChartTime: true,
+          stopped: false,
+          generation: 1,
+        ),
+      ];
+    }
+
     group('the time bar steps aside (A5)', () {
-      final bar = find.byKey(const Key('timeBar'));
-      final fields = find.byType(FieldLayers);
-
-      void showFields() {
-        api.pluginNowMs = DateTime.utc(2026, 12, 29, 14).millisecondsSinceEpoch;
-        api.fieldLayerList = [
-          FieldLayerDto(
-            id: 'f',
-            plugin: _plugin,
-            quantity: FieldQuantityDto.wind,
-            source: 'Made up',
-            runMs: api.pluginNowMs,
-            validTimes: Int64List.fromList([
-              api.pluginNowMs,
-              api.pluginNowMs + 3600000,
-            ]),
-            on_: true,
-            look: FieldLookDto.barbs,
-            looks: const [FieldLookDto.barbs],
-            wash: true,
-            marks: false,
-            inRangeAtChartTime: true,
-            stopped: false,
-            generation: 1,
-          ),
-        ];
-      }
-
       for (final v in variants.where((v) => v.mode == ColourModeDto.day)) {
         testWidgets('with the fields, and both come back [${v.name}]', (
           tester,
@@ -386,6 +388,212 @@ void main() {
         expect(sheet, findsOneWidget);
         expect(bar, findsOneWidget);
         expect(fields, findsNothing);
+      });
+    });
+
+    group('the area item goes from the open panel (#350)', () {
+      final short = find.byKey(const Key('shortSheet'));
+      final side = find.byKey(const Key('pluginSidePanel'));
+      final other = find.byKey(const Key('chartButton_org.example.other_b'));
+      const wide = Size(1400, 800);
+
+      // What a forecast list is to the app: a panel with no area item.
+      final list = _node(
+        'root',
+        UiKindDto.column,
+        children: [_node('list', UiKindDto.button, label: 'Forecast')],
+      );
+
+      Future<void> changed(
+        WidgetTester tester, {
+        String plugin = _plugin,
+        String panel = 'main',
+        PluginEventKind kind = PluginEventKind.panelChanged,
+      }) async {
+        api.emitPluginEvent(
+          PluginEventDto(
+            kind: kind,
+            plugin: plugin,
+            panel: panel,
+            extensions: const [],
+            names: const [],
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> forecastArrives(WidgetTester tester) async {
+        showFields();
+        await changed(tester, kind: PluginEventKind.fieldsChanged);
+        expect(fields, findsNothing, reason: 'the area still hides them');
+        api.panels[(_plugin, 'main')] = list;
+        await changed(tester);
+      }
+
+      for (final v in variants.where((v) => v.mode == ColourModeDto.day)) {
+        for (final (where, size) in [('phone', phone), ('wide', wide)]) {
+          testWidgets('the fields show, the panel stays: $where [${v.name}]', (
+            tester,
+          ) async {
+            if (v.linux) {
+              debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            }
+            try {
+              final map = await open(
+                tester,
+                size: size,
+                ui: v.density == UiDensity.compact
+                    ? UiSize.compact
+                    : UiSize.comfortable,
+              );
+              expect(bar, findsNothing);
+              final centre = map.camera.center;
+              final zoom = map.camera.zoom;
+              api.openPanelCalls.clear();
+
+              await forecastArrives(tester);
+
+              expect(fields, findsOneWidget);
+              expect(bar, findsOneWidget);
+              expect(frame, findsNothing);
+              expect(sheet, findsNothing);
+              final panel = size == wide ? side : short;
+              expect(panel, findsOneWidget);
+              expect(
+                find.descendant(
+                  of: panel,
+                  matching: find.byKey(const Key('panelNode_list')),
+                ),
+                findsOneWidget,
+              );
+              expect(map.camera.center, centre);
+              expect(map.camera.zoom, zoom);
+              expect(api.openPanelCalls, isNot(contains(null)));
+              await tester.tap(
+                find.descendant(
+                  of: panel,
+                  matching: find.byKey(const Key('pluginPanelClose')),
+                ),
+              );
+              await tester.pumpAndSettle();
+              expect(panel, findsNothing);
+              expect(fields, findsOneWidget);
+              expect(api.openPanelCalls.last, isNull);
+              expect(tester.takeException(), isNull);
+            } finally {
+              debugDefaultTargetPlatformOverride = null;
+            }
+          });
+        }
+      }
+
+      // No fields here: with them a phone has no room for the button.
+      for (final (where, size) in [('phone', phone), ('wide', wide)]) {
+        testWidgets('the chart buttons come back: $where', (tester) async {
+          api.chartButtonList = [
+            const ChartButtonDto(
+              plugin: 'org.example.other',
+              id: 'b',
+              label: [
+                UiCellDto(kind: UiCellKind.text, text: 'Other', fieldIds: []),
+              ],
+              level: PluginLevelDto.info,
+              outsideOnly: false,
+            ),
+          ];
+          await open(tester, size: size);
+          expect(other, findsNothing);
+          api.panels[(_plugin, 'main')] = list;
+          await changed(tester);
+          // Beside the chart they are back at once; under the short sheet
+          // they make way until it is closed.
+          expect(other, size == wide ? findsOneWidget : findsNothing);
+          await tester.tap(find.byKey(const Key('pluginPanelClose')));
+          await tester.pumpAndSettle();
+          expect(short, findsNothing);
+          expect(side, findsNothing);
+          expect(other, findsOneWidget);
+        });
+      }
+
+      testWidgets('Back closes the sheet that stayed', (tester) async {
+        await open(tester);
+        await forecastArrives(tester);
+        expect(short, findsOneWidget);
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(short, findsNothing);
+      });
+
+      testWidgets('after a host restart too', (tester) async {
+        showFields();
+        await open(tester);
+        api.panels[(_plugin, 'main')] = list;
+        await changed(tester, kind: PluginEventKind.hostRestarted);
+        expect(sheet, findsNothing);
+        expect(short, findsOneWidget);
+        expect(fields, findsOneWidget);
+      });
+
+      for (final (name, tree) in [
+        (
+          'greyed out',
+          _node(
+            'root',
+            UiKindDto.column,
+            children: [
+              _node(
+                'area',
+                UiKindDto.area,
+                off: 'Downloading',
+                hints: const [UiHintDto(name: 'area', value: 'view')],
+              ),
+            ],
+          ),
+        ),
+        (
+          'under a greyed out parent',
+          _node(
+            'root',
+            UiKindDto.column,
+            off: 'Downloading',
+            children: [
+              _node(
+                'area',
+                UiKindDto.area,
+                hints: const [UiHintDto(name: 'area', value: 'view')],
+              ),
+            ],
+          ),
+        ),
+        ('no tree', null),
+      ]) {
+        testWidgets('the area stays: $name', (tester) async {
+          showFields();
+          await open(tester);
+          if (tree == null) {
+            api.panels.remove((_plugin, 'main'));
+          } else {
+            api.panels[(_plugin, 'main')] = tree;
+          }
+          await changed(tester);
+          expect(sheet, findsOneWidget);
+          expect(frame, findsOneWidget);
+          expect(fields, findsNothing);
+          expect(short, findsNothing);
+        });
+      }
+
+      testWidgets('another panel or plugin changes nothing', (tester) async {
+        showFields();
+        await open(tester);
+        api.panels[(_plugin, 'main')] = list;
+        await changed(tester, panel: 'other');
+        await changed(tester, plugin: 'org.example.other');
+        expect(sheet, findsOneWidget);
+        expect(frame, findsOneWidget);
+        expect(fields, findsNothing);
+        expect(short, findsNothing);
       });
     });
 

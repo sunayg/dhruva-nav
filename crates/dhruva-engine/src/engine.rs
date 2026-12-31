@@ -10389,6 +10389,8 @@ struct EngineCharts {
     inner: Weak<Inner>,
     snap: Mutex<Option<Arc<ChartSnap>>>,
     seq: AtomicU64,
+    /// See `ChartData::load_failures`.
+    failures: AtomicU64,
 }
 
 /// What a catalog holds that `chart-query` reads, listed once for a
@@ -10407,6 +10409,7 @@ impl EngineCharts {
             inner,
             snap: Mutex::new(None),
             seq: AtomicU64::new(0),
+            failures: AtomicU64::new(0),
         }
     }
 
@@ -10473,6 +10476,7 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
                 src.as_vector().map(|e| e.prepared())
             }));
             let Ok(Some(Ok(cell))) = got else {
+                self.failures.fetch_add(1, Ordering::Relaxed);
                 continue;
             };
             out.push(crate::plugins::chart_query::CellRef {
@@ -10492,7 +10496,15 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
             let Some(set) = set.as_cm93() else { continue };
             let got =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| set.finest_cells_for(id)));
-            let Ok(got) = got else { continue };
+            let Ok(got) = got else {
+                self.failures.fetch_add(1, Ordering::Relaxed);
+                continue;
+            };
+            // A bad cell is remembered, and left out until a new catalog.
+            // With that list full it may be skipped now and read later.
+            if set.bad_cells() >= dhruva_charts::cm93::MAX_BAD_CELLS {
+                self.failures.fetch_add(1, Ordering::Relaxed);
+            }
             for (level, path, cell) in got.cells {
                 out.push(crate::plugins::chart_query::CellRef {
                     name: path.display().to_string(),
@@ -10516,6 +10528,10 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
             }
         }
         out
+    }
+
+    fn load_failures(&self) -> u64 {
+        self.failures.load(Ordering::Relaxed)
     }
 
     fn base_land(&self, b: &dhruva_core::Bounds) -> Vec<Vec<Vec<LatLon>>> {

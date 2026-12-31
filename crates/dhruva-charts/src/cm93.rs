@@ -35,7 +35,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 /// Cell files read for one tile.
 const MAX_FILES_PER_TILE: usize = 64;
 /// Bad cells remembered by name.
-const MAX_BAD_CELLS: usize = 1024;
+pub const MAX_BAD_CELLS: usize = 1024;
 /// File-exists answers remembered.
 const MAX_NAME_ANSWERS: usize = 4096;
 /// Data-area outlines remembered.
