@@ -1523,7 +1523,9 @@ class _ChartScreenState extends State<ChartScreen> {
         (_areaEdit != null ||
             _placePick != null ||
             _shownBarUp ||
-            (_edit != null && !_editAtSide && !(wide && !_sidebarTooNarrow)));
+            (_edit != null &&
+                !isOnItsSide(context) &&
+                !(wide && !_sidebarTooNarrow)));
     final below = _timeBarHeight + (barUp ? _barsHeight : 0.0);
     final maxHeight = math.max(
       page.height - below - sizes.gap,
@@ -6278,7 +6280,7 @@ class _ChartScreenState extends State<ChartScreen> {
                               // On a wide window the bar is in the sidebar
                               // instead, on a phone on its side down the left.
                               if (_edit != null &&
-                                  !_editAtSide &&
+                                  !isOnItsSide(context) &&
                                   !(wide && !_sidebarTooNarrow))
                                 _editBar(sidebar: false),
                             ],
@@ -6311,14 +6313,6 @@ class _ChartScreenState extends State<ChartScreen> {
       isWide(context) ||
       _activeRoute != null ||
       _follow != null;
-
-  /// A phone on its side draws with the edit bar down the left.
-  bool get _editAtSide {
-    final size = MediaQuery.sizeOf(context);
-    return !isWide(context) &&
-        size.width > size.height &&
-        isShortScreen(context);
-  }
 
   /// The route edit bar: under the chart, or (wide) in the sidebar.
   Widget _editBar({required bool sidebar, bool atSide = false}) =>
@@ -6359,7 +6353,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _sidebarOpen = false;
       // The column is outside the page, so its sheets and messages never
       // cover it. (The page keeps its state: see [_scaffoldKey].)
-      final atSide = _edit != null && !_placing && _editAtSide;
+      final atSide = _edit != null && !_placing && isOnItsSide(context);
       return Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

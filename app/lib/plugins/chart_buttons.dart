@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /// The buttons plugins put on the chart, bottom left, two rows with the rest
-/// under "More" (warnings never go there), and the colour scale over them while colours are
-/// drawn. On a low chart the scale and all but warnings are behind one small
-/// button. A plugin gives words and values; the look is Dhruva's.
+/// under "More" (warnings never go there), and the colour scale over them
+/// while colours are drawn. On a low chart the scale and all but warnings are
+/// behind one small button. A plugin gives words and values; the look is
+/// Dhruva's.
 library;
 
 import 'dart:math' as math;
