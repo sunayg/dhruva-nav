@@ -175,6 +175,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   /// The pinned item, and how tall it was when last laid out.
   String? _pinId;
   double? _pinHeight;
+  String? _pinWords;
 
   /// The room the list and the pinned item share.
   double _room = 0;
@@ -801,8 +802,12 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     final pin = items
         .where((i) => i.node != null && hasHint(i.node!, 'pin', 'bottom'))
         .firstOrNull;
-    if (pin?.node?.id != _pinId) {
+    // Other words can take another height. Out of its place and out of view it
+    // would not be laid out, so it gets its place back to be measured.
+    final words = pin == null ? null : _wordsOf(pin);
+    if (pin?.node?.id != _pinId || words != _pinWords) {
       _pinId = pin?.node?.id;
+      _pinWords = words;
       _pinHeight = null;
     }
     Widget item(PanelItem item) {
@@ -866,6 +871,18 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       },
     );
   }
+
+  /// All that can change how tall [item] is.
+  String _wordsOf(PanelItem item) => [
+    item.off,
+    for (final n in _withChildren(item.node)) ...[
+      n.id,
+      n.kind,
+      n.label,
+      n.text,
+      n.off,
+    ],
+  ].join('\n');
 
   void _pinMeasured(double height) {
     if (height == _pinHeight) return;

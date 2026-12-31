@@ -364,6 +364,17 @@ void main() {
     expect(offset(tester), 0);
   });
 
+  testWidgets('it gets its place back once it is small enough', (tester) async {
+    const v = Variant(UiDensity.comfortable, false, ColourModeDto.day);
+    api.panels[(_id, 'list')] = foot(5, above: 30);
+    await pumpPage(tester, v, view());
+    await tester.pumpAndSettle();
+    expect(find.text('Go').hitTestable(), findsNothing);
+    await change(tester, foot(0, above: 30));
+    expect(find.text('Go').hitTestable(), findsOneWidget);
+    expect(offset(tester), 0);
+  });
+
   testWidgets('one too large from the start leaves the page at its top', (
     tester,
   ) async {
