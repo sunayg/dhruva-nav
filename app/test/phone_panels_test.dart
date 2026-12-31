@@ -1252,6 +1252,172 @@ void main() {
       }
     }
 
+    UiNodeDto form() => _node(
+      'root',
+      UiKindDto.column,
+      children: [
+        for (var i = 0; i < 12; i++)
+          _node('l$i', UiKindDto.text, text: 'Line $i'),
+        _node('to', UiKindDto.position, label: 'To'),
+        _node('t', UiKindDto.text, text: 'Under'),
+        _node('name', UiKindDto.textField, label: 'Name'),
+        for (var i = 12; i < 30; i++)
+          _node('l$i', UiKindDto.text, text: 'Line $i'),
+      ],
+    );
+
+    final to_ = find.byKey(const Key('panelPosition_to'));
+    final pickBar = find.byKey(const Key('placePickBar'));
+
+    Finder inPanel(Type t) => find.descendant(
+      of: _pluginView,
+      matching: find.byType(t, skipOffstage: false),
+      skipOffstage: false,
+    );
+
+    double scrolled(WidgetTester tester) => tester
+        .state<ScrollableState>(inPanel(Scrollable).first)
+        .position
+        .pixels;
+
+    Future<void> tapChart(WidgetTester tester) async {
+      final chart = tester.getRect(find.byType(FlutterMap));
+      await tester.tapAt(chart.topLeft + const Offset(60, 120));
+      await tester.pump(const Duration(milliseconds: 400));
+      await settle(tester);
+    }
+
+    for (final cancel in [false, true]) {
+      testWidgets('pick_keeps_the_page_${cancel ? 'cancel_' : ''}$n', (
+        tester,
+      ) async {
+        await plugins();
+        api.panels[(_plugin, 'main')] = form();
+        await start(tester, size);
+        await openPlugin(tester);
+        await to(tester, PanelHeight.full);
+        await tester.ensureVisible(to_);
+        await settle(tester);
+        final at = scrolled(tester);
+        expect(at, greaterThan(0));
+        final high = tester.getRect(_panel);
+        final state = tester.state(find.byType(PluginPanelView));
+        await tester.tap(to_);
+        await settle(tester);
+        expect(pickBar, findsOneWidget);
+        expect(panel(tester).height, PanelHeight.low);
+        expect(api.openPanelCalls, [_plugin]);
+        if (cancel) {
+          await tester.tap(
+            find.descendant(of: pickBar, matching: find.text('Cancel')),
+          );
+          await settle(tester);
+        } else {
+          await tapChart(tester);
+        }
+        expect(pickBar, findsNothing);
+        expect(tester.getRect(_panel), high);
+        expect(tester.state(find.byType(PluginPanelView)), same(state));
+        expect(scrolled(tester), at);
+        expect(api.uiActions.length, cancel ? 0 : 1);
+        await tester.pump(const Duration(seconds: 1));
+      });
+    }
+
+    testWidgets('chart_row_pick_$n', (tester) async {
+      await plugins();
+      await start(tester, size);
+      await openPlugin(tester);
+      api.panelPick = const PanelPickDto(
+        plugin: _plugin,
+        panel: 'main',
+        node: 'list',
+        row: 'b',
+      );
+      for (final h in PanelHeight.values) {
+        await to(tester, h);
+        final before = tester.getRect(_panel);
+        api.uiActions.clear();
+        // Full leaves no chart to aim at: the chart's own tap.
+        tester.widget<FlutterMap>(find.byType(FlutterMap)).options.onTap!(
+          const TapPosition(Offset.zero, Offset.zero),
+          const LatLng(18.92, 72.83),
+        );
+        await settle(tester);
+        expect(api.uiActions.single.action.kind, UiActionKind.pickRow);
+        expect(panel(tester).height, h);
+        expect(tester.getRect(_panel), before);
+      }
+    });
+
+    for (final how in ['stopped', 'switched off']) {
+      testWidgets('${how.replaceAll(' ', '_')}_while_picking_$n', (
+        tester,
+      ) async {
+        await plugins();
+        api.panels[(_plugin, 'main')] = form();
+        await start(tester, size);
+        await openPlugin(tester);
+        await tester.scrollUntilVisible(
+          to_,
+          100,
+          scrollable: inPanel(Scrollable).first,
+        );
+        await settle(tester);
+        await tester.tap(to_);
+        await settle(tester);
+        expect(pickBar, findsOneWidget);
+        if (how == 'stopped') {
+          api.pluginPanelList = [
+            _info(
+              _plugin,
+              stopped: const PluginStoppedDto(
+                state: PluginStateDto.stopped,
+                lowStorage: false,
+              ),
+            ),
+          ];
+        } else {
+          api.pluginPanelList = [_info(_other)];
+          api.panels.remove((_plugin, 'main'));
+        }
+        await send(tester, PluginEventKind.stateChanged);
+        expect(pickBar, findsNothing);
+        expect(api.uiActions, isEmpty);
+        // The chart takes taps again.
+        await hold(tester, tester.getRect(find.byType(FlutterMap)).center / 2);
+        expect(_menu, findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pump(const Duration(seconds: 1));
+      });
+    }
+
+    testWidgets('side_keyboard_$n', (tester) async {
+      await plugins();
+      api.panels[(_plugin, 'main')] = form();
+      await start(tester, size, view: _side);
+      await openPlugin(tester);
+      final field = find.descendant(
+        of: find.byKey(const Key('panelText_name')),
+        matching: find.byType(EditableText),
+      );
+      await tester.scrollUntilVisible(
+        field,
+        100,
+        scrollable: inPanel(Scrollable).first,
+      );
+      await settle(tester);
+      await tester.tap(field);
+      await settle(tester);
+      tester.view.viewInsets = const FakeViewPadding(bottom: 250);
+      await settle(tester);
+      expect(field.hitTestable(), findsOneWidget);
+      final at = tester.getRect(field);
+      expect(at.top, greaterThanOrEqualTo(0));
+      expect(at.bottom, lessThanOrEqualTo(_side.height - 250 + 0.5));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('one_mob_under_a_dialog_$n', (tester) async {
       await plugins();
       await start(tester, size);
