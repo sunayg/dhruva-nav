@@ -1618,7 +1618,11 @@ class _PositionNode extends StatelessWidget {
         ? 'Not set'
         : name.isNotEmpty
         ? name
-        : '${formatLat(at.lat)} ${formatLon(at.lon)}';
+        // Broken only between latitude and longitude: no letter alone.
+        : [
+            formatLat(at.lat),
+            formatLon(at.lon),
+          ].map((half) => half.replaceAll(' ', '\u00a0')).join(' ');
     final open = !enabled || pick == null
         ? null
         : () async {

@@ -630,7 +630,8 @@ void main() {
     );
     await tester.pump(const Duration(milliseconds: 100));
     expect(find.text('Harbour Bay'), findsOneWidget);
-    expect(find.text('18°30.00′ N 072°15.00′ W'), findsOneWidget);
+    // It may break only between the two, never before a letter.
+    expect(find.text('18°30.00′\u00a0N 072°15.00′\u00a0W'), findsOneWidget);
   });
 
   eachVariant('no grey in a plugin panel at Night', (tester, v) async {
