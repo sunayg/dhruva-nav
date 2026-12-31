@@ -215,12 +215,16 @@ class NumberedDot extends StatelessWidget {
           color: highlighted ? scheme.primary : scheme.surface,
           border: Border.all(color: scheme.primary, width: highlighted ? 4 : 3),
         ),
-        child: Text(
-          '$number',
-          style: TextStyle(
-            fontWeight: FontWeight.w900,
-            fontSize: 16,
-            color: highlighted ? scheme.onPrimary : scheme.onSurface,
+        // The dot keeps its size: large text or a long number fits into it.
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(
+            '$number',
+            style: TextStyle(
+              fontWeight: FontWeight.w900,
+              fontSize: 16,
+              color: highlighted ? scheme.onPrimary : scheme.onSurface,
+            ),
           ),
         ),
       ),

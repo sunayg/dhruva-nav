@@ -144,7 +144,7 @@ class DhruvaApp extends StatefulWidget {
   State<DhruvaApp> createState() => _DhruvaAppState();
 }
 
-class _DhruvaAppState extends State<DhruvaApp> {
+class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
   /// Which colours to show. Made after the watches, so its first question
   /// knows of a restored alarm.
   late final ColoursController _colours;
@@ -162,6 +162,20 @@ class _DhruvaAppState extends State<DhruvaApp> {
 
   /// The chart's safety strips, drawn above a full page too (#124).
   final _chartStrips = ChartStripsLink();
+
+  /// The MOB screen's own Navigator, for its question.
+  final _mobNavKey = GlobalKey<NavigatorState>();
+
+  /// System Back closes the question on the MOB screen. The app's Navigator
+  /// is under that screen and would take it; this is asked first, being
+  /// registered before the app is built.
+  @override
+  Future<bool> didPopRoute() async {
+    final mob = _mobNavKey.currentState;
+    if (mob == null || !mob.canPop()) return false;
+    await mob.maybePop();
+    return true;
+  }
 
   /// Reaches the pages (pop back to the chart to pick a point).
   final _navKey = GlobalKey<NavigatorState>();
@@ -192,6 +206,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _hub = AlarmHub(
       service: widget.alarmService ?? defaultAlarmService(),
       player: widget.alarmPlayer ?? defaultAlarmPlayer(),
@@ -244,6 +259,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _lifecycle.dispose();
     _gpsLink?.dispose();
     HardwareKeyboard.instance.removeHandler(_mob.handleKey);
@@ -517,6 +533,7 @@ class _DhruvaAppState extends State<DhruvaApp> {
                         ),
                         Positioned.fill(
                           child: MobOverlay(
+                            navigatorKey: _mobNavKey,
                             mob: _mob,
                             bearings: _bearingsNotifier,
                             gpsOff: widget.gpsOff,

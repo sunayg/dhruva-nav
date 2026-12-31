@@ -41,6 +41,7 @@ MobStateDto _state({
   List<MobCauseDto> causes = const [],
   bool sounding = false,
   int tick = 1,
+  double distanceNm = 0.42,
 }) {
   final ms = marks ?? [_mark(1)];
   return MobStateDto(
@@ -49,8 +50,8 @@ MobStateDto _state({
     targetId: ms.last.id,
     guidance: ms.last.pos == null
         ? null
-        : const MobGuidanceDto(
-            distanceNm: 0.42,
+        : MobGuidanceDto(
+            distanceNm: distanceNm,
             bearingDeg: 247,
             bearingMagDeg: 251,
             boat: _boat,
@@ -225,6 +226,39 @@ void main() {
       onScreen('02:07'),
       onScreen('072°49.800′ E'),
     ];
+
+    for (final at in [false, true]) {
+      for (final v in _views.where((v) => v.side && v.text == 2)) {
+        check(
+          'words_are_whole_over_the_cue_${v.name}_${at ? 'at_mark' : 'away'}',
+          (tester) async {
+            await app(tester, v);
+            await show(tester, _state(tick: 3, distanceNm: at ? 0 : 0.42));
+            expect(cue, findsOneWidget);
+            expect(
+              tester.getRect(direction).bottom,
+              lessThanOrEqualTo(tester.getRect(cue).top + 0.5),
+            );
+            expect(tester.takeException(), isNull);
+          },
+        );
+      }
+    }
+
+    check('system_back_closes_the_clear_question', (tester) async {
+      await app(tester, _views.first);
+      await show(tester, _state(tick: 3));
+      final g = await tester.startGesture(tester.getCenter(clear));
+      await tester.pump(mobHoldDuration);
+      await g.up();
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(await tester.binding.handlePopRoute(), isTrue);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(screen, findsOneWidget);
+      expect(api.mobCalls, isEmpty);
+    });
 
     for (final v in _views) {
       check('clear_and_chart_are_pinned_${v.name}', (tester) async {

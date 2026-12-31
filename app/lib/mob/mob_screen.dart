@@ -35,6 +35,7 @@ class MobOverlay extends StatefulWidget {
     this.bearings,
     this.onPlaceByHand,
     this.onChart,
+    this.navigatorKey,
     this.gpsOff,
   });
 
@@ -50,6 +51,9 @@ class MobOverlay extends StatefulWidget {
   /// The Chart button: bring the chart into view; [MobWatch.showChart] when
   /// null.
   final VoidCallback? onChart;
+
+  /// For the screen's own Navigator, so system Back can reach it.
+  final GlobalKey<NavigatorState>? navigatorKey;
 
   @override
   State<MobOverlay> createState() => _MobOverlayState();
@@ -94,6 +98,7 @@ class _MobOverlayState extends State<MobOverlay> {
         // Navigator is below this overlay.
         return HeroControllerScope.none(
           child: Navigator(
+            key: widget.navigatorKey,
             onGenerateRoute: (_) => PageRouteBuilder<void>(
               transitionDuration: Duration.zero,
               reverseTransitionDuration: Duration.zero,
@@ -1034,6 +1039,7 @@ class _FitDrawing extends StatelessWidget {
           .scale(sizes.mobFiguresWidth),
       leastDrawingWidth: sizes.mobDrawingFloor * 2,
       gap: sizes.gapLarge,
+      cue: sizes.tapFloor,
       children: [head, picture, words, figures],
     );
   }
@@ -1046,6 +1052,7 @@ class _Fit extends MultiChildRenderObjectWidget {
     required this.figuresWidth,
     required this.leastDrawingWidth,
     required this.gap,
+    required this.cue,
     required super.children,
   });
 
@@ -1055,13 +1062,17 @@ class _Fit extends MultiChildRenderObjectWidget {
   final double leastDrawingWidth;
   final double gap;
 
+  /// The height of the "More below" bar.
+  final double cue;
+
   @override
   _RenderFit createRenderObject(BuildContext context) => _RenderFit()
     ..height = height
     ..beside = beside
     ..figuresWidth = figuresWidth
     ..leastDrawingWidth = leastDrawingWidth
-    ..gap = gap;
+    ..gap = gap
+    ..cue = cue;
 
   @override
   void updateRenderObject(BuildContext context, _RenderFit object) => object
@@ -1070,6 +1081,7 @@ class _Fit extends MultiChildRenderObjectWidget {
     ..figuresWidth = figuresWidth
     ..leastDrawingWidth = leastDrawingWidth
     ..gap = gap
+    ..cue = cue
     ..markNeedsLayout();
 }
 
@@ -1084,6 +1096,7 @@ class _RenderFit extends RenderBox
   double figuresWidth = 0;
   double leastDrawingWidth = 0;
   double gap = 0;
+  double cue = 0;
 
   @override
   void setupParentData(RenderBox child) {
@@ -1110,7 +1123,9 @@ class _RenderFit extends RenderBox
     final left = side ? width - gap - figuresWidth : width;
     final wordsHeight = lay(words, left);
     final figuresHeight = lay(figures, side ? figuresWidth : width);
-    final free = height - top - wordsHeight - (side ? 0 : figuresHeight);
+    // Beside figures that scroll, the words end above the "More below" bar.
+    final bar = side && top + figuresHeight > height ? cue : 0;
+    final free = height - top - wordsHeight - (side ? bar : figuresHeight);
     picture.layout(
       BoxConstraints(
         minWidth: left,
