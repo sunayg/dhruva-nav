@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/wide.dart';
 import '../mob/mob_button.dart';
 import '../theme.dart';
 import '../widgets/side_strips.dart';
@@ -75,11 +76,16 @@ class _AlarmScreen extends StatelessWidget {
     final bg = off ? theme.scaffoldBackgroundColor : red;
     final fg = off ? theme.colorScheme.onSurface : onRed;
     final border = off ? theme.extension<DhruvaColors>()!.mob : onRed;
+    // A large window: the drawing and figures grow and sit in its middle.
+    final large = isLargeWindow(context);
+    final scale = alarmScale(context);
+    final centred = large && watch.sounding;
+    final align = centred ? TextAlign.center : null;
     final buttonBg = night ? const Color(0xFF000000) : const Color(0xFFFFFFFF);
     final buttonFg = night ? const Color(0xFFFF2020) : const Color(0xFFB00000);
     final big = TextStyle(
       color: fg,
-      fontSize: 40,
+      fontSize: 40 * (watch.sounding ? scale : 1),
       fontWeight: FontWeight.w900,
       height: 1.15,
     );
@@ -101,7 +107,7 @@ class _AlarmScreen extends StatelessWidget {
             backgroundColor: buttonBg,
             foregroundColor: buttonFg,
             side: BorderSide(color: buttonFg, width: 3),
-            textStyle: TextStyle(
+            textStyle: theme.textTheme.titleLarge!.copyWith(
               fontSize: height >= 80 ? 32 : 24,
               fontWeight: FontWeight.w900,
             ),
@@ -124,7 +130,7 @@ class _AlarmScreen extends StatelessWidget {
               color: onPressed == null ? fg.withValues(alpha: _dimmed) : fg,
               width: sizes.noteBorder,
             ),
-            textStyle: TextStyle(
+            textStyle: theme.textTheme.titleLarge!.copyWith(
               fontSize: sizes.anchorText,
               fontWeight: FontWeight.w900,
             ),
@@ -170,7 +176,7 @@ class _AlarmScreen extends StatelessWidget {
 
     Widget line(String text, [TextStyle? style]) => Padding(
       padding: EdgeInsets.only(top: sizes.gap),
-      child: Text(text, style: style ?? body),
+      child: Text(text, style: style ?? body, textAlign: align),
     );
 
     final alarm = watch.alarm;
@@ -191,6 +197,7 @@ class _AlarmScreen extends StatelessWidget {
               // Not monitored: nothing else to say.
               : watch.alarmText,
           style: big,
+          textAlign: align,
         ),
         if (detail != null) line(detail),
         // The alarm is latched; say when the engine now reports otherwise.
@@ -224,7 +231,14 @@ class _AlarmScreen extends StatelessWidget {
       for (final (i, err) in [watch.soundError, watch.alarmScreenError].indexed)
         if (err != null)
           _ErrorLine(key: ValueKey((i, err)), text: err, style: strong),
-      if (watch.sounding) _WhereTheBoatIs(watch: watch, fg: fg, bg: bg),
+      if (watch.sounding)
+        _WhereTheBoatIs(
+          watch: watch,
+          fg: fg,
+          bg: bg,
+          large: large,
+          scale: scale,
+        ),
       if (picks && watch.allowedHere) ...[
         if (watch.stoppedConfig != null)
           pick(
@@ -295,28 +309,45 @@ class _AlarmScreen extends StatelessWidget {
                       // On a short screen the lines may run below the fold
                       // (Close among them): the cue says there is more.
                       Expanded(
-                        child: ScrollWithCue(
-                          // The page after Stop starts at its top.
-                          key: ValueKey(off),
-                          // Too short for the bar while it sounds: it
-                          // would lie over the figures. The scroll bar
-                          // still shows there is more.
-                          showCue:
-                              !watch.sounding ||
-                              MediaQuery.sizeOf(context).height >=
-                                  sizes.shortScreen,
-                          background: fg,
-                          foreground: bg,
-                          child: Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: sizes.gapLarge,
-                              vertical: sizes.gapSmall,
-                            ),
-                            child: Column(
+                        child: LayoutBuilder(
+                          builder: (context, area) {
+                            Widget page = Column(
+                              mainAxisAlignment: centred
+                                  ? MainAxisAlignment.center
+                                  : MainAxisAlignment.start,
                               crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: children,
-                            ),
-                          ),
+                            );
+                            page = Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: sizes.gapLarge,
+                                vertical: sizes.gapSmall,
+                              ),
+                              child: page,
+                            );
+                            if (large) {
+                              page = ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  minHeight: area.maxHeight,
+                                ),
+                                child: page,
+                              );
+                            }
+                            return ScrollWithCue(
+                              // The page after Stop starts at its top.
+                              key: ValueKey(off),
+                              // Too short for the bar while it sounds: it
+                              // would lie over the figures. The scroll bar
+                              // still shows there is more.
+                              showCue:
+                                  !watch.sounding ||
+                                  MediaQuery.sizeOf(context).height >=
+                                      sizes.shortScreen,
+                              background: fg,
+                              foreground: bg,
+                              child: page,
+                            );
+                          },
                         ),
                       ),
                       // Stop is pinned: on a short screen it never scrolls
@@ -428,11 +459,17 @@ class _WhereTheBoatIs extends StatelessWidget {
     required this.watch,
     required this.fg,
     required this.bg,
+    required this.large,
+    required this.scale,
   });
 
   final AnchorWatch watch;
   final Color fg;
   final Color bg;
+
+  /// A large window: centred, and grown by [scale].
+  final bool large;
+  final double scale;
 
   static double? _finite(double? v) => v != null && v.isFinite ? v : null;
 
@@ -470,7 +507,7 @@ class _WhereTheBoatIs extends StatelessWidget {
             label,
             style: TextStyle(
               color: fg,
-              fontSize: sizes.instrumentLabel,
+              fontSize: sizes.instrumentLabel * scale,
               fontWeight: FontWeight.w700,
             ),
           ),
@@ -478,7 +515,7 @@ class _WhereTheBoatIs extends StatelessWidget {
             '${m.round()} m',
             style: TextStyle(
               color: fg,
-              fontSize: wide ? sizes.mobNumeral : sizes.mobFigure,
+              fontSize: (wide ? sizes.mobNumeral : sizes.mobFigure) * scale,
               fontWeight: FontWeight.w900,
               height: 1.1,
               fontFeatures: const [FontFeature.tabularFigures()],
@@ -491,7 +528,10 @@ class _WhereTheBoatIs extends StatelessWidget {
 
     final figures = Wrap(
       alignment: wide ? WrapAlignment.start : WrapAlignment.spaceBetween,
-      spacing: sizes.sectionGap,
+      // Clear space between the two in a wide window.
+      spacing: isWide(context)
+          ? sizes.sectionGap * 2 * scale
+          : sizes.sectionGap,
       runSpacing: sizes.gapSmall,
       children: [
         if (distance != null)
@@ -502,18 +542,30 @@ class _WhereTheBoatIs extends StatelessWidget {
 
     Widget? picture;
     if (distance != null || bearing != null) {
-      final side = math.min(
+      var side = math.min(
         sizes.anchorDrawing,
         math.max(sizes.anchorDrawingMin, screen.height * (wide ? 0.35 : 0.2)),
       );
+      if (large) {
+        side = math.max(
+          side,
+          math.min(
+            sizes.anchorDrawing * scale,
+            screen.height * alarmDrawingShare,
+          ),
+        );
+      }
       final words = TextStyle(
         color: fg,
-        fontSize: sizes.anchorText,
+        fontSize: sizes.anchorText * scale,
         fontWeight: FontWeight.w900,
       );
       picture = Column(
         children: [
-          Text('North', style: words.copyWith(fontSize: sizes.anchorSmallText)),
+          Text(
+            'North',
+            style: words.copyWith(fontSize: sizes.anchorSmallText * scale),
+          ),
           Semantics(
             label: 'The boat and the anchor',
             child: SizedBox.square(
@@ -527,9 +579,9 @@ class _WhereTheBoatIs extends StatelessWidget {
                   dimmed: !live,
                   fg: fg,
                   bg: bg,
-                  line: sizes.noteBorder,
-                  dashOn: sizes.dashOn,
-                  dashOff: sizes.dashOff,
+                  line: sizes.noteBorder * scale,
+                  dashOn: sizes.dashOn * scale,
+                  dashOff: sizes.dashOff * scale,
                 ),
               ),
             ),
@@ -549,7 +601,16 @@ class _WhereTheBoatIs extends StatelessWidget {
     return Padding(
       padding: EdgeInsets.only(top: sizes.gapSmall),
       child: picture == null
-          ? figures
+          ? (large ? Center(child: figures) : figures)
+          : large
+          ? Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(child: picture),
+                SizedBox(width: sizes.sectionGap * 3 * scale),
+                Flexible(child: figures),
+              ],
+            )
           : wide
           ? Row(
               children: [

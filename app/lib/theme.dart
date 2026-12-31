@@ -1243,6 +1243,16 @@ abstract final class DhruvaTheme {
 const double mobLargeMinWidth = 700;
 const double mobLargeMinHeight = 600;
 
+/// The alarm and MOB screens' drawing and figures grow with a large window
+/// (see [alarmScale]): they are at their normal size in a window of this
+/// size, and at most this many times it.
+const double alarmScaleWidth = 850;
+const double alarmScaleHeight = 540;
+const double alarmScaleMost = 2.2;
+
+/// The share of the window's height the grown drawing or arrow may take.
+const double alarmDrawingShare = 0.45;
+
 /// Below this screen height every safety strip uses compact type and gaps,
 /// so they all fit with room left for the chart.
 const double shortScreenBelow = 720;
