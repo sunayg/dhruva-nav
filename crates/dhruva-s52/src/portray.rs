@@ -3,11 +3,12 @@
 //! Choosing the S-52 look-up table entry for a feature and turning its
 //! instruction string into drawing instructions.
 
+use crate::colours::DANGER_EDGE;
 use crate::csp::{self, conditional};
-use crate::instruction::{self, Instruction, Parsed, Rotation};
+use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::{DisplayCategory, Library, Lookup, LookupTable, S52Settings};
 use dhruva_core::{Bounds, LatLon, rings_contain};
-use dhruva_s57::{Feature, Geometry, PreparedCell, Prim, depth_contours};
+use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell, Prim, depth_contours};
 use std::borrow::Cow;
 
 /// What conditional symbology procedures need beyond the feature itself:
@@ -60,6 +61,29 @@ impl<'a> CellContext<'a> {
         }
     }
 
+    /// Whether `f` is an obstruction, wreck or rock area of a CM93 cell.
+    /// CM93 cuts its shape out of the depth area round it, so it is always
+    /// shown and always filled: else a gap is left (issue 359).
+    pub(crate) fn is_cm93_danger_area(&self, f: &Feature) -> bool {
+        f.prim == Prim::Area
+            && is_danger(&f.class)
+            && self
+                .cell()
+                .is_some_and(|c| c.cell.source == CellSource::Cm93)
+    }
+
+    /// Whether `f` is a drying flat of a CM93 cell: its `ITDARE`, a depth
+    /// area with `WATLEV` 4 (S-57's own depth areas have no `WATLEV`),
+    /// mostly with no depth at all (issue 362).
+    pub(crate) fn is_cm93_drying_flat(&self, f: &Feature) -> bool {
+        f.class == "DEPARE"
+            && f.prim == Prim::Area
+            && csp::covers_and_uncovers(f)
+            && self
+                .cell()
+                .is_some_and(|c| c.cell.source == CellSource::Cm93)
+    }
+
     /// The cell's features whose bounds intersect `b`, in file order.
     pub fn features_in(&self, b: &Bounds) -> Vec<&'a Feature> {
         match self.source {
@@ -95,6 +119,23 @@ impl<'a> CellContext<'a> {
                 && matches!(&f.geometry, Geometry::Area(rings) if rings_contain(rings, p))
         })
     }
+}
+
+/// The display priority of the depth areas (S-52 "Group 1").
+const DEPTH_AREA_PRIORITY: u8 = 1;
+
+pub(crate) fn is_opaque_fill(i: &Instruction) -> bool {
+    matches!(
+        i,
+        Instruction::AreaFill {
+            transparency: 0,
+            ..
+        }
+    )
+}
+
+pub(crate) fn is_danger(class: &str) -> bool {
+    matches!(class, "WRECKS" | "OBSTRN" | "UWTROC")
 }
 
 fn table_for(prim: Prim) -> LookupTable {
@@ -172,6 +213,30 @@ pub fn select_lookup<'l>(f: &Feature, lib: &'l Library) -> Option<&'l Lookup> {
     best
 }
 
+/// [`select_lookup`], but two CM93 areas take a plain lookup (one with no
+/// conditions): a danger area with none of its own (a rock area) that of an
+/// obstruction, and a drying flat that of a depth area, not the "no depth"
+/// one.
+pub(crate) fn lookup_for<'l>(
+    f: &Feature,
+    lib: &'l Library,
+    ctx: &CellContext,
+) -> Option<&'l Lookup> {
+    let plain = |class: &str| {
+        lib.lookups(class, table_for(Prim::Area))
+            .iter()
+            .find(|l| l.prim == Prim::Area && l.attr_match.is_empty())
+    };
+    if ctx.is_cm93_drying_flat(f) {
+        return plain("DEPARE");
+    }
+    select_lookup(f, lib).or_else(|| {
+        ctx.is_cm93_danger_area(f)
+            .then(|| plain("OBSTRN"))
+            .flatten()
+    })
+}
+
 /// What to draw for a feature, each with its display priority (0..=9).
 /// Nothing for a feature with no lookup or whose category is above
 /// `s.category`, unless a conditional procedure moves it to the base
@@ -184,18 +249,20 @@ pub fn portray(
     s: &S52Settings,
     ctx: &CellContext,
 ) -> Vec<(Instruction, u8)> {
-    match select_lookup(f, lib) {
+    match lookup_for(f, lib, ctx) {
         Some(l) => portray_lookup(f, l, s, ctx),
         None => Vec::new(),
     }
 }
 
-/// Whether a conditional procedure of lookup `l` moves `f` to the
-/// DISPLAYBASE category (ruling R6).
+/// Whether `f` is moved to the DISPLAYBASE category: a CM93 danger area
+/// ([`CellContext::is_cm93_danger_area`]), or one a conditional procedure
+/// of lookup `l` moves there (ruling R6).
 fn promoted(f: &Feature, l: &Lookup, s: &S52Settings, ctx: &CellContext) -> bool {
-    instruction::parse(&l.instruction)
-        .iter()
-        .any(|p| matches!(p, Parsed::Cs(name) if csp::promoted_to_base(name, f, s, ctx)))
+    ctx.is_cm93_danger_area(f)
+        || instruction::parse(&l.instruction)
+            .iter()
+            .any(|p| matches!(p, Parsed::Cs(name) if csp::promoted_to_base(name, f, s, ctx)))
 }
 
 /// S-52 group 1: the area objects that fill the chart's background.
@@ -261,6 +328,27 @@ pub fn portray_lookup(
                 }
             }
             other => add(other, &mut out),
+        }
+    }
+    if ctx.is_cm93_danger_area(f) {
+        // One opaque fill, chosen here, in place of any the lookup or its
+        // procedure gave, just above the depth areas: what lies on the
+        // danger's area stays visible.
+        out.retain(|(i, _)| !is_opaque_fill(i));
+        let fill = Instruction::AreaFill {
+            colour: csp::cm93_danger_fill(f, s, ctx).to_string(),
+            transparency: 0,
+        };
+        out.insert(0, (fill, DEPTH_AREA_PRIORITY));
+        for (i, _) in &mut out {
+            if let Instruction::Line {
+                style: LineKind::Dotted,
+                colour,
+                ..
+            } = i
+            {
+                *colour = DANGER_EDGE.to_string();
+            }
         }
     }
     out

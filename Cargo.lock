@@ -1012,6 +1012,7 @@ dependencies = [
 name = "dhruva-s52"
 version = "1.0.0-dev"
 dependencies = [
+ "dhruva-cm93",
  "dhruva-core",
  "dhruva-s57",
  "fontdue",

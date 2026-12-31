@@ -2001,8 +2001,14 @@ fn a_failed_save_leaves_an_ordinary_waiting_draft() {
     let Rig { dir, engine, .. } = r;
     drop(engine);
     let main = dir.path().join("data").join("dhruva.sqlite");
-    for ext in ["-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{ext}", main.display()));
+    // A thread of the old engine may hold the file a moment longer, and
+    // would write its own pages back over the bad ones as it closes. SQLite
+    // removes the `-wal` when the last one lets go.
+    let wal = std::path::PathBuf::from(format!("{}-wal", main.display()));
+    let give_up = std::time::Instant::now() + WAIT;
+    while wal.exists() {
+        assert!(std::time::Instant::now() < give_up, "still held");
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     std::fs::write(&main, vec![0x5a_u8; 20_000]).unwrap();
     let r = Rig::open_in(dir);

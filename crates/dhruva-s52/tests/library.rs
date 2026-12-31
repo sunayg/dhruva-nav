@@ -11,7 +11,7 @@ fn parses_colour_tables() {
     let lib = Library::builtin();
     // chartsymbols.xml: DAY_BRIGHT DEPDW r="212" g="234" b="238".
     assert_eq!(lib.colour("DEPDW", ColourMode::Day), [212, 234, 238, 255]);
-    assert_eq!(lib.colour_tokens().len(), 63);
+    assert_eq!(lib.colour_tokens().len(), 64); // 63 of S-52, 1 of ours
     assert_eq!(lib.colour_tokens()[0], "NODTA");
     assert!(lib.colour_tokens().iter().any(|t| t == "DEPDW"));
     // Every token resolves in every mode, alpha opaque.
