@@ -6374,6 +6374,7 @@ class _ChartScreenState extends State<ChartScreen> {
               simulating: simulating,
               first: mob,
               besidePanel: _overChart ? _panel.sideWidth : null,
+              covered: widget.strips?.top != null,
               page: page!,
               panel: _panelLayer(),
               placing: _placing,
@@ -7165,6 +7166,7 @@ class _SafetyStrips extends StatefulWidget {
     required this.children,
     this.first = const [],
     this.besidePanel,
+    this.covered = false,
     required this.page,
     required this.panel,
     required this.bottom,
@@ -7183,6 +7185,10 @@ class _SafetyStrips extends StatefulWidget {
   /// wide. The strips are then across what it leaves, over the chart, and the
   /// panel is as high as the window.
   final double? besidePanel;
+
+  /// A full page is over the chart, with the strips in the app's own column:
+  /// this one is not laid out, and its last width says nothing.
+  final bool covered;
 
   /// The page with the chart: takes the room the strips leave.
   final Widget page;
@@ -7263,8 +7269,9 @@ class _SafetyStripsState extends State<_SafetyStrips> {
               );
     final beside = left == null && stripsBeside(context);
     // The column says its own width when it is laid out: until then the last.
-    inset?.value =
-        left ?? (beside && strips.isNotEmpty ? pad.left + _columnWidth : 0);
+    inset?.value = widget.covered
+        ? 0
+        : left ?? (beside && strips.isNotEmpty ? pad.left + _columnWidth : 0);
     // The banner keeps clear of the status bar itself.
     final bannerFirst = simulating && widget.first.isEmpty;
     final stripsPad = strips.isEmpty
