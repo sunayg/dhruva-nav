@@ -38,6 +38,12 @@ const NIGHT_AREAS: [(&str, [u8; 3]); 9] = [
     ("LANDF", [88, 68, 32]), // land features
 ];
 
+/// Dhruva's own token, not in S-52: the dotted edge of a CM93 danger area.
+/// By Day and Dusk it is the S-52 edge colour, `CHBLK`. At Night a grey edge
+/// is faint and often the only sign of the danger, so it takes the colour of
+/// the isolated danger mark, `ISDNG`.
+pub(crate) const DANGER_EDGE: &str = "DNGED";
+
 /// Colour values for the three colour modes, indexed by colour id.
 #[derive(Debug, Clone)]
 pub(crate) struct ColourTables {
@@ -93,6 +99,13 @@ impl ColourTables {
             day_v.push(opaque(rgb));
             dusk_v.push(opaque(dk));
             night_v.push(opaque(night_safe(nt)));
+        }
+        if let (Some(&edge), Some(&mark)) = (index.get("CHBLK"), index.get("ISDNG")) {
+            index.insert(DANGER_EDGE.to_string(), tokens.len());
+            tokens.push(DANGER_EDGE.to_string());
+            day_v.push(day_v[edge]);
+            dusk_v.push(dusk_v[edge]);
+            night_v.push(night_v[mark]);
         }
         Ok(Self {
             tokens,

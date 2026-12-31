@@ -3,8 +3,9 @@
 //! Choosing the S-52 look-up table entry for a feature and turning its
 //! instruction string into drawing instructions.
 
+use crate::colours::DANGER_EDGE;
 use crate::csp::{self, conditional};
-use crate::instruction::{self, Instruction, Parsed, Rotation};
+use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::{DisplayCategory, Library, Lookup, LookupTable, S52Settings};
 use dhruva_core::{Bounds, LatLon, rings_contain};
 use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell, Prim, depth_contours};
@@ -339,6 +340,16 @@ pub fn portray_lookup(
             transparency: 0,
         };
         out.insert(0, (fill, DEPTH_AREA_PRIORITY));
+        for (i, _) in &mut out {
+            if let Instruction::Line {
+                style: LineKind::Dotted,
+                colour,
+                ..
+            } = i
+            {
+                *colour = DANGER_EDGE.to_string();
+            }
+        }
     }
     out
 }

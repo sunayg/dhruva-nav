@@ -7,7 +7,8 @@
 use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px, world_px_to_lonlat};
 use dhruva_s52::{
     CellContext, DisplayCategory, DrawItem, DrawList, Instruction, LOGICAL_PX_PER_MM, Library,
-    PickRequest, S52Settings, VectorRequest, build_draw_list, paint, pick, portray, view_scale,
+    LineKind, PickRequest, S52Settings, VectorRequest, build_draw_list, paint, pick, portray,
+    view_scale,
 };
 use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell, Prim, S57Cell};
 use std::collections::BTreeMap;
@@ -806,4 +807,65 @@ fn an_itdare_as_the_reader_gives_it_is_painted_as_drying() {
     for mode in MODES {
         assert_eq!(painted_middle(&l, mode), lib().colour("DEPIT", mode));
     }
+}
+
+// ---- The dotted edge ----
+
+/// The lines of the danger in `c`: style, width and colour.
+fn edges(c: &PreparedCell) -> Vec<(LineKind, f32, String)> {
+    let ctx = CellContext::new(c);
+    let danger = c
+        .cell
+        .features
+        .iter()
+        .find(|f| f.class != "DEPARE")
+        .unwrap();
+    portray(danger, lib(), &settings(DisplayCategory::Other), &ctx)
+        .into_iter()
+        .filter_map(|(i, _)| match i {
+            Instruction::Line {
+                style,
+                width_units,
+                colour,
+            } => Some((style, width_units, colour)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_dotted_edge_of_a_cm93_danger_area_has_its_own_colour() {
+    let t = home_tile();
+    let cases: [(&str, Attrs, LineKind, &str); 5] = [
+        ("OBSTRN", &[("VALSOU", "0.2")], LineKind::Dotted, "DNGED"),
+        ("OBSTRN", &[("VALSOU", "12")], LineKind::Dotted, "DNGED"),
+        ("OBSTRN", &[("CATOBS", "6")], LineKind::Dotted, "DNGED"),
+        ("WRECKS", &[], LineKind::Dotted, "DNGED"),
+        ("OBSTRN", &[("VALSOU", "25")], LineKind::Dashed, "CHBLK"),
+    ];
+    for (class, attrs, style, colour) in cases {
+        let cm93 = holed(CellSource::Cm93, t, "5", class, attrs);
+        assert_eq!(
+            edges(&cm93),
+            [(style, 2.0, colour.to_string())],
+            "{class} {attrs:?}"
+        );
+        let enc = holed(CellSource::S57, t, "5", class, attrs);
+        assert!(
+            edges(&enc).iter().all(|(_, _, c)| c != "DNGED"),
+            "ENC {class} {attrs:?}"
+        );
+    }
+}
+
+/// The edge changes at Night only, to the colour of the danger mark.
+#[test]
+fn the_danger_edge_stands_out_at_night_only() {
+    let c = |t, m| lib().colour(t, m);
+    for m in [ColourMode::Day, ColourMode::Dusk] {
+        assert_eq!(c("DNGED", m), c("CHBLK", m));
+    }
+    let night = ColourMode::Night;
+    assert_eq!(c("DNGED", night), c("ISDNG", night));
+    assert_ne!(c("DNGED", night), c("CHBLK", night));
 }
