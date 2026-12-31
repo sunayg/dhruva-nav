@@ -5340,6 +5340,27 @@ impl Engine {
             .collect()
     }
 
+    /// The place of each chart under `folder` that has one (see
+    /// [`ChartHere::place`]), in path order. The first look up of a place
+    /// takes a moment: not for the UI thread.
+    pub fn chart_places(&self, folder: &Path) -> Vec<(PathBuf, String)> {
+        let folder = normalise(folder);
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        let mut out: Vec<(PathBuf, String)> = catalog
+            .charts()
+            .into_iter()
+            .filter(|i| i.kind != ChartKind::Basemap && i.path.starts_with(&folder))
+            // The lock is let go between charts: `charts_here` runs on the
+            // UI thread and takes it too.
+            .filter_map(|i| {
+                let place = chart_place(&mut lock(&self.inner.places), i)?;
+                Some((i.path.clone(), place))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
     /// The charts that are drawn and yet seen nowhere in `view`, each with
     /// the folder that covers most of it (which may be its own). Sampled;
     /// empty when it cannot be told cheaply. An older copy of an ENC cell
