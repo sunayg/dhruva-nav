@@ -1637,6 +1637,7 @@ class _ChartScreenState extends State<ChartScreen> {
         _tides.refreshNow();
       case EngineEventKind.plugins:
         _checkPlacePick();
+        if (e.plugin case final event?) _checkAreaItem(event);
         // Layers and panels follow their own events; the Menu's rows follow
         // a plugin starting or stopping.
         final k = e.plugin?.kind;
@@ -4373,6 +4374,40 @@ class _ChartScreenState extends State<ChartScreen> {
       camera.zoom +
           math.log(camera.nonRotatedSize.width / frame.width) / math.ln2,
     );
+  }
+
+  /// The open panel changed: with no area item left in it, the chart is
+  /// given back. A tree not there yet, or a greyed-out item, keeps it.
+  void _checkAreaItem(PluginEventDto e) {
+    final open = _viewArea;
+    if (open == null) return;
+    final changed =
+        e.kind == PluginEventKind.hostRestarted ||
+        (e.kind == PluginEventKind.panelChanged &&
+            e.plugin == open.plugin &&
+            e.panel == open.panel);
+    if (!changed) return;
+    try {
+      final tree = widget.api.pluginPanel(open.plugin, open.panel);
+      if (tree != null && !hasViewArea(tree)) _endViewArea();
+    } catch (e) {
+      debugPrint('Could not read the panel: $e');
+    }
+  }
+
+  /// The area is over but its panel stays open: beside the chart, or in the
+  /// short sheet, which leaves the chart live. The camera stays.
+  void _endViewArea() {
+    final open = _viewArea;
+    if (open == null) return;
+    open.controller.dispose();
+    setState(() {
+      _viewArea = null;
+      if (open.frame != null) {
+        _sheetPlugin = null;
+        _short = (plugin: open.plugin, panel: open.panel);
+      }
+    });
   }
 
   /// An alarm, MOB or another use of the chart closes it.

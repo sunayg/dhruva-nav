@@ -869,3 +869,50 @@ fn the_danger_edge_stands_out_at_night_only() {
     assert_eq!(c("DNGED", night), c("ISDNG", night));
     assert_ne!(c("DNGED", night), c("CHBLK", night));
 }
+
+// ---- The chart's background ----
+
+/// S-52's group 1, the areas that make up the chart's background, are cut
+/// out of each other: one that is hidden leaves a hole that reads as no data
+/// (CM93) or as the world map's sea (ENC). They show at every detail.
+#[test]
+fn background_areas_are_the_same_at_every_detail() {
+    let t = home_tile();
+    let cases: [(&str, Attrs); 7] = [
+        ("DRGARE", &[("DRVAL1", "11"), ("DRVAL2", "11")]),
+        ("DRGARE", &[]),
+        ("DEPARE", &[("DRVAL1", "2"), ("DRVAL2", "5")]),
+        ("LNDARE", &[]),
+        ("UNSARE", &[]),
+        ("PONTON", &[]),
+        ("FLODOC", &[]),
+    ];
+    for source in [CellSource::Cm93, CellSource::S57] {
+        for (class, attrs) in cases {
+            let c = holed(source, t, "20", class, attrs);
+            let standard = list(&c, DisplayCategory::Standard);
+            let want = painted_middle(&standard, ColourMode::Day);
+            for category in ALL_DETAILS {
+                let l = list(&c, category);
+                assert_eq!(
+                    painted_middle(&l, ColourMode::Day),
+                    want,
+                    "{class} {attrs:?} {source:?} {category:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_dredged_channel_has_its_depth_colour_at_least_detail() {
+    let c = holed(
+        CellSource::Cm93,
+        home_tile(),
+        "20",
+        "DRGARE",
+        &[("DRVAL1", "11"), ("DRVAL2", "11")],
+    );
+    let l = list(&c, DisplayCategory::Base);
+    assert_eq!(fills_at(&l, MIDDLE), [colour("DEPDW")]);
+}
