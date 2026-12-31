@@ -183,6 +183,9 @@ pub struct Synth {
     /// Run inside the next `cells_in`, once: something happens in the
     /// middle of a call.
     pub hook: Mutex<Option<Hook>>,
+    /// Cells, by name, that cannot be read just now.
+    pub broken: Mutex<Vec<String>>,
+    failures: AtomicU64,
 }
 
 pub type Hook = Box<dyn FnOnce(&Synth) + Send>;
@@ -197,6 +200,8 @@ impl Synth {
             delay: Duration::ZERO,
             added: Mutex::new(Vec::new()),
             hook: Mutex::new(None),
+            broken: Mutex::new(Vec::new()),
+            failures: AtomicU64::new(0),
         }
     }
 
@@ -227,12 +232,24 @@ impl ChartData for Synth {
             hook(self);
         }
         let added = self.added.lock().unwrap();
+        let broken = self.broken.lock().unwrap();
         self.cells
             .iter()
             .chain(added.iter())
             .filter(|c| c.cell.cell.bounds.intersects(b))
+            .filter(|c| {
+                let bad = broken.contains(&c.name);
+                if bad {
+                    self.failures.fetch_add(1, Ordering::Relaxed);
+                }
+                !bad
+            })
             .cloned()
             .collect()
+    }
+
+    fn load_failures(&self) -> u64 {
+        self.failures.load(Ordering::Relaxed)
     }
 
     fn base_land(&self, b: &Bounds) -> Vec<Vec<Vec<LatLon>>> {

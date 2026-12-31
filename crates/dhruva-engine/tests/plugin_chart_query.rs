@@ -1229,6 +1229,42 @@ mod kept_masks {
         assert_eq!(again, ask(&svc(charts()), AREA, 0.01, o));
     }
 
+    /// The finer chart, with land the general one lacks, cannot be read at
+    /// first. A mask made without it is more hopeful than it should be, so
+    /// it is not kept, nor is one made later from the same cached tiles.
+    #[test]
+    fn a_mask_made_while_a_chart_could_not_be_read_is_not_kept() {
+        let with_harbour = || {
+            let mut s = charts();
+            s.cells.push(water_cell(
+                "HARBOUR",
+                5_000,
+                (50.05, 5.05, 50.07, 5.07),
+                10.0,
+                vec![lndare(50.055, 5.055, 50.065, 5.065)],
+            ));
+            s
+        };
+        let s = Arc::new(with_harbour());
+        *s.broken.lock().unwrap() = vec!["HARBOUR".into()];
+        let q = ChartQuery::with_limits(s.clone(), roomy());
+        let o = opts(5.0, 0.0);
+        let without = ask(&q, AREA, 0.01, o);
+        assert_eq!(q.mask_answers_held(), 0);
+        // It loads now, but the tiles built without it are still cached.
+        s.broken.lock().unwrap().clear();
+        let built = q.tiles_built();
+        assert_eq!(ask(&q, AREA, 0.01, o), without);
+        assert_eq!(q.tiles_built(), built, "from the cached tiles");
+        assert_eq!(q.mask_answers_held(), 0);
+        // Built again, the tiles are whole and the answer is kept.
+        evict_tiles(&q);
+        let whole = ask(&q, AREA, 0.01, o);
+        assert_ne!(whole, without);
+        assert_eq!(whole, ask(&svc(with_harbour()), AREA, 0.01, o));
+        assert_eq!(q.mask_answers_held(), 1);
+    }
+
     #[test]
     fn a_kept_mask_needs_no_budget() {
         let mut slow = charts();

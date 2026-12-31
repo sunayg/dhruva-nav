@@ -42,6 +42,9 @@ pub struct TileHaz {
     pub gap: Region,
     pub uncovered: Region,
     pub base: Region,
+    /// Something could not be read while this was built, so it may lack a
+    /// hazard: no mask made with it is kept.
+    pub incomplete: bool,
 }
 
 impl TileHaz {
@@ -276,6 +279,7 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
     let mid = (b.west + b.east) / 2.0;
     let wrect = normalize(&[rect(w)]);
     let cells = data.cells_for_tile(id);
+    let mut incomplete = false;
 
     // Phase 1: what each cell covers here. A cell that cannot be read is
     // dropped: its area counts as not covered.
@@ -294,7 +298,10 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
                 shapes,
             }),
             Ok(_) => {}
-            Err(_) => eprintln!("dhruva: chart-query: cell {} skipped (bad data)", c.name),
+            Err(_) => {
+                incomplete = true;
+                eprintln!("dhruva: chart-query: cell {} skipped (bad data)", c.name);
+            }
         }
     }
     covs.sort_by_key(|c| std::cmp::Reverse(c.rank));
@@ -338,6 +345,7 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
         let got = catch_unwind(AssertUnwindSafe(|| extract(cell, mid, &b)));
         let Ok(out) = got else {
             // Unreadable features: the cell's part is not charted.
+            incomplete = true;
             eprintln!("dhruva: chart-query: cell {} skipped (bad data)", cell.name);
             gap_shapes.push(f.clone());
             continue;
@@ -433,6 +441,7 @@ pub fn build_tile(data: &dyn ChartData, id: TileId) -> TileHaz {
         gap: gap.finish(),
         uncovered: unc.finish(),
         base: base.finish(),
+        incomplete,
     }
 }
 

@@ -1062,3 +1062,18 @@ fn a_kept_mask_is_dropped_when_a_cm93_offset_moves_the_land() {
     e.set_cm93_offset(&key, 0.0, 0.0).unwrap();
     assert_eq!(mask(&e, area), before);
 }
+
+/// An ENC that cannot be read is left out of a mask, which is then not
+/// kept.
+#[test]
+fn a_mask_without_an_unreadable_enc_is_not_kept() {
+    let f = home_fixture(true);
+    let e = open(&f);
+    // Cut short after the scan, before anything has read the whole cell.
+    std::fs::write(f.charts.join("DH5TEST1.000"), b"cut short").unwrap();
+    let area = (BUOY.0 - 0.01, BUOY.1 - 0.01, BUOY.0 + 0.01, BUOY.1 + 0.01);
+    let first = mask(&e, area);
+    assert_eq!(masks_held(&e), 0);
+    assert_eq!(mask(&e, area), first);
+    assert_eq!(masks_held(&e), 0);
+}

@@ -34,7 +34,10 @@
 //! whose working out the generation moved is not kept, and neither is
 //! anything but a complete answer. Hidden charts and chart groups do not
 //! matter to `chart-query`, and the chart's safety depth reaches a mask only
-//! as the least depth asked. A kept mask costs no chart work, so it is given
+//! as the least depth asked. Nor is a mask kept that used a tile built
+//! while something could not be read ([`ChartData::load_failures`]): a later
+//! try may read it. (A base map read that fails cannot be told apart from
+//! empty water, so it is not seen here.) A kept mask costs no chart work, so it is given
 //! even when the CPU budget is spent. It is bounded by bytes
 //! ([`MASK_CACHE_BYTES`]) and entries. Segment answers are never kept: the
 //! final check of a route reads the charts.
@@ -371,7 +374,7 @@ impl ChartQuery {
         if let Some(grid) = lock(&self.answers).get(&key, now) {
             return Ok(grid);
         }
-        let mut began = 0;
+        let (mut began, mut incomplete) = (0, false);
         let grid = self.run(options, |v| {
             began = v.generation;
             let n = u64::from(columns) * u64::from(rows);
@@ -393,6 +396,7 @@ impl ChartQuery {
                     cells[i / 4] |= value << ((i % 4) * 2);
                 }
             }
+            incomplete = v.incomplete;
             Ok(SafetyGrid {
                 area: *area,
                 cell_deg,
@@ -402,7 +406,7 @@ impl ChartQuery {
             })
         })?;
         // Charts that changed meanwhile may have given a mix of old and new.
-        if self.data.generation() == began {
+        if !incomplete && self.data.generation() == began {
             lock(&self.answers).put(key, began, &grid);
         }
         Ok(grid)
@@ -423,6 +427,7 @@ impl ChartQuery {
             svc: self,
             generation: self.data.generation(),
             tiles: HashMap::new(),
+            incomplete: false,
             held_bytes: 0,
             deadline: started + self.limits.call_deadline,
             cl: options.clearance_m,
@@ -441,11 +446,12 @@ impl ChartQuery {
         if let Some(t) = lock(&self.cache).get((x, y), generation) {
             return t;
         }
-        // Built without the lock held: other calls go on meanwhile.
-        let haz = Shared::new(build_tile(
-            &*self.data,
-            dhruva_core::TileId { z: TILE_ZOOM, x, y },
-        ));
+        // Built without the lock held: other calls go on meanwhile. A load
+        // that fails on another thread marks this tile too: the safe side.
+        let failures = self.data.load_failures();
+        let mut haz = build_tile(&*self.data, dhruva_core::TileId { z: TILE_ZOOM, x, y });
+        haz.incomplete |= self.data.load_failures() != failures;
+        let haz = Shared::new(haz);
         self.built
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         lock(&self.cache).put((x, y), generation, haz.clone());
@@ -458,6 +464,8 @@ struct View<'a> {
     svc: &'a ChartQuery,
     generation: u64,
     tiles: HashMap<(u32, u32), Shared<TileHaz>>,
+    /// A tile it used was built while something could not be read.
+    incomplete: bool,
     /// The bytes of `tiles`; past `Limits::call_tile_bytes` the map is let
     /// go (the cache still has what it has room for), so one call never
     /// holds more than the cap and a tile.
@@ -489,6 +497,7 @@ impl View<'_> {
         }
         self.out_of_time()?;
         let t = self.svc.tile(x, y, self.generation);
+        self.incomplete |= t.incomplete;
         let bytes = t.bytes();
         if self.held_bytes + bytes > self.svc.limits.call_tile_bytes {
             self.tiles.clear();
