@@ -285,7 +285,10 @@ sent. The app knows these:
 | `on-chart` = `while-open` | the root node of a panel | Your drawing shows only while your panel is open (see below) |
 | `area` = `view` | an `Area` | The chart's view chooses the box. Your fields are not drawn and the time bar steps aside while the panel is open |
 | `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
-| `look` = `quiet` | a normal `Button` | Draws it as plain text, for a lesser action |
+| `look` = `quiet` | a normal `Button` | A lesser action: an outlined button at its own width, at the left |
+| `look` = `done` | a `Button` that is off | Not a button: a tick and the label, for what has been done |
+| `look` = `facts` | a `Rows` | The rows only tell: a touch or the mouse does nothing |
+| `nav` = `back` | a `Button` | Marks the way back of a page other than a panel's first. The app does not draw it in the page: the header gets a back arrow, and the button's label is its title (a leading `‹ ` is left off, so the button still reads as a way back in an older app). The arrow, Escape and the system's Back press it |
 | `saves` = `route` | a panel `Button` whose label's first word is "Save" | A route you propose while you hear of the press is saved at once, with Undo (see "Proposing a trip") |
 | `opens` = `more` | a `Rows` | Ends each row with an arrow, for a list that opens something; the picked row has no tick |
 | `look` = `big` | a `Rows` | Puts the rows side by side as figures: small title, large value |
@@ -299,7 +302,7 @@ sent. The app knows these:
 | `now` = `yes` or `no` | a `DateTime` with `look` = `when` | Adds "Now" and "Pick a time" above; `yes` picks Now |
 | `first` = `HH:MM` | a `DateTime` with `now` | "Pick a time" starts at this time tomorrow (06:00 without it) |
 | `until` = UTC milliseconds | a `DateTime` with `look` = `when` | No day button after this moment's day |
-| `look` = `chips` | a `Choice` | Shows chips that wrap, for any number of options |
+| `look` = `chips` | a `Choice` | Nothing now: every `Choice` follows the one rule below |
 
 A `DateTime` may have both `look` = `row` and `look` = `time`.
 
@@ -346,7 +349,12 @@ greyed-out control cannot be dragged, and no place can be dragged during a
 route or area edit, a pick, an alarm or man overboard.
 
 A panel has one title: its own, or your plugin's name if it has none. A
-`Choice` of 2 to 5 short options is a row of buttons, else a drop-down.
+`Choice` of 2 to 5 short options is a row of buttons, else a list with a
+tick.
+
+**Buttons.** `Primary` is filled (a thick line at Night), `Normal` is
+outlined and `Danger`, for deleting, is outlined in red. A button that is off
+is plain grey with its reason above it.
 
 ### Buttons on the chart
 
@@ -471,6 +479,14 @@ Without the permission the event is never sent, and nothing tells you.
 `SettingsChanged` is always sent.
 
 Units follow the project: `_nm`, `_kn`, `_deg` (true), `_m` in names.
+
+**The settings form.** It opens inside your panel and has no Save button: a
+switch or a choice is kept as it is picked, a box when it is left, on Enter
+or with − and +. A value outside `minimum` and `maximum` is said, and the
+last good one stays. A number's unit is its `x-unit`; a unit the engine does
+not know goes at the end of the title, as in `"Keep up to (MB)"` (`MB`, `GB`,
+`KB`, `s`, `min`, `h`, `days`, `%`, `L` and the `x-unit` ones), and the form
+shows it after the number.
 
 **Bad data.** The host refuses a call that carries bad data with
 `invalid-input`; nothing else happens to your plugin (no strike), so send it

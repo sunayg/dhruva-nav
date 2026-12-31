@@ -99,9 +99,27 @@ Future<WaypointDto?> markAtTap(
 
 /// The bar at the bottom while a place is picked.
 class PlacePickBar extends StatelessWidget {
-  const PlacePickBar({super.key, required this.onCancel});
+  const PlacePickBar({
+    super.key,
+    required this.onCancel,
+    this.label = '',
+    this.click = false,
+  });
 
   final VoidCallback onCancel;
+
+  /// The field's own label, so the bar says which place is picked.
+  final String label;
+
+  /// "click" (with a pointer) rather than "tap".
+  final bool click;
+
+  String get _words {
+    final how = click ? 'click' : 'tap';
+    return label.isEmpty
+        ? '${how[0].toUpperCase()}${how.substring(1)} the chart or a mark'
+        : '$label: $how the chart or a mark';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -128,7 +146,7 @@ class PlacePickBar extends StatelessWidget {
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
                   child: Text(
-                    'Tap a place or a mark',
+                    _words,
                     textAlign: TextAlign.center,
                     style: theme.textTheme.titleMedium,
                   ),

@@ -148,8 +148,9 @@ pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
 /// often a misspelt one. It knows:
 /// - on any node: `pin` = `bottom`;
 /// - on an area: `area` = `view`;
+/// - on a button: `nav` = `back` and `look` = `done`;
 /// - on a normal button: `look` = `quiet`;
-/// - on rows: `opens` = `more`, `look` = `big`, `columns` = `1` to `3`,
+/// - on rows: `opens` = `more`, `look` = `big` or `facts`, `columns` = `1` to `3`,
 ///   `heads` (only with `columns`) and `chart` = a layer's id;
 /// - on a position: `chart` = a layer's id;
 /// - on a position or a date and time: `look` = `row`;
@@ -199,6 +200,8 @@ fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
     match (name, value) {
         ("area", "view") => matches!(n.kind, UiKind::Area { .. }),
         ("pin", "bottom") => true,
+        ("nav", "back") | ("look", "done") => matches!(n.kind, UiKind::Button { .. }),
+        ("look", "facts") => rows,
         // Only a button that says Save is honoured (writing-a-plugin.md).
         ("saves", "route") => matches!(
             &n.kind,
@@ -330,6 +333,29 @@ pub fn check_draft(d: &DraftProposal) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_way_back_a_done_button_and_facts_are_known() {
+        let count = |kind: UiKind, name: &str, value: &str| {
+            let mut n = UiNode::new("a", kind, vec![]);
+            n.hints = vec![(name.into(), value.into())];
+            unknown_hints("main", &n).len()
+        };
+        let button = || UiKind::Button {
+            label: "Saved".into(),
+            style: ButtonStyle::Normal,
+        };
+        let rows = || UiKind::Rows {
+            label: String::new(),
+            rows: vec![],
+            selected: None,
+        };
+        assert_eq!(count(button(), "nav", "back"), 0);
+        assert_eq!(count(button(), "look", "done"), 0);
+        assert_eq!(count(rows(), "look", "facts"), 0);
+        assert_eq!(count(rows(), "nav", "back"), 1);
+        assert_eq!(count(button(), "look", "facts"), 1);
+    }
 
     #[test]
     fn the_hints_the_app_knows_are_not_named() {

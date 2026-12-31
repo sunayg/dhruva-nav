@@ -14,13 +14,13 @@ import '../engine/engine_api.dart';
 import '../settings/ui_prefs.dart';
 import '../tides/tide_layer.dart' show formatHeight;
 import '../theme.dart';
-import '../widgets/choice_menu.dart';
 import '../widgets/bearing_text.dart';
 import '../widgets/position_text.dart';
 import 'area_pick.dart';
 import 'date_time_node.dart';
 import 'view_area.dart';
 import 'off_frame.dart';
+import 'panel_buttons.dart';
 import 'panel_rows.dart';
 import 'panel_units.dart';
 import 'place_pick.dart' show PickPlace;
@@ -39,7 +39,11 @@ class PanelContext {
     this.units = const PanelUnits(),
     this.live,
     this.plugin = '',
+    this.picking,
   });
+
+  /// The position field a place is being picked for, if one is.
+  final String? picking;
 
   /// A person acted on the node with this id.
   /// [saves]: the label shown on a button that says it saves a route.
@@ -158,9 +162,15 @@ bool hasHint(UiNodeDto n, String name, String value) =>
 /// too; the reason is shown there, once.
 Widget buildPanelNode(UiNodeDto n, PanelContext c, {bool off = false}) {
   final isOff = off || n.off != null;
+  if (n.kind == UiKindDto.button && hasHint(n, 'look', 'done')) {
+    return _Done(key: Key('panelButton_${n.id}'), words: n.label ?? '');
+  }
   if (_isInput(n.kind)) {
     final control = _inputNode(n, c, enabled: !isOff);
     if (!isOff) return control;
+    if (n.kind == UiKindDto.button) {
+      return _OffButton(reason: off ? '' : n.off!, child: control);
+    }
     return OffFrame(reason: off ? '' : n.off!, child: control);
   }
   final key = Key('panelNode_${n.id}');
@@ -785,10 +795,12 @@ class _ProgressNode extends StatelessWidget {
               ),
               if (job != null) ...[
                 SizedBox(width: sizes.gap),
-                TextButton(
-                  style: TextButton.styleFrom(minimumSize: sizes.rowButton),
+                panelButton(
+                  context,
+                  key: Key('panelCancel_$job'),
+                  label: 'Cancel',
+                  minimumSize: sizes.rowButton,
                   onPressed: () => ctx.cancelJob(job),
-                  child: const Text('Cancel'),
                 ),
               ],
             ],
@@ -885,61 +897,126 @@ class _ChoiceNode extends StatelessWidget {
     final labelled = [
       if (words.isNotEmpty) ...[label, SizedBox(height: sizes.gapSmall)],
     ];
-    if (hasHint(node, 'look', 'chips')) {
-      return panelPad(
-        context,
-        Column(
+    return panelPad(
+      context,
+      LayoutBuilder(
+        builder: (context, box) => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             ...labelled,
-            PanelChips(
+            PanelPick(
               id: node.id,
               options: node.options,
               selected: value,
+              width: box.maxWidth,
               onChanged: enabled ? pick : null,
             ),
           ],
         ),
-      );
-    }
-    return panelPad(
-      context,
-      LayoutBuilder(
-        builder: (context, box) {
-          if (segmentsFit(context, node.options, box.maxWidth)) {
-            return Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                ...labelled,
-                PanelSegments(
-                  id: node.id,
-                  options: node.options,
-                  selected: value,
-                  onChanged: enabled ? pick : null,
-                ),
-              ],
-            );
-          }
-          return Row(
-            children: [
-              Expanded(child: words.isEmpty ? const SizedBox() : label),
-              SizedBox(width: sizes.gap),
-              // The value sits at the row's end, in up to half of it.
-              Expanded(
-                child: Align(
-                  alignment: AlignmentDirectional.centerEnd,
-                  child: ChoiceButton(
-                    key: Key('panelChoice_${node.id}'),
-                    options: node.options,
-                    selected: value,
-                    onChanged: enabled ? pick : null,
+      ),
+    );
+  }
+}
+
+/// The one way to choose: up to five short options as a joined bar, more or
+/// longer ones as a list with a tick.
+class PanelPick extends StatelessWidget {
+  const PanelPick({
+    super.key,
+    required this.id,
+    required this.options,
+    required this.selected,
+    required this.width,
+    required this.onChanged,
+  });
+
+  final String id;
+  final List<String> options;
+  final int? selected;
+  final double width;
+
+  /// Null: the control is off.
+  final ValueChanged<int>? onChanged;
+
+  @override
+  Widget build(BuildContext context) => segmentsFit(context, options, width)
+      ? PanelSegments(
+          id: id,
+          options: options,
+          selected: selected,
+          onChanged: onChanged,
+        )
+      : PanelChoiceList(
+          id: id,
+          options: options,
+          selected: selected,
+          onChanged: onChanged,
+        );
+}
+
+/// Options one under another, the picked one ticked. Every row keeps room
+/// for the tick, so nothing moves when another is picked.
+class PanelChoiceList extends StatelessWidget {
+  const PanelChoiceList({
+    super.key,
+    required this.id,
+    required this.options,
+    required this.selected,
+    required this.onChanged,
+  });
+
+  final String id;
+  final List<String> options;
+  final int? selected;
+  final ValueChanged<int>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    final on = onChanged != null;
+    final ink = on ? theme.colorScheme.onSurface : theme.disabledColor;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, o) in options.indexed)
+          MergeSemantics(
+            child: Semantics(
+              button: true,
+              enabled: on,
+              selected: i == selected,
+              inMutuallyExclusiveGroup: true,
+              child: Material(
+                type: MaterialType.transparency,
+                child: InkWell(
+                  key: Key('choiceSegment_${id}_$i'),
+                  onTap: on ? () => onChanged!(i) : null,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(minHeight: sizes.button),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: sizes.gapLarge * 2,
+                          child: i == selected
+                              ? Icon(Icons.check, color: ink)
+                              : null,
+                        ),
+                        Expanded(
+                          child: Text(
+                            o,
+                            style: sizes
+                                .rowTitle(theme.textTheme)
+                                ?.copyWith(color: ink),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ],
-          );
-        },
-      ),
+            ),
+          ),
+      ],
     );
   }
 }
@@ -1047,13 +1124,20 @@ class PanelSegments extends StatelessWidget {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            if (i == selected)
-                              Icon(
-                                Icons.check,
-                                size: tick(context),
-                                color: on ? pickedInk : theme.disabledColor,
-                              ),
-                            if (i == selected) SizedBox(width: sizes.shortGap),
+                            // Room in every part: picking moves nothing.
+                            SizedBox(
+                              width: tick(context),
+                              child: i == selected
+                                  ? Icon(
+                                      Icons.check,
+                                      size: tick(context),
+                                      color: on
+                                          ? pickedInk
+                                          : theme.disabledColor,
+                                    )
+                                  : null,
+                            ),
+                            SizedBox(width: sizes.shortGap),
                             Flexible(
                               child: Text(
                                 o,
@@ -1081,7 +1165,7 @@ class PanelSegments extends StatelessWidget {
   }
 }
 
-/// A choice as chips that wrap, for any number of options. The picked one is
+/// A row of chips in a scroll view (the days of a time). The picked one is
 /// filled and ticked, as in [PanelSegments].
 class PanelChips extends StatelessWidget {
   const PanelChips({
@@ -1090,8 +1174,6 @@ class PanelChips extends StatelessWidget {
     required this.options,
     required this.selected,
     required this.onChanged,
-    this.keyPrefix = 'choiceChip',
-    this.oneLine = false,
     this.selectedKey,
   });
 
@@ -1101,12 +1183,6 @@ class PanelChips extends StatelessWidget {
 
   /// Null: the control is off.
   final ValueChanged<int>? onChanged;
-
-  /// A chip's key is this, the id and its number.
-  final String keyPrefix;
-
-  /// One row, however wide, for a scroll view; otherwise the chips wrap.
-  final bool oneLine;
 
   /// Put on the picked chip, to scroll it into view.
   final Key? selectedKey;
@@ -1145,7 +1221,7 @@ class PanelChips extends StatelessWidget {
                   ),
                 ),
                 child: InkWell(
-                  key: Key('${keyPrefix}_${id}_$i'),
+                  key: Key('choiceChip_${id}_$i'),
                   borderRadius: radius,
                   onTap: on ? () => onChanged!(i) : null,
                   child: ConstrainedBox(
@@ -1167,13 +1243,6 @@ class PanelChips extends StatelessWidget {
           ),
         ),
     ];
-    if (!oneLine) {
-      return Wrap(
-        spacing: sizes.gapSmall,
-        runSpacing: sizes.gapSmall,
-        children: chips,
-      );
-    }
     return Row(spacing: sizes.gapSmall, children: chips);
   }
 
@@ -1197,10 +1266,13 @@ class PanelChips extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        if (i == selected) ...[
-          Icon(Icons.check, size: PanelSegments.tick(context), color: ink),
-          SizedBox(width: DhruvaSizes.of(context).shortGap),
-        ],
+        SizedBox(
+          width: PanelSegments.tick(context),
+          child: i == selected
+              ? Icon(Icons.check, size: PanelSegments.tick(context), color: ink)
+              : null,
+        ),
+        SizedBox(width: DhruvaSizes.of(context).shortGap),
         Flexible(
           child: Text(
             text,
@@ -1208,6 +1280,43 @@ class PanelChips extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+/// Marks the row a place is being picked for: the selected colour and a
+/// line round it. Its child keeps its place either way.
+class _Chosen extends StatelessWidget {
+  const _Chosen({required this.chosen, required this.child});
+
+  final bool chosen;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final sizes = DhruvaSizes.of(context);
+    return Semantics(
+      selected: chosen,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: chosen ? colors.primary.withValues(alpha: 0.18) : null,
+            borderRadius: BorderRadius.circular(sizes.gapSmall),
+          ),
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              border: chosen
+                  ? Border.all(color: colors.primary, width: sizes.outlineWidth)
+                  : null,
+              borderRadius: BorderRadius.circular(sizes.gapSmall),
+            ),
+            child: child,
+          ),
+        ),
+      ),
     );
   }
 }
@@ -1221,11 +1330,15 @@ class PanelFieldRow extends StatelessWidget {
     required this.label,
     required this.value,
     required this.onTap,
+    this.chosen = false,
   });
 
   final Key tapKey;
   final String label;
   final String value;
+
+  /// Its place is being picked on the chart.
+  final bool chosen;
 
   /// Null: nothing to pick, and no arrow.
   final VoidCallback? onTap;
@@ -1238,8 +1351,8 @@ class PanelFieldRow extends StatelessWidget {
       child: Semantics(
         button: true,
         enabled: onTap != null,
-        child: Material(
-          type: MaterialType.transparency,
+        child: _Chosen(
+          chosen: chosen,
           child: InkWell(
             key: tapKey,
             onTap: onTap,
@@ -1546,31 +1659,36 @@ class _PositionNode extends StatelessWidget {
         label: node.label ?? '',
         value: where,
         onTap: open,
+        chosen: ctx.picking == node.id,
       );
     }
     return panelPad(
       context,
-      Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(node.label ?? '', style: sizes.rowDetail(theme.textTheme)),
-          Text(
-            where,
-            style: theme.textTheme.titleMedium?.copyWith(
-              fontWeight: FontWeight.w800,
-            ),
-          ),
-          if (pick != null)
-            Padding(
-              padding: EdgeInsets.only(top: sizes.gapSmall),
-              child: OutlinedButton(
-                key: key,
-                style: OutlinedButton.styleFrom(minimumSize: sizes.rowButton),
-                onPressed: open,
-                child: const Text('Pick'),
+      _Chosen(
+        chosen: ctx.picking == node.id,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(node.label ?? '', style: sizes.rowDetail(theme.textTheme)),
+            Text(
+              where,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
               ),
             ),
-        ],
+            if (pick != null)
+              Padding(
+                padding: EdgeInsets.only(top: sizes.gapSmall),
+                child: panelButton(
+                  context,
+                  key: key,
+                  label: 'Pick',
+                  minimumSize: sizes.rowButton,
+                  onPressed: open,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -1645,59 +1763,106 @@ class _ButtonNode extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
-    final colors = Theme.of(context).extension<DhruvaColors>()!;
     final shown = node.label ?? '';
     // What was shown goes with the press: the engine takes it as a press
     // that saves only if the button still says that.
     final saves = hasHint(node, 'saves', 'route') ? shown : null;
-    void press() => ctx.act(
-      node.id,
-      const UiActionDto(kind: UiActionKind.press),
-      saves: saves,
+    final style = node.buttonStyle ?? ButtonStyleDto.normal;
+    Widget b = panelButton(
+      context,
+      key: Key('panelButton_${node.id}'),
+      label: shown,
+      kind: switch (style) {
+        ButtonStyleDto.normal => PanelButtonKind.other,
+        ButtonStyleDto.primary => PanelButtonKind.main,
+        ButtonStyleDto.danger => PanelButtonKind.delete,
+      },
+      minimumSize: sizes.dialogButton,
+      onPressed: enabled
+          ? () => ctx.act(
+              node.id,
+              const UiActionDto(kind: UiActionKind.press),
+              saves: saves,
+            )
+          : null,
     );
-    final key = Key('panelButton_${node.id}');
-    final label = Text(shown);
-    final Widget b = switch (node.buttonStyle ?? ButtonStyleDto.normal) {
-      // A lesser button: plain text, the same size to tap.
-      // It starts at the left, where the panel's words do.
-      ButtonStyleDto.normal when hasHint(node, 'look', 'quiet') => Align(
+    // A lesser action keeps to its own width, at the left.
+    if (style == ButtonStyleDto.normal && hasHint(node, 'look', 'quiet')) {
+      b = Align(
         alignment: AlignmentDirectional.centerStart,
         widthFactor: 1,
-        child: TextButton(
-          key: key,
-          style: TextButton.styleFrom(
-            minimumSize: sizes.dialogButton,
-            padding: EdgeInsets.zero,
-            alignment: AlignmentDirectional.centerStart,
-          ),
-          onPressed: enabled ? press : null,
-          child: label,
-        ),
-      ),
-      ButtonStyleDto.normal => OutlinedButton(
-        key: key,
-        style: OutlinedButton.styleFrom(minimumSize: sizes.dialogButton),
-        onPressed: enabled ? press : null,
-        child: label,
-      ),
-      ButtonStyleDto.primary => FilledButton(
-        key: key,
-        style: FilledButton.styleFrom(minimumSize: sizes.dialogButton),
-        onPressed: enabled ? press : null,
-        child: label,
-      ),
-      ButtonStyleDto.danger => FilledButton(
-        key: key,
-        style: FilledButton.styleFrom(
-          minimumSize: sizes.dialogButton,
-          backgroundColor: colors.mob,
-          foregroundColor: colors.onMob,
-        ),
-        onPressed: enabled ? press : null,
-        child: label,
-      ),
-    };
+        child: b,
+      );
+    }
     return panelPad(context, b);
+  }
+}
+
+/// A button that is off, under the [reason] (empty: no line).
+class _OffButton extends StatelessWidget {
+  const _OffButton({required this.reason, required this.child});
+
+  final String reason;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      enabled: false,
+      label: offLabel(reason),
+      child: LayoutBuilder(
+        // As wide as a button that is on: the whole row in a list, its
+        // own width in a row.
+        builder: (context, box) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: box.hasTightWidth
+              ? CrossAxisAlignment.stretch
+              : CrossAxisAlignment.start,
+          children: [
+            if (reason.isNotEmpty)
+              ExcludeSemantics(
+                child: Text(
+                  reason,
+                  style: DhruvaSizes.of(context)
+                      .rowDetail(Theme.of(context).textTheme),
+                ),
+              ),
+            child,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A button with the hint `look` = `done`: what it did is done, so it is a
+/// tick and the words, not a button.
+class _Done extends StatelessWidget {
+  const _Done({super.key, required this.words});
+
+  final String words;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final sizes = DhruvaSizes.of(context);
+    return panelPad(
+      context,
+      ConstrainedBox(
+        constraints: BoxConstraints(minHeight: sizes.button),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.check),
+            SizedBox(width: sizes.gapSmall),
+            Flexible(
+              child: Text(words, style: sizes.rowTitle(theme.textTheme)),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 
@@ -1744,6 +1909,14 @@ List<PanelItem> flattenPanel(UiNodeDto root) {
   }
   return out;
 }
+
+/// The label of the node [id], or nothing.
+String panelLabel(UiNodeDto root, String id) =>
+    _walk(
+      root,
+      (_) => true,
+    ).where((e) => e.$1.id == id).firstOrNull?.$1.label ??
+    '';
 
 /// Whether the panel has a position field [id] a person can set now.
 bool canPickPlace(UiNodeDto root, String id) => _walk(root, (_) => true).any(

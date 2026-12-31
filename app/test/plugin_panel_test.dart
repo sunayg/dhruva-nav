@@ -19,7 +19,6 @@ import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:dhruva/theme.dart';
-import 'package:dhruva/widgets/choice_menu.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'package:dhruva_fakes/fake_engine_api.dart';
@@ -637,13 +636,6 @@ void main() {
       view: const Size(420, 4000),
     );
     await expectNoGrey(tester, v);
-    // The drop-down, open.
-    final choice = find.byType(ChoiceButton);
-    await tester.tap(choice.first);
-    await tester.pumpAndSettle();
-    await expectNoGrey(tester, v);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
     // And off.
     api.panels[(ringsId, _panel)] = n(
       'root',
@@ -731,7 +723,7 @@ void main() {
     const controls = {
       'go': Key('panelButton_go'),
       'tog': Key('panelSwitch_tog'),
-      'cho': Key('panelChoice_cho'),
+      'cho': Key('choiceSegment_cho_0'),
       'seg': Key('choiceSegment_seg_1'),
       'sl': Key('panelSlider_sl'),
       'num': Key('panelNumber_num'),
@@ -780,13 +772,29 @@ void main() {
       for (final e in controls.entries) {
         final f = find.byKey(e.value);
         expect(f, findsOneWidget, reason: e.key);
+        final button = e.key == 'go';
         expect(
           find.ancestor(of: f, matching: find.byType(OffFrame)),
-          findsOneWidget,
-          reason: '${e.key} has the dashed border',
+          button ? findsNothing : findsOneWidget,
+          reason: '${e.key} and its dashed border',
         );
         await tester.tap(f, warnIfMissed: false);
         await tester.pumpAndSettle();
+        if (button) {
+          expect(
+            find.ancestor(
+              of: f,
+              matching: find.byWidgetPredicate(
+                (w) =>
+                    w is Semantics &&
+                    w.properties.enabled == false &&
+                    w.properties.label == 'Off: Set To first',
+              ),
+            ),
+            findsOneWidget,
+          );
+          continue;
+        }
         final node = tester.getSemantics(
           find.ancestor(of: f, matching: find.byType(OffFrame)),
         );
@@ -1033,16 +1041,6 @@ void main() {
           expect(find.byType(TimePickerDialog), findsOneWidget);
           await expectNoWhite(tester, v);
         });
-
-        testWidgets('choice menu [${v.name}]', (tester) async {
-          if (linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-          addTearDown(() => debugDefaultTargetPlatformOverride = null);
-          await pumpNight(tester, v);
-          await tester.tap(find.byKey(const Key('panelChoice_cho')));
-          await tester.pumpAndSettle();
-          expect(find.text('Two'), findsOneWidget);
-          await expectNoWhite(tester, v);
-        });
       }
     }
   });
@@ -1208,10 +1206,17 @@ void main() {
       api.setPluginState(ringsId, PluginStateDto.running);
       await tester.pumpAndSettle();
       await tapKey(tester, settings);
-      expect(find.byType(PluginFormPage), findsOneWidget);
+      // Inside the same panel, with a way back.
+      expect(find.byType(PluginSettingsForm), findsOneWidget);
+      expect(
+        tester.widget<Text>(find.byKey(const Key('pluginPanelName'))).data,
+        'Settings',
+      );
       await tester.enterText(find.byKey(const Key('field_step')), '3');
-      await tapKey(tester, const Key('settingsSave'));
+      await tapKey(tester, const Key('pluginPanelBack'));
       expect(await api.pluginSettings(ringsId), '{"step":3}');
+      expect(find.byType(PluginSettingsForm), findsNothing);
+      expect(find.text('Panel body'), findsOneWidget);
     });
 
     testWidgets('its page under Plugins has none of the three', (tester) async {
@@ -1280,7 +1285,7 @@ void main() {
         expect(find.byKey(const Key('mobButton')).hitTestable(), findsWidgets);
         expect(tester.takeException(), isNull);
         await tapKey(tester, settings);
-        expect(find.byType(PluginFormPage), findsOneWidget);
+        expect(find.byType(PluginSettingsForm), findsOneWidget);
         expect(tester.takeException(), isNull);
       });
     }

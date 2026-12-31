@@ -171,7 +171,7 @@ void main() {
           ),
         );
         expect(emptyText(), findsNothing);
-        final part = find.byType(look == 'chips' ? PanelChips : PanelSegments);
+        final part = find.byType(PanelSegments);
         final node = find.byKey(const Key('panelNode_c'));
         expect(tester.getTopLeft(part).dy, tester.getTopLeft(node).dy + gap(v));
         expect(tester.takeException(), isNull);
@@ -227,10 +227,18 @@ void main() {
       );
       expect(emptyText(), findsNothing);
       final button = find.byKey(const Key('panelButton_go'));
-      // The frame's and the panel's own spacing, nothing for a reason.
+      // No frame and no line: just the button and the panel's spacing.
+      expect(find.byType(OffFrame), findsNothing);
       expect(
-        tester.getSize(find.byType(OffFrame)).height,
-        tester.getSize(button).height + 4 * gap(v),
+        tester.getRect(find.text('Go')).top,
+        lessThan(tester.getRect(button).bottom),
+      );
+      expect(
+        find.descendant(
+          of: find.byType(PluginPanelView),
+          matching: find.text(''),
+        ),
+        findsNothing,
       );
     });
   });

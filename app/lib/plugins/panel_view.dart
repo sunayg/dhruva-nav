@@ -38,6 +38,37 @@ abstract final class PanelStats {
   static int built = 0;
 }
 
+/// Lets the chart screen take a panel one page back, on the system's Back
+/// or Escape. [go] is null on a panel's first page.
+class PanelBack {
+  Object? _owner;
+  VoidCallback? _go;
+  VoidCallback? get go => _go;
+
+  void _set(Object owner, VoidCallback? go) {
+    _owner = owner;
+    _go = go;
+  }
+
+  /// A panel that has gone; one that took its place keeps its own.
+  void _clear(Object owner) {
+    if (!identical(_owner, owner)) return;
+    _owner = null;
+    _go = null;
+  }
+}
+
+/// The button a plugin marks as its page's way back (hint `nav` = `back`).
+bool _isBack(PanelItem i) =>
+    i.node != null &&
+    i.node!.kind == UiKindDto.button &&
+    hasHint(i.node!, 'nav', 'back');
+
+/// The page's title: the back button's label, less the arrow a plugin puts
+/// there for an app that draws the button in the page.
+String _pageTitle(UiNodeDto back) =>
+    (back.label ?? '').replaceFirst(RegExp(r'^‹\s*'), '');
+
 /// Whether a panel opens beside the chart, given the width of the chart
 /// page (the screen less any strips column beside it): when there is room
 /// for two panels, so the chart always keeps at least a panel's width.
@@ -63,7 +94,20 @@ class PluginPanelView extends StatefulWidget {
     this.units = const PanelUnits(),
     this.live,
     this.onActed,
+    this.picking,
+    this.back,
+    this.popsBack = false,
   });
+
+  /// Told how to go a page back, while there is a page to go back to.
+  final PanelBack? back;
+
+  /// The panel is a route of its own (the sheet): the system's Back goes a
+  /// page back before it closes it.
+  final bool popsBack;
+
+  /// The position field a place is being picked for on the chart.
+  final String? picking;
 
   final EngineApi api;
   final String plugin;
@@ -132,6 +176,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   /// The plugin declares a settings form.
   bool _hasForm = false;
 
+  /// The settings form is shown in place of the plugin's page.
+  bool _settings = false;
+
   @override
   void initState() {
     super.initState();
@@ -155,6 +202,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         old.panel != widget.panel ||
         !identical(old.api, widget.api) ||
         !identical(old.viewArea, widget.viewArea)) {
+      if (old.plugin != widget.plugin || old.panel != widget.panel) {
+        _settings = false;
+      }
       _read();
     }
   }
@@ -163,6 +213,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   void dispose() {
     _sub?.cancel();
     widget.live?.removeListener(_liveChanged);
+    widget.back?._clear(this);
     _scroll.dispose();
     super.dispose();
   }
@@ -211,9 +262,13 @@ class _PluginPanelViewState extends State<PluginPanelView> {
 
   /// The list itself is kept, so a field on the page keeps what is typed.
   void _startNewPageAtTop() {
-    final first = _items.where((i) => i.node != null).firstOrNull;
+    final back = _items.where(_isBack).firstOrNull?.node;
+    final first = _items
+        .where((i) => i.node != null && !_isBack(i))
+        .firstOrNull;
     if (first == null) return;
-    final page = '${widget.plugin}/${widget.panel}/${first.node!.id}';
+    final page =
+        '${widget.plugin}/${widget.panel}/${back?.label}/${first.node!.id}';
     final turned = _page != null && _page != page;
     _page = page;
     if (!turned) return;
@@ -337,28 +392,44 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       units: widget.units,
       live: widget.live,
       plugin: widget.plugin,
+      picking: widget.picking,
     );
     final title = widget.title;
     final name = widget.pluginName;
-    final heading = title == null || title.isEmpty ? name : title;
-    final items = _items;
-    final settings = _menuPanel && _hasForm
+    final back = _items.where(_isBack).firstOrNull;
+    final items = [
+      for (final i in _items)
+        if (!_isBack(i)) i,
+    ];
+    final form = _settings && _stopped == null;
+    final VoidCallback? goBack = form
+        ? () => setState(() => _settings = false)
+        : back != null && !back.off && back.node!.off == null
+        ? () => unawaited(
+            _act(back.node!.id, const UiActionDto(kind: UiActionKind.press)),
+          )
+        : null;
+    widget.back?._set(this, goBack);
+    final subPage = form || back != null;
+    final heading = form
+        ? 'Settings'
+        : back != null
+        ? _pageTitle(back.node!)
+        : title == null || title.isEmpty
+        ? name
+        : title;
+    final settings = _menuPanel && _hasForm && !subPage
         ? OutlinedButton(
             key: const Key('pluginPanelSettings'),
             style: OutlinedButton.styleFrom(
               minimumSize: Size(sizes.buttonMinWidth, sizes.button),
               tapTargetSize: MaterialTapTargetSize.padded,
             ),
-            onPressed: () => unawaited(
-              openPlace<void>(
-                context,
-                (_) => PluginFormPage(api: widget.api, id: widget.plugin),
-              ),
-            ),
+            onPressed: () => setState(() => _settings = true),
             child: const Text('Settings'),
           )
         : null;
-    return Column(
+    final page = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
@@ -376,17 +447,32 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                   MediaQuery.textScalerOf(context).scale(sizes.panelWidth - 40);
               final row = Row(
                 children: [
+                  if (subPage) ...[
+                    IconButton(
+                      key: const Key('pluginPanelBack'),
+                      tooltip: 'Back',
+                      constraints: BoxConstraints(
+                        minWidth: sizes.tapFloor,
+                        minHeight: sizes.tapFloor,
+                      ),
+                      icon: const Icon(Icons.arrow_back),
+                      onPressed: goBack,
+                    ),
+                    SizedBox(width: sizes.pageHeaderPad),
+                  ],
                   Expanded(
                     child: IconTitle(
-                      icon: pluginIcon(widget.icon),
+                      icon: subPage ? null : pluginIcon(widget.icon),
                       title: heading,
                       titleKey: const Key('pluginPanelName'),
                       semanticsLabel: heading == name
                           ? name
                           : '$heading, $name',
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
+                      // Large text in a narrow panel: a size down, so
+                      // the header leaves the page its room.
+                      style: beside
+                          ? sizes.pageTitle(theme.textTheme)
+                          : sizes.rowTitle(theme.textTheme),
                     ),
                   ),
                   if (settings != null && beside) ...[
@@ -434,6 +520,11 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         Expanded(
           child: _stopped != null
               ? _stoppedBody(context, _stopped!)
+              : form
+              ? SingleChildScrollView(
+                  padding: EdgeInsets.all(sizes.gap),
+                  child: PluginSettingsForm(api: widget.api, id: widget.plugin),
+                )
               : _tree == null
               ? ListView(
                   padding: EdgeInsets.all(sizes.gap),
@@ -448,6 +539,14 @@ class _PluginPanelViewState extends State<PluginPanelView> {
               : _body(items, ctx),
         ),
       ],
+    );
+    if (!widget.popsBack) return page;
+    return PopScope(
+      canPop: goBack == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) goBack?.call();
+      },
+      child: page,
     );
   }
 
@@ -594,8 +693,12 @@ class PluginSidePanel extends StatelessWidget {
     this.units = const PanelUnits(),
     this.live,
     this.onActed,
+    this.picking,
+    this.back,
   });
 
+  final PanelBack? back;
+  final String? picking;
   final VoidCallback? onActed;
   final LiveValues? live;
   final ViewAreaController? viewArea;
@@ -635,6 +738,8 @@ class PluginSidePanel extends StatelessWidget {
           units: units,
           live: live,
           onActed: onActed,
+          picking: picking,
+          back: back,
         ),
       ),
     );
@@ -703,6 +808,7 @@ Future<void> showPluginPanelSheet(
               title: title,
               bearings: bearings,
               mobInHeader: true,
+              popsBack: true,
               onActed: onActed,
               onClose: () => Navigator.of(sheet).pop(),
               // The sheet covers the chart: it closes while a place is picked

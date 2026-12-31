@@ -1484,6 +1484,44 @@ void main() {
     expect(calls, isEmpty, reason: 'a row tap moves no hidden chart');
   });
 
+  for (final size in [UiSize.comfortable, UiSize.compact]) {
+    testWidgets('an opened route shows its whole name, $size', (tester) async {
+      const long = 'To the far fuel dock behind the breakwater, Fri 06:00 UTC';
+      final two = twoPoints();
+      api.routes['r1'] = RouteDto(id: two.id, name: long, points: two.points);
+      tester.view.physicalSize = const Size(412, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(
+            ColourModeDto.day,
+            density: size == UiSize.compact
+                ? UiDensity.compact
+                : UiDensity.comfortable,
+          ),
+          home: RoutesScreen(
+            api: api,
+            activeId: null,
+            onShow: (_) {},
+            onActivate: (_) {},
+            onEdit: (_) {},
+            onNew: () {},
+            onStopFollowing: () {},
+            onRouteDeleted: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Text name() => tester.widget<Text>(find.text(long));
+      expect((name().maxLines, name().overflow), (1, TextOverflow.ellipsis));
+      await tapRoute(tester, 'r1');
+      expect(name().maxLines, 2);
+      await tapRoute(tester, 'r1');
+      expect(name().maxLines, 1);
+    });
+  }
+
   for (final run in ['comfortable', 'compact', 'linux']) {
     for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
       testWidgets('open_row_sizes_and_no_white_${run}_${mode.name}', (
