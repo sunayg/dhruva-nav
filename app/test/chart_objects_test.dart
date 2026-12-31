@@ -290,6 +290,24 @@ void main() {
         expect(marker.bottom, lessThanOrEqualTo(sheet.top));
       });
 
+      testWidgets('in_the_sidebar_it_keeps_the_pages_margin_$name', (
+        tester,
+      ) async {
+        asLinux();
+        api.objectsAtResult = answer([_buoy, _depth]);
+        await pumpApp(tester, density, screen: const Size(1400, 900));
+        await tapChart(tester);
+        await tester.pumpAndSettle();
+        final side = tester.getRect(find.byKey(const Key('sidebar')));
+        for (final words in ['Red buoy', 'Details']) {
+          expect(
+            tester.getRect(find.text(words)).left - side.left,
+            closeTo(sizes.pagePad, 1.5),
+            reason: words,
+          );
+        }
+      });
+
       testWidgets('tap_shows_objects_sheet_$name', (tester) async {
         asLinux();
         api.objectsAtResult = answer([_buoy, _depth]);

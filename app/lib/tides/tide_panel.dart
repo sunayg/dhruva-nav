@@ -1166,7 +1166,13 @@ class _TidePanelState extends State<TidePanel> {
       slivers: [
         header,
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          // Under a ‹ it is a page: the words keep a page's margin.
+          padding: EdgeInsets.fromLTRB(
+            widget.onBack == null ? 16 : sizes.pagePad,
+            0,
+            widget.onBack == null ? 16 : sizes.pagePad,
+            16,
+          ),
           sliver: SliverList.list(children: rest),
         ),
       ],
