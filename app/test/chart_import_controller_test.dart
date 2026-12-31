@@ -934,4 +934,62 @@ void main() {
     expect(formatTimeLeft(const Duration(minutes: 3)), 'About 3 min left');
     expect(formatTimeLeft(const Duration(seconds: 200)), 'About 3 min left');
   });
+
+  group('what the import gave', () {
+    const report = ImportReportDto(
+      charts: 1,
+      unreadable: 2,
+      firstUnreadable: 'broken.kap',
+      cancelled: 3,
+    );
+
+    Future<void> running() async {
+      await c.prepare(const ImportFolder());
+      await c.begin();
+    }
+
+    void expectReport() {
+      final r = c.result!;
+      expect(c.state, ChartImportState.done);
+      expect(
+        (r.charts, r.unreadable, r.firstUnreadable, r.cancelled),
+        (1, 2, 'broken.kap', 3),
+      );
+      expect(r.files, 2);
+      expect(api.importCalls, contains('importReport imp1'));
+    }
+
+    for (final engineFirst in [true, false]) {
+      final first = engineFirst ? 'engine' : 'service';
+      test('is read when the $first says it ended first', () async {
+        api.report = report;
+        await running();
+        void engine() => api.emitImportEnded('imp1', done: true);
+        void service() => platform.emitEnded('imp1', 'done');
+        engineFirst ? engine() : service();
+        await pumpEventQueue();
+        expectReport();
+        engineFirst ? service() : engine();
+        await pumpEventQueue();
+        expectReport();
+      });
+    }
+
+    test('is left out when the engine has none', () async {
+      await running();
+      api.emitImportEnded('imp1', done: true);
+      await pumpEventQueue();
+      expect(c.state, ChartImportState.done);
+      expect((c.result!.charts, c.result!.files), (null, 2));
+    });
+
+    test('is left out when reading it fails', () async {
+      api.reportError = StateError('no');
+      await running();
+      api.emitImportEnded('imp1', done: true);
+      await pumpEventQueue();
+      expect(c.state, ChartImportState.done);
+      expect((c.result!.charts, c.result!.unreadable), (null, 0));
+    });
+  });
 }

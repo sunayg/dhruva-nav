@@ -3,12 +3,16 @@
 // The sets of charts on the device and the page of one folder: switches,
 // search, Show, Import again, Rename, Remove, and closing when it is gone.
 
+import 'dart:typed_data';
+
 import 'package:dhruva/downloads/downloads_controller.dart' show sourceLine;
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_folder_page.dart';
 import 'package:dhruva/settings/chart_import_controller.dart';
+import 'package:dhruva/settings/chart_import_platform.dart';
 import 'package:dhruva/settings/chart_import_screen.dart';
 import 'package:dhruva/settings/chart_set.dart';
+import 'package:dhruva/settings/problem_files_page.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -398,6 +402,106 @@ void main() {
       find.byType(ChartImportCheckScreen),
     );
     expect((check.request as UpdateSet).set.path, '$lib/Harbour');
+  });
+
+  testWidgets('the end of Import again opens Problem files', (tester) async {
+    harbour(source: 'content://tree/maps');
+    f.importPlatform.listing = const [
+      PickedFile(
+        relPath: 'broken.kap',
+        docUri: 'doc://b',
+        size: 1,
+        modifiedMs: 1,
+      ),
+    ];
+    f.api.nextPlan = ImportPlanDto(
+      id: 'imp1',
+      dest: '/data/Charts/Harbour',
+      files: [
+        SourceEntryDto(
+          relPath: 'broken.kap',
+          size: 1,
+          modifiedMs: 1,
+          docUri: 'doc://b',
+        ),
+      ],
+      sources: Uint32List.fromList([0]),
+      skipped: 0,
+      bytes: BigInt.one,
+      totalBytes: BigInt.one,
+      doneFiles: 0,
+      freeBytes: BigInt.from(1000000000),
+      needsBytes: BigInt.zero,
+      fits: true,
+      update: false,
+    );
+    f.api.report = const ImportReportDto(
+      charts: 0,
+      unreadable: 1,
+      firstUnreadable: 'broken.kap',
+      cancelled: 0,
+    );
+    await open(tester, android: true);
+    await tapKey(tester, 'importAgain');
+    await tapKey(tester, 'importButton');
+    f.api.emitImportEnded('imp1', done: true);
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'importProblemsButton');
+    expect(find.byType(ProblemFilesPage), findsOneWidget);
+    await tester.tap(key('backButton').last);
+    await tester.pumpAndSettle();
+    expect(find.byType(ProblemFilesPage), findsNothing);
+    expect(find.text('broken.kap can’t be read.'), findsOneWidget);
+  });
+
+  testWidgets('the end of Import again opens Problem files', (tester) async {
+    harbour(source: 'content://tree/maps');
+    f.importPlatform.listing = const [
+      PickedFile(
+        relPath: 'broken.kap',
+        docUri: 'doc://b',
+        size: 1,
+        modifiedMs: 1,
+      ),
+    ];
+    f.api.nextPlan = ImportPlanDto(
+      id: 'imp1',
+      dest: '/data/Charts/Harbour',
+      files: const [
+        SourceEntryDto(
+          relPath: 'broken.kap',
+          size: 1,
+          modifiedMs: 1,
+          docUri: 'doc://b',
+        ),
+      ],
+      sources: Uint32List.fromList([0]),
+      skipped: 0,
+      bytes: BigInt.one,
+      totalBytes: BigInt.one,
+      doneFiles: 0,
+      freeBytes: BigInt.from(1000000000),
+      needsBytes: BigInt.zero,
+      fits: true,
+      update: true,
+    );
+    f.api.report = const ImportReportDto(
+      charts: 0,
+      unreadable: 1,
+      firstUnreadable: 'broken.kap',
+      cancelled: 0,
+    );
+    await open(tester, android: true);
+    await tapKey(tester, 'importAgain');
+    await tapKey(tester, 'importButton');
+    f.api.emitImportEnded('imp1', done: true);
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'importProblemsButton');
+    expect(find.byType(ProblemFilesPage), findsOneWidget);
+    await tester.tap(key('backButton').last);
+    await tester.pumpAndSettle();
+    expect(find.byType(ProblemFilesPage), findsNothing);
+    expect(find.text('broken.kap can’t be read.'), findsOneWidget);
   });
 
   for (final (name, android, source) in [
