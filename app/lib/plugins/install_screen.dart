@@ -29,10 +29,17 @@ const unsignedTitle = 'Not signed. Maker unknown.';
 
 /// For an update signed by another maker: the file is signed.
 const differentAuthorTitle = 'Maker unknown.';
-const unsignedBody = 'Install only if you trust where it came from. It can:';
+const unsignedBody = 'Install only if you trust where it came from.';
 const differentAuthorBody =
     'Signed by a different author than your version. Install only if you '
-    'trust it. It can:';
+    'trust it.';
+
+/// The first sentence of [description]: what the plugin does, in one line.
+String oneLine(String description) {
+  final end = RegExp(r'[.!?](\s|$)|\n').firstMatch(description);
+  if (end == null) return description.trim();
+  return description.substring(0, end.start + 1).trim();
+}
 
 class InstallScreen extends StatefulWidget {
   const InstallScreen({super.key, required this.api, required this.offer});
@@ -46,6 +53,8 @@ class InstallScreen extends StatefulWidget {
 
 class _InstallScreenState extends State<InstallScreen> {
   bool _turnOn = true;
+  bool _details = false;
+  final _scroll = ScrollController();
   bool _busy = false;
 
   /// An install was tried and failed. The engine used the offer up, so the
@@ -53,6 +62,12 @@ class _InstallScreenState extends State<InstallScreen> {
   String? _failed;
 
   InstallOfferDto get _offer => widget.offer;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
 
   /// Nobody vouches for the file: unsigned, an unsigned update, or another
   /// author's key (spec §8.3).
@@ -79,6 +94,8 @@ class _InstallScreenState extends State<InstallScreen> {
           _busy = false;
           _failed = errorText(e);
         });
+        // The reason is at the top.
+        if (_scroll.hasClients) _scroll.jumpTo(0);
       }
     }
   }
@@ -103,150 +120,203 @@ class _InstallScreenState extends State<InstallScreen> {
     final memoryFrom = _offer.memoryRaisedFromBytes;
     final storageFrom = _offer.storageRaisedFromBytes;
     final fingerprint = _offer.keyFingerprint;
-    final cancel = pluginButton(
-      context,
-      key: const Key('installCancelButton'),
-      label: 'Cancel',
-      onPressed: _busy
-          ? null
-          : () => Navigator.of(context).pop(InstallResult.cancelled),
+    // What an update leaves out: all it may do was agreed to before.
+    final nothingNew =
+        update &&
+        !other &&
+        permissions.isEmpty &&
+        hosts.isEmpty &&
+        memoryFrom == null &&
+        storageFrom == null;
+    final buttons = Wrap(
+      spacing: sizes.gap,
+      runSpacing: sizes.gap,
+      children: [
+        pluginButton(
+          context,
+          key: const Key('installCancelButton'),
+          label: 'Cancel',
+          onPressed: _busy
+              ? null
+              : () => Navigator.of(context).pop(InstallResult.cancelled),
+        ),
+        if (_failed != null)
+          pluginButton(
+            context,
+            key: const Key('chooseAgainButton'),
+            label: 'Choose the file again',
+            filled: true,
+            onPressed: () => Navigator.of(context).pop(InstallResult.again),
+          )
+        else if (!downgrade)
+          pluginButton(
+            context,
+            key: const Key('installButton'),
+            label: update ? 'Update' : 'Install',
+            filled: true,
+            onPressed: _busy ? null : _install,
+          ),
+      ],
     );
+    final content = <Widget>[
+      IconTitle(
+        icon: pluginIcon(m.icon),
+        title: m.name,
+        style: sizes.sectionTitle(theme.textTheme),
+      ),
+      SizedBox(height: sizes.gapSmall),
+      Text('Version ${m.version}', style: title),
+      if (_failed != null)
+        plainNotice(context, _failed!, key: const Key('installError')),
+      if (m.description.isNotEmpty) ...[
+        SizedBox(height: sizes.gapSmall),
+        Text(oneLine(m.description), style: detail),
+      ],
+      if (downgrade)
+        plainNotice(
+          context,
+          'This version is not newer than the one you have.',
+          key: const Key('installError'),
+        )
+      else ...[
+        // Over the list, so it is read before the button however long the
+        // list is.
+        if (_warn)
+          PluginNotice(
+            key: const Key('unsignedWarning'),
+            children: [
+              Text(
+                other ? differentAuthorTitle : unsignedTitle,
+                style: sizes.sectionTitle(theme.textTheme),
+              ),
+              SizedBox(height: sizes.gapSmall),
+              Text(other ? differentAuthorBody : unsignedBody, style: title),
+            ],
+          ),
+        if (!nothingNew) ...[
+          PluginHeading(
+            update
+                ? 'New in this version:'
+                : _warn
+                ? 'It can:'
+                : 'It asks to:',
+          ),
+          if (!update && permissions.isEmpty)
+            Text('It asks for no permissions.', style: detail),
+          for (final p in permissions)
+            PermissionEntry(permission: p, reason: reasons[p]),
+          if (hosts.isNotEmpty) ...[
+            SizedBox(height: sizes.gapSmall),
+            Text('Internet hosts it can use:', style: title),
+            for (final h in hosts) Text(h, style: detail),
+          ],
+          // Limits count as new too: an update never gets more than the
+          // person agreed to without asking (spec §8.3).
+          if (memoryFrom != null || storageFrom != null) ...[
+            SizedBox(height: sizes.gapSmall),
+            if (memoryFrom != null)
+              Text(
+                'Memory: ${megabytes(memoryFrom)} \u2192 '
+                '${megabytes(m.memoryBytes)}',
+                key: const Key('memoryRaised'),
+                style: title,
+              ),
+            if (storageFrom != null)
+              Text(
+                'Storage: ${megabytes(storageFrom)} \u2192 '
+                '${megabytes(m.storageBytes)}',
+                key: const Key('storageRaised'),
+                style: title,
+              ),
+          ],
+        ],
+        if (_offer.positionAndNetwork) ...[
+          SizedBox(height: sizes.gap),
+          Text(
+            "It can send your boat's position to: ${m.hosts.join(', ')}",
+            key: const Key('positionAndNetwork'),
+            style: title,
+          ),
+        ],
+      ],
+      SizedBox(height: sizes.gap),
+      if (!downgrade && _failed == null)
+        PluginSwitchRow(
+          switchKey: const Key('turnOnNowSwitch'),
+          title: 'Turn on now',
+          value: _turnOn,
+          onChanged: _busy ? null : (v) => setState(() => _turnOn = v),
+        ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          key: const Key('installDetails'),
+          style: TextButton.styleFrom(
+            minimumSize: Size(sizes.button, sizes.button),
+          ),
+          onPressed: () => setState(() => _details = !_details),
+          icon: Icon(_details ? Icons.expand_less : Icons.expand_more),
+          iconAlignment: IconAlignment.end,
+          label: const Text('Details'),
+        ),
+      ),
+      if (_details) ...[
+        if (m.description != oneLine(m.description))
+          Text(m.description, style: detail),
+        Text('By ${m.author}', style: detail),
+        Text('Licence: ${m.licence}', style: detail),
+        if (_offer.signed && fingerprint != null)
+          Text('Signed. Key: $fingerprint', style: detail)
+        else if (_offer.signed)
+          Text('Signed', style: detail),
+        Text(
+          'Asks for up to ${megabytes(m.memoryBytes)} of memory and '
+          '${megabytes(m.storageBytes)} of storage.',
+          style: detail,
+        ),
+      ],
+    ];
     return DhruvaPage(
       api: widget.api,
       title: update ? 'Update plugin' : 'Install plugin',
-      child: SingleChildScrollView(
-        padding: EdgeInsets.all(sizes.pagePad),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            IconTitle(
-              icon: pluginIcon(m.icon),
-              title: m.name,
-              style: theme.textTheme.headlineSmall?.copyWith(
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            SizedBox(height: sizes.gapSmall),
-            Text('Version ${m.version}', style: title),
-            Text('By ${m.author}', style: detail),
-            Text('Licence: ${m.licence}', style: detail),
-            if (m.description.isNotEmpty) ...[
-              SizedBox(height: sizes.gapSmall),
-              Text(m.description, style: detail),
-            ],
-            SizedBox(height: sizes.gapSmall),
-            if (_offer.signed && fingerprint != null)
-              Text('Signed. Key: $fingerprint', style: detail)
-            else if (_offer.signed)
-              Text('Signed', style: detail)
-            else
-              Text('Not signed', style: detail),
-            SizedBox(height: sizes.gapSmall),
-            Text(
-              'Asks for up to ${megabytes(m.memoryBytes)} of memory and '
-              '${megabytes(m.storageBytes)} of storage.',
-              style: detail,
-            ),
-            if (downgrade)
-              plainNotice(
-                context,
-                'This version is not newer than the one you have.',
-                key: const Key('installError'),
-              )
-            else ...[
-              if (_warn)
-                PluginNotice(
-                  key: const Key('unsignedWarning'),
-                  children: [
-                    Text(
-                      other ? differentAuthorTitle : unsignedTitle,
-                      style: theme.textTheme.titleLarge?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    SizedBox(height: sizes.gapSmall),
-                    Text(
-                      other ? differentAuthorBody : unsignedBody,
-                      style: title,
-                    ),
-                  ],
-                )
-              else
-                PluginHeading(update ? 'New in this version:' : 'It asks to:'),
-              if (permissions.isEmpty)
-                Text('No new permissions.', style: detail),
-              for (final p in permissions)
-                PermissionEntry(permission: p, reason: reasons[p]),
-              if (hosts.isNotEmpty) ...[
-                SizedBox(height: sizes.gapSmall),
-                Text('Internet hosts it can use:', style: title),
-                for (final h in hosts) Text(h, style: detail),
-              ],
-              // Limits count as new too: an update never gets more than the
-              // person agreed to without asking (spec §8.3).
-              if (memoryFrom != null || storageFrom != null) ...[
-                SizedBox(height: sizes.gapSmall),
-                if (memoryFrom != null)
-                  Text(
-                    'Memory: ${megabytes(memoryFrom)} \u2192 '
-                    '${megabytes(m.memoryBytes)}',
-                    key: const Key('memoryRaised'),
-                    style: title,
+      // The buttons stay in view at the foot; in a very low window they
+      // scroll with the rest, to leave it room.
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final pinned = box.maxHeight >= sizes.button * 6;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  key: const Key('installBody'),
+                  controller: _scroll,
+                  padding: EdgeInsets.all(sizes.pagePad),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      ...content,
+                      if (!pinned) ...[SizedBox(height: sizes.gap), buttons],
+                    ],
                   ),
-                if (storageFrom != null)
-                  Text(
-                    'Storage: ${megabytes(storageFrom)} \u2192 '
-                    '${megabytes(m.storageBytes)}',
-                    key: const Key('storageRaised'),
-                    style: title,
-                  ),
-              ],
-              if (_offer.positionAndNetwork) ...[
-                SizedBox(height: sizes.gap),
-                Text(
-                  "It can send your boat's position to: ${m.hosts.join(', ')}",
-                  key: const Key('positionAndNetwork'),
-                  style: title,
                 ),
-              ],
-            ],
-            if (_failed != null)
-              plainNotice(context, _failed!, key: const Key('installError')),
-            SizedBox(height: sizes.gap),
-            if (!downgrade && _failed == null)
-              PluginSwitchRow(
-                switchKey: const Key('turnOnNowSwitch'),
-                title: 'Turn on now',
-                value: _turnOn,
-                onChanged: _busy ? null : (v) => setState(() => _turnOn = v),
               ),
-            SizedBox(height: sizes.gap),
-            Wrap(
-              spacing: sizes.gap,
-              runSpacing: sizes.gap,
-              children: [
-                cancel,
-                if (_failed != null)
-                  pluginButton(
-                    context,
-                    key: const Key('chooseAgainButton'),
-                    label: 'Choose the file again',
-                    filled: true,
-                    onPressed: () =>
-                        Navigator.of(context).pop(InstallResult.again),
-                  )
-                else if (!downgrade)
-                  pluginButton(
-                    context,
-                    key: const Key('installButton'),
-                    label: 'Install',
-                    filled: true,
-                    onPressed: _busy ? null : _install,
+              if (pinned)
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border(top: BorderSide(color: theme.dividerColor)),
                   ),
-              ],
-            ),
-          ],
-        ),
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(
+                      horizontal: sizes.pagePad,
+                      vertical: sizes.gap,
+                    ),
+                    child: buttons,
+                  ),
+                ),
+            ],
+          );
+        },
       ),
     );
   }

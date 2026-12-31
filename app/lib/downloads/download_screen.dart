@@ -659,7 +659,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
       Text(
         sourceLine(src),
         key: const Key('sourceLine'),
-        style: Theme.of(context).textTheme.titleMedium,
+        style: DhruvaSizes.of(context).rowTitle(Theme.of(context).textTheme),
       ),
       if (!src.official)
         Padding(
@@ -678,7 +678,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         Text(
           'The box is approximate.',
           key: const Key('roughBox'),
-          style: Theme.of(context).textTheme.bodyMedium,
+          style: DhruvaSizes.of(context).rowDetail(Theme.of(context).textTheme),
         ),
     ];
   }
@@ -692,7 +692,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
             ? 'This download was removed.'
             : 'Reading…',
         key: const Key('waiting'),
-        style: Theme.of(context).textTheme.bodyMedium,
+        style: DhruvaSizes.of(context).rowDetail(Theme.of(context).textTheme),
       ),
     ),
   ];
@@ -715,7 +715,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         idle &&
         _awaiting == null;
     final mobile = _metered && (dto != null || check == null);
-    final small = theme.textTheme.bodyMedium;
+    final small = DhruvaSizes.of(context).rowDetail(theme.textTheme);
     Widget number(String key, BigInt bytes, String label) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -723,7 +723,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
         Text(
           formatBytes(bytes.toInt()),
           key: Key(key),
-          style: theme.textTheme.headlineSmall,
+          style: DhruvaSizes.of(context).figure(theme.textTheme),
         ),
         Text(label, style: small),
       ],
@@ -826,7 +826,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
     final theme = Theme.of(context);
     final warning =
         theme.extension<DhruvaColors>()?.warning ?? theme.colorScheme.error;
-    final small = theme.textTheme.bodyMedium;
+    final small = DhruvaSizes.of(context).rowDetail(theme.textTheme);
     final bar = jobBar(context, j);
     final left = jobTimeLeft(widget.controller, j);
     final wifi = waitsForWifi(j, metered: _metered);
@@ -846,9 +846,9 @@ class _DownloadScreenState extends State<DownloadScreen> {
           Text(
             jobLine(widget.controller, j, metered: _metered),
             key: const Key('jobLine'),
-            style: theme.textTheme.titleMedium?.copyWith(
-              color: jobInTrouble(j) ? warning : null,
-            ),
+            style: DhruvaSizes.of(context)
+                .rowTitle(theme.textTheme)
+                ?.copyWith(color: jobInTrouble(j) ? warning : null),
           ),
           if (left != null) Text(left, style: small),
         ],
@@ -937,7 +937,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
   (List<Widget>, List<Widget>) _installedView(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
-    final small = theme.textTheme.bodyMedium;
+    final small = DhruvaSizes.of(context).rowDetail(theme.textTheme);
     final installed = _installed;
     final counts = _done?.counts;
     final charts = counts?.added.toInt() ?? _installedCharts;
@@ -966,7 +966,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
               child: Text(
                 holds.isEmpty ? 'On this device.' : 'On this device. $holds.',
                 key: const Key('onDevice'),
-                style: theme.textTheme.titleMedium,
+                style: sizes.rowTitle(theme.textTheme),
               ),
             ),
           ],
@@ -990,7 +990,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
       ],
       if (credit != null) ...[
         SizedBox(height: sizes.gap),
-        Text('Credit', style: theme.textTheme.titleSmall),
+        Text('Credit', style: sizes.sectionTitle(theme.textTheme)),
         Text(credit, style: small),
         Text(
           'Shown on the chart while these charts are on screen.',
@@ -1046,7 +1046,12 @@ class _DownloadScreenState extends State<DownloadScreen> {
             padding: pad,
             child: Row(
               children: [
-                Text('Details', style: theme.textTheme.titleMedium),
+                Flexible(
+                  child: Text(
+                    'Details',
+                    style: sizes.rowTitle(theme.textTheme),
+                  ),
+                ),
                 Icon(_details ? Icons.expand_less : Icons.expand_more),
               ],
             ),
@@ -1062,11 +1067,11 @@ class _DownloadScreenState extends State<DownloadScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Reason', style: theme.textTheme.bodyLarge),
+                  Text('Reason', style: sizes.rowTitle(theme.textTheme)),
                   Text(
                     reason,
                     key: const Key('failReason'),
-                    style: theme.textTheme.bodyMedium,
+                    style: DhruvaSizes.of(context).rowDetail(theme.textTheme),
                   ),
                 ],
               ),
@@ -1080,7 +1085,7 @@ class _DownloadScreenState extends State<DownloadScreen> {
   /// The format, edition, licence and folder.
   List<Widget> _packRows(BuildContext context) {
     final theme = Theme.of(context);
-    final small = theme.textTheme.bodyMedium;
+    final small = DhruvaSizes.of(context).rowDetail(theme.textTheme);
     final chosen = _forms[_form];
     final installed = _installed;
     final offering = _offers;

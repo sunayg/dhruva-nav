@@ -18,9 +18,7 @@ class TideCreditsScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    final heading = theme.textTheme.titleLarge?.copyWith(
-      fontWeight: FontWeight.w800,
-    );
+    final heading = sizes.sectionTitle(theme.textTheme);
     final body = sizes.rowDetail(theme.textTheme);
     Widget para(String text) => Padding(
       padding: EdgeInsets.only(top: sizes.gap),

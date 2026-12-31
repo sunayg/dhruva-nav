@@ -71,8 +71,12 @@ class MainMenu extends StatelessWidget {
     final red = theme.extension<DhruvaColors>()?.mob ?? theme.colorScheme.error;
 
     return SafeArea(
+      // With a row's own padding, the icons stand on the page's margin.
       child: Padding(
-        padding: EdgeInsets.all(sizes.gapSmall),
+        padding: EdgeInsets.symmetric(
+          horizontal: sizes.pagePad - sizes.gapSmall,
+          vertical: sizes.gapSmall,
+        ),
         child: LayoutBuilder(
           builder: (context, box) {
             // Where a word would break, the arrows go first, then the icons.
@@ -151,13 +155,20 @@ class MainMenu extends StatelessWidget {
                   row(Key('menuExtra_${x.id}'), x.icon, x.label, x.onTap),
                 place(MenuPlace.settings, Icons.settings),
                 SizedBox(height: sizes.gapSmall),
-                MenuColours(
-                  mode: mode,
-                  onSetMode: onSetMode,
-                  auto: auto,
-                  hand: hand,
-                  onFollowSun: onFollowSun,
-                  line: colourLine,
+                // In Compact on the margin too; Comfortable keeps the
+                // width, for a phone with large text.
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: sizes.isCompact ? sizes.gapSmall : 0,
+                  ),
+                  child: MenuColours(
+                    mode: mode,
+                    onSetMode: onSetMode,
+                    auto: auto,
+                    hand: hand,
+                    onFollowSun: onFollowSun,
+                    line: colourLine,
+                  ),
                 ),
               ],
             );

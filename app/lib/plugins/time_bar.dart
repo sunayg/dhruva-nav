@@ -20,6 +20,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../layout/wide.dart';
 import '../theme.dart';
 import 'panel_units.dart';
 import 'field_format.dart';
@@ -258,6 +259,10 @@ class ChartTimeController extends ChangeNotifier {
   }
 }
 
+/// Where the slider's line is, as a part of its height, with the day names
+/// under it.
+const _trackAt = 0.36;
+
 /// The time bar: Previous, Next, Now, Play and a slider with day ticks. It
 /// shows nothing while no time-based layer is on. It lives in the chart
 /// page's column, above the instrument strip, so it covers no strip.
@@ -348,6 +353,12 @@ class _TimeBarBody extends StatelessWidget {
       visualDensity: VisualDensity.standard,
       tapTargetSize: MaterialTapTargetSize.padded,
     );
+    // In a wide window the arrows and Play are centred on the slider's line:
+    // the line is at the buttons' middle, and the day names hang below.
+    final level = isWide(context);
+    final rowHeight = level
+        ? sizes.timeBarButton * (1.5 - _trackAt)
+        : sizes.timeBarButton;
     final text = isNow
         ? '${dayTime(c.time.utcMs, units)}  now'
         : 'Showing ${dayTime(c.time.utcMs, units)}, not now';
@@ -416,32 +427,51 @@ class _TimeBarBody extends StatelessWidget {
                 ),
               ),
               SizedBox(
-                height: sizes.timeBarButton,
+                height: rowHeight,
                 child: Row(
+                  crossAxisAlignment: level
+                      ? CrossAxisAlignment.start
+                      : CrossAxisAlignment.center,
                   children: [
-                    IconButton(
-                      key: const Key('timeBarPrevious'),
-                      tooltip: 'Previous step',
-                      style: style,
-                      icon: const Icon(Icons.chevron_left),
-                      onPressed: c.previousStep == null ? null : c.previous,
+                    SizedBox(
+                      height: sizes.timeBarButton,
+                      child: IconButton(
+                        key: const Key('timeBarPrevious'),
+                        tooltip: 'Previous step',
+                        style: style,
+                        icon: const Icon(Icons.chevron_left),
+                        onPressed: c.previousStep == null ? null : c.previous,
+                      ),
                     ),
                     Expanded(
-                      child: _TimeSlider(controller: c, units: units),
+                      child: _TimeSlider(
+                        controller: c,
+                        units: units,
+                        height: rowHeight,
+                        trackY: level
+                            ? sizes.timeBarButton / 2
+                            : sizes.timeBarButton * _trackAt,
+                      ),
                     ),
-                    IconButton(
-                      key: const Key('timeBarNext'),
-                      tooltip: 'Next step',
-                      style: style,
-                      icon: const Icon(Icons.chevron_right),
-                      onPressed: c.nextStep == null ? null : c.next,
+                    SizedBox(
+                      height: sizes.timeBarButton,
+                      child: IconButton(
+                        key: const Key('timeBarNext'),
+                        tooltip: 'Next step',
+                        style: style,
+                        icon: const Icon(Icons.chevron_right),
+                        onPressed: c.nextStep == null ? null : c.next,
+                      ),
                     ),
-                    IconButton(
-                      key: const Key('timeBarPlay'),
-                      tooltip: c.playing ? 'Pause' : 'Play',
-                      style: style,
-                      icon: Icon(c.playing ? Icons.pause : Icons.play_arrow),
-                      onPressed: c.first == c.last ? null : c.togglePlay,
+                    SizedBox(
+                      height: sizes.timeBarButton,
+                      child: IconButton(
+                        key: const Key('timeBarPlay'),
+                        tooltip: c.playing ? 'Pause' : 'Play',
+                        style: style,
+                        icon: Icon(c.playing ? Icons.pause : Icons.play_arrow),
+                        onPressed: c.first == c.last ? null : c.togglePlay,
+                      ),
                     ),
                   ],
                 ),
@@ -457,10 +487,19 @@ class _TimeBarBody extends StatelessWidget {
 /// The slider: the data's span, a thumb at the chart time if the span has it,
 /// a thin mark at now and a tick with its weekday at each midnight.
 class _TimeSlider extends StatefulWidget {
-  const _TimeSlider({required this.controller, required this.units});
+  const _TimeSlider({
+    required this.controller,
+    required this.units,
+    required this.height,
+    required this.trackY,
+  });
 
   final ChartTimeController controller;
   final PanelUnits units;
+
+  /// The slider's height, and where its line is in it.
+  final double height;
+  final double trackY;
 
   @override
   State<_TimeSlider> createState() => _TimeSliderState();
@@ -523,7 +562,7 @@ class _TimeSliderState extends State<_TimeSlider> {
             },
             onHorizontalDragCancel: () => setState(() => _drag = null),
             child: CustomPaint(
-              size: Size(w, sizes.timeBarButton),
+              size: Size(w, widget.height),
               painter: _SliderPainter(
                 from: a,
                 to: b,
@@ -538,7 +577,9 @@ class _TimeSliderState extends State<_TimeSlider> {
                     theme.colorScheme.error,
                 labelStyle: (theme.textTheme.labelSmall ?? const TextStyle())
                     .copyWith(color: theme.colorScheme.onSurface),
-                height: sizes.timeBarButton,
+                height: widget.height,
+                trackY: widget.trackY,
+                radius: sizes.timeBarButton * 0.2,
                 trackWidth: sizes.sliderTrackWidth,
                 nowWidth: sizes.sliderNowWidth,
                 tickWidth: sizes.sliderTickWidth,
@@ -565,6 +606,8 @@ class _SliderPainter extends CustomPainter {
     required this.nowColour,
     required this.labelStyle,
     required this.height,
+    required this.trackY,
+    required this.radius,
     required this.trackWidth,
     required this.nowWidth,
     required this.tickWidth,
@@ -582,6 +625,8 @@ class _SliderPainter extends CustomPainter {
   final Color nowColour;
   final TextStyle labelStyle;
   final double height;
+  final double trackY;
+  final double radius;
   final double trackWidth;
   final double nowWidth;
   final double tickWidth;
@@ -592,8 +637,6 @@ class _SliderPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
-    final trackY = height * 0.36;
-    final radius = height * 0.2;
     canvas.drawLine(
       Offset(0, trackY),
       Offset(w, trackY),
@@ -654,6 +697,8 @@ class _SliderPainter extends CustomPainter {
       o.track != track ||
       o.thumb != thumb ||
       o.labelStyle != labelStyle ||
+      o.height != height ||
+      o.trackY != trackY ||
       o.trackWidth != trackWidth ||
       o.nowWidth != nowWidth ||
       o.tickWidth != tickWidth ||

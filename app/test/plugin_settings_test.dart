@@ -66,19 +66,16 @@ void main() {
   Future<void> scrollTo(WidgetTester tester, Finder f) => tester
       .scrollUntilVisible(f, 200, scrollable: find.byType(Scrollable).first);
 
-  Future<void> tapSave(WidgetTester tester) async {
-    final save = find.byKey(const Key('settingsSave'));
-    await scrollTo(tester, save);
-    await tester.tap(save);
-    await tester.pumpAndSettle();
-  }
-
   Future<void> typeInto(WidgetTester tester, String key, String text) async {
     final f = find.byKey(Key(key));
     await scrollTo(tester, f);
     await tester.enterText(f, text);
-    await tester.pump();
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
   }
+
+  String boxText(WidgetTester tester, String key) =>
+      tester.widget<TextField>(find.byKey(Key(key))).controller!.text;
 
   eachVariant(
     'settings page built from schema: number with nm unit, enum as choice, bool as switch; out of range shows error and does not save',
@@ -109,46 +106,47 @@ void main() {
       expectFloor(tester, v.floor, 'settings page');
       await expectNoWhite(tester, v);
 
-      // Out of range: an error, and nothing is saved.
+      // Out of range: says why, and the last good value stays.
       await typeInto(tester, 'field_radius_nm', '99');
-      await tapSave(tester);
-      expect(find.text('Must be at most 50 nm.'), findsOneWidget);
+      expect(find.text('Must be at most 50 nm. Still 2.5 nm.'), findsOneWidget);
+      expect(boxText(tester, 'field_radius_nm'), '2.5');
       expect((await saved())['radius_nm'], 2.5);
       expectFloor(tester, v.floor, 'settings page with an error');
       await expectNoWhite(tester, v);
 
-      // Too small, and not a number.
+      // Too small, not a number, and not a whole one.
       await typeInto(tester, 'field_radius_nm', '0.1');
-      await tapSave(tester);
-      expect(find.text('Must be at least 0.5 nm.'), findsOneWidget);
+      expect(find.textContaining('at least 0.5 nm'), findsOneWidget);
       await typeInto(tester, 'field_radius_nm', 'far');
-      await tapSave(tester);
-      expect(find.text('Must be a number.'), findsOneWidget);
-      // A whole number is wanted for the integer one.
-      await typeInto(tester, 'field_radius_nm', '5');
+      expect(find.textContaining('Must be a number.'), findsOneWidget);
       await typeInto(tester, 'field_count', '2.5');
-      await tapSave(tester);
-      expect(find.text('Must be a whole number.'), findsOneWidget);
-      expect((await saved())['radius_nm'], 2.5, reason: 'still nothing saved');
+      expect(find.textContaining('whole number'), findsOneWidget);
+      expect((await saved())['count'], 3);
 
-      // Fixed, and changed: choice and switch too. All saved at once.
-      await typeInto(tester, 'field_count', '4');
+      // Each change is kept at once, with no Save button.
+      expect(find.byKey(const Key('settingsSave')), findsNothing);
+      await typeInto(tester, 'field_radius_nm', '5');
+      expect((await saved())['radius_nm'], 5);
+      expect(find.textContaining('Still 2.5'), findsNothing);
+      final plus = find.byKey(const Key('field_countPlus'));
+      await scrollTo(tester, plus);
+      await tester.tap(plus);
+      await tester.pumpAndSettle();
+      expect((await saved())['count'], 4);
       final dashed = find.byKey(const Key('choice_style_2'));
       await scrollTo(tester, dashed);
       await tester.tap(dashed);
-      await tester.pump();
+      await tester.pumpAndSettle();
       final labels = find.byKey(const Key('field_labels'));
       await scrollTo(tester, labels);
       await tester.tap(labels);
-      await tester.pump();
-      await tapSave(tester);
+      await tester.pumpAndSettle();
       expect(await saved(), {
         'radius_nm': 5,
         'style': 'dashed',
         'labels': true,
         'count': 4,
       });
-      expect(find.text('Must be at most 50 nm.'), findsNothing);
       expect(tester.takeException(), isNull);
       await expectNoWhite(tester, v);
     },
@@ -161,6 +159,27 @@ void main() {
     expect(storageLine(999999, limit), 'Storage: <1 of 67 MB');
     expect(storageLine(1000000, limit), 'Storage: 1 of 67 MB');
     expect(megabytes(limit), '67 MB');
+  });
+
+  eachVariant('a unit in a number\'s title is shown after the number', (
+    tester,
+    v,
+  ) async {
+    api.settingsSchemas[ringsId] =
+        '{"type":"object","properties":{"keep_mb":{"type":"number",'
+        '"title":"Keep up to (MB)","default":200,"minimum":20,'
+        '"maximum":256}}}';
+    await pumpPage(tester, v, page());
+    final box = find.byKey(const Key('field_keep_mb'));
+    await scrollTo(tester, box);
+    expect(find.text('Keep up to'), findsOneWidget);
+    expect(find.text('MB'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('field_keep_mbMinus')));
+    await tester.pumpAndSettle();
+    expect(boxText(tester, 'field_keep_mb'), '190');
+    expect((await saved())['keep_mb'], 190);
+    expectFloor(tester, v.floor, 'number with a unit');
+    await expectNoWhite(tester, v);
   });
 
   eachVariant('the page says its storage in MB', (tester, v) async {

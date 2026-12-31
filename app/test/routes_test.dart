@@ -18,6 +18,7 @@ import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -256,15 +257,28 @@ void main() {
           tester.getTopLeft(find.byKey(const Key('centreButton'))).dy,
           lessThan(tester.getTopLeft(inSide('doneButton')).dy),
         );
-        // Done is large, undo is at the tap floor.
+        // The three are one height with one text size; the title has the
+        // page's usual left margin.
         final s = DhruvaSizes.of(tester.element(side));
+        final heights = [
+          for (final k in ['cancelEditButton', 'undoPointButton', 'doneButton'])
+            tester.getSize(inSide(k)).height,
+        ];
+        expect(heights.toSet(), hasLength(1), reason: '$heights');
+        expect(heights.first, greaterThanOrEqualTo(s.tapFloor));
+        double font(String words) => tester
+            .renderObject<RenderParagraph>(
+              find.descendant(of: side, matching: find.text(words)),
+            )
+            .text
+            .style!
+            .fontSize!;
+        expect(font('Done'), font('Cancel'));
+        expect(font('Done'), font('Undo'));
+        // Past the sidebar's left line.
         expect(
-          tester.getSize(inSide('doneButton')).height,
-          greaterThanOrEqualTo(s.bigButton),
-        );
-        expect(
-          tester.getSize(inSide('undoPointButton')).height,
-          greaterThanOrEqualTo(s.tapFloor),
+          tester.getTopLeft(inSide('editRouteName')).dx,
+          closeTo(tester.getTopLeft(side).dx + s.pagePad, 1.5),
         );
         expect(tester.takeException(), isNull);
 
@@ -641,7 +655,12 @@ void main() {
             findsOneWidget,
           );
           expect(off(tester), isTrue);
-          expect(totalText(tester), 'Tap the chart to add points');
+          // A laptop is clicked; a phone is tapped, wide or not.
+          final click = wide && defaultTargetPlatform == TargetPlatform.linux;
+          expect(
+            totalText(tester),
+            '${click ? 'Click' : 'Tap'} the chart to add points',
+          );
 
           await tapChart(tester, c + const Offset(-150, -100));
           expect(totalText(tester), contains('1 point'));
@@ -654,7 +673,10 @@ void main() {
             expect(totalText(tester), contains('2 points'));
             expect(find.text('Point 2'), findsOneWidget);
             expect(
-              find.text('Drag a point to move it. Tap it to delete.'),
+              find.text(
+                'Drag a point to move it. '
+                '${click ? 'Click' : 'Tap'} it to delete.',
+              ),
               findsOneWidget,
             );
           } else {
@@ -1461,6 +1483,44 @@ void main() {
     await tapRoute(tester, 'r1');
     expect(calls, isEmpty, reason: 'a row tap moves no hidden chart');
   });
+
+  for (final size in [UiSize.comfortable, UiSize.compact]) {
+    testWidgets('an opened route shows its whole name, $size', (tester) async {
+      const long = 'To the far fuel dock behind the breakwater, Fri 06:00 UTC';
+      final two = twoPoints();
+      api.routes['r1'] = RouteDto(id: two.id, name: long, points: two.points);
+      tester.view.physicalSize = const Size(412, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: DhruvaTheme.of(
+            ColourModeDto.day,
+            density: size == UiSize.compact
+                ? UiDensity.compact
+                : UiDensity.comfortable,
+          ),
+          home: RoutesScreen(
+            api: api,
+            activeId: null,
+            onShow: (_) {},
+            onActivate: (_) {},
+            onEdit: (_) {},
+            onNew: () {},
+            onStopFollowing: () {},
+            onRouteDeleted: (_) {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      Text name() => tester.widget<Text>(find.text(long));
+      expect((name().maxLines, name().overflow), (1, TextOverflow.ellipsis));
+      await tapRoute(tester, 'r1');
+      expect(name().maxLines, 2);
+      await tapRoute(tester, 'r1');
+      expect(name().maxLines, 1);
+    });
+  }
 
   for (final run in ['comfortable', 'compact', 'linux']) {
     for (final mode in [ColourModeDto.day, ColourModeDto.night]) {

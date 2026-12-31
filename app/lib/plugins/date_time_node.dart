@@ -385,22 +385,14 @@ class _WhenNodeState extends State<_WhenNode> {
       }
     }
 
-    final onChanged = widget.enabled ? pick : null;
     return LayoutBuilder(
-      builder: (context, box) => segmentsFit(context, options, box.maxWidth)
-          ? PanelSegments(
-              id: widget.node.id,
-              options: options,
-              selected: selected,
-              onChanged: onChanged,
-            )
-          : PanelChips(
-              id: widget.node.id,
-              options: options,
-              selected: selected,
-              onChanged: onChanged,
-              keyPrefix: 'choiceSegment',
-            ),
+      builder: (context, box) => PanelPick(
+        id: widget.node.id,
+        options: options,
+        selected: selected,
+        width: box.maxWidth,
+        onChanged: widget.enabled ? pick : null,
+      ),
     );
   }
 
@@ -428,7 +420,6 @@ class _WhenNodeState extends State<_WhenNode> {
           ],
           selected: on < 0 ? null : on,
           selectedKey: _picked,
-          oneLine: true,
           onChanged: widget.enabled ? (i) => _sendAt(days[i], _clock) : null,
         ),
       ),

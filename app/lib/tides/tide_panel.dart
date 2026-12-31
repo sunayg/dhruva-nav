@@ -103,9 +103,10 @@ Future<void> showTidePanel(
       stationId: id,
       prefs: prefs,
       at: at,
-      onClose: () => Navigator.of(sheet).pop(),
+      onBack: () => Navigator.of(sheet).maybePop(),
     ),
-    bodyScrolls: true,
+    // The arrow goes in the panel's own header, beside the name.
+    ownHeader: true,
   );
   if (inSidebar != null) return inSidebar;
   final sizes = DhruvaSizes.of(context);
@@ -248,6 +249,7 @@ class TidePanel extends StatefulWidget {
     required this.stationId,
     required this.prefs,
     this.onClose,
+    this.onBack,
     this.scrollController,
     this.mobInHeader = false,
     this.now,
@@ -259,6 +261,10 @@ class TidePanel extends StatefulWidget {
   final String stationId;
   final TidePrefsController prefs;
   final VoidCallback? onClose;
+
+  /// In the sidebar: a back arrow beside the name, which is then shown in
+  /// full. There is no close button there.
+  final VoidCallback? onBack;
   final ScrollController? scrollController;
 
   /// Put the MOB hold button in the header, as `showDhruvaSheet` does for
@@ -921,13 +927,34 @@ class _TidePanelState extends State<TidePanel> {
         ? '${dist.toStringAsFixed(1)} nm, ${_deg(bearing)} from the boat'
         : 'Distance needs GPS';
 
+    final back = widget.onBack;
     Widget header = Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
+      padding: back == null
+          ? const EdgeInsets.fromLTRB(16, 16, 16, 0)
+          : EdgeInsets.fromLTRB(
+              sizes.pageHeaderPad,
+              sizes.pageHeaderPad,
+              sizes.pagePad,
+              0,
+            ),
       child: Row(
-        crossAxisAlignment: big
+        crossAxisAlignment: big || back != null
             ? CrossAxisAlignment.start
             : CrossAxisAlignment.center,
         children: [
+          if (back != null) ...[
+            IconButton(
+              key: const Key('backButton'),
+              tooltip: 'Back',
+              constraints: BoxConstraints.tightFor(
+                width: sizes.button,
+                height: sizes.button,
+              ),
+              onPressed: back,
+              icon: const Icon(Icons.chevron_left),
+            ),
+            SizedBox(width: sizes.gapSmall),
+          ],
           Expanded(
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -936,12 +963,23 @@ class _TidePanelState extends State<TidePanel> {
                 // Big text: one line of the name, and the distance scrolls,
                 // so the pinned header leaves the sheet some room even at
                 // its least size.
-                Text(
-                  info?.name ?? 'Tide or current station',
-                  maxLines: big ? 1 : 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleLarge,
-                ),
+                // In the sidebar the whole name; its text grows less,
+                // as a sheet's title does, so it cannot fill the sidebar.
+                if (back == null)
+                  Text(
+                    info?.name ?? 'Tide or current station',
+                    maxLines: big ? 1 : 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleLarge,
+                  )
+                else
+                  MediaQuery.withClampedTextScaling(
+                    maxScaleFactor: 1.5,
+                    child: Text(
+                      info?.name ?? 'Tide or current station',
+                      style: theme.textTheme.titleLarge,
+                    ),
+                  ),
                 if (away != null && !big) Text(away, style: small),
               ],
             ),
@@ -1128,7 +1166,13 @@ class _TidePanelState extends State<TidePanel> {
       slivers: [
         header,
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          // Under a ‹ it is a page: the words keep a page's margin.
+          padding: EdgeInsets.fromLTRB(
+            widget.onBack == null ? 16 : sizes.pagePad,
+            0,
+            widget.onBack == null ? 16 : sizes.pagePad,
+            16,
+          ),
           sliver: SliverList.list(children: rest),
         ),
       ],

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
+
+import '../theme.dart';
 
 /// A window this wide (logical px) or wider gets the sidebar layout.
 const wideFromWidth = 900.0;
@@ -56,3 +60,19 @@ class _WideInherited extends InheritedWidget {
 /// True when the window is wide. False without a [WideScope].
 bool isWide(BuildContext context) =>
     context.dependOnInheritedWidgetOfExactType<_WideInherited>()?.wide ?? false;
+
+/// A wide window with height to spare: a laptop or a large screen.
+bool isLargeWindow(BuildContext context) =>
+    isWide(context) && MediaQuery.sizeOf(context).height >= mobLargeMinHeight;
+
+/// How much the alarm and MOB screens' drawing and figures grow in this
+/// window: never under 1, and less at large text, which has grown already.
+double alarmScale(BuildContext context) {
+  if (!isLargeWindow(context)) return 1;
+  final size = MediaQuery.sizeOf(context);
+  final byWindow = math.min(
+    math.min(size.width / alarmScaleWidth, size.height / alarmScaleHeight),
+    alarmScaleMost,
+  );
+  return math.max(1, byWindow / MediaQuery.textScalerOf(context).scale(1));
+}

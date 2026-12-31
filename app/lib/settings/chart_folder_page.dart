@@ -238,9 +238,9 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
         ? set.charts
         : [
             for (final c in set.charts)
-              if (c.name.toLowerCase().contains(query)) c,
+              if ('${c.name}\n${_code(c)}'.toLowerCase().contains(query)) c,
           ];
-    final side = EdgeInsets.symmetric(horizontal: sizes.pagePad + 8);
+    final side = EdgeInsets.symmetric(horizontal: sizes.pagePad);
     final n = set.charts.length;
     return CustomScrollView(
       slivers: [
@@ -254,20 +254,20 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                     ? set.from
                     : '${set.from} · ${formatBytes(set.bytes!.toInt())}',
                 key: const Key('folderSource'),
-                style: text.bodyLarge,
+                style: sizes.rowDetail(text),
               ),
               if (_twin)
                 Text(
                   set.path,
                   key: const Key('folderPath'),
-                  style: text.bodyMedium,
+                  style: sizes.rowDetail(text),
                 ),
               SizedBox(height: sizes.gap),
               _actions(context, set),
               SizedBox(height: sizes.sectionGap),
               Text(
                 n == 1 ? '1 chart' : '$n charts',
-                style: text.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                style: sizes.sectionTitle(text),
               ),
               if (many)
                 Padding(
@@ -275,7 +275,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                   child: TextField(
                     key: const Key('chartSearch'),
                     decoration: const InputDecoration(
-                      labelText: 'Search by name',
+                      labelText: 'Search by name or code',
                       prefixIcon: Icon(Icons.search),
                       border: OutlineInputBorder(),
                     ),
@@ -285,7 +285,10 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
               if (query.isNotEmpty && shown.isEmpty)
                 Padding(
                   padding: EdgeInsets.only(top: sizes.gap),
-                  child: Text('No chart by that name.', style: text.bodyLarge),
+                  child: Text(
+                    'No chart by that name.',
+                    style: sizes.rowDetail(text),
+                  ),
                 ),
             ],
           ),
@@ -300,7 +303,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                 key: Key('chart_${c.path}'),
                 contentPadding: EdgeInsets.zero,
                 title: Text(c.name, style: sizes.rowTitle(text)),
-                subtitle: Text(_line(c), style: sizes.rowDetail(text)),
+                subtitle: Text(_detail(c), style: sizes.rowDetail(text)),
               );
             },
           ),
@@ -358,6 +361,24 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
       ],
     );
   }
+}
+
+/// A chart's short code: its file's name without the ending.
+String _code(ChartInfoDto c) {
+  final file = c.path.substring(c.path.lastIndexOf(RegExp(r'[/\\]')) + 1);
+  final dot = file.lastIndexOf('.');
+  return dot > 0 ? file.substring(0, dot) : file;
+}
+
+/// The small line under a chart: its code first, when its name is a title of
+/// its own, then [_line], which keeps together when the line wraps.
+String _detail(ChartInfoDto c) {
+  final code = _code(c);
+  if (c.kind == ChartKindDto.cm93 ||
+      c.name.toLowerCase() == code.toLowerCase()) {
+    return _line(c);
+  }
+  return '$code · ${_line(c).replaceAll(' ', '\u00a0')}';
 }
 
 /// The line under a chart's name: what kind of chart and its scale.

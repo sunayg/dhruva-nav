@@ -188,7 +188,7 @@ class _MagneticSectionState extends State<MagneticSection> {
       key: const Key('magneticSection'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Bearings', style: theme.textTheme.titleLarge),
+        Text('Bearings', style: sizes.sectionTitle(theme.textTheme)),
         SizedBox(height: sizes.gapSmall),
         ValueListenableBuilder<BearingMode>(
           valueListenable: widget.bearings,
@@ -210,7 +210,10 @@ class _MagneticSectionState extends State<MagneticSection> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     SizedBox(height: sizes.gapLarge),
-                    Text('Variation', style: theme.textTheme.titleLarge),
+                    Text(
+                      'Variation',
+                      style: sizes.sectionTitle(theme.textTheme),
+                    ),
                     SizedBox(height: sizes.gapSmall),
                     Segments<bool>(
                       value: _isManual,
@@ -256,7 +259,7 @@ class _MagneticSectionState extends State<MagneticSection> {
                             'Magnetic model, valid to '
                             '${validToText(_model.validToYear)}',
                             key: const Key('modelLine'),
-                            style: theme.textTheme.titleLarge,
+                            style: sizes.rowTitle(theme.textTheme),
                           ),
                           _fileButton(
                             sizes,
@@ -269,7 +272,7 @@ class _MagneticSectionState extends State<MagneticSection> {
                       if (_model.fromFile)
                         Text(
                           'From your own file',
-                          style: theme.textTheme.bodyLarge,
+                          style: sizes.rowDetail(theme.textTheme),
                         ),
                       if (_model.fileError != null)
                         _note(
@@ -335,6 +338,6 @@ class _MagneticSectionState extends State<MagneticSection> {
       border: Border.all(color: color, width: sizes.noteBorder),
       borderRadius: BorderRadius.circular(sizes.noticeRadius),
     ),
-    child: Text(text, style: theme.textTheme.titleMedium),
+    child: Text(text, style: sizes.rowDetail(theme.textTheme)),
   );
 }

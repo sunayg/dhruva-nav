@@ -9,6 +9,7 @@ import '../anchor/anchor_sheet.dart' show anchorNotHereText;
 import '../engine/engine_api.dart';
 import '../gps/gps_off.dart';
 import '../theme.dart';
+import '../widgets/page_ink.dart';
 import '../widgets/auto_save_field.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/page_strips.dart';
@@ -234,7 +235,7 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
             Text(
               anchorNotHereText,
               key: const Key('anchorNotHere'),
-              style: theme.textTheme.titleMedium,
+              style: sizes.rowDetail(theme.textTheme),
             ),
           if (_boatError != null) _notice(theme, _boatError!),
           SizedBox(height: sizes.gapSmall),
@@ -243,18 +244,41 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
                 ? 'No position yet'
                 : 'A position every ${_fixIntervalS!.toStringAsFixed(1)} s',
             key: const Key('fixInterval'),
-            style: theme.textTheme.bodyLarge,
+            style: sizes.rowDetail(theme.textTheme),
           ),
           if (defaultTargetPlatform == TargetPlatform.android) ...[
             SizedBox(height: sizes.gapSmall),
-            ListTile(
+            PageInk(
               key: const Key('batteryRow'),
-              contentPadding: EdgeInsets.zero,
-              minTileHeight: sizes.button,
-              title: Text('Battery', style: theme.textTheme.titleLarge),
-              subtitle: Text(batteryRowLine, style: theme.textTheme.bodyLarge),
-              trailing: const Icon(Icons.chevron_right),
+              reach: sizes.pagePad,
               onTap: _openBattery,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(minHeight: sizes.button),
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: sizes.gapSmall),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Battery',
+                              style: sizes.rowTitle(theme.textTheme),
+                            ),
+                            Text(
+                              batteryRowLine,
+                              style: sizes.rowDetail(theme.textTheme),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(width: sizes.gapLarge),
+                      const Icon(Icons.chevron_right),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ],
           SizedBox(height: sizes.sectionGap),
@@ -307,9 +331,9 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
           Text(
             title,
             key: const Key('gpsState'),
-            style: theme.textTheme.titleLarge,
+            style: sizes.rowTitle(theme.textTheme),
           ),
-          if (line != null) Text(line, style: theme.textTheme.bodyLarge),
+          if (line != null) Text(line, style: sizes.rowDetail(theme.textTheme)),
           if (button != null && _deps.onTurnOnGps != null) ...[
             SizedBox(height: sizes.gapSmall),
             FilledButton(

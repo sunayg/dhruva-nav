@@ -334,9 +334,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.anchorDrawingMin,
     required this.anchorColumnsMin,
     required this.anchorPickBeside,
+    required this.choiceColumn,
     required this.anchorText,
     required this.anchorSmallText,
     required this.soundStripMin,
+    required this.sliderThumbRadius,
   });
 
   static const comfortable = DhruvaSizes._(
@@ -428,7 +430,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 560,
     sideChartMin: 280,
     sideChartFloor: 160,
-    sidebarShortBelow: 560,
+    sidebarShortBelow: 360,
     instrumentFloor: 80,
     followLineWidth: 360,
     panelWidth: 420,
@@ -463,9 +465,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorDrawingMin: 96,
     anchorColumnsMin: 600,
     anchorPickBeside: 300,
+    choiceColumn: 480,
     anchorText: 20,
     anchorSmallText: 16,
     soundStripMin: 72,
+    sliderThumbRadius: 10,
   );
 
   static const compact = DhruvaSizes._(
@@ -557,7 +561,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sideStripsBelow: 480,
     sideChartMin: 240,
     sideChartFloor: 128,
-    sidebarShortBelow: 480,
+    sidebarShortBelow: 300,
     instrumentFloor: 72,
     followLineWidth: 300,
     panelWidth: 360,
@@ -592,9 +596,11 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     anchorDrawingMin: 96,
     anchorColumnsMin: 600,
     anchorPickBeside: 300,
+    choiceColumn: 480,
     anchorText: 18,
     anchorSmallText: 14,
     soundStripMin: 72,
+    sliderThumbRadius: 10,
   );
 
   static DhruvaSizes forDensity(UiDensity d) => switch (d) {
@@ -821,8 +827,8 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double sideChartMin;
   final double sideChartFloor;
 
-  /// A sidebar shorter than this (a tablet on its side) puts Fold beside
-  /// MOB and Centre, to leave the place the room.
+  /// A sidebar shorter than this has no room for Fold at the bottom under
+  /// the place: it goes beside MOB and Centre.
   final double sidebarShortBelow;
 
   /// The least height the instrument strip keeps (its first row of
@@ -906,6 +912,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double anchorColumnsMin;
   final double anchorPickBeside;
 
+  /// The widest the column of choices after an anchor alarm grows in a wide
+  /// window.
+  final double choiceColumn;
+
   /// The least height of the "sound may still be on" strip: its Stop is
   /// full size in every size.
   final double soundStripMin;
@@ -913,6 +923,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   /// That screen's lines and buttons, and its smaller words.
   final double anchorText;
   final double anchorSmallText;
+
+  /// A slider's knob, from its middle to its edge: the padding that puts
+  /// the knob on the page's margin at the ends.
+  final double sliderThumbRadius;
 
   /// A dialog button's minimum size.
   Size get dialogButton => Size(buttonMinWidth, button);
@@ -924,6 +938,12 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   TextStyle? pageTitle(TextTheme t) =>
       isCompact ? t.titleLarge : t.headlineMedium;
+
+  /// The heading over a part of a page: bold, between the page's title and
+  /// a row, the same on every page.
+  TextStyle? sectionTitle(TextTheme t) =>
+      (isCompact ? t.titleMedium?.copyWith(fontSize: 18) : t.headlineSmall)
+          ?.copyWith(fontWeight: FontWeight.w800);
 
   /// The main line of a list row (a chart group, a chart).
   TextStyle? rowTitle(TextTheme t) => isCompact ? t.titleMedium : t.titleLarge;
@@ -1242,6 +1262,16 @@ abstract final class DhruvaTheme {
 /// figures at the right, both large.
 const double mobLargeMinWidth = 700;
 const double mobLargeMinHeight = 600;
+
+/// The alarm and MOB screens' drawing and figures grow with a large window
+/// (see [alarmScale]): they are at their normal size in a window of this
+/// size, and at most this many times it.
+const double alarmScaleWidth = 850;
+const double alarmScaleHeight = 540;
+const double alarmScaleMost = 2.2;
+
+/// The share of the window's height the grown drawing or arrow may take.
+const double alarmDrawingShare = 0.45;
 
 /// Below this screen height every safety strip uses compact type and gaps,
 /// so they all fit with room left for the chart.

@@ -310,14 +310,10 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
 
     Widget heading(String words) => Padding(
       padding: EdgeInsets.only(top: sizes.sectionGap, bottom: sizes.gapSmall),
-      child: Text(
-        words,
-        style: theme.textTheme.titleMedium?.copyWith(
-          fontWeight: FontWeight.w800,
-        ),
-      ),
+      child: Text(words, style: sizes.sectionTitle(theme.textTheme)),
     );
-    Widget note(String words) => Text(words, style: theme.textTheme.bodyLarge);
+    Widget note(String words) =>
+        Text(words, style: sizes.rowDetail(theme.textTheme));
     Widget row(
       String key,
       String title,
@@ -341,7 +337,7 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
           Text(
             words,
             key: const Key('chartLookUnchanged'),
-            style: theme.textTheme.titleMedium?.copyWith(color: warning),
+            style: sizes.rowDetail(theme.textTheme)?.copyWith(color: warning),
           ),
         if (_store.restoreError != null)
           const WarningNote(
@@ -403,6 +399,7 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
           height: sizes.button,
           child: Slider(
             key: const Key('chartDetailSlider'),
+            padding: EdgeInsets.symmetric(horizontal: sizes.sliderThumbRadius),
             min: -5,
             max: 5,
             divisions: 10,
@@ -420,7 +417,7 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
               child: Text(
                 'Close-up',
                 textAlign: TextAlign.end,
-                style: theme.textTheme.bodyLarge,
+                style: sizes.rowDetail(theme.textTheme),
               ),
             ),
           ],
@@ -454,7 +451,7 @@ class WarningNote extends StatelessWidget {
         children: [
           Icon(Icons.warning_amber, color: colour),
           SizedBox(width: sizes.gap),
-          Expanded(child: Text(text, style: theme.textTheme.titleMedium)),
+          Expanded(child: Text(text, style: sizes.rowDetail(theme.textTheme))),
         ],
       ),
     );

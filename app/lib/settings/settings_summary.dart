@@ -47,8 +47,10 @@ String depthText(double m) {
   return t.endsWith('.0') ? t.substring(0, t.length - 2) : t;
 }
 
-/// The safety depth in force: "Safety depth 3 m".
-String depthsLine(S52SettingsDto s) => 'Safety depth ${depthText(s.safetyM)} m';
+/// The safety depth in force: "Safety depth 3 m". The spaces are no-break
+/// ones: a line wraps before the value, never inside it.
+String depthsLine(S52SettingsDto s) =>
+    'Safety\u00a0depth\u00a0${depthText(s.safetyM)}\u00a0m';
 
 /// The grey line under Chart settings.
 String chartLookLine(S52SettingsDto s) {

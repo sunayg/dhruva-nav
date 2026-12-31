@@ -252,9 +252,10 @@ class _DepthBoxesState extends State<DepthBoxes> {
                     _stepButton(which, title, -1),
                     SizedBox(width: sizes.shortGap),
                     _field(box, which, title),
-                    SizedBox(width: sizes.shortGap),
-                    Text('m', style: theme.textTheme.titleMedium),
-                    SizedBox(width: sizes.shortGap),
+                    // The unit stands clear of the box it belongs to.
+                    SizedBox(width: sizes.gapSmall),
+                    Text('m', style: sizes.rowTitle(theme.textTheme)),
+                    SizedBox(width: sizes.gapSmall),
                     _stepButton(which, title, 1),
                   ],
                 ),
@@ -262,7 +263,7 @@ class _DepthBoxesState extends State<DepthBoxes> {
             ],
           ),
           SizedBox(height: sizes.gapSmall),
-          Text(words, style: theme.textTheme.bodyLarge),
+          Text(words, style: sizes.rowDetail(theme.textTheme)),
           if (refused != null && refused.$1 == which)
             Padding(
               padding: EdgeInsets.only(top: sizes.gapSmall),
@@ -271,10 +272,12 @@ class _DepthBoxesState extends State<DepthBoxes> {
                 child: Text(
                   _why(which, refused.$2),
                   key: const Key('depthError'),
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: theme.extension<DhruvaColors>()!.warning,
-                    fontWeight: FontWeight.w800,
-                  ),
+                  style: sizes
+                      .rowDetail(theme.textTheme)
+                      ?.copyWith(
+                        color: theme.extension<DhruvaColors>()!.warning,
+                        fontWeight: FontWeight.w800,
+                      ),
                 ),
               ),
             ),

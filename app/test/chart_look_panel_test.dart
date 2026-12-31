@@ -208,10 +208,13 @@ ChartHereDto _here(
 
 void main() {
   test('the_settings_line', () {
-    expect(chartLookLine(_start), 'Standard detail · Safety depth 3 m');
+    expect(
+      chartLookLine(_start),
+      'Standard detail · Safety\u00a0depth\u00a03\u00a0m',
+    );
     expect(
       chartLookLine(_depths(1, 2.75, 6)),
-      'Standard detail · Safety depth 2.75 m',
+      'Standard detail · Safety\u00a0depth\u00a02.75\u00a0m',
     );
   });
 
@@ -948,7 +951,10 @@ void main() {
               await tester.ensureVisible(find.byKey(k));
               await tester.pump();
               final row = find
-                  .ancestor(of: find.byKey(k), matching: find.byType(InkWell))
+                  .ancestor(
+                    of: find.byKey(k),
+                    matching: find.byWidgetPredicate((w) => w is InkWell),
+                  )
                   .first;
               expect(
                 tester.getSize(row).height,
@@ -1280,7 +1286,7 @@ void main() {
       expect(words().style?.color, warning);
       api.saveS52Depths(api.s52);
       await tester.pumpAndSettle();
-      expect(words().data, 'Standard detail · Safety depth 3 m');
+      expect(words().data, 'Standard detail · Safety\u00a0depth\u00a03\u00a0m');
       expect(words().style?.color, isNot(warning));
       await tester.tap(row);
       await tester.pumpAndSettle();
@@ -1288,7 +1294,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('backButton')));
       await tester.pumpAndSettle();
-      expect(words().data, 'Least detail · Safety depth 3 m');
+      expect(words().data, 'Least detail · Safety\u00a0depth\u00a03\u00a0m');
       expect(words().style?.color, warning);
       expect(
         tester.getTopLeft(row).dy,

@@ -6,6 +6,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/layout/wide.dart';
 import 'package:dhruva/map/overlays.dart';
+import 'package:dhruva/marks/mark_here.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/tracks/tracks_screen.dart';
@@ -148,6 +149,40 @@ void main() {
       ),
       findsNothing,
     );
+  });
+
+  testWidgets('mob_tracks_show_local_time_newest_first', (tester) async {
+    // As the engine names it, in UTC.
+    const stored = 'MOB 2026-12-31 07:11Z';
+    api.tracks['old'] = track('old', stored);
+    api.tracks['new'] = track('new', 'MOB 2026-12-31 07:11Z off the reef');
+    api.trackStartedMs['old'] = 1000;
+    api.trackStartedMs['new'] = 2000;
+    await pumpApp(tester);
+    await openTracks(tester);
+    final shown =
+        'MOB ${stampText(DateTime.utc(2026, 12, 31, 7, 11).toLocal())}';
+    expect(find.text(shown), findsOneWidget);
+    expect(find.text(stored), findsNothing);
+    // A name a person typed is never changed.
+    expect(find.text('MOB 2026-12-31 07:11Z off the reef'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.byKey(const Key('trackRow_new'))).dy,
+      lessThan(tester.getTopLeft(find.byKey(const Key('trackRow_old'))).dy),
+    );
+    // Saving the shown name as it is leaves the stored one alone.
+    await tapRow(tester, 'old');
+    await rowMore(tester, 'old', 'rename');
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const Key('nameField')))
+          .controller!
+          .text,
+      shown,
+    );
+    await tester.tap(find.byKey(const Key('okButton')));
+    await tester.pumpAndSettle();
+    expect(api.tracks['old']!.name, stored);
   });
 
   for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
