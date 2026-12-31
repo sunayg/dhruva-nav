@@ -110,7 +110,7 @@ void main() {
     await pumpApp(tester, v);
     expect(find.byKey(const Key('filePickStrip')), findsNothing);
     await request(tester, 5);
-    expect(find.text('Range rings asks for a file · Choose'), findsOneWidget);
+    expect(find.text('Choose a file for Range rings'), findsOneWidget);
     expect(files.dataFileTitles, isEmpty);
     expect(api.pickedFiles, isEmpty);
     final strip = tester.getRect(find.byKey(const Key('filePickStrip')));

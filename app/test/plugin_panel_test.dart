@@ -1340,9 +1340,8 @@ void main() {
     }
 
     const lowWords =
-        'Storage on this device is nearly full, so Dhruva stopped its plugins '
-        'to keep the alarms safe. Free up space and Range rings starts again '
-        'by itself.';
+        'Storage nearly full. Plugins are stopped to protect the alarms. Free '
+        'up space to restart them.';
 
     Future<void> openOn(WidgetTester tester, Variant v) async {
       await pumpChart(

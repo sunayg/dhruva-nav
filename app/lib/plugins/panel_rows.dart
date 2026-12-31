@@ -211,19 +211,32 @@ class CellContext {
         : text(c);
   }
 
+  /// Do the words at or after [i] belong to what follows, with a space only?
+  /// Words lead to a time or a number ("ends Sun 09:00", "wind 12 kn"), and
+  /// words between two numbers join both ("12 kn from 225°T"). Text that
+  /// starts with a figure ("3 h 20 min") is a value, not words that lead to a
+  /// number.
+  static bool _runsOn(List<UiCellDto> cells, int i) {
+    bool isA(int at, UiCellKind kind) =>
+        at >= 0 && at < cells.length && cells[at].kind == kind;
+    bool words(int at) =>
+        isA(at, UiCellKind.text) && !_figure.hasMatch(cells[at].text ?? '');
+    final kind = cells[i].kind;
+    return (kind == UiCellKind.time && isA(i - 1, UiCellKind.text)) ||
+        (kind == UiCellKind.number && words(i - 1)) ||
+        (words(i) &&
+            isA(i - 1, UiCellKind.number) &&
+            isA(i + 1, UiCellKind.number));
+  }
+
+  static final _figure = RegExp(r'^\d');
+
   /// [cells] as a row writes them: short times, a comma between, but only a
-  /// space between words and the time they lead to ("ends Sun 09:00").
+  /// space where the words and values read as one ([_runsOn]).
   TextSpan rowLine(List<UiCellDto> cells, Color caution) => TextSpan(
     children: [
       for (final (i, c) in cells.indexed) ...[
-        if (i > 0)
-          TextSpan(
-            text:
-                c.kind == UiCellKind.time &&
-                    cells[i - 1].kind == UiCellKind.text
-                ? ' '
-                : ', ',
-          ),
+        if (i > 0) TextSpan(text: _runsOn(cells, i) ? ' ' : ', '),
         TextSpan(
           text: rowText(c),
           style: isOld(c) ? TextStyle(color: caution) : null,
@@ -233,19 +246,12 @@ class CellContext {
   );
 
   /// [cells] in one line with " · " between, an old age in [caution]. A
-  /// time near now is short, and words lead straight to it ("arrives Wed
-  /// 10:00").
+  /// time near now is short, and words run on to it ("arrives Wed 10:00",
+  /// see [_runsOn]).
   TextSpan line(List<UiCellDto> cells, Color caution) => TextSpan(
     children: [
       for (final (i, c) in cells.indexed) ...[
-        if (i > 0)
-          TextSpan(
-            text:
-                c.kind == UiCellKind.time &&
-                    cells[i - 1].kind == UiCellKind.text
-                ? ' '
-                : ' · ',
-          ),
+        if (i > 0) TextSpan(text: _runsOn(cells, i) ? ' ' : ' · '),
         TextSpan(
           text: rowText(c),
           style: isOld(c) ? TextStyle(color: caution) : null,

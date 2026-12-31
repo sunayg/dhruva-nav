@@ -258,13 +258,13 @@ Future<void> showDraftSheet(
   }
   if (!context.mounted || !(mayOpen?.call() ?? true)) return;
   if (points.isEmpty && draft.pointCount > 0) {
-    say('That proposal is gone.');
+    say('No longer available.');
     return;
   }
   final shown = draft.withPoints(points);
   onChart(shown);
   return showDhruvaSheet<void>(
-    title: '${draft.sourceName} proposes',
+    title: 'Suggested by ${draft.sourceName}',
     context: context,
     isScrollControlled: true,
     builder: (sheet) => _DraftSheet(
@@ -348,10 +348,7 @@ class _DraftSheetState extends State<_DraftSheet> {
           e.kind == BridgeErrorKind.invalidInput &&
           e.message.contains('draft changed');
       if (changed || e.kind == BridgeErrorKind.notFound) {
-        widget.say(
-          '${widget.draft.sourceName} changed this proposal. '
-          'Look at it again.',
-        );
+        widget.say('${widget.draft.sourceName} changed this. Check it again.');
         _close();
         return;
       }

@@ -139,7 +139,7 @@ void main() {
       await open(tester, v, units: const PanelUnits(height: HeightUnit.feet));
       expect(find.text('Harbours'), findsWidgets);
       expect(
-        find.textContaining('Made up, 9.8 ft', findRichText: true),
+        find.textContaining('Made up 9.8 ft', findRichText: true),
         findsOneWidget,
       );
       final first = find.byKey(const Key('pickRow_north'));
