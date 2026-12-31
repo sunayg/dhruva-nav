@@ -607,3 +607,99 @@ fn area_strokes_follow_offset() {
     let east = (rb[0][0].lon - ra[0][0].lon).to_radians() * R * ra[0][0].lat.to_radians().cos();
     assert!((east - 100.0).abs() < 1.0, "{east}");
 }
+
+// ---- A danger area's edge that no shore line draws ----
+
+const OBSTRN: u8 = 30;
+const WRECKS: u8 = 31;
+const UWTROC: u8 = 32;
+const COALNE: u8 = 33;
+const DEPCNT: u8 = 34;
+const SLCONS: u8 = 35;
+
+/// [`dict`] with the classes of the edge tests.
+fn edge_dict() -> Dictionary {
+    let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dict");
+    let to = tempfile::tempdir().unwrap();
+    let mut classes = std::fs::read_to_string(from.join("CM93OBJ.DIC")).unwrap();
+    for (name, n) in [
+        ("OBSTRN", OBSTRN),
+        ("WRECKS", WRECKS),
+        ("UWTROC", UWTROC),
+        ("COALNE", COALNE),
+        ("DEPCNT", DEPCNT),
+        ("SLCONS", SLCONS),
+    ] {
+        classes.push_str(&format!("\n{name}|{n}|A|6|{name} (made up)|OBJNAM"));
+    }
+    std::fs::write(to.path().join("CM93OBJ.DIC"), classes).unwrap();
+    std::fs::copy(from.join("CM93ATTR.DIC"), to.path().join("CM93ATTR.DIC")).unwrap();
+    Dictionary::load(to.path()).unwrap()
+}
+
+/// An area of `class` with four edges, those in `flagged` with bit 13. Each
+/// entry of `others` is one more object: its class, geometry kind and the
+/// edge (0..4) it uses, run backwards.
+fn flagged_area(class: u8, flagged: &[usize], others: &[(u8, u8, usize)]) -> S57Cell {
+    let mut w = e_cell();
+    covr(&mut w, 100, 100, 60000, 60000);
+    let (a, b) = (1000, 9000);
+    let e = [
+        w.edge(&[(a, a), (b, a)]),
+        w.edge(&[(b, a), (b, b)]),
+        w.edge(&[(b, b), (a, b)]),
+        w.edge(&[(a, b), (a, a)]),
+    ];
+    let refs: Vec<u16> = e
+        .iter()
+        .enumerate()
+        .map(|(i, &r)| if flagged.contains(&i) { r | 1 << 13 } else { r })
+        .collect();
+    w.object(class, 4, &area_payload(&refs), &[]);
+    for &(other, kind, i) in others {
+        w.object(other, kind, &area_payload(&[e[i] | 1 << 15 | 1 << 13]), &[]);
+    }
+    let d = edge_dict();
+    let none = |_: &str| (0.0, 0.0);
+    let ctx = ReadContext {
+        dict: &d,
+        level: Level::E,
+        cell_index: E_INDEX,
+        subcell: 'A',
+        set_id: "set",
+        offsets: &none,
+    };
+    read_cell(&w.raw(), &ctx).unwrap().cell
+}
+
+/// The points of each stroked run of the first feature of `class`.
+fn run_lengths(c: &S57Cell, class: &str) -> Option<Vec<usize>> {
+    let strokes = feature(c, class).strokes.as_ref()?;
+    Some(strokes.iter().map(|s| s.points.len()).collect())
+}
+
+#[test]
+fn a_danger_strokes_a_flagged_edge_that_no_shore_line_draws() {
+    for (class, name) in [(OBSTRN, "OBSTRN"), (WRECKS, "WRECKS"), (UWTROC, "UWTROC")] {
+        for line in [COALNE, SLCONS] {
+            // Edge 1 is also a shore line, edge 3 only the depth area's.
+            let c = flagged_area(class, &[1, 3], &[(line, 2, 1), (DEPARE, 4, 3)]);
+            // Edge 0, then edges 2 and 3 joined.
+            assert_eq!(run_lengths(&c, name), Some(vec![2, 3]), "{name}");
+        }
+        // No shore line, only a contour, which Standard hides: the whole
+        // ring is stroked.
+        let c = flagged_area(class, &[1, 3], &[(DEPARE, 4, 3), (DEPCNT, 2, 1)]);
+        assert_eq!(run_lengths(&c, name), None, "{name}");
+        // Every edge a line's: nothing is stroked.
+        let all = [0, 1, 2, 3].map(|i| (COALNE, 2, i));
+        let c = flagged_area(class, &[0, 1, 2, 3], &all);
+        assert_eq!(run_lengths(&c, name), Some(Vec::new()), "{name}");
+    }
+}
+
+#[test]
+fn other_areas_leave_every_flagged_edge() {
+    let c = flagged_area(LNDARE, &[1, 3], &[(DEPARE, 4, 3)]);
+    assert_eq!(run_lengths(&c, "LNDARE"), Some(vec![2, 2]));
+}
