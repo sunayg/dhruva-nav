@@ -911,12 +911,14 @@ class ChartPanelHandle extends StatelessWidget {
 }
 
 /// The main button of an [ChartPanelEntry.ownHeader] body, when the body
-/// draws it itself: a low panel keeps room for it under the header. Keep it
-/// in the tree with no size while there is none. Outside the panel it is
-/// just [child].
+/// draws it itself: a low panel keeps room for it under the header. While not
+/// [shown] it takes no room but is still measured, so that the low height is
+/// right before the panel gets there. Keep it in the tree, empty, while there
+/// is no button. Outside the panel it is just [child].
 class ChartPanelPinned extends StatelessWidget {
-  const ChartPanelPinned({super.key, required this.child});
+  const ChartPanelPinned({super.key, this.shown = true, required this.child});
 
+  final bool shown;
   final Widget child;
 
   @override
@@ -924,9 +926,15 @@ class ChartPanelPinned extends StatelessWidget {
     final panel = ChartPanelScope.maybeOf(context)?._panel;
     final page = _PageScope.maybeOf(context);
     if (panel == null || page == null) return child;
-    return _Measure(
-      onHeight: (h) => panel._measured(page, () => page.pinned = h),
-      child: child,
+    return Offstage(
+      offstage: !shown,
+      child: ExcludeFocus(
+        excluding: !shown,
+        child: _Measure(
+          onHeight: (h) => panel._measured(page, () => page.pinned = h),
+          child: child,
+        ),
+      ),
     );
   }
 }

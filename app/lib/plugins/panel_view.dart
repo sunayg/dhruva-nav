@@ -654,8 +654,27 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                   ],
                 ),
               ),
-              Expanded(child: _held(low, body)),
-              ChartPanelPinned(child: _lowPin(low, ctx)),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, box) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: _held(low, body)),
+                      // Never more than there is, also the frame before the
+                      // panel has made room for it.
+                      ConstrainedBox(
+                        constraints: BoxConstraints(maxHeight: box.maxHeight),
+                        child: SingleChildScrollView(
+                          child: ChartPanelPinned(
+                            shown: low,
+                            child: _lowPin(ctx),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ],
     );
     if (!widget.popsBack) return page;
@@ -730,13 +749,13 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     },
   );
 
-  /// The pinned button of a low panel, whose list is out of sight.
-  Widget _lowPin(bool low, PanelContext ctx) {
+  /// The pinned button for a low panel, whose list is out of sight.
+  Widget _lowPin(PanelContext ctx) {
     final sizes = DhruvaSizes.of(context);
     final pin = _items
         .where((i) => i.node != null && hasHint(i.node!, 'pin', 'bottom'))
         .firstOrNull;
-    if (!low || pin == null || _settings || _stopped != null) {
+    if (pin == null || _settings || _stopped != null) {
       return const SizedBox.shrink();
     }
     return Padding(

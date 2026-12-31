@@ -4,6 +4,8 @@
 // the CM93 shift open in a panel over a live chart, in both UI sizes, on a
 // phone held upright and on its side.
 
+import 'dart:async';
+
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/gps/gps_off.dart';
@@ -12,6 +14,7 @@ import 'package:dhruva/layout/chart_panel_size.dart';
 import 'package:dhruva/layout/places.dart';
 import 'package:dhruva/map/chart_sheet.dart';
 import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
@@ -27,6 +30,7 @@ import 'package:dhruva_fakes/fake_alarm.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 
 import 'fakes/test_view.dart';
+import 'plugin_ui_support.dart' show installInto, offerOf;
 
 const _upright = Size(411, 731);
 const _side = Size(731, 411);
@@ -55,6 +59,93 @@ const _dragging = AnchorStateDto(
 const _fix = PositionFixDto(pos: _boat, timeMs: 0, source: FixSourceDto.device);
 
 const _water = ObjectsAtDto(objects: [], depthMinM: 12, depthMaxM: 12);
+
+const _plugin = 'org.example.rings';
+const _other = 'org.example.other';
+final _pluginView = find.descendant(
+  of: _panel,
+  matching: find.byType(PluginPanelView),
+);
+final _summary = find.byKey(const Key('pluginPanelSummary'));
+final _pluginClose = find.byKey(const Key('pluginPanelClose'));
+final _go = find.byKey(const Key('panelButton_go'));
+
+UiNodeDto _node(
+  String id,
+  UiKindDto kind, {
+  List<UiNodeDto> children = const [],
+  String? label,
+  String? text,
+  List<UiHintDto> hints = const [],
+  List<UiRowDto> pickRows = const [],
+}) => UiNodeDto(
+  id: id,
+  kind: kind,
+  children: children,
+  label: label,
+  text: text,
+  facts: const [],
+  columns: const [],
+  rows: const [],
+  options: const [],
+  cells: const [],
+  hints: hints,
+  pickRows: pickRows,
+);
+
+UiRowDto _figure(String title, String value) => UiRowDto(
+  id: title,
+  title: title,
+  detail: const [],
+  value: UiCellDto(kind: UiCellKind.text, text: value, fieldIds: const []),
+  level: PluginLevelDto.info,
+);
+
+/// An answer's figures, a long list and a pinned button.
+UiNodeDto _answer({bool big = true}) => _node(
+  'root',
+  UiKindDto.column,
+  children: [
+    _node(
+      'sum',
+      UiKindDto.rows,
+      hints: [if (big) const UiHintDto(name: 'look', value: 'big')],
+      pickRows: [
+        _figure('Arrive', 'Thu 18:23'),
+        _figure('Takes', '2 h 36 min'),
+        _figure('Sails', '16.6 nm'),
+      ],
+    ),
+    for (var i = 0; i < 30; i++) _node('l$i', UiKindDto.text, text: 'Line $i'),
+    _node(
+      'go',
+      UiKindDto.button,
+      label: 'Follow',
+      hints: const [UiHintDto(name: 'pin', value: 'bottom')],
+    ),
+  ],
+);
+
+PluginPanelInfoDto _info(
+  String plugin, {
+  bool menu = true,
+  PluginStoppedDto? stopped,
+}) => PluginPanelInfoDto(
+  menu: menu,
+  plugin: plugin,
+  panel: 'main',
+  title: plugin == _plugin ? 'Rings panel' : 'Other panel',
+  stopped: stopped,
+);
+
+PluginEventDto _event(PluginEventKind kind, [String plugin = _plugin]) =>
+    PluginEventDto(
+      kind: kind,
+      plugin: plugin,
+      panel: 'main',
+      extensions: const [],
+      names: const [],
+    );
 
 void main() {
   late FakeEngineApi api;
@@ -633,6 +724,379 @@ void main() {
             expect(tester.takeException(), isNull);
             await tester.pumpWidget(const SizedBox());
             api.waypoints.clear();
+          }
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+    }
+  }
+
+  test('summary', () {
+    String text(UiCellDto c) => c.text!;
+    expect(panelSummary(_answer(), text), 'Thu 18:23 · 2 h 36 min · 16.6 nm');
+    expect(panelSummary(_answer(big: false), text), isNull);
+  });
+
+  for (final size in [UiSize.comfortable, UiSize.compact]) {
+    final n = size.name;
+    final sizes = DhruvaSizes.forDensity(
+      size == UiSize.compact ? UiDensity.compact : UiDensity.comfortable,
+    );
+
+    Future<void> plugins() async {
+      await installInto(api, offerOf());
+      api.pluginPanelList = [_info(_plugin), _info(_other)];
+      api.panels[(_plugin, 'main')] = _answer();
+      api.panels[(_other, 'main')] = _node('root', UiKindDto.column);
+    }
+
+    Future<void> openPlugin(WidgetTester tester, [String p = _plugin]) async {
+      final row = find.byKey(Key('menuExtra_$p/main'));
+      if (row.hitTestable().evaluate().isEmpty) {
+        await tester.tap(find.byKey(const Key('menuButton')).hitTestable());
+        await settle(tester);
+      }
+      await tester.ensureVisible(row);
+      await settle(tester);
+      await tester.tap(row);
+      await settle(tester);
+    }
+
+    Future<void> send(
+      WidgetTester tester,
+      PluginEventKind kind, [
+      String p = _plugin,
+    ]) async {
+      api.emitPluginEvent(_event(kind, p));
+      await settle(tester);
+    }
+
+    testWidgets('plugin_panel_low_$n', (tester) async {
+      await plugins();
+      await start(tester, size);
+      await openPlugin(tester);
+      expect(_pluginView, findsOneWidget);
+      expect(_summary, findsNothing);
+      await tester.drag(
+        find
+            .descendant(of: _pluginView, matching: find.byType(Scrollable))
+            .first,
+        const Offset(0, -150),
+      );
+      await settle(tester);
+      double offset() => tester
+          .state<ScrollableState>(
+            find
+                .descendant(
+                  of: _pluginView,
+                  matching: find.byType(Scrollable, skipOffstage: false),
+                  skipOffstage: false,
+                )
+                .first,
+          )
+          .position
+          .pixels;
+      final at = offset();
+      expect(at, greaterThan(0));
+      final half = tester.getRect(_panel);
+
+      await to(tester, PanelHeight.low);
+      expect(
+        tester.widget<Text>(_summary).data,
+        'Thu 18:23 · 2 h 36 min · 16.6 nm',
+      );
+      expect(find.text('Line 8').hitTestable(), findsNothing);
+      final low = tester.getRect(_panel);
+      expect(low.height, lessThan(half.height));
+      // The main button, the title, × and MOB are all in it.
+      for (final f in [_go, _pluginClose, _mob, _summary]) {
+        expect(f.hitTestable(), findsOneWidget);
+        expect(tester.getRect(f).bottom, lessThanOrEqualTo(low.bottom + 0.5));
+        expect(tester.getRect(f).top, greaterThanOrEqualTo(low.top - 0.5));
+      }
+      expect(
+        tester.getSize(_go).shortestSide,
+        greaterThanOrEqualTo(sizes.tapFloor),
+      );
+      await tester.tap(_go);
+      await settle(tester);
+      expect(api.uiActions.single.node, 'go');
+
+      await to(tester, PanelHeight.half);
+      expect(offset(), at);
+      expect(_go, findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('turned_and_closed_$n', (tester) async {
+      await plugins();
+      await start(tester, size, view: _side);
+      await openPlugin(tester);
+      expect(_pluginView, findsOneWidget);
+      expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
+      tester.view.physicalSize = _upright;
+      await settle(tester);
+      expect(_pluginView, findsOneWidget);
+      expect(api.openPanelCalls, [_plugin]);
+      await tester.tap(_pluginClose);
+      await settle(tester);
+      tester.view.physicalSize = _side;
+      await settle(tester);
+      expect(_panel, findsNothing);
+      expect(api.openPanelCalls, [_plugin, null]);
+    });
+
+    testWidgets('told_while_low_$n', (tester) async {
+      await plugins();
+      await start(tester, size);
+      await openPlugin(tester);
+      await to(tester, PanelHeight.low);
+      expect(api.openPanelCalls, [_plugin]);
+    });
+
+    testWidgets('swap_$n', (tester) async {
+      await plugins();
+      await start(tester, size);
+      await openPlugin(tester);
+      await send(tester, PluginEventKind.openPanel, _other);
+      expect(find.text('Other panel'), findsOneWidget);
+      expect(find.text('Rings panel'), findsNothing);
+      expect(api.openPluginPanel, _other);
+      await send(tester, PluginEventKind.closePanel, _other);
+      expect(_panel, findsNothing);
+      expect(api.openPluginPanel, isNull);
+      // Closed by the person: not opened again, however the plugin asks.
+      await openPlugin(tester);
+      await tester.tap(_pluginClose);
+      await settle(tester);
+      await send(tester, PluginEventKind.openPanel);
+      expect(_panel, findsNothing);
+      // Nor after Back.
+      await openPlugin(tester);
+      await tester.binding.handlePopRoute();
+      await settle(tester);
+      expect(_panel, findsNothing);
+      await send(tester, PluginEventKind.openPanel);
+      expect(_panel, findsNothing);
+    });
+
+    for (final how in ['stopped', 'switched off']) {
+      testWidgets('${how.replaceAll(' ', '_')}_while_low_$n', (tester) async {
+        await plugins();
+        if (how == 'switched off') {
+          api.pluginPanelList = [_info(_plugin, menu: false)];
+          api.chartButtonList = const [
+            ChartButtonDto(
+              plugin: _plugin,
+              id: 'open',
+              label: [],
+              level: PluginLevelDto.info,
+              opens: 'main',
+              outsideOnly: false,
+            ),
+          ];
+        }
+        await start(tester, size);
+        if (how == 'stopped') {
+          await openPlugin(tester);
+        } else {
+          await tester.tap(
+            find.byKey(const Key('chartButton_${_plugin}_open')),
+          );
+          await settle(tester);
+        }
+        await to(tester, PanelHeight.low);
+        if (how == 'stopped') {
+          api.pluginPanelList = [
+            _info(
+              _plugin,
+              stopped: const PluginStoppedDto(
+                state: PluginStateDto.stopped,
+                lowStorage: false,
+              ),
+            ),
+          ];
+          await send(tester, PluginEventKind.stateChanged);
+          expect(find.textContaining('has stopped'), findsOneWidget);
+          expect(_go, findsNothing);
+          await tester.tap(_pluginClose);
+          await settle(tester);
+        } else {
+          await api.setPluginShown(_plugin, false);
+          await send(tester, PluginEventKind.chartButtonsChanged);
+        }
+        expect(_panel, findsNothing);
+        expect(api.openPluginPanel, isNull);
+        // The chart takes taps again.
+        await hold(tester, tester.getCenter(find.byType(FlutterMap)));
+        expect(_menu, findsOneWidget);
+      });
+    }
+
+    for (final low in [false, true]) {
+      for (final mob in [false, true]) {
+        testWidgets('${mob ? 'mob' : 'alarm'}_closes_a_plugin_panel'
+            '${low ? '_low' : ''}_$n', (tester) async {
+          await plugins();
+          await start(tester, size);
+          await openPlugin(tester);
+          if (low) await to(tester, PanelHeight.low);
+          final drag = await tester.startGesture(tester.getCenter(_handle));
+          await drag.moveBy(const Offset(0, -40));
+          await drag.moveBy(const Offset(0, -40));
+          if (mob) {
+            api.markMob();
+          } else {
+            api.emitAnchor(_dragging);
+          }
+          await settle(tester);
+          expect(panel(tester).isOpen, isFalse);
+          await drag.moveBy(const Offset(0, -40));
+          await drag.up();
+          await settle(tester);
+          expect(_panel, findsNothing);
+          expect(api.openPluginPanel, isNull);
+          expect(tester.takeException(), isNull);
+          await tester.pump(const Duration(seconds: 1));
+        });
+      }
+    }
+
+    for (final alarm in [false, true]) {
+      testWidgets(
+        '${alarm ? 'alarm_while_drawing_a_box_it_stays_away' : 'it_comes_back_after_a_box'}_$n',
+        (tester) async {
+          await plugins();
+          api.panels[(_plugin, 'main')] = _node(
+            'root',
+            UiKindDto.column,
+            children: [_node('a', UiKindDto.area, label: 'Area')],
+          );
+          await start(tester, size);
+          await openPlugin(tester);
+          await tester.tap(find.byKey(const Key('areaDraw_a')));
+          await settle(tester);
+          expect(_panel, findsNothing);
+          if (alarm) {
+            api.emitAnchor(_dragging);
+            await settle(tester);
+            for (final key in ['stopAlarmButton', 'closeAlarmButton']) {
+              final button = find.byKey(Key(key)).hitTestable();
+              if (button.evaluate().isEmpty) continue;
+              await tester.tap(button);
+              await settle(tester);
+            }
+          }
+          // The box is still being drawn; the alarm, stopped, is not over.
+          expect(
+            find.byKey(const Key('areaDoneButton')).hitTestable(),
+            findsOneWidget,
+          );
+          await tester.tap(find.byKey(const Key('areaDoneButton')));
+          await settle(tester);
+          expect(_pluginView, alarm ? findsNothing : findsOneWidget);
+          expect(api.openPluginPanel, alarm ? isNull : _plugin);
+          await tester.pump(const Duration(seconds: 1));
+        },
+      );
+    }
+
+    testWidgets('one_mob_under_a_dialog_$n', (tester) async {
+      await plugins();
+      await start(tester, size);
+      await openPlugin(tester);
+      bool headerMobShown() => tester
+          .widget<Visibility>(
+            find
+                .ancestor(
+                  of: find.descendant(
+                    of: _panel,
+                    matching: find.byKey(const Key('mobButton')),
+                  ),
+                  matching: find.byType(Visibility),
+                )
+                .first,
+          )
+          .visible;
+      expect(headerMobShown(), isTrue);
+      unawaited(
+        showDialog<void>(
+          context: tester.element(find.byType(FlutterMap)),
+          builder: (_) => const AlertDialog(content: Text('Sure?')),
+        ),
+      );
+      await settle(tester);
+      // The panel's own steps aside for the one over the dialog.
+      expect(headerMobShown(), isFalse);
+      expect(_mob, findsOneWidget);
+      final g = await tester.startGesture(tester.getCenter(_mob));
+      await tester.pump(mobHoldDuration);
+      await tester.pump(const Duration(milliseconds: 100));
+      await g.up();
+      await settle(tester);
+      expect(api.mobState().active, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+    });
+
+    testWidgets('crosses_wide_$n', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+      try {
+        await plugins();
+        await start(tester, size, view: const Size(1200, 800));
+        final row = find.byKey(const Key('menuExtra_$_plugin/main'));
+        await tester.ensureVisible(row);
+        await tester.tap(row);
+        await settle(tester);
+        expect(find.byKey(const Key('pluginSidePanel')), findsOneWidget);
+        for (var turn = 0; turn < 2; turn++) {
+          tester.view.physicalSize = const Size(800, 800);
+          await settle(tester);
+          expect(find.byKey(const Key('pluginSidePanel')), findsNothing);
+          expect(_pluginView, findsOneWidget);
+          tester.view.physicalSize = const Size(1200, 800);
+          await settle(tester);
+          expect(find.byKey(const Key('pluginSidePanel')), findsOneWidget);
+          expect(_panel, findsNothing);
+        }
+        // Never shut in between, and shut once.
+        expect(api.openPanelCalls, [_plugin]);
+        await tester.tap(_pluginClose);
+        await settle(tester);
+        expect(api.openPanelCalls, [_plugin, null]);
+        expect(tester.takeException(), isNull);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    for (final platform in [TargetPlatform.android, TargetPlatform.linux]) {
+      testWidgets('plugin_sizes_${platform.name}_$n', (tester) async {
+        debugDefaultTargetPlatformOverride = platform;
+        try {
+          await plugins();
+          tester.view.padding = const FakeViewPadding(bottom: 48);
+          for (final v in [const Size(360, 592), const Size(592, 320)]) {
+            await start(tester, size, view: v, mode: ColourModeDto.night);
+            await openPlugin(tester);
+            for (final h in [PanelHeight.half, PanelHeight.low]) {
+              await to(tester, h);
+              expect(_go.hitTestable(), findsOneWidget);
+              // Above the gesture bar.
+              expect(
+                tester.getRect(_go).bottom,
+                lessThanOrEqualTo(v.height - 48 + 0.5),
+              );
+              for (final f in [_go, _pluginClose, _handle]) {
+                expect(
+                  tester.getSize(f).shortestSide,
+                  greaterThanOrEqualTo(sizes.tapFloor),
+                );
+              }
+              expect(_mob, findsOneWidget);
+              expect(tester.takeException(), isNull);
+            }
+            await tester.pumpWidget(const SizedBox());
           }
         } finally {
           debugDefaultTargetPlatformOverride = null;

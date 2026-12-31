@@ -338,6 +338,9 @@ class _ChartScreenState extends State<ChartScreen> {
   late PlaceAlarms _panelAlarms;
   var _panelModeSeen = false;
 
+  /// How many alarms and man overboards have started, also ones over since.
+  var _alarmsStarted = 0;
+
   /// The mark and the man overboard mark last shown in the panel, with their
   /// page: that is gone once something else is there.
   ({WaypointDto mark, BuildContext page})? _panelMark;
@@ -1476,6 +1479,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final now = placeAlarms(widget.watch, widget.mob);
     final started = alarmStarted(_panelAlarms, now);
     _panelAlarms = now;
+    if (started) _alarmsStarted++;
     final shown = _panelMobMark;
     // Cleared: its panel would still offer to move it.
     final gone =
@@ -2365,7 +2369,7 @@ class _ChartScreenState extends State<ChartScreen> {
     GeoBoxDto? initial,
   ) async {
     final height = _panel.height;
-    final alarms = placeAlarms(widget.watch, widget.mob);
+    final alarms = _alarmsStarted;
     final fromButton = _sideFromButton;
     _closePanel();
     final box = await _pickArea(initial, plugin: open.plugin);
@@ -2373,10 +2377,7 @@ class _ChartScreenState extends State<ChartScreen> {
         .where((p) => p.plugin == open.plugin && p.panel == open.panel)
         .firstOrNull;
     // Never back over an alarm that started meanwhile, or over another panel.
-    if (mounted &&
-        info != null &&
-        !_panel.isOpen &&
-        !alarmStarted(alarms, placeAlarms(widget.watch, widget.mob))) {
+    if (mounted && info != null && !_panel.isOpen && alarms == _alarmsStarted) {
       _openPluginPanel(info);
       _sideFromButton = fromButton;
       _panel.height = height;
