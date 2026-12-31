@@ -973,6 +973,61 @@ void main() {
       );
     });
 
+    for (final view in [_upright, _side]) {
+      for (final h in PanelHeight.values) {
+        testWidgets(
+          'undo_of_a_saved_route_${view.width.toInt()}_${h.name}_$n',
+          (tester) async {
+            await plugins();
+            api.panels[(_plugin, 'main')] = _answer();
+            await start(tester, size, view: view);
+            await openPlugin(tester);
+            await to(tester, h);
+            api.draftList = [
+              DraftDto(
+                id: 'd1',
+                plugin: _plugin,
+                sourceName: 'Rings',
+                kind: DraftKindDto.route,
+                name: 'To Goa',
+                points: const [],
+                pointCount: 2,
+                summary: 'a route',
+                createdMs: 1766000000000,
+                hash: Uint8List(32),
+              ),
+            ];
+            api.emitPluginEvent(
+              const PluginEventDto(
+                kind: PluginEventKind.draftToSave,
+                draft: 'd1',
+                extensions: [],
+                names: [],
+              ),
+            );
+            await settle(tester);
+            expect(api.savedDrafts, ['d1']);
+            // The plugin says Saved in its panel meanwhile.
+            await send(tester, PluginEventKind.panelChanged);
+            final undo = find.widgetWithText(TextButton, 'Undo').hitTestable();
+            expect(undo, findsOneWidget);
+            final box = tester.getRect(undo);
+            // Pressed anywhere on it, as long as a finger takes.
+            final g = await tester.startGesture(
+              box.centerLeft + const Offset(4, 0),
+            );
+            await tester.pump(const Duration(milliseconds: 80));
+            await g.moveBy(const Offset(3, 3));
+            await tester.pump(const Duration(milliseconds: 80));
+            await g.up();
+            await settle(tester);
+            expect(api.undoneDrafts, ['d1']);
+            expect(find.text('Route saved'), findsNothing);
+          },
+        );
+      }
+    }
+
     testWidgets('the_first_answer_while_low_fits_$n', (tester) async {
       await plugins();
       await start(tester, size);
