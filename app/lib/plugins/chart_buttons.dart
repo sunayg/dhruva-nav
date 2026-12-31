@@ -58,20 +58,25 @@ class ChartButtons extends StatelessWidget {
     final room = across * _rows;
     final more = buttons.length > room;
     final kept = more ? _kept(buttons, room - 1) : buttons.toSet();
+    // At large text a button is as wide as its words, so fewer may fit.
+    final large = _largeText(context);
+    if (large) _fitRows(context, kept, width, chipWidth);
     // Both lists stay in the order given.
     final shown = buttons.where(kept.contains).toList();
     final rest = buttons.where((b) => !kept.contains(b)).toList();
     return ConstrainedBox(
       constraints: BoxConstraints(
-        maxWidth: across * chipWidth + (across - 1) * sizes.gapSmall,
+        maxWidth: large
+            ? width
+            : across * chipWidth + (across - 1) * sizes.gapSmall,
       ),
       child: Wrap(
         spacing: sizes.gapSmall,
         runSpacing: sizes.gapSmall,
         children: [
           for (final b in shown)
-            _button(context, b, () => onPress(b), chipWidth),
-          if (more)
+            _button(context, b, () => onPress(b), chipWidth, width),
+          if (rest.isNotEmpty)
             _Chip(
               key: const Key('chartButtonsMore'),
               width: chipWidth,
@@ -81,6 +86,71 @@ class ChartButtons extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  static bool _largeText(BuildContext context) =>
+      MediaQuery.textScalerOf(context).scale(1) > 1;
+
+  /// The width [b] takes to have its words on one line, and the height of
+  /// that line. The space beside the words clears the button's round ends.
+  ({double width, double line}) _oneLine(
+    BuildContext context,
+    ChartButtonDto b,
+  ) {
+    final theme = Theme.of(context);
+    final caution = theme.extension<DhruvaColors>()!.warning;
+    final style =
+        theme.outlinedButtonTheme.style?.textStyle?.resolve({}) ??
+        theme.textTheme.labelLarge;
+    final painter = TextPainter(
+      text: TextSpan(
+        style: style,
+        children: [cells(b.plugin).line(b.label, caution)],
+      ),
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+      maxLines: 1,
+    )..layout();
+    final size = painter.size;
+    painter.dispose();
+    final sizes = DhruvaSizes.of(context);
+    final side = math.max(sizes.gapSmall, size.height / 2);
+    return (
+      width: (size.width + 2 * side + 2 * sizes.noteBorder).ceilToDouble(),
+      line: size.height,
+    );
+  }
+
+  /// Takes buttons out of [kept], last first, until those left and "More"
+  /// stand in [_rows] rows of [width]. Those that must be seen stay.
+  void _fitRows(
+    BuildContext context,
+    Set<ChartButtonDto> kept,
+    double width,
+    double least,
+  ) {
+    final gap = DhruvaSizes.of(context).gapSmall;
+    while (true) {
+      final widths = [
+        for (final b in buttons)
+          if (kept.contains(b))
+            _oneLine(context, b).width.clamp(least, math.max(least, width)),
+        if (kept.length < buttons.length) least,
+      ];
+      var rows = 1;
+      var used = -gap;
+      for (final w in widths) {
+        if (used + gap + w > width && used > 0) {
+          rows++;
+          used = -gap;
+        }
+        used += gap + w;
+      }
+      if (rows <= _rows) return;
+      final spare = buttons.where((b) => kept.contains(b) && !mustBeSeen(b));
+      if (spare.isEmpty) return;
+      kept.remove(spare.last);
+    }
   }
 
   /// A button that has to be seen without a tap: a warning, or one that is
@@ -109,15 +179,32 @@ class ChartButtons extends StatelessWidget {
   Widget _button(
     BuildContext context,
     ChartButtonDto b,
-    VoidCallback press, [
+    VoidCallback press,
     double? width,
-  ]) {
+    double room,
+  ) {
     final caution = Theme.of(context).extension<DhruvaColors>()!.warning;
     final ctx = cells(b.plugin);
     final warning = b.level == PluginLevelDto.warning;
+    var wide = width;
+    double? side;
+    var square = false;
+    if (_largeText(context)) {
+      // As wide as the words on one line, up to the room there is.
+      final one = _oneLine(context, b);
+      final least = width ?? DhruvaSizes.of(context).chartButtonWidth;
+      wide = one.width.clamp(math.min(least, room), room);
+      square = one.width > room;
+      // Two lines: corners the words cannot cross.
+      side = square
+          ? DhruvaSizes.of(context).gapLarge
+          : math.max(DhruvaSizes.of(context).gapSmall, one.line / 2);
+    }
     return _Chip(
       key: Key('${keyPrefix}_${b.plugin}_${b.id}'),
-      width: width,
+      width: wide,
+      side: side,
+      square: square,
       onPressed: press,
       border: warning ? caution : null,
       child: Text.rich(
@@ -143,10 +230,16 @@ class ChartButtons extends StatelessWidget {
             runSpacing: sizes.gapSmall,
             children: [
               for (final b in rest)
-                _button(context, b, () {
-                  Navigator.of(sheet).pop();
-                  onPress(b);
-                }),
+                _button(
+                  context,
+                  b,
+                  () {
+                    Navigator.of(sheet).pop();
+                    onPress(b);
+                  },
+                  null,
+                  MediaQuery.sizeOf(sheet).width - 2 * sizes.gap,
+                ),
             ],
           ),
         ),
@@ -162,7 +255,15 @@ class _Chip extends StatelessWidget {
     required this.child,
     this.border,
     this.width,
+    this.side,
+    this.square = false,
   });
+
+  /// The space beside the words; the usual small gap if null.
+  final double? side;
+
+  /// Rounded corners instead of round ends.
+  final bool square;
 
   /// Narrower than the usual, where that does not fit.
   final double? width;
@@ -183,10 +284,15 @@ class _Chip extends StatelessWidget {
           backgroundColor: colors.panel,
           minimumSize: Size(wide, sizes.button),
           padding: EdgeInsets.symmetric(
-            horizontal: sizes.gapSmall,
+            horizontal: side ?? sizes.gapSmall,
             vertical: sizes.shortGap,
           ),
           visualDensity: VisualDensity.standard,
+          shape: square
+              ? RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(sizes.gapLarge),
+                )
+              : null,
           side: border == null
               ? null
               : BorderSide(color: border!, width: sizes.noteBorder),
