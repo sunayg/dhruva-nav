@@ -18,6 +18,7 @@ import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:dhruva/theme.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -256,15 +257,28 @@ void main() {
           tester.getTopLeft(find.byKey(const Key('centreButton'))).dy,
           lessThan(tester.getTopLeft(inSide('doneButton')).dy),
         );
-        // Done is large, undo is at the tap floor.
+        // The three are one height with one text size; the title has the
+        // page's usual left margin.
         final s = DhruvaSizes.of(tester.element(side));
+        final heights = [
+          for (final k in ['cancelEditButton', 'undoPointButton', 'doneButton'])
+            tester.getSize(inSide(k)).height,
+        ];
+        expect(heights.toSet(), hasLength(1), reason: '$heights');
+        expect(heights.first, greaterThanOrEqualTo(s.tapFloor));
+        double font(String words) => tester
+            .renderObject<RenderParagraph>(
+              find.descendant(of: side, matching: find.text(words)),
+            )
+            .text
+            .style!
+            .fontSize!;
+        expect(font('Done'), font('Cancel'));
+        expect(font('Done'), font('Undo'));
+        // Past the sidebar's left line.
         expect(
-          tester.getSize(inSide('doneButton')).height,
-          greaterThanOrEqualTo(s.bigButton),
-        );
-        expect(
-          tester.getSize(inSide('undoPointButton')).height,
-          greaterThanOrEqualTo(s.tapFloor),
+          tester.getTopLeft(inSide('editRouteName')).dx,
+          closeTo(tester.getTopLeft(side).dx + s.pagePad, 1.5),
         );
         expect(tester.takeException(), isNull);
 

@@ -305,7 +305,11 @@ class _RouteEditBarState extends State<RouteEditBar> {
     builder: (context, box) {
       final sizes = DhruvaSizes.of(context);
       final theme = Theme.of(context).textTheme;
-      final big = theme.headlineSmall?.fontSize;
+      // In the sidebar the three are one height with one text size; under
+      // the chart Done stands out by its size too.
+      final same = widget.inSidebar;
+      final height = same ? sizes.bigButton : sizes.button;
+      final big = same ? null : theme.headlineSmall?.fontSize;
       double wide(String words) {
         final painter = TextPainter(
           text: TextSpan(text: words, style: theme.labelLarge),
@@ -332,7 +336,7 @@ class _RouteEditBarState extends State<RouteEditBar> {
       final oneRow =
           outlined + sizes.gapSmall + 2 * sizes.tapFloor <= box.maxWidth;
       final style = OutlinedButton.styleFrom(
-        minimumSize: Size(sizes.tapFloor, sizes.button),
+        minimumSize: Size(sizes.tapFloor, height),
         padding: EdgeInsets.symmetric(horizontal: sizes.gap),
       );
       final cancel = OutlinedButton(
@@ -358,7 +362,10 @@ class _RouteEditBarState extends State<RouteEditBar> {
         // The size alone: a whole style would take the button's colour.
         label: FittedBox(
           fit: BoxFit.scaleDown,
-          child: Text('Done', style: TextStyle(fontSize: big)),
+          child: Text(
+            'Done',
+            style: big == null ? null : TextStyle(fontSize: big),
+          ),
         ),
       );
       if (oneRow) {
@@ -630,19 +637,30 @@ class _RouteEditBarState extends State<RouteEditBar> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              edit.name ?? 'New route',
-              key: const Key('editRouteName'),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: sizes.pageTitle(theme.textTheme),
-            ),
-            Text(
-              pts.isEmpty
-                  ? 'Tap the chart to add points'
-                  : [?length, _count(pts.length)].join(' · '),
-              key: const Key('editTotal'),
-              style: theme.textTheme.titleMedium,
+            // The title and its total at the page's usual left margin.
+            Padding(
+              padding: EdgeInsets.only(
+                left: math.max(0, sizes.pagePad - sizes.gapSmall),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    edit.name ?? 'New route',
+                    key: const Key('editRouteName'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: sizes.pageTitle(theme.textTheme),
+                  ),
+                  Text(
+                    pts.isEmpty
+                        ? 'Tap the chart to add points'
+                        : [?length, _count(pts.length)].join(' · '),
+                    key: const Key('editTotal'),
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ],
+              ),
             ),
             SizedBox(height: sizes.gapSmall),
             Expanded(
