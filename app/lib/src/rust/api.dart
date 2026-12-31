@@ -84,6 +84,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// The chart folders in the order they draw, top first.
   List<String> chartFolderOrder();
 
+  /// The place of each chart of `folder` that has one, by the chart's
+  /// path. Not sync: looking places up takes a moment.
+  Future<Map<String, String>> chartPlaces({required String folder});
+
   /// The chart sources: a newer list saved by "Refresh list", else the
   /// built-in one. No network.
   Future<List<SourceDto>> chartSources();

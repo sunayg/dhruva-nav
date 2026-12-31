@@ -8,6 +8,7 @@ import '../downloads/downloads_controller.dart' show chartsBox;
 import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../theme.dart';
+import '../widgets/chart_names.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_dirs.dart';
 import 'chart_import_controller.dart';
@@ -45,6 +46,9 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
   ChartSet? _set;
   bool _twin = false;
   String _query = '';
+
+  /// The charts' places by path; null until the engine has answered.
+  Map<String, String>? _places;
   String? _error;
   bool _removing = false;
   bool _oldDetails = false;
@@ -90,11 +94,30 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
       _library = library;
       _sources = sources;
       _read();
+      unawaited(_loadPlaces(gen));
     } catch (e) {
       if (mounted && gen == _gen) {
         setState(() => _error = failedText('Could not read the charts', e));
       }
     }
+  }
+
+  /// Apart from [_load]: the page does not wait for places.
+  Future<void> _loadPlaces(int gen) async {
+    var places = const <String, String>{};
+    try {
+      places = await _api.chartPlaces(_path);
+    } on BridgeError catch (e) {
+      debugPrint('Could not find the charts\' places: $e');
+    }
+    if (mounted && gen == _gen) setState(() => _places = places);
+  }
+
+  /// The row of [c]. Until the places are known the code stands for one, so
+  /// the line under it, and so the row's height, is already as it will be.
+  ({String title, String? code}) _title(ChartInfoDto c) {
+    final places = _places;
+    return chartTitle(c, places == null ? chartCode(c) : places[c.path]);
   }
 
   void _read() {
@@ -244,7 +267,10 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
         ? set.charts
         : [
             for (final c in set.charts)
-              if ('${c.name}\n${_code(c)}'.toLowerCase().contains(query)) c,
+              if ('${c.name}\n${chartCode(c)}\n${_places?[c.path] ?? ''}'
+                  .toLowerCase()
+                  .contains(query))
+                c,
           ];
     final side = EdgeInsets.symmetric(horizontal: sizes.pagePad);
     final n = set.charts.length;
@@ -306,11 +332,12 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
             itemCount: shown.length,
             itemBuilder: (context, i) {
               final c = shown[i];
+              final (:title, :code) = _title(c);
               return ListTile(
                 key: Key('chart_${c.path}'),
                 contentPadding: EdgeInsets.zero,
-                title: Text(c.name, style: sizes.rowTitle(text)),
-                subtitle: Text(_detail(c), style: sizes.rowDetail(text)),
+                title: Text(title, style: sizes.rowTitle(text)),
+                subtitle: Text(_detail(c, code), style: sizes.rowDetail(text)),
               );
             },
           ),
@@ -401,23 +428,10 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
   }
 }
 
-/// A chart's short code: its file's name without the ending.
-String _code(ChartInfoDto c) {
-  final file = c.path.substring(c.path.lastIndexOf(RegExp(r'[/\\]')) + 1);
-  final dot = file.lastIndexOf('.');
-  return dot > 0 ? file.substring(0, dot) : file;
-}
-
-/// The small line under a chart: its code first, when its name is a title of
-/// its own, then [_line], which keeps together when the line wraps.
-String _detail(ChartInfoDto c) {
-  final code = _code(c);
-  if (c.kind == ChartKindDto.cm93 ||
-      c.name.toLowerCase() == code.toLowerCase()) {
-    return _line(c);
-  }
-  return '$code · ${_line(c).replaceAll(' ', '\u00a0')}';
-}
+/// The small line under a chart: its code first, when the title is not the
+/// code, then [_line], which keeps together when the line wraps.
+String _detail(ChartInfoDto c, String? code) =>
+    code == null ? _line(c) : '$code · ${_line(c).replaceAll(' ', '\u00a0')}';
 
 /// The line under a chart's name: what kind of chart and its scale.
 String _line(ChartInfoDto c) {

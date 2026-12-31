@@ -3627,6 +3627,13 @@ mod vectors {
         assert_eq!(place("cowes.kap").as_deref(), Some("Cowes"));
         assert_eq!(place("sea.kap"), None);
         assert_eq!(place("ocean.kap"), None);
+        // The same for a whole folder, wherever the map is: only charts
+        // with a place are given.
+        let places = e.chart_places(&f.charts);
+        let of = |n: &str| places.iter().find(|p| p.0 == f.charts.join(n));
+        assert_eq!(of("cowes.kap").map(|p| p.1.as_str()), Some("Cowes"));
+        assert!(of("sea.kap").is_none() && of("ocean.kap").is_none());
+        assert!(e.chart_places(&f.charts.join("elsewhere")).is_empty());
     }
 
     #[test]

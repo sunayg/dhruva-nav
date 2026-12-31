@@ -6,7 +6,7 @@
 //! plus optional fields so the Dart side needs no code generator of its own.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -3273,6 +3273,16 @@ impl DhruvaEngine {
             .charts_here(view_area(lat, lon, south, west, north, east, z))
             .into_iter()
             .map(Into::into)
+            .collect()
+    }
+
+    /// The place of each chart of `folder` that has one, by the chart's
+    /// path. Not sync: looking places up takes a moment.
+    pub fn chart_places(&self, folder: String) -> HashMap<String, String> {
+        self.engine
+            .chart_places(Path::new(&folder))
+            .into_iter()
+            .map(|(p, place)| (p.to_string_lossy().into_owned(), place))
             .collect()
     }
 

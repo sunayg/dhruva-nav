@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../layout/sidebar.dart';
 import '../theme.dart';
+import '../widgets/chart_names.dart';
 import '../widgets/dhruva_sheet.dart';
 import 'chart_card.dart' show allHiddenText;
 import 'chart_folder_list.dart';
@@ -293,10 +294,6 @@ class _ChartsPanelState extends State<ChartsPanel> {
 
   /// One folder opened: back with its name, then its charts.
   List<Widget Function(BuildContext)> _folderRows(List<ChartHereDto> charts) {
-    final names = <String, int>{};
-    for (final c in charts) {
-      names[c.info.name] = (names[c.info.name] ?? 0) + 1;
-    }
     return [
       // In the sidebar its ‹ goes back here: one arrow only.
       (context) => SidebarScope.maybeOf(context) == null
@@ -314,13 +311,8 @@ class _ChartsPanelState extends State<ChartsPanel> {
       for (final c in charts)
         (context) => ChartSwitchRow(
           key: Key('chartRow_${c.info.path}'),
-          name: c.info.name,
-          line: chartLine(
-            c,
-            sharedName: names[c.info.name]! > 1,
-            under: _under,
-            underName: _nameOf,
-          ),
+          name: chartTitle(c.info, c.place).title,
+          line: chartLine(c, under: _under, underName: _nameOf),
           value: c.state != ChartHereStateDto.off,
           switchKey: Key('chartSwitch_${c.info.path}'),
           onChanged: (on) => _switch(

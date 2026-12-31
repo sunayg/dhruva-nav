@@ -3,6 +3,7 @@
 // The sets of charts on the device and the page of one folder: switches,
 // search, Show, Import again, Rename, Remove, and closing when it is gone.
 
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:dhruva/downloads/downloads_controller.dart' show sourceLine;
@@ -123,6 +124,91 @@ void main() {
     await open(tester);
     expect(key('oldCharts'), findsNothing);
     expect(key('oldChartsDetails'), findsNothing);
+  });
+
+  /// "code · Harbour · 1:12,000": what follows the code keeps together.
+  String coded(String code) => '$code · Harbour\u00a0·\u00a01:12,000';
+  const bare = 'Harbour · 1:12,000';
+
+  Finder chartRow(String code, String text) => find.descendant(
+    of: key('chart_$lib/Harbour/$code.000'),
+    matching: find.text(text),
+  );
+
+  testWidgets('charts are titled by their place, the code below', (
+    tester,
+  ) async {
+    f.api.sets = [aSet('Harbour')];
+    f.api.chartList = [
+      aChart('$lib/Harbour/US5PVDBB.000'),
+      aChart('$lib/Harbour/US5PVDCB.000'),
+    ];
+    f.api.chartList = [
+      for (final c in f.api.chartList)
+        ChartInfoDto(
+          path: c.path,
+          // An ENC is named by its code.
+          name: c.name.replaceAll('.000', ''),
+          kind: c.kind,
+          south: c.south,
+          west: c.west,
+          north: c.north,
+          east: c.east,
+          scale: c.scale,
+          adjustedAreas: 0,
+        ),
+    ];
+    final answer = Completer<void>();
+    f.api.chartPlacesHold = answer.future;
+    f.api.chartPlacesMap = {'$lib/Harbour/US5PVDCB.000': 'Wakefield'};
+    await open(tester);
+    // Codes until the places are known, in rows as tall as after.
+    expect(chartRow('US5PVDCB', 'US5PVDCB'), findsOneWidget);
+    expect(chartRow('US5PVDCB', coded('US5PVDCB')), findsOneWidget);
+    final row = key('chart_$lib/Harbour/US5PVDCB.000');
+    final height = tester.getSize(row).height;
+    answer.complete();
+    await tester.pumpAndSettle();
+    expect(chartRow('US5PVDCB', 'Wakefield'), findsOneWidget);
+    expect(chartRow('US5PVDCB', coded('US5PVDCB')), findsOneWidget);
+    expect(tester.getSize(row).height, height);
+    // No place near: the code is the title and is not said twice.
+    expect(chartRow('US5PVDBB', 'US5PVDBB'), findsOneWidget);
+    expect(chartRow('US5PVDBB', bare), findsOneWidget);
+  });
+
+  testWidgets('a chart with a title keeps it, and search matches places', (
+    tester,
+  ) async {
+    harbour(n: 13);
+    f.api.chartList = [
+      const ChartInfoDto(
+        path: '$lib/Harbour/K1.kap',
+        name: 'The Solent',
+        kind: ChartKindDto.bsb,
+        south: 1,
+        west: 1,
+        north: 2,
+        east: 2,
+        scale: 12000,
+        adjustedAreas: 0,
+      ),
+      ...f.api.chartList,
+    ];
+    f.api.chartPlacesMap = {
+      '$lib/Harbour/K1.kap': 'Cowes',
+      '$lib/Harbour/C0003': 'Ryde',
+    };
+    await open(tester, view: const Size(400, 3000));
+    expect(find.text('The Solent'), findsOneWidget);
+    expect(find.text(coded('K1')), findsOneWidget);
+    await tester.enterText(key('chartSearch'), 'ryd');
+    await tester.pumpAndSettle();
+    expect(find.text('Ryde'), findsOneWidget);
+    expect(find.text('The Solent'), findsNothing);
+    await tester.enterText(key('chartSearch'), 'cowes');
+    await tester.pumpAndSettle();
+    expect(find.text('The Solent'), findsOneWidget);
   });
 
   group('chartSetsOf', () {
