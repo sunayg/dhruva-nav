@@ -1299,14 +1299,17 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// Escape closes the menu of a place, else goes a page back in the plugin
-  /// panel on the chart. A sheet, page or dialog over the chart takes it
-  /// itself, as does a field being typed in.
+  /// Escape closes the menu of a place or stops picking one, else goes a
+  /// page back in the plugin panel on the chart. A sheet, page or dialog over
+  /// the chart takes it itself, as does a field being typed in.
   bool _onKey(KeyEvent e) {
     if (e is! KeyDownEvent || !mounted) return false;
     if (e.logicalKey != LogicalKeyboardKey.escape) return false;
     if (_placeMenu != null) {
       _closePlaceMenu();
+    } else if (_placePick != null &&
+        ModalRoute.of(context)?.isCurrent != false) {
+      _finishPlace(null);
     } else {
       final back = _panelBackNow;
       final focus = FocusManager.instance.primaryFocus;

@@ -11,6 +11,7 @@ import 'package:dhruva/plugins/place_pick.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:material_ui/material_ui.dart';
@@ -306,23 +307,25 @@ void main() {
   });
 
   for (final size in [_wide, _narrow]) {
-    for (final back in [false, true]) {
-      testWidgets(
-        '${back ? 'Back' : 'Cancel'} sends nothing and the panel is back, ${size.width}',
-        (tester) async {
-          await startPick(tester, size: size);
-          if (back) {
+    for (final way in ['Cancel', 'Back', 'Escape']) {
+      testWidgets('$way sends nothing and the panel is back, ${size.width}', (
+        tester,
+      ) async {
+        await startPick(tester, size: size);
+        switch (way) {
+          case 'Back':
             await tester.binding.handlePopRoute();
-          } else {
+          case 'Escape':
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          default:
             await tester.tap(find.byKey(const Key('placePickCancel')));
-          }
-          await tester.pumpAndSettle();
-          expect(find.byKey(_bar), findsNothing);
-          expect(api.uiActions, isEmpty);
-          expect(find.byKey(_pick), findsOneWidget);
-          expect(find.text('Not set'), findsOneWidget);
-        },
-      );
+        }
+        await tester.pumpAndSettle();
+        expect(find.byKey(_bar), findsNothing);
+        expect(api.uiActions, isEmpty);
+        expect(find.byKey(_pick), findsOneWidget);
+        expect(find.text('Not set'), findsOneWidget);
+      });
     }
   }
 
