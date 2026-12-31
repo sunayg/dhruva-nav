@@ -57,5 +57,5 @@ String chartLookLine(S52SettingsDto s) {
     DisplayCategoryDto.standard => 'Standard',
     DisplayCategoryDto.other => 'All',
   };
-  return 'Detail $detail · ${depthsLine(s)}';
+  return '$detail detail · ${depthsLine(s)}';
 }

@@ -191,7 +191,7 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
             c,
       ];
       if (drawn.isEmpty) {
-        line = 'Only the world map shows here. It does not change.';
+        line = "These settings don't change the world map.";
       } else {
         final under = await _api.chartsUnder(
           at.latitude,
@@ -213,7 +213,8 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
         );
         if (seen.isNotEmpty && !vector) {
           line =
-              '${seen.first.folderName} is a picture, so it does not change.';
+              "These settings don't change picture charts like "
+              '${seen.first.folderName}.';
         }
       }
     } on BridgeError catch (e) {
@@ -368,12 +369,8 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
           DisplayCategoryDto.base => const WarningNote(
             'Buoys, beacons and lights are hidden.',
           ),
-          DisplayCategoryDto.standard => note(
-            'Buoys, lights and the usual chart marks.',
-          ),
-          DisplayCategoryDto.other => note(
-            'Everything on the chart. It can look crowded.',
-          ),
+          DisplayCategoryDto.standard => note('Buoys, lights and main marks.'),
+          DisplayCategoryDto.other => note('Everything. Can look crowded.'),
         },
         heading('Depths'),
         DepthBoxes(store: _store),
@@ -381,18 +378,12 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
         row(
           'vectorDepthsSwitch',
           'Depth numbers',
-          all ? 'Always on at All' : null,
+          all ? 'Always on when detail is All' : null,
           all || (saved?.showSoundings ?? false),
           all ? null : _store.setShowSoundings,
         ),
         heading('Names and notes'),
-        row(
-          'vectorTextSwitch',
-          'Text',
-          'Names and notes on the chart',
-          textOn,
-          _store.setText,
-        ),
+        row('vectorTextSwitch', 'All text', null, textOn, _store.setText),
         row(
           'vectorNamesSwitch',
           'Buoy names',
@@ -403,11 +394,11 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
         row(
           'vectorLightsSwitch',
           'Light details',
-          'Colour and rhythm, like Fl R 4s',
+          'Like Fl R 4s',
           textOn && (saved?.showLightDescriptions ?? false),
           textOn ? _store.setShowLights : null,
         ),
-        heading('Closer charts appear'),
+        heading('Preferred charts'),
         SizedBox(
           height: sizes.button,
           child: Slider(
@@ -424,17 +415,16 @@ class _ChartLookPanelState extends State<ChartLookPanel> {
         ),
         Row(
           children: [
-            Expanded(child: note('Later')),
+            Expanded(child: note('Wide area')),
             Expanded(
               child: Text(
-                'Sooner',
+                'Close-up',
                 textAlign: TextAlign.end,
                 style: theme.textTheme.bodyLarge,
               ),
             ),
           ],
         ),
-        note('As you zoom in.'),
         if (_detailError case final e?)
           WarningNote(e, key: const Key('detailError')),
       ],

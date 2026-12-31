@@ -147,7 +147,7 @@ void main() {
         final panel = find.byKey(const Key('chartLookPanel'));
         expect(panel, findsOneWidget);
         expect(tester.takeException(), isNull);
-        final end = find.text('As you zoom in.');
+        final end = find.text('Close-up');
         await tester.scrollUntilVisible(
           end,
           100,

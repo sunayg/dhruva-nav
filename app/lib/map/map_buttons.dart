@@ -24,7 +24,6 @@ class MapButtons extends StatelessWidget {
     this.old = false,
     this.noFix = false,
     required this.onGroup,
-    this.groupMarked = false,
     required this.onMenu,
     required this.onCentre,
     required this.onMob,
@@ -41,9 +40,6 @@ class MapButtons extends StatelessWidget {
   final double lift;
 
   final VoidCallback onGroup;
-
-  /// Some charts are switched off: the group button carries a mark.
-  final bool groupMarked;
 
   /// Whether the chart follows the boat.
   final bool following;
@@ -215,7 +211,6 @@ class MapButtons extends StatelessWidget {
     final group = GroupButton(
       key: const Key('groupButton'),
       onPressed: onGroup,
-      marked: groupMarked,
     );
     final groupFit = fit(group);
     // The runs go from the right edge to the left, so MOB, first, is in the

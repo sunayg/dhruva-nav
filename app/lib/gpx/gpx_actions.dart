@@ -486,10 +486,9 @@ Future<bool> _confirmBigExport(
       scrollable: true,
       title: const Text('Very large export'),
       content: Text(
-        'This export holds ${groupThousands(check.points)} track points. Dhruva '
-        'reads at most ${groupThousands(check.limit)} points from one '
-        'file, so it could not read this file back. Export track by track '
-        'instead: use Export on each track.',
+        '${groupThousands(check.points)} track points. Dhruva can open only '
+        '${groupThousands(check.limit)} from one file. Export each track on '
+        'its own instead.',
       ),
       actions: [
         TextButton(

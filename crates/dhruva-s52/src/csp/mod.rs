@@ -36,7 +36,7 @@ mod topmar;
 mod wrecks;
 
 use crate::{CellContext, S52Settings};
-use dhruva_s57::Feature;
+use dhruva_s57::{Feature, Prim};
 
 pub use lights::light_description;
 pub use soundg::sounding;
@@ -58,7 +58,7 @@ const QUESTION_MARK: &str = "SY(QUESMRK1)";
 pub fn conditional(name: &str, f: &Feature, s: &S52Settings, ctx: &CellContext) -> Vec<String> {
     match name {
         // OpenCPN maps DEPARE02 to DEPARE01.
-        "DEPARE01" | "DEPARE02" => depare::depare01(f, s),
+        "DEPARE01" | "DEPARE02" => depare::depare01(f, s, ctx.is_cm93_drying_flat(f)),
         "DEPCNT02" => depcnt::depcnt02(f, s, ctx),
         "SOUNDG02" => soundg::soundg02(f, s),
         "OBSTRN04" | "OBSTRN07" => obstrn::obstrn04(f, s, ctx),
@@ -97,6 +97,46 @@ pub fn promoted_to_base(name: &str, f: &Feature, s: &S52Settings, ctx: &CellCont
             !wrecks::safe_clearance(f) && obstrn::isolated_danger(f, wrecks::wreck_depth(f), s, ctx)
         }
         _ => false,
+    }
+}
+
+/// The fill of a CM93 danger area by its own attributes: by its depth,
+/// else by its water level. No depth is made up.
+fn danger_fill(f: &Feature, s: &S52Settings) -> &'static str {
+    match num(f, "VALSOU") {
+        Some(v) if v < 0.0 => "DEPIT",
+        Some(v) if v <= s.safety_m => "DEPVS",
+        Some(v) => depare::seabed01(v, v + 0.01, s),
+        None => match int(f, "WATLEV") {
+            Some(1 | 2) => "CHBRN",
+            Some(4) => "DEPIT",
+            _ => "DEPVS",
+        },
+    }
+}
+
+/// `WATLEV` 4: covers and uncovers.
+pub(crate) fn covers_and_uncovers(f: &Feature) -> bool {
+    int(f, "WATLEV") == Some(4)
+}
+
+/// Whether `f` is a depth area of ground that dries: it covers and
+/// uncovers (CM93's `ITDARE`), or its shallowest depth is below 0.
+pub(crate) fn is_drying(f: &Feature) -> bool {
+    matches!(f.class.as_str(), "DEPARE" | "DRGARE")
+        && f.prim == Prim::Area
+        && (covers_and_uncovers(f) || num(f, "DRVAL1").is_some_and(|d| d < 0.0))
+}
+
+/// The fill of CM93 danger area `f`: [`danger_fill`], but never water over
+/// ground that dries. A danger lies on such ground when a drying depth
+/// area holds its reference point, inside its own rings.
+pub(crate) fn cm93_danger_fill(f: &Feature, s: &S52Settings, ctx: &CellContext) -> &'static str {
+    let colour = danger_fill(f, s);
+    if colour.starts_with("DEP") && colour != "DEPIT" && obstrn::on_drying_ground(f, ctx) {
+        "DEPIT"
+    } else {
+        colour
     }
 }
 

@@ -8,6 +8,7 @@ import 'dart:typed_data';
 
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/install_screen.dart';
+import 'package:dhruva/plugins/plugin_widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -15,17 +16,32 @@ import 'plugin_ui_support.dart';
 
 const _warningTitle = 'Not signed. Maker unknown.';
 const _otherMakerTitle = 'Maker unknown.';
-const _warningBody =
-    'This plugin is not signed. Install it only if you trust where it came '
-    'from. It will be able to:';
+const _warningBody = 'Install only if you trust where it came from. It can:';
 const _differentBody =
-    'This update is signed by a different author than the version you have. '
-    'Install it only if you trust where it came from. It will be able to:';
+    'Signed by a different author than your version. Install only if you '
+    'trust it. It can:';
+// A permission's title says what it may do; the plugin says what for.
+const _permissionTitles = {
+  PermissionDto.chartQuery: 'Check your charts',
+  PermissionDto.fieldsRead: "Read other plugins' data",
+  PermissionDto.files: 'Open files you pick',
+  PermissionDto.position: 'See your position',
+  PermissionDto.propose:
+      'Suggest routes, marks and tracks. You approve each one.',
+  PermissionDto.routesRead: 'Read your routes, marks and tracks',
+};
+
 const _fingerprint = 'a1b2 c3d4 e5f6 0718 293a 4b5c 6d7e 8f90';
 
 void main() {
   late RecordingApi api;
   InstallResult? result;
+
+  test('the permission titles', () {
+    for (final MapEntry(:key, :value) in _permissionTitles.entries) {
+      expect(permissionWords(key), value);
+    }
+  });
 
   setUp(() {
     api = RecordingApi();
@@ -83,12 +99,9 @@ void main() {
     await show(tester, v, offer);
     expect(tester.takeException(), isNull);
     // Each one in plain words, with the plugin's own reason.
-    expect(find.text("Read other plugins' data, like wind"), findsOneWidget);
+    expect(find.text("Read other plugins' data"), findsOneWidget);
     expect(find.text('Reason for fieldsRead'), findsOneWidget);
-    expect(
-      find.text('Check your chart for land and shallow water'),
-      findsOneWidget,
-    );
+    expect(find.text('Check your charts'), findsOneWidget);
     expect(find.text('Reason for chartQuery'), findsOneWidget);
     expectFloor(tester, v.floor, 'new permissions ${v.name}');
     await expectNoWhite(tester, v);
@@ -121,7 +134,7 @@ void main() {
     expect(find.text(_warningBody), findsOneWidget);
     expect(find.text(_differentBody), findsNothing);
     // The permissions, in plain words with the plugin's reason.
-    expect(find.text('Know where your boat is'), findsOneWidget);
+    expect(find.text('See your position'), findsOneWidget);
     expect(find.text('Reason for position'), findsOneWidget);
     expect(find.text('Use the internet'), findsOneWidget);
     expect(find.text('Reason for network'), findsOneWidget);
@@ -131,7 +144,7 @@ void main() {
     await tester.scrollUntilVisible(install, 200);
     expect(y(tester, find.text(_warningTitle)), lessThan(y(tester, install)));
     expect(
-      y(tester, find.text('Know where your boat is')),
+      y(tester, find.text('See your position')),
       lessThan(y(tester, install)),
     );
     expect(find.text('Not signed'), findsOneWidget);
@@ -196,7 +209,7 @@ void main() {
     expect(find.text('New in this version:'), findsOneWidget);
     expect(find.text('Use the internet'), findsOneWidget);
     expect(find.text('Reason for network'), findsOneWidget);
-    expect(find.text('Know where your boat is'), findsNothing);
+    expect(find.text('See your position'), findsNothing);
     expect(find.text('Show notices'), findsNothing);
     expect(find.textContaining('tiles.example.org'), findsWidgets);
     expect(find.text(_warningTitle), findsNothing);
@@ -286,7 +299,7 @@ void main() {
     );
     await show(tester, v, offer);
     expect(find.text('No new permissions.'), findsOneWidget);
-    expect(find.text('Know where your boat is'), findsNothing);
+    expect(find.text('See your position'), findsNothing);
   });
 
   eachVariant('unsigned update gets the same warning', (tester, v) async {
@@ -299,7 +312,7 @@ void main() {
     expect(find.text(_warningTitle), findsOneWidget);
     expect(find.text(_differentBody), findsNothing);
     expect(find.text('Show notices'), findsOneWidget);
-    expect(find.text('Know where your boat is'), findsNothing);
+    expect(find.text('See your position'), findsNothing);
     expectFloor(tester, v.floor, 'unsigned update');
     await expectNoWhite(tester, v);
   });
@@ -360,7 +373,7 @@ void main() {
     );
     await show(tester, v, offer);
     expect(find.text('No new permissions.'), findsNothing);
-    expect(find.text('Know where your boat is'), findsOneWidget);
+    expect(find.text('See your position'), findsOneWidget);
     expect(find.text('Reason for position'), findsOneWidget);
     expect(find.text('Use the internet'), findsOneWidget);
     expect(find.text('api.example.org'), findsOneWidget);
@@ -371,7 +384,7 @@ void main() {
     final install = find.byKey(const Key('installButton'));
     await tester.scrollUntilVisible(install, 200);
     expect(
-      tester.getTopLeft(find.text('Know where your boat is')).dy,
+      tester.getTopLeft(find.text('See your position')).dy,
       lessThan(tester.getTopLeft(install).dy),
     );
     expectFloor(tester, v.floor, 'different key, all permissions');

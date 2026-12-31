@@ -174,7 +174,9 @@
 //!
 //! All cells' Triangles, Lines and PatternMarks, finest cell first, each
 //! cell's in S-52 display priority order (a pattern's marks after its
-//! area's fill and before its lines). Before the coarser
+//! area's fill and before its lines). A CM93 cell's first item, under all
+//! its others, is an opaque NODTA fill of its coverage, so a gap in its
+//! areas reads as "no data". Before the coarser
 //! cells come the finer cell's coverage `ClipOut` (one per cell, all its
 //! rings, so a hole in its coverage is not cut) and the `ClipOut`s of
 //! raster charts more detailed than the next cell: a raster's `ClipOut`

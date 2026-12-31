@@ -1113,7 +1113,7 @@ class _TidePanelState extends State<TidePanel> {
       SizedBox(height: sizes.gap),
       if (info != null) ...[
         Text('Source file: ${info.sourceName}', style: small),
-        Text('Data: ${info.dataSource}', style: small),
+        Text('Data: ${_sourceShown(info.dataSource)}', style: small),
         if (info.referenceName != null)
           Text('Reference station: ${info.referenceName}', style: small),
       ],
@@ -1421,3 +1421,8 @@ class TideGraphPainter extends CustomPainter {
   @override
   bool shouldRepaint(TideGraphPainter old) => true;
 }
+
+/// A station's data source as shown: the agency, not the name of its web
+/// service. The credits page keeps the full words.
+String _sourceShown(String source) =>
+    source.contains('CO-OPS') ? 'NOAA' : source;

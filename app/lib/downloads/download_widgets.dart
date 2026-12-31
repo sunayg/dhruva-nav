@@ -123,9 +123,7 @@ Future<bool> confirmReplace(BuildContext context, String folder) =>
     confirmDelete(
       context,
       title: 'Replace $folder?',
-      body:
-          'The charts in $folder are replaced when the new ones are '
-          'ready. Until then they stay in use.',
+      body: 'The old charts stay in use until the new ones are ready.',
       confirmLabel: 'Replace',
     );
 

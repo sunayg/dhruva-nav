@@ -75,8 +75,7 @@ Future<AddFiles?> askAddFiles(
             const Divider(),
             Text(
               'By USB: copy charts into '
-              '${chartsDir ?? 'Dhruva’s Charts folder'}. They show up here '
-              'by themselves.',
+              '${chartsDir ?? 'Dhruva’s Charts folder'}.',
               key: const Key('usbLine'),
               style: text.bodyMedium,
             ),
@@ -148,8 +147,7 @@ class _TypePathDialogState extends State<_TypePathDialog> {
         children: [
           if (widget.pickerMissing) ...[
             Text(
-              "The folder picker isn't available here. Type the folder "
-              'path instead.',
+              'No folder picker here. Type the path.',
               style: theme.textTheme.bodyLarge,
             ),
             const SizedBox(height: 16),

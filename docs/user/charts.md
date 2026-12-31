@@ -193,10 +193,9 @@ Tap it for **Problem files**, which says what is wrong and what to do;
 
 ## Charts on screen
 
-Tap the **Charts** button on the chart (the layers icon; it carries a dot
-while anything is hidden), or **Charts** in the sidebar. **Charts on
-screen** opens: a sheet on a phone, the sidebar on a wide window. You can
-still use the map, and the list follows it.
+Tap the **Charts** button on the chart (the layers icon), or **Charts** in
+the sidebar. **Charts on screen** opens: a sheet on a phone, the sidebar on
+a wide window. You can still use the map, and the list follows it.
 
 There is one row for each folder with a chart on the screen, the top one
 drawn first. World maps are not listed.
@@ -205,7 +204,7 @@ drawn first. World maps are not listed.
   after a restart. A hidden folder keeps its place and goes grey. If only
   some of its charts are hidden, the switch is on; tap it to hide them all.
 - **The small line** under the name may say `3 charts` (those on the
-  screen), `1 hidden`, `Zoom in to see`, or `Under Harbour pictures` (its
+  screen), `1 hidden`, `Zoom in to see`, or `Covered by Harbour pictures` (its
   charts are wholly covered here by that folder).
 - **Tap the name** of a folder with more than one chart to see its charts,
   each with its own switch. A chart's line gives the place and scale, like
@@ -277,12 +276,12 @@ saves on its own. A depth in the wrong order is not saved; Dhruva says why
 and what is still in force. **Depth numbers** shows the depths written on
 the chart. At **All** they always show.
 
-**Names and notes**: **Text**, **Buoy names** and **Light details**. The
-last two are off while **Text** is off.
+**Names and notes**: **All text**, **Buoy names** and **Light details**. The
+last two are off while **All text** is off.
 
-**Closer charts appear**: a slider from **Later** to **Sooner**. It picks
-less or more detailed charts as you zoom in, like OpenCPN's chart zoom
-setting.
+**Preferred charts**: a slider from **Wide area** to **Close-up**. Towards
+**Close-up**, detailed charts show from further out. It works like OpenCPN's
+chart zoom setting.
 
 If only picture charts or the world map show here, the panel says that they
 do not change.

@@ -302,7 +302,7 @@ abstract class EngineApi {
   /// The name shown for [folder]: the given one, or its own.
   String chartFolderName(String folder);
 
-  /// Whether any chart is switched off (the group button's mark).
+  /// Whether any chart is switched off (for the all-hidden card).
   bool anyChartSwitched();
 
   /// The charts switched off (those hidden in Settings aside). Cheap.
@@ -827,8 +827,18 @@ abstract class EngineApi {
   );
 
   /// The person's one switch for a plugin's fields, layers and buttons.
+  /// True for a plugin whose drawing goes with its panel: it has none.
   bool pluginShown(String plugin);
   Future<void> setPluginShown(String plugin, bool on);
+
+  /// Which plugin's panel the person has open (null: none).
+  void setOpenPluginPanel(String? plugin);
+
+  /// Whether what a plugin draws is on the chart now.
+  bool pluginOnChart(String plugin);
+
+  /// Whether a plugin's drawing goes with its panel.
+  bool pluginGoesWithPanel(String plugin);
 
   /// The boxes of the fields a plugin has on the chart.
   List<GeoBoxDto> shownAreas(String plugin);
@@ -1827,6 +1837,17 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   bool pluginShown(String plugin) => _engine.pluginShown(plugin: plugin);
+
+  @override
+  void setOpenPluginPanel(String? plugin) =>
+      _engine.setOpenPluginPanel(plugin: plugin);
+
+  @override
+  bool pluginOnChart(String plugin) => _engine.pluginOnChart(plugin: plugin);
+
+  @override
+  bool pluginGoesWithPanel(String plugin) =>
+      _engine.pluginGoesWithPanel(plugin: plugin);
 
   @override
   Future<void> setPluginShown(String plugin, bool on) =>

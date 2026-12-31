@@ -212,6 +212,16 @@ void main() {
         });
       }
 
+      both('a drag refused with no words still says so', (tester) async {
+        await start(tester, v);
+        api.pluginPressError = const BridgeError(
+          kind: BridgeErrorKind.store,
+          message: '',
+        );
+        await drag(tester, screenOf(tester, _from), const Offset(80, 0));
+        expect(find.text('Something went wrong. Try again.'), findsOneWidget);
+      });
+
       for (final kind in [PointerDeviceKind.touch, PointerDeviceKind.mouse]) {
         both('a ${kind.name} drag moves the place, not the chart', (
           tester,

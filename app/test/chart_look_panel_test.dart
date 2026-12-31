@@ -208,10 +208,10 @@ ChartHereDto _here(
 
 void main() {
   test('the_settings_line', () {
-    expect(chartLookLine(_start), 'Detail Standard · Safety depth 3 m');
+    expect(chartLookLine(_start), 'Standard detail · Safety depth 3 m');
     expect(
       chartLookLine(_depths(1, 2.75, 6)),
-      'Detail Standard · Safety depth 2.75 m',
+      'Standard detail · Safety depth 2.75 m',
     );
   });
 
@@ -288,8 +288,8 @@ void main() {
           expect(text(tester, _deep), '12.25');
           for (final words in [
             'Depths',
-            'Your draught plus a margin. The bold line. The line follows the '
-                'next depth line on your chart, so it can sit a little deeper.',
+            "Your draught plus a margin. The bold line sits at the chart's "
+                'next deeper depth line.',
             'The water right by the shore.',
             'Open water, from this depth on.',
           ]) {
@@ -720,31 +720,35 @@ void main() {
             'Least',
             'Standard',
             'All',
-            'Everything on the chart. It can look crowded.',
+            'Everything. Can look crowded.',
             'Depth numbers',
-            'Always on at All',
+            'Always on when detail is All',
             'Names and notes',
-            'Text',
-            'Names and notes on the chart',
+            'All text',
             'Buoy names',
             'Light details',
-            'Colour and rhythm, like Fl R 4s',
+            'Like Fl R 4s',
+            'Preferred charts',
+            'Wide area',
+            'Close-up',
+          ]) {
+            expect(find.text(words), findsOneWidget, reason: words);
+          }
+          for (final words in [
             'Closer charts appear',
             'Later',
             'Sooner',
             'As you zoom in.',
+            'Names and notes on the chart',
           ]) {
-            expect(find.text(words), findsOneWidget, reason: words);
+            expect(find.text(words), findsNothing, reason: words);
           }
         });
 
         testWidgets('category_saves_and_least_warns', (tester) async {
           await pump(tester);
           expect(picked(tester, DisplayCategoryDto.standard), isTrue);
-          expect(
-            find.text('Buoys, lights and the usual chart marks.'),
-            findsOneWidget,
-          );
+          expect(find.text('Buoys, lights and main marks.'), findsOneWidget);
           await tapKey(tester, _category(DisplayCategoryDto.base));
           expect(api.s52.category, DisplayCategoryDto.base);
           expect(picked(tester, DisplayCategoryDto.base), isTrue);
@@ -780,16 +784,14 @@ void main() {
         testWidgets('depth_numbers_sit_under_the_explanation', (tester) async {
           await pump(tester);
           double top(Finder f) => tester.getTopLeft(f).dy;
-          final words = top(
-            find.text('Buoys, lights and the usual chart marks.'),
-          );
+          final words = top(find.text('Buoys, lights and main marks.'));
           final numbers = top(find.text('Depth numbers'));
           expect(numbers, greaterThan(words));
           expect(
             numbers,
             greaterThan(top(find.byKey(const Key('depthDeepField')))),
           );
-          expect(numbers, lessThan(top(find.text('Text'))));
+          expect(numbers, lessThan(top(find.text('All text'))));
         });
 
         testWidgets('depth_numbers_are_always_on_at_all', (tester) async {
@@ -1020,10 +1022,7 @@ void main() {
         _here('/c/off.kap', ChartKindDto.bsb, state: ChartHereStateDto.off),
       ];
       await pumpPanel(tester, api);
-      expect(
-        words(tester),
-        'Only the world map shows here. It does not change.',
-      );
+      expect(words(tester), "These settings don't change the world map.");
     });
 
     testWidgets('only_pictures', (tester) async {
@@ -1035,7 +1034,7 @@ void main() {
       await pumpPanel(tester, api);
       expect(
         words(tester),
-        'Harbour pictures is a picture, so it does not change.',
+        "These settings don't change picture charts like Harbour pictures.",
       );
     });
 
@@ -1156,7 +1155,7 @@ void main() {
               .descendant(of: panel, matching: find.byType(Scrollable))
               .first;
           await tester.scrollUntilVisible(
-            find.text('As you zoom in.'),
+            find.text('Close-up'),
             100,
             scrollable: scroll,
           );
@@ -1281,7 +1280,7 @@ void main() {
       expect(words().style?.color, warning);
       api.saveS52Depths(api.s52);
       await tester.pumpAndSettle();
-      expect(words().data, 'Detail Standard · Safety depth 3 m');
+      expect(words().data, 'Standard detail · Safety depth 3 m');
       expect(words().style?.color, isNot(warning));
       await tester.tap(row);
       await tester.pumpAndSettle();
@@ -1289,7 +1288,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('backButton')));
       await tester.pumpAndSettle();
-      expect(words().data, 'Detail Least · Safety depth 3 m');
+      expect(words().data, 'Least detail · Safety depth 3 m');
       expect(words().style?.color, warning);
       expect(
         tester.getTopLeft(row).dy,

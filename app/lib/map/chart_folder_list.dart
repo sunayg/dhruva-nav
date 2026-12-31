@@ -47,7 +47,7 @@ String folderLine(
     if (drawn.isEmpty && charts.any((c) => c.state == ChartHereStateDto.zoomIn))
       'Zoom in to see'
     else if (over != null)
-      'Under ${underName(over)}',
+      'Covered by ${underName(over)}',
   ].join(' · ');
 }
 
@@ -80,7 +80,9 @@ String chartLine(
     if (c.state == ChartHereStateDto.zoomIn)
       'Zoom in to see'
     else if (c.state == ChartHereStateDto.on_ && over != null)
-      over == c.folder ? 'Under another chart' : 'Under ${underName(over)}',
+      over == c.folder
+          ? 'Covered by another chart'
+          : 'Covered by ${underName(over)}',
   ].join(' · ');
 }
 

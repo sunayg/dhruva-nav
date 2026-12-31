@@ -83,7 +83,10 @@ class DisplaySettingsPage extends StatelessWidget {
             ],
           ),
           SizedBox(height: DhruvaSizes.of(context).gapSmall),
-          Text('Auto picks $here here.', style: theme.textTheme.bodyLarge),
+          Text(
+            'Auto is $here on this device.',
+            style: theme.textTheme.bodyLarge,
+          ),
         ],
       );
     },

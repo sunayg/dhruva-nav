@@ -42,18 +42,17 @@ and stay quiet while the boat drags with you ashore.
 
 The first time you drop anchor, Dhruva asks:
 
-> Is this device fixed on the boat? The anchor alarm only uses a device
-> that stays aboard.
+> Is this device fixed on the boat? The anchor alarm needs a device that
+> stays aboard.
 
-- **Yes, fixed aboard**: this device becomes the Boat GPS and the watch
-  starts.
-- **No, it is carried**: the watch does not start. Dhruva says the anchor
-  alarm can't be set from a carried device.
+- **Fixed**: this device becomes the Boat GPS and the watch starts.
+- **Carried**: the watch does not start. Dhruva says there is no anchor
+  alarm on a carried device.
 
-You can change the answer later in **Settings → GPS → This device is
-the boat GPS**. If you turn it off while the watch is on, Dhruva asks
-first: with no Boat GPS, the watch gets no positions and the GPS lost
-alarm sounds after 30 seconds.
+You can change the answer later with **Settings → GPS → Boat GPS**. If
+you turn it off while the watch is on, Dhruva asks first: with no Boat
+GPS, the watch gets no positions and the GPS lost alarm sounds after 30
+seconds.
 
 ## Dropping anchor
 

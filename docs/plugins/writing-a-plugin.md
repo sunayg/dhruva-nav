@@ -282,6 +282,7 @@ sent. The app knows these:
 
 | Hint | On | What the app does |
 |------|----|-------------------|
+| `on-chart` = `while-open` | the root node of a panel | Your drawing shows only while your panel is open (see below) |
 | `area` = `view` | an `Area` | The chart's view chooses the box. Your fields are not drawn and the time bar steps aside while the panel is open |
 | `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
 | `look` = `quiet` | a normal `Button` | Draws it as plain text, for a lesser action |
@@ -301,6 +302,16 @@ sent. The app knows these:
 | `look` = `chips` | a `Choice` | Shows chips that wrap, for any number of options |
 
 A `DateTime` may have both `look` = `row` and `look` = `time`.
+
+**Drawing that goes with your panel.** Put `on-chart` = `while-open` on the
+root node of a panel when what you draw only makes sense beside it. Then all
+you draw (layers, fields, chart buttons, places to drag) is on the chart
+while a panel of yours is open, and none of it is while closed. A panel stays
+open while a place or an area is picked for it. The app shows no "Show on
+the chart" switch for your plugin, and an earlier switch-off does not apply.
+The engine goes by the last tree you sent for that panel, also after you stop.
+It does not keep this over a restart of the app, so send the panel when you
+load if you draw then.
 
 **Times are the app's job.** A plugin cannot know the user's time zone, so it
 never works out "tomorrow", a day or a clock time itself. It sends a moment
@@ -327,7 +338,8 @@ alarm or man overboard.
 **Dragging a place on the chart.** Give a `Position` that has its `at` set the
 hint `chart` = the id of one of your layers, and draw the place in that layer
 (a `Flag` stands on its place). While the layer shows, the person can drag the
-place, also with the panel closed. On release you get
+place, also with the panel closed (unless your drawing goes with your panel,
+`on-chart` = `while-open`). On release you get
 `UiAction::SetPosition(PickedPlace { at, name })` with no `name`, as for a
 pick: draw the layer again and send the control back with the new `at`. A
 greyed-out control cannot be dragged, and no place can be dragged during a
@@ -382,10 +394,16 @@ chart time; you are not told the place or the value. Name your own fields, or
 with `fields_read` any. Rows say where it was read, and when, above the list.
 
 In a row, a `Cell::Time` within six days of now is written short ("Sun
-09:00"). Cells are joined with commas, and words before a time run into it,
-so `Text("ends")` then `Time` reads "ends Sun 09:00". A chart button writes
-times the same way, with a dot between its other cells. Tables and facts keep
-full dates.
+09:00"). Cells are joined with commas, but with only a space after words that
+come before a time or a number, and on both sides of words between two
+numbers. So `Text("ends")` then `Time` reads "ends Sun 09:00", and `Number`,
+`Text("from")`, `Number` reads "12.0 kn from 225°T". A `Text` that starts
+with a figure ("3 h 20 min") counts as a value, not as words before a number.
+A chart button joins its cells the same way, with a dot in place of the
+comma. Tables and facts keep full dates.
+
+An empty label on a date and time (`look` = `when`), rows or a choice draws
+no line and no gap, and so does an empty off reason.
 
 **Pages.** A panel with several pages sends each as its whole tree. The app
 takes the first item's `id` as the page's name and shows a new page from its
@@ -590,9 +608,11 @@ other plugins with `fields_read` can read them. Read the comments on
 - The person has one switch for your plugin ("Hide" with your plugin's
   name, and "Show on the chart"). Off hides your fields, layers and chart
   buttons, and stays off after a restart. It comes back on when the person
-  says so, or when a job they started calls `show`.
+  says so, or when a job they started calls `show`. A plugin with the hint
+  `on-chart` = `while-open` has no such switch: its panel decides.
 - `list-fields` promises no order. To follow the chart, take the fields with
-  `shown` set (drawn now, and their plugin is switched on); otherwise choose
+  `shown` set (drawn now: your plugin is switched on or, with `on-chart`,
+  its panel is open); otherwise choose
   by quantity, run time and area.
 - When nothing you show has data at the chart time, Dhruva says so itself
   in a line at the time bar, under your plugin's name, also for one quantity

@@ -268,7 +268,7 @@ class _MagneticSectionState extends State<MagneticSection> {
                       ),
                       if (_model.fromFile)
                         Text(
-                          'From your WMM.COF',
+                          'From your own file',
                           style: theme.textTheme.bodyLarge,
                         ),
                       if (_model.fileError != null)
