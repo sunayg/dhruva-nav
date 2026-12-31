@@ -9,6 +9,7 @@ import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
 import 'package:dhruva/routes/route_edit_mode.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/instrument_strip.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,6 +54,17 @@ const _mobUp = MobStateDto(
   sounding: false,
   elapsedS: 700,
   tickSeq: 1,
+  restored: false,
+  simulatorNote: false,
+);
+
+const _noMob = MobStateDto(
+  active: false,
+  marks: [],
+  causes: [],
+  sounding: false,
+  elapsedS: 0,
+  tickSeq: 2,
   restored: false,
   simulatorNote: false,
 );
@@ -286,6 +298,37 @@ void main() {
           expect(_bar, findsNothing);
           expect(find.byType(RouteEditBar), findsOneWidget);
           expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
+    // The MOB is pressed after the drawing started.
+    for (final size in const [Size(360, 640), Size(640, 360)]) {
+      testWidgets(
+        'mob_pressed_while_drawing_a_route_${ui.name}_${size.width.toInt()}',
+        (tester) async {
+          await pump(tester, size: size, ui: ui, linux: false);
+          api.emitMob(_noMob);
+          await _settle(tester);
+          await newRouteFromMenu(tester);
+          expect(find.byType(InstrumentStrip), findsNothing);
+          await holdMob(tester);
+          // The figures are back: they are steered by.
+          expect(find.byType(InstrumentStrip), findsOneWidget);
+          expect(find.byType(RouteEditBar), findsOneWidget);
+          final mob = tester.getRect(_mob);
+          await pick(tester);
+          expect(tester.getRect(_mob), mob);
+          expect(tester.getRect(_bar).overlaps(mob), isFalse);
+          expect(_place.hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
+          // Over: the chart has the room again.
+          await tester.tap(_cancel);
+          await _settle(tester);
+          api.emitMob(_noMob);
+          await _settle(tester);
+          expect(find.byType(InstrumentStrip), findsNothing);
+          expect(find.byType(RouteEditBar), findsOneWidget);
         },
       );
     }

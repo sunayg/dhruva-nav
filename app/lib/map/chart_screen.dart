@@ -615,6 +615,8 @@ class _ChartScreenState extends State<ChartScreen> {
 
   bool get _placing => widget.mob.placingId != null;
 
+  bool _mobSeen = false;
+
   void _noteHeights() => _lift.value = _placing && _panelHeight > 0
       ? _panelHeight - _instrumentsHeight - _barsHeight
       : 0;
@@ -622,6 +624,11 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Placing started, moved to another mark or ended; or the MOB changed
   /// under the Undo.
   void _onMobChanged() {
+    // A route being drawn is laid out for the MOB (see [_editAtSide]).
+    if (widget.mob.active != _mobSeen) {
+      _mobSeen = widget.mob.active;
+      if (mounted) setState(() {});
+    }
     final id = widget.mob.placingId;
     if (id != _placingSeen) {
       _placingSeen = id;
@@ -933,6 +940,7 @@ class _ChartScreenState extends State<ChartScreen> {
     super.initState();
     widget.watch.addListener(_alarmEndsPick);
     widget.mob.addListener(_alarmEndsPick);
+    _mobSeen = widget.mob.active;
     widget.mob.addListener(_onMobChanged);
     _placingSeen = widget.mob.placingId;
     _chartAskedSeen = widget.mob.chartAsked;
@@ -1523,9 +1531,7 @@ class _ChartScreenState extends State<ChartScreen> {
         (_areaEdit != null ||
             _placePick != null ||
             _shownBarUp ||
-            (_edit != null &&
-                !isOnItsSide(context) &&
-                !(wide && !_sidebarTooNarrow)));
+            (_edit != null && !_editAtSide && !(wide && !_sidebarTooNarrow)));
     final below = _timeBarHeight + (barUp ? _barsHeight : 0.0);
     final maxHeight = math.max(
       page.height - below - sizes.gap,
@@ -6276,7 +6282,7 @@ class _ChartScreenState extends State<ChartScreen> {
                               // On a wide window the bar is in the sidebar
                               // instead, on a phone on its side down the left.
                               if (_edit != null &&
-                                  !isOnItsSide(context) &&
+                                  !_editAtSide &&
                                   !(wide && !_sidebarTooNarrow))
                                 _editBar(sidebar: false),
                             ],
@@ -6302,13 +6308,20 @@ class _ChartScreenState extends State<ChartScreen> {
   bool get _timeBarShown =>
       _edit == null && !(_viewArea != null && _timeBarAside);
 
-  /// Not while a route is drawn on a phone, unless a route is followed:
-  /// those numbers are steered by.
+  /// Not while a route is drawn on a phone, unless a route is followed or a
+  /// MOB is active: those numbers are steered by.
   bool get _figuresShown =>
       _edit == null ||
       isWide(context) ||
+      widget.mob.active ||
       _activeRoute != null ||
       _follow != null;
+
+  /// The route edit bar goes down the left of a phone on its side. Not in a
+  /// MOB: with the bar and the figures under the chart, the panel for
+  /// placing a mark fits in their room, and the MOB button keeps its place.
+  bool get _editAtSide =>
+      _edit != null && !widget.mob.active && isOnItsSide(context);
 
   /// The route edit bar: under the chart, or (wide) in the sidebar.
   Widget _editBar({required bool sidebar, bool atSide = false}) =>
@@ -6349,7 +6362,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _sidebarOpen = false;
       // The column is outside the page, so its sheets and messages never
       // cover it. (The page keeps its state: see [_scaffoldKey].)
-      final atSide = _edit != null && !_placing && isOnItsSide(context);
+      final atSide = _editAtSide;
       return Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
