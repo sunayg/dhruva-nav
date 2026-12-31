@@ -53,6 +53,14 @@ pub trait ChartData: Send + Sync {
     /// even-odd. Longitudes -180 to 180.
     fn base_land(&self, bounds: &Bounds) -> Vec<Vec<Vec<LatLon>>>;
 
+    /// How often something that should have been read was left out of an
+    /// answer, though a later try may read it. It only grows. A tile
+    /// built while it moved is not complete, and no mask made with such a
+    /// tile is kept.
+    fn load_failures(&self) -> u64 {
+        0
+    }
+
     /// The S-52 safety depth the user set, in metres.
     fn safety_depth_m(&self) -> f64;
 }
