@@ -21,10 +21,14 @@ use super::num;
 use crate::S52Settings;
 use dhruva_s57::Feature;
 
-/// Depth areas are coloured by the mariner's shallow, safety and deep
-/// contours. Dredged areas get the same colour plus a pattern and a dashed
-/// edge.
-pub(super) fn depare01(f: &Feature, s: &S52Settings) -> Vec<String> {
+/// A CM93 area that covers and uncovers (`dries`) has the drying colour,
+/// whatever depths it gives. Other depth areas are coloured by the
+/// mariner's shallow, safety and deep contours. Dredged areas get the same
+/// colour plus a pattern and a dashed edge.
+pub(super) fn depare01(f: &Feature, s: &S52Settings, dries: bool) -> Vec<String> {
+    if dries {
+        return vec!["AC(DEPIT)".to_string()];
+    }
     let drval1 = num(f, "DRVAL1");
     let d1 = drval1.unwrap_or(-1.0);
     // DRVAL2 is always taken as deeper than DRVAL1, even in bad charts.

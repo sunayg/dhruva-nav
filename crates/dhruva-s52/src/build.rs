@@ -7,7 +7,11 @@
 //! `cells` run coarse to fine (by scale, `cell_scales`) within one chart
 //! folder, and folder by folder (top folder last, as the engine passes
 //! them): the cells of one folder stay together. The list is built finest
-//! first (rulings R15, R16, R20). With `cell_ranks` (see
+//! first (rulings R15, R16, R20). Under everything else of a CM93 cell
+//! lies an opaque "no data" (NODTA) fill of its coverage, cut to the tile:
+//! CM93 leaves gaps in its areas, which must not show a coarser cell's
+//! water, a raster or the world map (issue 359). The cell's own `ClipOut`s
+//! cut it as its other items. An ENC cell has none. With `cell_ranks` (see
 //! [`build_draw_list_ranked`]) a raster clip cuts only the cells of its own
 //! folder or of folders below it; without them every raster may cut:
 //! 1. For each cell, finest first: one `ClipOut` per ring of each raster in
@@ -92,11 +96,12 @@ use crate::drawlist::{self, DrawItem, DrawList};
 use crate::hpgl::HpglDrawing;
 use crate::instruction::{self, Instruction, LineKind, Parsed, Rotation};
 use crate::labels::{GivesWay, Placer, Rect};
+use crate::portray::lookup_for;
 use crate::tessellate::{self, P, Square};
 use crate::thin::{Lighthouse, is_lighthouse_part, is_major_light, symbol_size, thin};
 use crate::{
     CellContext, Library, Lookup, RASTER_MM_PER_PX, S52Settings, SymbolDef, portray,
-    portray_lookup, scamin_exempt, select_lookup,
+    portray_lookup, scamin_exempt,
 };
 use dhruva_core::{
     Bounds, LatLon, RasterClip, TileId, lonlat_to_world_px, world_px_to_lonlat, wrap_offsets,
@@ -166,10 +171,14 @@ const SOUNDING_OWNER: u64 = 1 << 63;
 
 // Drawing order within one display priority.
 const RANK_AREA: u8 = 0;
-const RANK_PATTERN: u8 = 1;
-const RANK_LINE: u8 = 2;
-const RANK_SYMBOL: u8 = 3;
-const RANK_TEXT: u8 = 4;
+/// The fill of a CM93 danger area, over the depth areas.
+const RANK_DANGER_FILL: u8 = 1;
+/// Islets and drying ground within a CM93 danger area, over its fill.
+const RANK_OVER_DANGER: u8 = 2;
+const RANK_PATTERN: u8 = 3;
+const RANK_LINE: u8 = 4;
+const RANK_SYMBOL: u8 = 5;
+const RANK_TEXT: u8 = 6;
 
 /// One tile to build.
 #[derive(Clone, Debug, PartialEq)]
@@ -268,7 +277,7 @@ pub(crate) fn shown<'l>(
         let &(_, priority) = portray(f, lib, s, ctx).first()?;
         return Some(Shown::Soundings { priority });
     }
-    let lookup = select_lookup(f, lib)?;
+    let lookup = lookup_for(f, lib, ctx)?;
     // SCAMIN is decided after the lookup: it never hides Display Base,
     // group 1, meta objects, or a feature promoted to Display Base.
     if beyond_scamin && !scamin_exempt(f, lookup, s, ctx) {
@@ -922,6 +931,8 @@ struct Builder<'a> {
     major_lights: HashSet<(u64, u64)>,
     /// Those of them with a tower or other structure to mark the place.
     towered: HashSet<(u64, u64)>,
+    /// The bounds of the CM93 danger areas of the cell being built.
+    danger_areas: Vec<Bounds>,
 }
 
 /// The classes `cm93.cpp` 2300-2316 marks as aids to navigation besides
@@ -1001,6 +1012,7 @@ pub fn build_draw_list_ranked(
         edge_top: HashMap::new(),
         major_lights: HashSet::new(),
         towered: HashSet::new(),
+        danger_areas: Vec::new(),
     };
     // One entry per raster ring: its chart's clip and the ring.
     let raster: Vec<(&RasterClip, Vec<P>)> = req
@@ -1053,6 +1065,9 @@ pub fn build_draw_list_ranked(
                 rasters: (0..raster.len()).filter(|&k| wins(raster[k].0)).collect(),
                 ..Section::default()
             });
+            if !enc {
+                b.no_data(section, &coverage);
+            }
             b.cell(cell, section, &covered);
         }
         if !coverage.is_empty() {
@@ -1226,6 +1241,27 @@ impl Builder<'_> {
         }
     }
 
+    /// The "no data" grey under everything else of a CM93 cell: its
+    /// coverage, read even-odd, cut to the tile as any area.
+    fn no_data(&mut self, section: usize, coverage: &[Vec<P>]) {
+        let rings: Vec<Vec<P>> = coverage
+            .iter()
+            .map(|r| tessellate::clip_ring(r, FILL_SQUARE))
+            .filter(|r| !r.is_empty())
+            .collect();
+        if let Some(vertices) = tessellate::tessellate(&rings)
+            && !vertices.is_empty()
+        {
+            let item = DrawItem::Triangles {
+                colour: self.colours.get("NODTA"),
+                alpha: fill_alpha(0),
+                vertices,
+            };
+            // The lowest priority and rank, and pushed first.
+            self.push(section, 0, RANK_AREA, item);
+        }
+    }
+
     fn cell(&mut self, cell: &PreparedCell, section: usize, covered: &[Cover]) {
         let ctx = CellContext::new(cell);
         self.source = cell.cell.source;
@@ -1278,6 +1314,11 @@ impl Builder<'_> {
                 *top = (*top).max(priority);
             }
         }
+        self.danger_areas = drawn
+            .iter()
+            .filter(|(f, _)| ctx.is_cm93_danger_area(f))
+            .map(|(f, _)| f.bounds)
+            .collect();
         for (f, shown) in drawn {
             let index = feature_index(cell, f) as u64;
             let owner = cell_key | (index & 0xffff_ffff);
@@ -1293,6 +1334,27 @@ impl Builder<'_> {
                 // A band no wider than the line: a light's arcs and legs.
                 self.keep_clear(section, drawn_from, |width_px| width_px / 2.0 + 0.5);
             }
+        }
+    }
+
+    /// The rank of the opaque fills of area `f` within its priority. Land
+    /// and drying ground within a CM93 danger area are never hidden by its
+    /// fill; other land stays where it is (a lake may be drawn on it).
+    fn fill_rank(&self, f: &Feature, ctx: &CellContext) -> u8 {
+        if ctx.is_cm93_danger_area(f) {
+            return RANK_DANGER_FILL;
+        }
+        let b = f.bounds;
+        let corners = [(b.south, b.west), (b.north, b.east)];
+        let within = |d: &Bounds| {
+            corners
+                .iter()
+                .all(|&(lat, lon)| d.contains(LatLon { lat, lon }))
+        };
+        if (f.class == "LNDARE" || csp::is_drying(f)) && self.danger_areas.iter().any(within) {
+            RANK_OVER_DANGER
+        } else {
+            RANK_AREA
         }
     }
 
@@ -1469,6 +1531,7 @@ impl Builder<'_> {
                 })
                 .clone()
         };
+        let fill_rank = self.fill_rank(f, ctx);
         let mut group: Vec<(u16, f32)> = Vec::new();
         let mut group_priority = 0;
         // Whether a symbol of the group is a depth figure.
@@ -1505,7 +1568,12 @@ impl Builder<'_> {
                             alpha: fill_alpha(transparency),
                             vertices,
                         };
-                        self.push(section, priority, RANK_AREA, item);
+                        let rank = if transparency == 0 {
+                            fill_rank
+                        } else {
+                            RANK_AREA
+                        };
+                        self.push(section, priority, rank, item);
                     }
                 }
                 Instruction::AreaPattern { name } => {
@@ -1706,6 +1774,8 @@ impl Builder<'_> {
                     let mut attrs = f.attrs.clone();
                     attrs.insert("QUAPOS".to_string(), q.to_string());
                     let geometry = match f.geometry {
+                        // A CM93 danger looks at the water round its rings.
+                        Geometry::Area(_) if ctx.is_cm93_danger_area(f) => f.geometry.clone(),
                         Geometry::Line(_) => Geometry::Line(Vec::new()),
                         _ => Geometry::Area(Vec::new()),
                     };
@@ -2892,6 +2962,7 @@ mod tests {
             lc_reach: 0.0,
             edge_top: HashMap::new(),
             major_lights: HashSet::new(),
+            danger_areas: Vec::new(),
             towered: HashSet::new(),
         };
         b.sections.push(Section::default());

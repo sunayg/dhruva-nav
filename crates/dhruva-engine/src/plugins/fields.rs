@@ -290,8 +290,14 @@ struct Inner {
     pinned: BTreeSet<(String, String)>,
     /// What each plugin asked to have drawn (`fields.show`), by plugin.
     shown: BTreeMap<String, Vec<(FieldId, FieldLook)>>,
-    /// The plugins the person switched off: nothing of theirs is drawn.
+    /// The plugins the person switched off.
     hidden: BTreeSet<String>,
+    /// The panels whose last tree said that the plugin's drawing goes with
+    /// its panel (hint `on-chart` = `while-open`), by plugin. A plugin in
+    /// here is drawn while its panel is open, whatever `hidden` says.
+    with_panel: BTreeMap<String, BTreeSet<String>>,
+    /// The plugin whose panel the person has open.
+    open_panel: Option<String>,
     /// The ticket of the list that is in force.
     pin_ticket: u64,
     notices: VecDeque<FieldNotice>,
@@ -304,13 +310,42 @@ struct Inner {
 }
 
 impl Inner {
+    /// Whether what `plugin` draws is on the chart: the one rule for its
+    /// layers, fields, places and chart buttons.
+    fn draws(&self, plugin: &str) -> bool {
+        if self.with_panel.contains_key(plugin) {
+            self.open_panel.as_deref() == Some(plugin)
+        } else {
+            !self.hidden.contains(plugin)
+        }
+    }
+
+    /// Make a change that may put `plugins` on the chart or take them off
+    /// it. Gives back those for which it did.
+    fn redraw<'a>(
+        &mut self,
+        plugins: impl IntoIterator<Item = &'a str>,
+        change: impl FnOnce(&mut Inner),
+    ) -> Vec<String> {
+        let before: BTreeMap<&str, bool> =
+            plugins.into_iter().map(|p| (p, self.draws(p))).collect();
+        change(self);
+        let changed: Vec<String> = before
+            .into_iter()
+            .filter(|(p, was)| self.draws(p) != *was)
+            .map(|(p, _)| p.to_string())
+            .collect();
+        self.changed_by.extend(changed.iter().cloned());
+        changed
+    }
+
     /// On the chart now.
     fn drawn(&self, f: &Field) -> bool {
-        self.look_of(f).is_some() && !self.hidden.contains(&f.publisher)
+        self.look_of(f).is_some()
     }
 
     fn look_of(&self, f: &Field) -> Option<FieldLook> {
-        if self.hidden.contains(&f.publisher) {
+        if !self.draws(&f.publisher) {
             return None;
         }
         let list = self.shown.get(&f.publisher)?;
@@ -1187,18 +1222,68 @@ impl FieldStore {
 
     /// The person's switch for a plugin.
     pub fn set_hidden(&self, plugin: &str, hidden: bool) {
-        let mut g = lock(&self.inner);
-        let changed = match hidden {
-            true => g.hidden.insert(plugin.to_string()),
-            false => g.hidden.remove(plugin),
-        };
-        if changed {
-            g.changed_by.insert(plugin.to_string());
-        }
+        lock(&self.inner).redraw([plugin], |g| {
+            if hidden {
+                g.hidden.insert(plugin.to_string());
+            } else {
+                g.hidden.remove(plugin);
+            }
+        });
     }
 
+    /// The person's own switch is off (see [`draws`](Self::draws) for what
+    /// is on the chart).
     pub fn is_hidden(&self, plugin: &str) -> bool {
         lock(&self.inner).hidden.contains(plugin)
+    }
+
+    /// Whether what `plugin` draws is on the chart.
+    pub fn draws(&self, plugin: &str) -> bool {
+        lock(&self.inner).draws(plugin)
+    }
+
+    /// Whether a panel of `plugin` said that its drawing goes with it.
+    pub fn goes_with_panel(&self, plugin: &str) -> bool {
+        lock(&self.inner).with_panel.contains_key(plugin)
+    }
+
+    /// What the newest tree of a panel said about it. True: the plugin came
+    /// onto the chart or left it.
+    pub fn set_panel_goes(&self, plugin: &str, panel: &str, goes: bool) -> bool {
+        let changed = lock(&self.inner).redraw([plugin], |g| {
+            if goes {
+                g.with_panel
+                    .entry(plugin.to_string())
+                    .or_default()
+                    .insert(panel.to_string());
+            } else if let Some(panels) = g.with_panel.get_mut(plugin) {
+                panels.remove(panel);
+                if panels.is_empty() {
+                    g.with_panel.remove(plugin);
+                }
+            }
+        });
+        !changed.is_empty()
+    }
+
+    /// Forget what the panels of `plugin` said (it was uninstalled, or
+    /// another version of it is coming).
+    pub fn forget_panels(&self, plugin: &str) {
+        lock(&self.inner).redraw([plugin], |g| {
+            g.with_panel.remove(plugin);
+        });
+    }
+
+    /// The plugin whose panel is open. Gives back the plugins that came
+    /// onto the chart or left it.
+    pub fn set_open_panel(&self, plugin: Option<&str>) -> Vec<String> {
+        let mut g = lock(&self.inner);
+        if g.open_panel.as_deref() == plugin {
+            return Vec::new();
+        }
+        let old = g.open_panel.clone();
+        let touched: Vec<&str> = old.as_deref().into_iter().chain(plugin).collect();
+        g.redraw(touched, |g| g.open_panel = plugin.map(str::to_string))
     }
 
     /// The list `plugin` last gave, whether or not it is switched on.
@@ -1211,7 +1296,7 @@ impl FieldStore {
     }
 
     /// The fields on the chart now, and how: asked for, still in the store,
-    /// of a plugin that is switched on.
+    /// of a plugin that is drawn.
     pub fn on_chart(&self) -> HashMap<FieldId, FieldLook> {
         let g = lock(&self.inner);
         g.fields

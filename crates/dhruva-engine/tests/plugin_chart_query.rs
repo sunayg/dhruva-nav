@@ -1784,3 +1784,31 @@ mod structures {
         assert_eq!(r.class, C::Clear, "{r:?}");
     }
 }
+
+/// CM93 cuts an obstruction area out of the depth area round it (issue
+/// 359): a route over it is never clear.
+#[test]
+fn an_obstruction_cut_out_of_its_depth_area_is_never_clear() {
+    for attrs in [&[("VALSOU", "0.2")][..], &[]] {
+        let hole = ring(50.09, 5.14, 50.11, 5.16);
+        let c = cm93_cell(
+            "CM93CUT",
+            7,
+            (50.00, 5.00, 50.20, 5.30),
+            vec![
+                area(
+                    "DEPARE",
+                    vec![ring(50.00, 5.00, 50.20, 5.30), hole.clone()],
+                    &[("DRVAL1", "20"), ("DRVAL2", "100")],
+                ),
+                area("OBSTRN", vec![hole], attrs),
+            ],
+        );
+        let q = svc(Synth::new(vec![c]));
+        let r = one(&q, (50.10, 5.11), (50.10, 5.19), 5.0, 0.0);
+        assert_ne!(r.class, SegmentClass::Clear, "{attrs:?}: {r:?}");
+        if !attrs.is_empty() {
+            assert_eq!(r.class, SegmentClass::Shallow, "{r:?}");
+        }
+    }
+}

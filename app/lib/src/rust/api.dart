@@ -566,6 +566,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// `req`), or cancelled (`path` none). Opens the file, so it is async.
   Future<void> pluginFilePicked({required PlatformInt64 req, String? path});
 
+  /// Whether a plugin's drawing goes with its panel: it is drawn while
+  /// the panel is open, and has no switch of its own.
+  bool pluginGoesWithPanel({required String plugin});
+
   /// Whether anything `plugin` draws touches the view, or it draws
   /// nothing. `west` to `east` run eastwards and may pass 180. A quick
   /// read, for every move of the chart.
@@ -620,6 +624,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// Mute (or not) the sound of one plugin's notices.
   Future<void> pluginMuteNotices({required String id, required bool muted});
+
+  /// Whether what a plugin draws is on the chart now.
+  bool pluginOnChart({required String plugin});
 
   /// The colour of each plugin colour id in `mode`: 16 roles, RGBA, 4
   /// bytes each. Night is red on black.
@@ -946,6 +953,9 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   Future<void> setMetered({required bool metered});
 
   void setMobTarget({required String id});
+
+  /// Which plugin's panel the person has open (`None`: none).
+  void setOpenPluginPanel({String? plugin});
 
   /// The row of a plugin layer under Layers: on or off, and how opaque (0.1
   /// to 1.0).

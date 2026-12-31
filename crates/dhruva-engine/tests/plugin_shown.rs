@@ -957,3 +957,111 @@ fn a_bad_view_hides_nothing() {
     assert!(in_view(&r, (-72.0, 41.0, f64::INFINITY, 42.0)));
     assert!(in_view(&r, (-72.0, 42.0, -71.0, 41.0)), "south over north");
 }
+
+// ------------------------------------ drawing that goes with a panel
+
+impl Rig {
+    fn set_main(&self, h: &FakeHost, plugin: &str, goes: bool) {
+        let mut tree = UiNode::new("root", UiKind::Column, vec![]);
+        if goes {
+            tree.hints = vec![("on-chart".into(), "while-open".into())];
+        }
+        let set = Request::SetPanel {
+            panel: "main".into(),
+            tree,
+        };
+        assert_eq!(self.ask(h, plugin, set), Ok(Reply::Done));
+    }
+
+    /// The field and button events the app has had since the last call.
+    fn told(&self, rx: &std::sync::mpsc::Receiver<dhruva_engine::EngineEvent>) -> (usize, usize) {
+        use dhruva_engine::EngineEvent::Plugins;
+        use dhruva_engine::plugins::PluginEvent as E;
+        self.time.advance(Duration::from_secs(2));
+        self.engine.plugins_barrier();
+        std::thread::sleep(Duration::from_millis(50));
+        let all: Vec<_> = rx.try_iter().collect();
+        let count = |f: fn(&E) -> bool| {
+            all.iter()
+                .filter(|e| matches!(e, Plugins(p) if f(p)))
+                .count()
+        };
+        (
+            count(|e| matches!(e, E::FieldsChanged)),
+            count(|e| matches!(e, E::ChartButtonsChanged)),
+        )
+    }
+}
+
+/// A shown wind and a chart button of A.
+fn wind_and_button(r: &Rig, h: &FakeHost) {
+    let id = r.send_field(h, A, wind("a", 10.0));
+    assert_eq!(r.show(h, A, &[(&id, NUMBERS)]), Ok(Reply::Done));
+    let set = Request::SetChartButtons(vec![ChartButton {
+        id: "b".into(),
+        label: vec![Cell::Text("B".into())],
+        level: Level::Info,
+        opens: None,
+        outside_only: false,
+    }]);
+    assert_eq!(r.ask(h, A, set), Ok(Reply::Done));
+}
+
+#[test]
+fn fields_and_buttons_with_the_hint_come_and_go_with_the_panel() {
+    let r = Rig::new();
+    let h = r.up();
+    wind_and_button(&r, &h);
+    r.set_main(&h, A, true);
+    let closed = |r: &Rig| {
+        assert_eq!(r.drawn(), Vec::<String>::new());
+        assert_eq!(r.engine.shown_areas(A), []);
+        assert!(r.engine.plugin_chart_buttons().is_empty());
+        assert_eq!(r.engine.chart_time_steps(), Vec::<i64>::new());
+    };
+    closed(&r);
+    let rx = r.engine.subscribe();
+    r.told(&rx);
+    r.engine.set_open_plugin_panel(Some(A));
+    assert_eq!(r.drawn(), ["10"]);
+    assert_eq!(r.engine.plugin_chart_buttons().len(), 1);
+    assert_eq!(r.engine.chart_time_steps(), [T0, T0 + 3 * HOUR]);
+    assert_eq!(r.told(&rx), (1, 1));
+    r.engine.set_open_plugin_panel(None);
+    closed(&r);
+    assert_eq!(r.told(&rx), (1, 1));
+    r.engine.set_open_plugin_panel(None);
+    assert_eq!(r.told(&rx), (0, 0));
+}
+
+#[test]
+fn without_the_hint_fields_and_buttons_ignore_the_panel() {
+    let r = Rig::new();
+    let h = r.up();
+    wind_and_button(&r, &h);
+    r.set_main(&h, A, false);
+    let rx = r.engine.subscribe();
+    r.told(&rx);
+    for open in [Some(A), Some(B), None] {
+        r.engine.set_open_plugin_panel(open);
+        assert_eq!(r.drawn(), ["10"]);
+        assert_eq!(r.engine.plugin_chart_buttons().len(), 1);
+    }
+    assert_eq!(r.told(&rx), (0, 0));
+}
+
+/// A job turns on only the person's own switch, and only for a plugin that
+/// has one.
+#[test]
+fn a_job_does_not_turn_on_the_switch_of_one_that_goes_with_its_panel() {
+    let r = Rig::new();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    r.engine.set_plugin_shown(A, false).unwrap();
+    r.job(&h, A);
+    r.set_main(&h, A, true);
+    assert_eq!(r.show(&h, A, &[(&id, NUMBERS)]), Ok(Reply::Done));
+    assert_eq!(r.drawn(), Vec::<String>::new(), "closed");
+    r.set_main(&h, A, false);
+    assert!(!r.engine.plugin_shown(A));
+}

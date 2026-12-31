@@ -4,6 +4,7 @@
 //! view scale. See `docs/superpowers/plans/2026-12-30-cleaner-zoomed-out-chart.md`.
 
 use crate::build::Shown;
+use crate::portray::is_danger;
 use crate::{DisplayCategory, Instruction, Rotation, S52Settings};
 use dhruva_s57::{CellSource, Feature, Prim};
 
@@ -25,10 +26,6 @@ fn number(f: &Feature, attr: &str) -> Option<f64> {
         .get(attr)
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|v| v.is_finite())
-}
-
-fn is_danger(class: &str) -> bool {
-    matches!(class, "WRECKS" | "OBSTRN" | "UWTROC")
 }
 
 /// Whether `f` is a light known to reach 10 nm or more.
@@ -171,7 +168,8 @@ pub(crate) fn symbol_size(
 
 /// `shown`, thinned for view scale `scale`, or `None` when the object is
 /// left out of the drawing. Only CM93 is thinned (an ENC gives its own
-/// limits), and not at the detail "All".
+/// limits), and not at the detail "All". A danger area is never left out:
+/// beyond its limit it keeps its fill, or a gap would be left (issue 359).
 pub(crate) fn thin<'l>(
     shown: Shown<'l>,
     f: &Feature,
@@ -191,9 +189,13 @@ pub(crate) fn thin<'l>(
         return Some(shown);
     };
     if lighthouse == Lighthouse::No && show_from(f).is_some_and(|limit| scale > limit) {
-        return None;
+        if !(is_danger(&f.class) && f.prim == Prim::Area) {
+            return None;
+        }
+        instructions.retain(|(i, _)| matches!(i, Instruction::AreaFill { .. }));
+    } else {
+        thin_instructions(f, scale, lighthouse, &mut instructions);
     }
-    thin_instructions(f, scale, lighthouse, &mut instructions);
     (!instructions.is_empty()).then_some(Shown::Drawn {
         lookup,
         instructions,

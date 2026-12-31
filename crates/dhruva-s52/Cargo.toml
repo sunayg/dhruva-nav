@@ -19,3 +19,4 @@ fontdue.workspace = true
 [dev-dependencies]
 image.workspace = true
 tempfile.workspace = true
+dhruva-cm93 = { path = "../dhruva-cm93" }
