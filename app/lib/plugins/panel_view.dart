@@ -257,8 +257,16 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       _error = null;
     }
     final t = _tree;
+    final had = {
+      for (final i in _items)
+        if (i.node case final n?) n.id,
+    };
     _items = t == null ? const [] : flattenPanel(t);
-    _startNewPageAtTop();
+    if (_startNewPageAtTop()) {
+      _acted = null;
+    } else {
+      _revealNew(had);
+    }
     if (widget.viewArea case final view?) {
       // It may move the chart: not while this frame is built.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -267,21 +275,108 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     }
   }
 
-  /// The list itself is kept, so a field on the page keeps what is typed.
-  void _startNewPageAtTop() {
+  /// The rows of the list that are laid out now, by the id of their node.
+  final Map<String, BuildContext> _laidOut = {};
+
+  /// The node last pressed, and when: what then comes under it is brought
+  /// into view.
+  ({String node, DateTime at, double? height})? _acted;
+  static const _revealAfterAct = Duration(seconds: 3);
+
+  double? _heightOf(String id) {
+    final box = _laidOut[id]?.findRenderObject();
+    return box is RenderBox && box.hasSize ? box.size.height : null;
+  }
+
+  /// After a press: new fields, or the row that grew, are scrolled into view
+  /// when they are below the edge. [had]: the ids before.
+  void _revealNew(Set<String> had) {
+    final acted = _acted;
+    if (acted == null) return;
+    if (LiveValues.clock().difference(acted.at) > _revealAfterAct) {
+      _acted = null;
+      return;
+    }
+    final fields = [
+      for (final i in _items)
+        if (i.node case final n?
+            when _isField(n.kind) &&
+                !had.contains(n.id) &&
+                !hasHint(n, 'pin', 'bottom'))
+          n.id,
+    ];
+    if (fields.isNotEmpty) {
+      _acted = null;
+      _reveal(fields.first, fields.last);
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _acted != acted) return;
+      final now = _heightOf(acted.node), was = acted.height;
+      if (now == null || was == null || now <= was + 1) return;
+      _acted = null;
+      _show(acted.node, acted.node);
+    });
+  }
+
+  /// Rows further down are not laid out yet: a page at a time until they are.
+  void _reveal(String first, String last, [int pages = 6]) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final p = _scroll.position;
+      if (_heightOf(last) != null || pages == 0 || p.extentAfter <= 0) {
+        _show(first, last);
+        return;
+      }
+      _scroll.jumpTo(
+        math.min(p.pixels + p.viewportDimension, p.maxScrollExtent),
+      );
+      _reveal(first, last, pages - 1);
+    });
+  }
+
+  /// Scrolls until [last]'s lower edge is in view, but never [first]'s upper
+  /// edge out of it.
+  void _show(String first, String last) {
+    final end = _laidOut[last]?.findRenderObject();
+    if (end == null || !end.attached || !_scroll.hasClients) return;
+    final viewport = RenderAbstractViewport.of(end);
+    final p = _scroll.position;
+    final bottom = viewport.getOffsetToReveal(end, 1).offset;
+    var to = p.pixels;
+    if (bottom > to) to = bottom;
+    final start = _laidOut[first]?.findRenderObject();
+    if (first != last && start != null && start.attached) {
+      to = math.min(to, viewport.getOffsetToReveal(start, 0).offset);
+    }
+    to = to.clamp(p.minScrollExtent, p.maxScrollExtent);
+    if ((to - p.pixels).abs() < 1) return;
+    unawaited(
+      _scroll.animateTo(
+        to,
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOut,
+      ),
+    );
+  }
+
+  /// Whether the page was turned. The list itself is kept, so a field on the
+  /// page keeps what is typed.
+  bool _startNewPageAtTop() {
     final back = _items.where(_isBack).firstOrNull?.node;
     final first = _items
         .where((i) => i.node != null && !_isBack(i))
         .firstOrNull;
-    if (first == null) return;
+    if (first == null) return false;
     final page =
         '${widget.plugin}/${widget.panel}/${back?.label}/${first.node!.id}';
     final turned = _page != null && _page != page;
     _page = page;
-    if (!turned) return;
+    if (!turned) return false;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _scroll.hasClients) _scroll.jumpTo(0);
     });
+    return true;
   }
 
   PluginPanelInfoDto? _readInfo() {
@@ -298,6 +393,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
 
   Future<void> _act(String node, UiActionDto a, {String? saves}) async {
     widget.onActed?.call();
+    _acted = (node: node, at: LiveValues.clock(), height: _heightOf(node));
     try {
       if (widget.viewArea case final view?) {
         // The box framed now goes first.
@@ -646,7 +742,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         return SectionHeading(n.label ?? '');
       }
       final w = buildPanelNode(n, ctx, off: item.off);
-      return item == pin ? _Measured(onHeight: _pinMeasured, child: w) : w;
+      return item == pin
+          ? _Measured(onHeight: _pinMeasured, child: w)
+          : _LaidOut(id: n.id, rows: _laidOut, child: w);
     }
 
     return LayoutBuilder(
@@ -693,6 +791,53 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && height != _pinHeight) setState(() => _pinHeight = height);
     });
+  }
+}
+
+/// A kind of node a person fills in.
+bool _isField(UiKindDto k) => switch (k) {
+  UiKindDto.toggle ||
+  UiKindDto.choice ||
+  UiKindDto.number ||
+  UiKindDto.textField ||
+  UiKindDto.dateTime ||
+  UiKindDto.position => true,
+  _ => false,
+};
+
+/// Puts itself in [rows] under [id] while it is laid out.
+class _LaidOut extends StatefulWidget {
+  const _LaidOut({required this.id, required this.rows, required this.child});
+
+  final String id;
+  final Map<String, BuildContext> rows;
+  final Widget child;
+
+  @override
+  State<_LaidOut> createState() => _LaidOutState();
+}
+
+class _LaidOutState extends State<_LaidOut> {
+  @override
+  void didUpdateWidget(_LaidOut old) {
+    super.didUpdateWidget(old);
+    if (old.id != widget.id) _leave(old);
+  }
+
+  void _leave(_LaidOut w) {
+    if (identical(w.rows[w.id], context)) w.rows.remove(w.id);
+  }
+
+  @override
+  void dispose() {
+    _leave(widget);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    widget.rows[widget.id] = context;
+    return widget.child;
   }
 }
 
