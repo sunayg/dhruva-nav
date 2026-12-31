@@ -4,8 +4,11 @@
 // columns with headings (`columns`, `heads`), at 360 px and large text.
 
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/plugins/panel_rows.dart' show shortTime;
+import 'package:dhruva/plugins/panel_units.dart';
 import 'package:dhruva/plugins/panel_view.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/tides/tide_prefs.dart' show TideTimeZone;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -330,6 +333,15 @@ void main() {
     );
     expect(find.byKey(const Key('pickedRow_B')), findsOneWidget);
     expectInside(tester);
+  });
+
+  test('a time further off says its day and month', () {
+    const units = PanelUnits(zone: TideTimeZone.utc);
+    final now = DateTime.utc(2026, 12, 31).millisecondsSinceEpoch;
+    String at(DateTime t) => shortTime(t.millisecondsSinceEpoch, units, now);
+    expect(at(DateTime.utc(2027, 1, 3, 5, 30)), 'Sun 05:30 UTC');
+    expect(at(DateTime.utc(2027, 1, 10, 5, 30)), 'Sun 10 Jan 05:30 UTC');
+    expect(at(DateTime.utc(2028, 1, 10, 5, 30)), '2028-01-10 05:30 UTC');
   });
 
   each('a board gives a second time of the same day without its day', (

@@ -30,6 +30,19 @@ String dayTime(int utcMs, PanelUnits units) {
       '${units.utc ? ' UTC' : ''}';
 }
 
+/// "Sun 10 Jan 05:30" in the user's zone.
+String dayDateTime(int utcMs, PanelUnits units) {
+  if (!PanelUnits.canShow(utcMs)) return PanelUnits.noTime;
+  final s = units.wallTime(utcMs);
+  return '${_days[s.weekday - 1]} ${s.day} ${_months[s.month - 1]} '
+      '${units.timeOfDay(utcMs)}';
+}
+
+const _months = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', //
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
 /// The zone's midnights between [fromMs] and [toMs], UTC milliseconds, with
 /// the weekday of each: the day ticks of the time bar.
 List<(int, String)> dayTicks(int fromMs, int toMs, PanelUnits units) {

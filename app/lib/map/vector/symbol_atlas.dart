@@ -21,6 +21,7 @@ class VectorStyle {
     required List<S52SymbolDto> symbols,
     this.atlas,
     this.textOutline,
+    this.textPlates = false,
   }) : colours = _colours(rgba),
        symbols = {for (final s in symbols) s.id: s};
 
@@ -30,6 +31,7 @@ class VectorStyle {
     this.symbols,
     this.atlas,
     this.textOutline,
+    this.textPlates,
   );
 
   final ColourModeDto mode;
@@ -47,8 +49,12 @@ class VectorStyle {
   /// The colour id every text is outlined in; none when null.
   final int? textOutline;
 
+  /// Every text is a little larger, bold, and stands on a small solid label
+  /// in the colour [textOutline] names, in place of the outline.
+  final bool textPlates;
+
   VectorStyle withAtlas(ui.Image? atlas) =>
-      VectorStyle._(mode, colours, symbols, atlas, textOutline);
+      VectorStyle._(mode, colours, symbols, atlas, textOutline, textPlates);
 
   ui.Color colour(int id) =>
       id < colours.length ? colours[id] : kUnknownS52Colour;

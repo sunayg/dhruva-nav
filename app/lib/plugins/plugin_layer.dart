@@ -277,9 +277,10 @@ class PluginLayer extends StatelessWidget {
       mode: mode,
       generation: _generation,
       tileSource: _tile,
-      // With the marks' outline, for places and names on any chart.
       colourSource: (m) => api.fieldPalette(m),
+      // On small labels, so places and names read on any chart.
       textOutline: fieldOutlineColour,
+      textPlates: true,
       inFlight: 2,
       keepClear: keepClear,
       keepStale: true,
