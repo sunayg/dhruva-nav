@@ -8,6 +8,8 @@
 //! may be given a turn of the world away (a wrapped map), and an `east`
 //! under `west` crosses the date line.
 
+use dhruva_core::Bounds;
+
 /// A box on the globe, in degrees.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewBox {
@@ -71,6 +73,40 @@ impl ViewBox {
             east,
             north: self.north.max(other.north),
         }
+    }
+
+    /// The narrowest box that holds all of `boxes`, the widest gap between
+    /// their longitudes left outside: `west > east` crosses the date line.
+    /// `None` for no boxes.
+    pub fn bounds(boxes: &[ViewBox]) -> Option<Bounds> {
+        let mut by_west: Vec<&ViewBox> = boxes.iter().collect();
+        by_west.sort_by(|a, b| a.west.total_cmp(&b.west));
+        let south = boxes.iter().map(|b| b.south).reduce(f64::min)?;
+        let north = boxes.iter().map(|b| b.north).reduce(f64::max)?;
+        // How far east is covered before the first box: by those that run
+        // over the date line.
+        let mut reach = boxes.iter().map(|b| b.east).reduce(f64::max)? - 360.0;
+        let (mut gap, mut west, mut east) = (0.0, -180.0, 180.0);
+        for b in by_west {
+            if b.west - reach > gap {
+                (gap, west, east) = (b.west - reach, b.west, reach);
+            }
+            reach = reach.max(b.east);
+        }
+        if gap > 0.0 {
+            // Back into [-180, 180], and east of `west` unless it crosses.
+            if east < -180.0 || (east == -180.0 && west > -180.0) {
+                east += 360.0;
+            } else if east > 180.0 {
+                east -= 360.0;
+            }
+        }
+        Some(Bounds {
+            south,
+            west,
+            north,
+            east,
+        })
     }
 
     /// Whether the two boxes share a point, an edge counting.

@@ -3000,6 +3000,13 @@ class FakeEngineApi extends EngineApi {
     return panelPick;
   }
 
+  /// What [pluginLayerBounds] answers, by (plugin, layer).
+  final Map<(String, String), BoundsDto> pluginLayerBoundsMap = {};
+
+  @override
+  BoundsDto? pluginLayerBounds(String plugin, String layer) =>
+      pluginLayerBoundsMap[(plugin, layer)];
+
   /// As the engine lists them, from [panels]: a position with the hint
   /// `chart`, set and not greyed out, of a listed panel of a plugin that is
   /// not hidden, whose layer is in [pluginLayerList] and on.

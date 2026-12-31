@@ -1030,6 +1030,13 @@ fn fields_and_buttons_with_the_hint_come_and_go_with_the_panel() {
     r.engine.set_open_plugin_panel(None);
     closed(&r);
     assert_eq!(r.told(&rx), (1, 1));
+    // Its layer has bounds only while it is drawn.
+    draws(&r, &h, vec![rig::dot(1.0, 2.0)], vec![]);
+    assert_eq!(r.engine.plugin_layer_bounds(A, "ring"), None);
+    r.engine.set_open_plugin_panel(Some(A));
+    assert!(r.engine.plugin_layer_bounds(A, "ring").is_some());
+    r.engine.set_open_plugin_panel(None);
+    r.told(&rx);
     r.engine.set_open_plugin_panel(None);
     assert_eq!(r.told(&rx), (0, 0));
 }

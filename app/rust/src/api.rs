@@ -6809,6 +6809,16 @@ impl DhruvaEngine {
             .plugin_press_place(&plugin, &command, at.into(), name)?)
     }
 
+    /// The box round what `plugin` has drawn in `layer`; `west > east`
+    /// crosses 180 degrees. None for a layer that is empty, unknown,
+    /// switched off or not drawn.
+    #[frb(sync)]
+    pub fn plugin_layer_bounds(&self, plugin: String, layer: String) -> Option<BoundsDto> {
+        self.engine
+            .plugin_layer_bounds(&plugin, &layer)
+            .map(Into::into)
+    }
+
     /// The row of a plugin's list that a tap at `at` means: the nearest
     /// feature of the layer the list names, within `radius_px` at `zoom`.
     pub fn plugin_pick_at(&self, at: LatLonDto, zoom: f64, radius_px: f64) -> Option<PanelPickDto> {

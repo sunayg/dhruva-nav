@@ -805,6 +805,11 @@ abstract class EngineApi {
     String? name,
   );
 
+  /// The box round what [plugin] has drawn in [layer]; `west > east`
+  /// crosses 180 degrees. Null for a layer that is empty, unknown, switched
+  /// off or not drawn.
+  BoundsDto? pluginLayerBounds(String plugin, String layer);
+
   /// The row of a plugin's list that a tap at [at] means: the nearest
   /// feature of the layer the list names, within [radiusPx] at [zoom].
   Future<PanelPickDto?> pluginPickAt(
@@ -1811,6 +1816,10 @@ class BridgeEngineApi extends EngineApi {
     at: at,
     name: name,
   );
+
+  @override
+  BoundsDto? pluginLayerBounds(String plugin, String layer) =>
+      _engine.pluginLayerBounds(plugin: plugin, layer: layer);
 
   @override
   Future<PanelPickDto?> pluginPickAt(

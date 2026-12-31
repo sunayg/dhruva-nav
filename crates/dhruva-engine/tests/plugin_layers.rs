@@ -2432,3 +2432,110 @@ fn the_open_panel_can_be_told_with_no_plugins() {
     assert!(r.engine.plugin_on_chart(A));
     assert!(!r.engine.plugin_goes_with_panel(A));
 }
+
+// ---------------------------------------------------------------- bounds
+
+/// South, west, north and east of a layer of `A`.
+fn bounds(r: &Rig, layer: &str) -> Option<[f64; 4]> {
+    r.engine
+        .plugin_layer_bounds(A, layer)
+        .map(|b| [b.south, b.west, b.north, b.east])
+}
+
+#[track_caller]
+fn close(got: Option<[f64; 4]>, want: [f64; 4]) {
+    let got = got.expect("bounds");
+    assert!(
+        got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9),
+        "{got:?} is not {want:?}"
+    );
+}
+
+/// The bounds of a layer of these features.
+fn bounds_of(features: Vec<Feature>) -> Option<[f64; 4]> {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, features).unwrap();
+    bounds(&r, RING)
+}
+
+#[test]
+fn bounds_hold_lines_points_and_areas() {
+    close(
+        bounds_of(vec![
+            line(vec![pt(50.0, -5.0), pt(52.0, -3.0)], 1.0),
+            dot(48.0, -4.0),
+            area(51.0, 1.0, 0.5, 100),
+        ]),
+        [48.0, -5.0, 52.0, 1.5],
+    );
+    close(bounds_of(vec![dot(10.0, 20.0)]), [10.0, 20.0, 10.0, 20.0]);
+}
+
+#[test]
+fn bounds_across_the_date_line_take_the_narrow_way() {
+    // Points on both sides.
+    close(
+        bounds_of(vec![dot(1.0, 179.0), dot(2.0, -178.0)]),
+        [1.0, 179.0, 2.0, -178.0],
+    );
+    // A line that crosses, and a point west of it.
+    close(
+        bounds_of(vec![
+            line(vec![pt(0.0, 170.0), pt(1.0, -170.0)], 1.0),
+            dot(0.0, 160.0),
+        ]),
+        [0.0, 160.0, 1.0, -170.0],
+    );
+    // Either edge of the world is the same place.
+    close(
+        bounds_of(vec![dot(0.0, 180.0), dot(1.0, 170.0)]),
+        [0.0, 170.0, 1.0, 180.0],
+    );
+}
+
+#[test]
+fn bounds_go_the_way_a_long_line_goes() {
+    // Its two legs cover 200 degrees: the widest gap between the points
+    // themselves would not tell which way round they go.
+    close(
+        bounds_of(vec![line(
+            vec![pt(0.0, -100.0), pt(0.0, 0.0), pt(0.0, 100.0)],
+            1.0,
+        )]),
+        [0.0, -100.0, 0.0, 100.0],
+    );
+}
+
+#[test]
+fn no_bounds_for_an_empty_unknown_or_hidden_layer() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    assert_eq!(bounds(&r, RING), None, "nothing sent yet");
+    r.set_layer(&h, A, RING, vec![]).unwrap();
+    assert_eq!(bounds(&r, RING), None, "empty");
+    r.advance_ms(1000);
+    r.set_layer(&h, A, RING, vec![dot(10.0, 10.0)]).unwrap();
+    assert!(bounds(&r, RING).is_some());
+    assert_eq!(bounds(&r, "nope"), None);
+    assert_eq!(r.engine.plugin_layer_bounds("org.nobody", RING), None);
+    r.engine.set_plugin_layer(A, RING, false, 1.0).unwrap();
+    assert_eq!(bounds(&r, RING), None, "switched off");
+    r.engine.set_plugin_layer(A, RING, true, 1.0).unwrap();
+    r.engine.set_plugin_shown(A, false).unwrap();
+    assert_eq!(bounds(&r, RING), None, "the plugin is switched off");
+}
+
+#[test]
+fn bounds_leave_out_a_position_that_is_not_a_number() {
+    close(
+        bounds_of(vec![
+            dot(10.0, 20.0),
+            dot(f64::NAN, 30.0),
+            dot(12.0, 22.0),
+            line(vec![pt(0.0, 0.0), pt(1.0, f64::INFINITY)], 1.0),
+            dot(11.0, 21.0),
+        ]),
+        [10.0, 20.0, 12.0, 22.0],
+    );
+}
