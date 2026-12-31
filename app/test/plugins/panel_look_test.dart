@@ -189,7 +189,9 @@ void main() {
     await tester.pump();
     await tester.tap(find.byIcon(Icons.chevron_right));
     await tester.pump();
-    await tester.tapAt(row.centerRight - const Offset(2, 0));
+    // The grey reaches this far past the row's own end.
+    final past = DhruvaSizes.of(tester.element(find.byKey(posKey))).gapSmall;
+    await tester.tapAt(row.centerRight - Offset(past + 2, 0));
     await tester.pump();
     expect(picks, ['to', 'to', 'to']);
     expect(api.uiActions.last.action.name, 'Picked');

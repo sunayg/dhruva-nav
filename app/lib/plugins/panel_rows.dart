@@ -15,6 +15,7 @@ import '../settings/ui_prefs.dart';
 import '../theme.dart';
 import '../widgets/position_text.dart';
 import 'field_format.dart';
+import 'panel_ink.dart';
 import 'panel_units.dart';
 import 'panel_widgets.dart';
 
@@ -376,20 +377,26 @@ class PanelRows extends StatelessWidget {
   int? get _columns =>
       [1, 2, 3].where((n) => hasHint(node, 'columns', '$n')).firstOrNull;
 
-  /// A row's tap target, marked as picked for a screen reader.
-  Widget _tappable(UiRowDto r, Widget child) => _facts
+  /// A row's tap target, marked as picked for a screen reader. Its grey
+  /// reaches [past] the words, unless it stands beside others or has room
+  /// of its own.
+  Widget _tappable(UiRowDto r, Widget child, {bool past = true}) => _facts
       ? child
       : Semantics(
           selected: r.id == node.pickedRow,
-          child: Material(
-            type: MaterialType.transparency,
-            child: InkWell(
-              key: Key('pickRow_${r.id}'),
-              onTap: onPick == null ? null : () => onPick!(r.id),
-              child: child,
-            ),
-          ),
+          child: past
+              ? PastWords(builder: (words) => _ink(r, words), child: child)
+              : _ink(r, child),
         );
+
+  Widget _ink(UiRowDto r, Widget child) => Material(
+    type: MaterialType.transparency,
+    child: InkWell(
+      key: Key('pickRow_${r.id}'),
+      onTap: onPick == null ? null : () => onPick!(r.id),
+      child: child,
+    ),
+  );
 
   /// The rows side by side, each a small title over a large value; they wrap
   /// when there is no room.
@@ -415,6 +422,7 @@ class PanelRows extends StatelessWidget {
                   child: _figure(context, r, theme, sizes, caution),
                 ),
               ),
+              past: false,
             ),
           ),
       ],
@@ -637,6 +645,7 @@ class PanelRows extends StatelessWidget {
             ),
           ),
         ),
+        past: false,
       ),
     );
   }

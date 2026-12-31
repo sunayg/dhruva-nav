@@ -21,6 +21,7 @@ import 'date_time_node.dart';
 import 'view_area.dart';
 import 'off_frame.dart';
 import 'panel_buttons.dart';
+import 'panel_ink.dart';
 import 'panel_rows.dart';
 import 'panel_units.dart';
 import 'place_pick.dart' show PickPlace;
@@ -986,31 +987,34 @@ class PanelChoiceList extends StatelessWidget {
               enabled: on,
               selected: i == selected,
               inMutuallyExclusiveGroup: true,
-              child: Material(
-                type: MaterialType.transparency,
-                child: InkWell(
-                  key: Key('choiceSegment_${id}_$i'),
-                  onTap: on ? () => onChanged!(i) : null,
-                  child: ConstrainedBox(
-                    constraints: BoxConstraints(minHeight: sizes.button),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: sizes.gapLarge * 2,
-                          child: i == selected
-                              ? Icon(Icons.check, color: ink)
-                              : null,
+              child: PastWords(
+                builder: (words) => Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    key: Key('choiceSegment_${id}_$i'),
+                    onTap: on ? () => onChanged!(i) : null,
+                    child: words,
+                  ),
+                ),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: sizes.button),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: sizes.gapLarge * 2,
+                        child: i == selected
+                            ? Icon(Icons.check, color: ink)
+                            : null,
+                      ),
+                      Expanded(
+                        child: Text(
+                          o,
+                          style: sizes
+                              .rowTitle(theme.textTheme)
+                              ?.copyWith(color: ink),
                         ),
-                        Expanded(
-                          child: Text(
-                            o,
-                            style: sizes
-                                .rowTitle(theme.textTheme)
-                                ?.copyWith(color: ink),
-                          ),
-                        ),
-                      ],
-                    ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1349,16 +1353,15 @@ class PanelFieldRow extends StatelessWidget {
       child: Semantics(
         button: true,
         enabled: onTap != null,
-        child: _Chosen(
-          chosen: chosen,
-          child: InkWell(
-            key: tapKey,
-            onTap: onTap,
-            child: PanelField(
-              label: label,
-              value: TextSpan(text: value),
-              more: onTap != null,
-            ),
+        child: PastWords(
+          builder: (words) => _Chosen(
+            chosen: chosen,
+            child: InkWell(key: tapKey, onTap: onTap, child: words),
+          ),
+          child: PanelField(
+            label: label,
+            value: TextSpan(text: value),
+            more: onTap != null,
           ),
         ),
       ),

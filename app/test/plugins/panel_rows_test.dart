@@ -5,6 +5,7 @@
 
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/panel_view.dart';
+import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -387,6 +388,14 @@ void main() {
     );
     expect(find.text('Buoy 3', findRichText: true), findsOneWidget);
     expect(find.text('On land. Move it', findRichText: true), findsOneWidget);
+    // The grey of the row reaches past its words, on both sides.
+    final grey = tester.getRect(rowOf('wind'));
+    final past = DhruvaSizes.of(tester.element(value)).gapSmall;
+    expect(tester.getRect(value).left - grey.left, past);
+    expect(
+      grey.right - tester.getRect(find.byIcon(Icons.chevron_right).first).right,
+      past,
+    );
     expect(find.byIcon(Icons.chevron_right), findsNWidgets(2));
     expect(tester.getSize(rowOf('wind')).height, greaterThanOrEqualTo(v.floor));
     await tester.tap(rowOf('wind'));
