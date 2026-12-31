@@ -228,6 +228,19 @@ void main() {
     expect(calls.last.arguments['text'], 'Downloading · 10% · 1 more waiting');
   });
 
+  test('only_waiting_jobs_are_counted_together', () async {
+    await controller.start('osm-kap', 'job1', metered: false);
+    api.emitDownload(job('job1', JobPhaseDto.queued));
+    await settle();
+    String text() =>
+        calls.lastWhere((c) => c.method == 'update').arguments['text']
+            as String;
+    expect(text(), 'Waiting');
+    api.emitDownload(job('job2', JobPhaseDto.queued, name: 'Second'));
+    await settle();
+    expect(text(), '2 waiting');
+  });
+
   test('resume_starts_it_and_a_later_tap_starts_it_again', () async {
     await controller.resume('job1', metered: false);
     await settle();

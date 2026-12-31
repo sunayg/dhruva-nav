@@ -409,7 +409,8 @@ class DownloadService {
       JobPhaseDto.unpacking => ('Unpacking$more', -1),
       JobPhaseDto.committing => ('Adding to your charts$more', -1),
       _ when j.waitingForScan => ('Waiting for charts to load$more', -1),
-      _ => ('Waiting$more', -1),
+      // All of them only wait: one count says it.
+      _ => (waiting > 0 ? '${active.length} waiting' : 'Waiting', -1),
     };
     final note = '${j.name}|$text|$percent';
     if (note == _lastNote) return;
