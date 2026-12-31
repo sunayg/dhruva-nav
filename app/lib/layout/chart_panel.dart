@@ -296,7 +296,7 @@ class _PageScope extends InheritedWidget {
 /// A message of the chart page, which lies under the panel: how high it is
 /// above the page's foot, and how far from its right edge.
 typedef ChartNotice = ({
-  Widget child,
+  WidgetBuilder builder,
   double bottom,
   double height,
   double right,
@@ -498,7 +498,8 @@ class _ChartPanelState extends State<ChartPanel> {
       left: size.safe.left + gap,
       right: right,
       bottom: bottom,
-      child: notice.child,
+      // Built here, so that it has the colours of the moment.
+      child: Builder(builder: notice.builder),
     );
   }
 

@@ -1563,7 +1563,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _notice.value = place == null
         ? null
         : (
-            child: _noticeCopy(message, act, place.maxHeight),
+            builder: (context) =>
+                _noticeCopy(context, message, act, place.maxHeight),
             bottom: place.margin.bottom + _instrumentsHeight,
             height: place.height,
             right: place.margin.right,
@@ -1581,6 +1582,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   /// The message as the page's own bar draws it.
   Widget _noticeCopy(
+    BuildContext context,
     String message,
     ({String label, VoidCallback onPressed})? action,
     double maxHeight,

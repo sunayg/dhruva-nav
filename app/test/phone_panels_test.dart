@@ -12,13 +12,13 @@ import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/layout/chart_panel.dart';
 import 'package:dhruva/layout/chart_panel_size.dart';
 import 'package:dhruva/layout/places.dart';
+import 'package:dhruva/map/chart_screen.dart';
 import 'package:dhruva/map/chart_sheet.dart';
 import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
 import 'package:dhruva/plugins/panel_view.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
 import 'package:dhruva/widgets/icon_title.dart';
-import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
@@ -788,6 +788,34 @@ void main() {
       api.emitPluginEvent(_event(kind, p));
       await settle(tester);
     }
+
+    testWidgets('a_message_over_the_panel_turns_to_night_$n', (tester) async {
+      await plugins();
+      await start(tester, size);
+      await hold(tester, tester.getCenter(find.byType(FlutterMap)));
+      await tester.tap(find.byKey(const Key('placeAddMark')));
+      await settle(tester);
+      await openPlugin(tester);
+      await to(tester, PanelHeight.full);
+      final copy = find.byKey(const Key('panelMessage'));
+      expect(copy, findsOneWidget);
+      tester
+          .widget<ChartScreen>(find.byType(ChartScreen))
+          .onSetMode(ColourModeDto.night);
+      await settle(tester);
+      final night = Theme.of(tester.element(_panel)).snackBarTheme;
+      final words = find
+          .descendant(of: copy, matching: find.byType(Text))
+          .first;
+      final bar = tester.widget<Material>(
+        find.descendant(of: copy, matching: find.byType(Material)).first,
+      );
+      expect(bar.color, night.backgroundColor);
+      expect(
+        DefaultTextStyle.of(tester.element(words)).style.color,
+        night.contentTextStyle!.color,
+      );
+    });
 
     testWidgets('the_first_answer_while_low_fits_$n', (tester) async {
       await plugins();
