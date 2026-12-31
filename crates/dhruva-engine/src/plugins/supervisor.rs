@@ -3243,6 +3243,7 @@ impl Sup {
         let tell = self.shared.jobs.clear_plugin(id, self.now());
         self.jobs_changed(tell);
         self.shared.panels.clear_plugin(id);
+        self.shared.fields.forget_panels(id);
         self.drop_drafts(id);
         if let Some(old) = old {
             self.unload(old, id);
@@ -3280,6 +3281,7 @@ impl Sup {
     }
 
     fn forget(&mut self, id: &str) {
+        self.shared.fields.forget_panels(id);
         // The run ends before the plugin goes: its epoch moves on (what is
         // still on the network or at the picker for it stops, and cannot
         // answer a new install of the same id) and a job it had is asked
@@ -4709,7 +4711,9 @@ impl Sup {
                 .jobs
                 .showed(id, job, !list.is_empty(), self.now());
         }
+        // One that goes with its panel has no switch to turn on.
         if job.is_some()
+            && !self.shared.fields.goes_with_panel(id)
             && self.shared.fields.is_hidden(id)
             && self.store.set_shown(id, true).is_ok()
         {
@@ -4805,6 +4809,13 @@ impl Sup {
     ) -> Result<Reply, HostError> {
         match r {
             Ok(tell_now) => {
+                // The newest tree says whether the plugin's drawing goes
+                // with this panel.
+                if let Some(goes) = self.shared.panels.goes_with_panel(id, &panel)
+                    && self.shared.fields.set_panel_goes(id, &panel, goes)
+                {
+                    self.shown_changed(id);
+                }
                 if tell_now {
                     self.emit(PluginEvent::PanelChanged {
                         id: id.to_string(),

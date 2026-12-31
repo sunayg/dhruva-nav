@@ -2856,7 +2856,7 @@ class FakeEngineApi extends EngineApi {
           source: l.source,
           runMs: l.runMs,
           validTimes: l.validTimes,
-          on_: l.on_ && !hiddenPlugins.contains(l.plugin),
+          on_: l.on_ && pluginOnChart(l.plugin),
           look: l.look,
           looks: l.looks,
           wash: l.wash,
@@ -2963,7 +2963,7 @@ class FakeEngineApi extends EngineApi {
   @override
   Future<List<int>> chartTimeSteps() async => ({
     for (final l in fieldLayerList)
-      if (l.on_ && !hiddenPlugins.contains(l.plugin)) ...l.validTimes.inner,
+      if (l.on_ && pluginOnChart(l.plugin)) ...l.validTimes.inner,
   }.toList()..sort());
 
   @override
@@ -2976,7 +2976,7 @@ class FakeEngineApi extends EngineApi {
   @override
   List<ChartButtonDto> pluginChartButtons() => [
     for (final b in chartButtonList)
-      if (!hiddenPlugins.contains(b.plugin)) b,
+      if (pluginOnChart(b.plugin)) b,
   ];
 
   @override
@@ -3002,7 +3002,7 @@ class FakeEngineApi extends EngineApi {
     final out = <PluginPlaceDto>[];
     for (final p in pluginPanelList) {
       final tree = panels[(p.plugin, p.panel)];
-      if (tree == null || hiddenPlugins.contains(p.plugin)) continue;
+      if (tree == null || !pluginOnChart(p.plugin)) continue;
       void walk(UiNodeDto n) {
         if (n.off != null) return;
         final layer = n.hints.where((h) => h.name == 'chart').firstOrNull;
@@ -3058,13 +3058,48 @@ class FakeEngineApi extends EngineApi {
     return fieldHereResult?.call(plugin, fieldIds);
   }
 
+  /// The plugins whose drawing goes with their panel. [emitFieldsChanged]
+  /// and the like are not needed after [setOpenPluginPanel]: it sends them.
+  final panelPlugins = <String>{};
+
+  /// Every call of [setOpenPluginPanel], in order.
+  final openPanelCalls = <String?>[];
+
+  /// What the next [setOpenPluginPanel] throws.
+  Object? openPanelError;
+
+  String? get openPluginPanel => openPanelCalls.lastOrNull;
+
   @override
-  bool pluginShown(String plugin) => !hiddenPlugins.contains(plugin);
+  void setOpenPluginPanel(String? plugin) {
+    final before = {for (final p in panelPlugins) p: pluginOnChart(p)};
+    openPanelCalls.add(plugin);
+    if (openPanelError case final e?) throw e;
+    for (final p in panelPlugins) {
+      if (pluginOnChart(p) != before[p]) _shownChanged(p);
+    }
+  }
+
+  @override
+  bool pluginOnChart(String plugin) => panelPlugins.contains(plugin)
+      ? openPluginPanel == plugin
+      : !hiddenPlugins.contains(plugin);
+
+  @override
+  bool pluginGoesWithPanel(String plugin) => panelPlugins.contains(plugin);
+
+  @override
+  bool pluginShown(String plugin) =>
+      panelPlugins.contains(plugin) || !hiddenPlugins.contains(plugin);
 
   @override
   Future<void> setPluginShown(String plugin, bool on) async {
     on ? hiddenPlugins.remove(plugin) : hiddenPlugins.add(plugin);
-    // As the engine does: everything is read again.
+    _shownChanged(plugin);
+  }
+
+  /// As the engine does: everything is read again.
+  void _shownChanged(String plugin) {
     emitChartButtonsChanged();
     emitFieldsChanged();
     for (final l in pluginLayerList.where((l) => l.plugin == plugin)) {
@@ -3081,7 +3116,7 @@ class FakeEngineApi extends EngineApi {
   }
 
   @override
-  List<GeoBoxDto> shownAreas(String plugin) => hiddenPlugins.contains(plugin)
+  List<GeoBoxDto> shownAreas(String plugin) => !pluginOnChart(plugin)
       ? const []
       : shownAreasByPlugin[plugin] ?? const [];
 
@@ -3122,7 +3157,7 @@ class FakeEngineApi extends EngineApi {
   @override
   List<FieldGapDto> fieldGaps(double lat, double lon, int timeMs) => [
     for (final g in fieldGapsAt(timeMs))
-      if (!hiddenPlugins.contains(g.plugin)) g,
+      if (pluginOnChart(g.plugin)) g,
   ];
 
   void emitChartButtonsChanged() => emitPluginEvent(
