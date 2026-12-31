@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "cm93-holes"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+dhruva-core = { path = "../../../../crates/dhruva-core" }
+dhruva-cm93 = { path = "../../../../crates/dhruva-cm93" }
+dhruva-s52 = { path = "../../../../crates/dhruva-s52" }
+dhruva-s57 = { path = "../../../../crates/dhruva-s57" }
+rayon = "1"
+
+# On its own: not part of Dhruva's workspace.
+[workspace]
