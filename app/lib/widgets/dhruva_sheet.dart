@@ -211,21 +211,6 @@ class _SheetCoversState extends State<SheetCovers> {
       );
 }
 
-/// The rounded top of every sheet.
-const sheetShape = RoundedRectangleBorder(
-  borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-);
-
-/// The ground of a sheet laid over the live chart: the panel colour, made
-/// solid so the chart does not show through.
-Color sheetGround(BuildContext context) {
-  final theme = Theme.of(context);
-  return Color.alphaBlend(
-    theme.extension<DhruvaColors>()!.panel,
-    theme.scaffoldBackgroundColor,
-  );
-}
-
 /// [showModalBottomSheet], but clear of the chart page's strip column when
 /// the strips are beside the chart (see [SideStripsInset]): the sheet
 /// starts right of it, so the strips stay in view. The sheet draws its own
@@ -318,7 +303,9 @@ Future<T?> showBesideStrips<T>({
       child: Material(
         key: const Key('sheetBesideStrips'),
         color: colour,
-        shape: sheetShape,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
+        ),
         clipBehavior: Clip.antiAlias,
         child: Column(
           mainAxisSize: MainAxisSize.min,

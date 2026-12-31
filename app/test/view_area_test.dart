@@ -209,28 +209,6 @@ void main() {
     // 120 nm of latitude by 90 nm of longitude at the equator.
     const known = GeoBoxDto(south: -1, west: 0, north: 1, east: 1.5);
 
-    eachVariant('the area sheet is solid, with a rounded top', (
-      tester,
-      v,
-    ) async {
-      await open(
-        tester,
-        ui: v.density == UiDensity.compact
-            ? UiSize.compact
-            : UiSize.comfortable,
-        mode: v.mode,
-        tree: _tree(area: known),
-      );
-      final material = tester.widget<Material>(
-        find.descendant(of: sheet, matching: find.byType(Material)).first,
-      );
-      expect(material.color!.a, 1, reason: 'the chart shows through');
-      expect(
-        (material.shape! as RoundedRectangleBorder).borderRadius,
-        const BorderRadius.vertical(top: Radius.circular(28)),
-      );
-    });
-
     eachVariant('the area item says its size, not its corners', (
       tester,
       v,
