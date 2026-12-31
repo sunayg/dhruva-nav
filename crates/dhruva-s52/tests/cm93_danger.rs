@@ -735,3 +735,75 @@ fn a_cm93_cell_with_no_coverage_has_no_underlay() {
             .any(|i| matches!(i, DrawItem::Triangles { colour: c, .. } if *c == colour("NODTA")))
     );
 }
+
+// ---- Drying flats (CM93's ITDARE: a DEPARE with WATLEV 4) ----
+
+const MODES: [ColourMode; 3] = [ColourMode::Day, ColourMode::Dusk, ColourMode::Night];
+
+/// A cell of one depth area over the whole tile.
+fn flat(source: CellSource, t: TileId, attrs: &[(&str, &str)]) -> PreparedCell {
+    cell(
+        source,
+        vec![ring(t, &COVER)],
+        vec![area("DEPARE", vec![ring(t, &COVER)], attrs)],
+    )
+}
+
+#[test]
+fn a_drying_flat_is_painted_as_drying() {
+    let t = home_tile();
+    let cases: [&[(&str, &str)]; 4] = [
+        &[("WATLEV", "4")],
+        &[("WATLEV", "4"), ("DRVAL2", "0")],
+        &[("WATLEV", "4"), ("DRVAL1", "0")],
+        &[("WATLEV", "4"), ("DRVAL1", "5"), ("DRVAL2", "10")],
+    ];
+    for attrs in cases {
+        for category in ALL_DETAILS {
+            let l = list(&flat(CellSource::Cm93, t, attrs), category);
+            for mode in MODES {
+                assert_eq!(
+                    painted_middle(&l, mode),
+                    lib().colour("DEPIT", mode),
+                    "{attrs:?} {category:?} {mode:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_cm93_depth_area_without_depths_that_does_not_dry_is_no_data() {
+    let t = home_tile();
+    let l = list(&flat(CellSource::Cm93, t, &[]), DisplayCategory::Standard);
+    assert!(fills_at(&l, MIDDLE).is_empty(), "a fill that is not NODTA");
+    // The area's own edge is off the tile: the lines are PRTSUR01's.
+    assert!(
+        l.items.iter().any(|i| matches!(i, DrawItem::Line { .. })),
+        "no survey pattern"
+    );
+}
+
+#[test]
+fn an_enc_depth_area_is_not_changed_by_watlev() {
+    let t = home_tile();
+    let l = list(
+        &flat(CellSource::S57, t, &[("WATLEV", "4")]),
+        DisplayCategory::Standard,
+    );
+    assert!(fills_at(&l, MIDDLE).is_empty());
+}
+
+#[test]
+fn an_itdare_as_the_reader_gives_it_is_painted_as_drying() {
+    let t = home_tile();
+    let mut attrs = BTreeMap::new();
+    let class = dhruva_cm93::map_feature("ITDARE", 4, &mut attrs);
+    let mut f = area(&class, vec![ring(t, &COVER)], &[]);
+    f.attrs = attrs;
+    let c = cell(CellSource::Cm93, vec![ring(t, &COVER)], vec![f]);
+    let l = list(&c, DisplayCategory::Standard);
+    for mode in MODES {
+        assert_eq!(painted_middle(&l, mode), lib().colour("DEPIT", mode));
+    }
+}

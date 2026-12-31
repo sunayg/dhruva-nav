@@ -58,7 +58,7 @@ const QUESTION_MARK: &str = "SY(QUESMRK1)";
 pub fn conditional(name: &str, f: &Feature, s: &S52Settings, ctx: &CellContext) -> Vec<String> {
     match name {
         // OpenCPN maps DEPARE02 to DEPARE01.
-        "DEPARE01" | "DEPARE02" => depare::depare01(f, s),
+        "DEPARE01" | "DEPARE02" => depare::depare01(f, s, ctx.is_cm93_drying_flat(f)),
         "DEPCNT02" => depcnt::depcnt02(f, s, ctx),
         "SOUNDG02" => soundg::soundg02(f, s),
         "OBSTRN04" | "OBSTRN07" => obstrn::obstrn04(f, s, ctx),
@@ -115,12 +115,17 @@ fn danger_fill(f: &Feature, s: &S52Settings) -> &'static str {
     }
 }
 
-/// Whether `f` is a depth area of ground that dries: `WATLEV` 4 (covers
-/// and uncovers; CM93's `ITDARE`), or a shallowest depth below 0.
+/// `WATLEV` 4: covers and uncovers.
+pub(crate) fn covers_and_uncovers(f: &Feature) -> bool {
+    int(f, "WATLEV") == Some(4)
+}
+
+/// Whether `f` is a depth area of ground that dries: it covers and
+/// uncovers (CM93's `ITDARE`), or its shallowest depth is below 0.
 pub(crate) fn is_drying(f: &Feature) -> bool {
     matches!(f.class.as_str(), "DEPARE" | "DRGARE")
         && f.prim == Prim::Area
-        && (int(f, "WATLEV") == Some(4) || num(f, "DRVAL1").is_some_and(|d| d < 0.0))
+        && (covers_and_uncovers(f) || num(f, "DRVAL1").is_some_and(|d| d < 0.0))
 }
 
 /// The fill of CM93 danger area `f`: [`danger_fill`], but never water over

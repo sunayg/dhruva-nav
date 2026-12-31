@@ -71,6 +71,18 @@ impl<'a> CellContext<'a> {
                 .is_some_and(|c| c.cell.source == CellSource::Cm93)
     }
 
+    /// Whether `f` is a drying flat of a CM93 cell: its `ITDARE`, a depth
+    /// area with `WATLEV` 4 (S-57's own depth areas have no `WATLEV`),
+    /// mostly with no depth at all (issue 362).
+    pub(crate) fn is_cm93_drying_flat(&self, f: &Feature) -> bool {
+        f.class == "DEPARE"
+            && f.prim == Prim::Area
+            && csp::covers_and_uncovers(f)
+            && self
+                .cell()
+                .is_some_and(|c| c.cell.source == CellSource::Cm93)
+    }
+
     /// The cell's features whose bounds intersect `b`, in file order.
     pub fn features_in(&self, b: &Bounds) -> Vec<&'a Feature> {
         match self.source {
@@ -200,20 +212,27 @@ pub fn select_lookup<'l>(f: &Feature, lib: &'l Library) -> Option<&'l Lookup> {
     best
 }
 
-/// [`select_lookup`], but a CM93 danger area with no lookup of its own
-/// (a rock area) takes the plain one of an obstruction.
+/// [`select_lookup`], but two CM93 areas take a plain lookup (one with no
+/// conditions): a danger area with none of its own (a rock area) that of an
+/// obstruction, and a drying flat that of a depth area, not the "no depth"
+/// one.
 pub(crate) fn lookup_for<'l>(
     f: &Feature,
     lib: &'l Library,
     ctx: &CellContext,
 ) -> Option<&'l Lookup> {
-    select_lookup(f, lib).or_else(|| {
-        if !ctx.is_cm93_danger_area(f) {
-            return None;
-        }
-        lib.lookups("OBSTRN", table_for(Prim::Area))
+    let plain = |class: &str| {
+        lib.lookups(class, table_for(Prim::Area))
             .iter()
             .find(|l| l.prim == Prim::Area && l.attr_match.is_empty())
+    };
+    if ctx.is_cm93_drying_flat(f) {
+        return plain("DEPARE");
+    }
+    select_lookup(f, lib).or_else(|| {
+        ctx.is_cm93_danger_area(f)
+            .then(|| plain("OBSTRN"))
+            .flatten()
     })
 }
 
