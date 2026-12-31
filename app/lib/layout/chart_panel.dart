@@ -75,6 +75,7 @@ class _Open<T> {
   double? header;
   double pinned = 0;
   double? content;
+  double keep = 0;
 
   /// Measured and drawn once, so a change of height may now slide.
   bool settled = false;
@@ -225,6 +226,15 @@ class ChartPanelScope extends InheritedWidget {
   static ChartPanelScope? maybeOf(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<ChartPanelScope>();
 
+  /// The first [height] of the body's list must not be cut at half: a panel
+  /// that cannot show it there opens taller.
+  static void keep(BuildContext context, double height) {
+    final panel = maybeOf(context)?._panel;
+    final page = _PageScope.maybeOf(context);
+    if (panel == null || page == null || page.keep == height) return;
+    panel._measured(page, () => page.keep = height);
+  }
+
   @override
   bool updateShouldNotify(ChartPanelScope old) =>
       isLow != old.isLow ||
@@ -363,6 +373,7 @@ class _ChartPanelState extends State<ChartPanel> {
       sizes: sizes,
       side: side,
       rider: widget.rider == null ? 0 : _riderHeight,
+      keep: top.keep,
     );
     final state = _panel.height;
     final target =

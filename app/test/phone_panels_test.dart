@@ -17,9 +17,11 @@ import 'package:dhruva/mob/mob_watch.dart' show mobHoldDuration;
 import 'package:dhruva/plugins/panel_view.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/widgets/icon_title.dart';
 import 'package:dhruva/widgets/simulator_banner.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +34,7 @@ import 'package:dhruva_fakes/fake_engine_api.dart';
 import 'fakes/test_view.dart';
 import 'plugin_ui_support.dart' show installInto, offerOf;
 import 'plugins/weather_support.dart' as w;
+import 'sheet_fixes_test.dart' show loadRoboto;
 
 const _upright = Size(411, 731);
 const _side = Size(731, 411);
@@ -152,6 +155,9 @@ PluginEventDto _event(PluginEventKind kind, [String plugin = _plugin]) =>
 void main() {
   late FakeEngineApi api;
   late MapController map;
+
+  // Real widths: whether a word fits in a header depends on them.
+  setUpAll(loadRoboto);
 
   setUp(() {
     api = FakeEngineApi();
@@ -1139,6 +1145,112 @@ void main() {
         greaterThan(tester.getRect(_pluginClose).bottom),
       );
     });
+
+    for (final platform in [TargetPlatform.android, TargetPlatform.linux]) {
+      for (final scale in [1.0, 2.0]) {
+        testWidgets('pinned_whole_${scale}_${platform.name}_$n', (
+          tester,
+        ) async {
+          debugDefaultTargetPlatformOverride = platform;
+          tester.platformDispatcher.textScaleFactorTestValue = scale;
+          addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+          final onError = FlutterError.onError!;
+          // The figures strip at the foot is not the panel's, and is wider
+          // than the smallest of these screens at this text size.
+          FlutterError.onError = (e) {
+            if (!e.toString().contains('instrument_strip')) onError(e);
+          };
+          try {
+            await plugins();
+            api.settingsSchemas[_plugin] = '{"type":"object","properties":{}}';
+            for (final v in [
+              _upright,
+              const Size(360, 592),
+              _side,
+              const Size(592, 320),
+            ]) {
+              final where = '$v';
+              await start(tester, size, view: v);
+              await openPlugin(tester);
+              final panelAt = tester.getRect(_panel);
+              expect(_go.hitTestable(), findsOneWidget, reason: where);
+              final pin = tester.getRect(_go);
+              expect(
+                pin.bottom,
+                lessThanOrEqualTo(panelAt.bottom + 0.5),
+                reason: where,
+              );
+              final list = find
+                  .descendant(of: _pluginView, matching: find.byType(ListView))
+                  .first;
+              for (final f in ['Thu 18:23', '2 h 36 min', '16.6 nm']) {
+                final text = find.text(f);
+                var at = tester.getRect(text);
+                final shown = tester.getRect(list);
+                if (at.bottom > shown.bottom + 0.5) {
+                  // Only where even the full panel cannot hold them.
+                  expect(
+                    panelAt.height,
+                    greaterThan(v.height - 2 * sizes.chartPanelTopGap - 120),
+                    reason: '$where $f is cut',
+                  );
+                  await tester.ensureVisible(text);
+                  await settle(tester);
+                  at = tester.getRect(text);
+                }
+                expect(
+                  at.bottom,
+                  lessThanOrEqualTo(tester.getRect(list).bottom + 0.5),
+                  reason: '$where $f',
+                );
+                expect(at.left, greaterThanOrEqualTo(panelAt.left - 0.5));
+                expect(at.right, lessThanOrEqualTo(panelAt.right + 0.5));
+                final p = tester.renderObject<RenderParagraph>(text);
+                expect(
+                  p.getMinIntrinsicWidth(double.infinity),
+                  lessThanOrEqualTo(p.size.width + 0.5),
+                  reason: '$where $f breaks a word',
+                );
+              }
+              final title = find.byKey(const Key('pluginPanelName'));
+              final settings = find.byKey(const Key('pluginPanelSettings'));
+              if (settings.evaluate().isNotEmpty) {
+                expect(
+                  tester
+                      .getRect(title)
+                      .inflate(1)
+                      .overlaps(tester.getRect(settings)),
+                  isFalse,
+                  reason: where,
+                );
+              }
+              expect(
+                find.descendant(
+                  of: _pluginView,
+                  matching: find.byType(IconTitle),
+                ),
+                findsOneWidget,
+              );
+              expect(
+                find.descendant(
+                  of: find.byType(IconTitle),
+                  matching: find.byType(Icon),
+                ),
+                findsOneWidget,
+                reason:
+                    '$where ${tester.getRect(find.byType(IconTitle))} '
+                    '${tester.getRect(_pluginView)}',
+              );
+              expect(tester.takeException(), isNull, reason: where);
+              await tester.pumpWidget(const SizedBox());
+            }
+          } finally {
+            FlutterError.onError = onError;
+            debugDefaultTargetPlatformOverride = null;
+          }
+        });
+      }
+    }
 
     testWidgets('one_mob_under_a_dialog_$n', (tester) async {
       await plugins();

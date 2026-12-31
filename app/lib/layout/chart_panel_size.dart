@@ -48,6 +48,7 @@ class ChartPanelSize {
     required DhruvaSizes sizes,
     bool? side,
     double rider = 0,
+    double keep = 0,
   }) {
     side ??= page.width > page.height;
     // Beside the chart nothing rides on the panel.
@@ -61,7 +62,15 @@ class ChartPanelSize {
     // Beside the chart there is no half: the chart has its own side.
     final half = side
         ? page.height
-        : upTo(math.min(page.height / 2, page.height - over), low);
+        : upTo(
+            math.min(
+              // More than half where [keep] of a list does not fit in it.
+              math.max(page.height / 2, chrome + keep + safe.bottom),
+              page.height -
+                  math.max(over, keep > 0 ? sizes.chartPanelTopGap : 0),
+            ),
+            low,
+          );
     final full = side
         ? page.height
         : upTo(page.height - math.max(sizes.chartPanelTopGap, over), half);

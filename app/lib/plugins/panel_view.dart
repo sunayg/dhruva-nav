@@ -193,6 +193,10 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   /// a page is known by its first item.
   String? _page;
 
+  /// The answer's figures, to measure how far down they reach.
+  final _figures = GlobalKey();
+  double _figuresEnd = 0;
+
   /// The pinned item, and how tall it was when last laid out.
   String? _pinId;
   double? _pinHeight;
@@ -544,8 +548,13 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       // Beside the title when there is room for both, else under it.
       child: LayoutBuilder(
         builder: (context, box) {
+          // MOB, over the chart, takes its width first.
+          final taken =
+              ChartPanelScope.maybeOf(context) != null && widget.mobInHeader
+              ? sizes.mobButton
+              : 0.0;
           final beside =
-              box.maxWidth >=
+              box.maxWidth - taken >=
               MediaQuery.textScalerOf(context).scale(sizes.panelWidth - 40);
           final row = Row(
             children: [
@@ -563,20 +572,31 @@ class _PluginPanelViewState extends State<PluginPanelView> {
                 SizedBox(width: sizes.pageHeaderPad),
               ],
               Expanded(
-                child: IconTitle(
-                  icon: subPage ? null : pluginIcon(widget.icon),
-                  title: heading,
-                  titleKey: const Key('pluginPanelName'),
-                  semanticsLabel: heading == name ? name : '$heading, $name',
-                  // Large text in a narrow panel: a size down, so
-                  // the header leaves the page its room.
-                  style: beside
-                      ? sizes.pageTitle(theme.textTheme)
-                      : sizes.rowTitle(theme.textTheme),
+                // Over the chart the largest text stops growing, as in the
+                // panel's own titles, so no word is broken beside MOB.
+                child: MediaQuery.withClampedTextScaling(
+                  maxScaleFactor: ChartPanelScope.maybeOf(context) != null
+                      ? 1.5
+                      : double.infinity,
+                  child: IconTitle(
+                    icon: subPage ? null : pluginIcon(widget.icon),
+                    // Over the chart MOB takes width; the icon stays.
+                    mayWrap: ChartPanelScope.maybeOf(context) != null,
+                    title: heading,
+                    titleKey: const Key('pluginPanelName'),
+                    semanticsLabel: heading == name ? name : '$heading, $name',
+                    // Large text in a narrow panel: a size down, so
+                    // the header leaves the page its room.
+                    style: beside
+                        ? sizes.pageTitle(theme.textTheme)
+                        : sizes.rowTitle(theme.textTheme),
+                  ),
                 ),
               ),
               if (more.isNotEmpty && !form) _moreButton(more),
               if (settings != null && beside) ...[
+                if (ChartPanelScope.maybeOf(context) != null)
+                  SizedBox(width: sizes.gapSmall),
                 settings,
                 SizedBox(width: sizes.gapSmall),
               ],
@@ -600,7 +620,13 @@ class _PluginPanelViewState extends State<PluginPanelView> {
           if (settings == null || beside) return row;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
-            children: [row, settings],
+            children: [
+              row,
+              // Never touching the title.
+              if (ChartPanelScope.maybeOf(context) != null)
+                SizedBox(height: sizes.gapSmall),
+              settings,
+            ],
           );
         },
       ),
@@ -777,6 +803,12 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       _pinId = pin?.node?.id;
       _pinHeight = null;
     }
+    final figures = items
+        .where(
+          (i) =>
+              i.node?.kind == UiKindDto.rows && hasHint(i.node!, 'look', 'big'),
+        )
+        .firstOrNull;
     Widget item(PanelItem item) {
       PanelStats.built++;
       final n = item.node;
@@ -787,14 +819,23 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         return SectionHeading(n.label ?? '');
       }
       final w = buildPanelNode(n, ctx, off: item.off);
+      if (item == figures) return KeyedSubtree(key: _figures, child: w);
       return item == pin ? _Measured(onHeight: _pinMeasured, child: w) : w;
     }
 
     return LayoutBuilder(
       builder: (context, box) {
+        // Over the chart the panel opens tall enough for the figures, so the
+        // button may take more than half beside them.
+        final inPanel = ChartPanelScope.maybeOf(context) != null;
+        if (inPanel) _keepFigures(figures != null);
         final pinned =
             pin != null &&
-            (_pinHeight == null || _pinHeight! <= box.maxHeight / 2);
+            (_pinHeight == null ||
+                _pinHeight! <= box.maxHeight / 2 ||
+                (inPanel &&
+                    _figuresEnd > 0 &&
+                    _pinHeight! + _figuresEnd <= box.maxHeight + 0.5));
         final list = pinned
             ? [
                 for (final i in items)
@@ -827,6 +868,24 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         );
       },
     );
+  }
+
+  /// Tells the panel how much of the list must be in view at half.
+  void _keepFigures(bool any) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      var end = _figuresEnd;
+      if (!any) {
+        end = 0;
+      } else if (_figures.currentContext?.findRenderObject()
+          case final RenderBox box when box.hasSize) {
+        final list = RenderAbstractViewport.maybeOf(box);
+        if (list == null) return;
+        end = list.getOffsetToReveal(box, 0).offset + box.size.height;
+      }
+      if (end != _figuresEnd) setState(() => _figuresEnd = end);
+      ChartPanelScope.keep(context, end);
+    });
   }
 
   void _pinMeasured(double height) {
