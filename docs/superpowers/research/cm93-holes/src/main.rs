@@ -2,7 +2,7 @@
 
 //! Counts what a CM93 set leaves unfilled in Dhruva: obstruction and wreck
 //! areas no opaque area fill of any feature in the cell covers (holes), and
-//! gaps with no danger. Reads only. Usage: `cm93-holes <CM93 root> <standard|all|vanish>`.
+//! gaps with no danger. Reads only. Usage: `cm93-holes <CM93 root> <least|standard|all|vanish>`.
 
 mod vanish;
 
@@ -245,7 +245,7 @@ fn scan(file: &CellFile, dict: &Dictionary, st: &S52Settings) -> Counts {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let (Some(root), Some(detail)) = (args.get(1), args.get(2)) else {
-        eprintln!("usage: cm93-holes <CM93 root> <standard|all|vanish>");
+        eprintln!("usage: cm93-holes <CM93 root> <least|standard|all|vanish>");
         std::process::exit(2);
     };
     let root = Path::new(root);
@@ -253,6 +253,7 @@ fn main() {
     let dict = Dictionary::load(&dir).expect("CM93 dictionary");
     let category = match detail.as_str() {
         "all" => DisplayCategory::Other,
+        "least" => DisplayCategory::Base,
         _ => DisplayCategory::Standard,
     };
     let st = S52Settings {

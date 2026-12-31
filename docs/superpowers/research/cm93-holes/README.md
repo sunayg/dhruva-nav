@@ -10,7 +10,7 @@ reads.
 cargo run --release --manifest-path docs/superpowers/research/cm93-holes/Cargo.toml --bin cm93-holes -- "$DHRUVA_TEST_CM93" standard
 ```
 
-Use `all` in place of `standard` for the detail All.
+Use `all` or `least` in place of `standard` for the details All and Least.
 
 An area counts as a hole when more than half of its sample points (a
 12 × 12 grid over its box) lie under no opaque area fill of the same cell.
