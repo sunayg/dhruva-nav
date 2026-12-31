@@ -4823,7 +4823,9 @@ class _ChartScreenState extends State<ChartScreen> {
     final camera = _map.camera;
     // The time bar is about to give the chart its room back.
     _chartTime.stopPlay();
-    final bar = _timeBarAside ? _timeBarHeight : 0.0;
+    final bar = _timeBarAside
+        ? _timeBarKey.currentContext?.size?.height ?? 0
+        : 0.0;
     final chart = Size(
       camera.nonRotatedSize.width,
       camera.nonRotatedSize.height + bar,
