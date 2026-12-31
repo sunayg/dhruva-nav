@@ -25,7 +25,11 @@
 //! x modifier, where here they get a KAP's native x modifier. Charts are
 //! compared by scale whatever their kind; which of a KAP and an ENC draws
 //! where is decided when drawing (see [`crate::TileRenderer`]).
+//!
+//! Of several copies of one ENC cell only the newest is in the quilt
+//! (see [`crate::copies`]).
 
+use crate::copies::copies;
 use crate::source::{ChartInfo, ChartKind, ChartSource};
 use dhruva_core::M_PER_NM;
 use std::cmp::Reverse;
@@ -286,6 +290,8 @@ pub struct Quilt {
     /// CM93 sets that may be drawn (not hidden, in the group). They have no
     /// reach: a set fills the whole tile under every other chart.
     cm93: HashSet<PathBuf>,
+    /// Older copies of ENC cells, each with the copy used instead.
+    replaced: HashMap<PathBuf, PathBuf>,
 }
 
 impl Quilt {
@@ -294,13 +300,32 @@ impl Quilt {
     /// and never change another chart's range). Charts not in it are never drawn, nor are
     /// those outside `settings.group` or in `settings.hidden`; such charts
     /// are dropped before any range is worked out, so they affect no other.
+    /// So are the older copies of an ENC cell among those left.
     pub fn new(active: &[Arc<dyn ChartSource>], settings: QuiltSettings) -> Quilt {
-        let shown: Vec<&ChartInfo> = active
+        let usable: Vec<Arc<dyn ChartSource>> = active
+            .iter()
+            .filter(|c| {
+                let i = c.info();
+                i.kind != ChartKind::Basemap
+                    && !settings.hidden.contains(&i.path)
+                    && settings.group.as_ref().is_none_or(|g| in_group(&i.path, g))
+            })
+            .cloned()
+            .collect();
+        let replaced: HashMap<PathBuf, PathBuf> = copies(&usable)
+            .into_iter()
+            .flat_map(|g| {
+                let newest = usable[g[0]].info().path.clone();
+                let usable = &usable;
+                g.into_iter()
+                    .skip(1)
+                    .map(move |i| (usable[i].info().path.clone(), newest.clone()))
+            })
+            .collect();
+        let shown: Vec<&ChartInfo> = usable
             .iter()
             .map(|c| c.info())
-            .filter(|i| i.kind != ChartKind::Basemap)
-            .filter(|i| !settings.hidden.contains(&i.path))
-            .filter(|i| settings.group.as_ref().is_none_or(|g| in_group(&i.path, g)))
+            .filter(|i| !replaced.contains_key(&i.path))
             .collect();
         // CM93 sets are not quilt charts: they never limit or cut another
         // chart's range, and are never a reference chart.
@@ -376,12 +401,19 @@ impl Quilt {
             settings,
             reach,
             cm93,
+            replaced,
         }
     }
 
     /// Whether the quilt has any chart (base maps are not counted).
     pub fn has_charts(&self) -> bool {
         !self.reach.is_empty()
+    }
+
+    /// The newer copy of the ENC cell used instead of the chart at `path`;
+    /// `None` when it is not an older copy of a cell in the quilt.
+    pub fn replaced_by(&self, path: &Path) -> Option<&Path> {
+        self.replaced.get(path).map(PathBuf::as_path)
     }
 
     pub fn settings(&self) -> &QuiltSettings {
