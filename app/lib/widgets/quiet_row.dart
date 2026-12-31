@@ -41,6 +41,7 @@ class QuietRow extends StatelessWidget {
     this.body,
     this.actions = const [],
     this.more = const [],
+    this.fullWhenOpen = false,
   }) : super(key: key);
 
   final Widget? leading;
@@ -60,6 +61,9 @@ class QuietRow extends StatelessWidget {
   final Widget? body;
   final List<QuietAction> actions;
   final List<QuietAction> more;
+
+  /// The open row shows its title on two lines if it needs them.
+  final bool fullWhenOpen;
 
   Widget _detail(TextStyle? style, ColorScheme scheme) {
     final lead = detailLead;
@@ -112,6 +116,7 @@ class QuietRow extends StatelessWidget {
                             child: Text(
                               title,
                               style: sizes.rowTitle(text),
+                              maxLines: open && fullWhenOpen ? 2 : 1,
                               overflow: TextOverflow.ellipsis,
                             ),
                           ),
