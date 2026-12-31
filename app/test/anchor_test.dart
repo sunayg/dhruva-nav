@@ -155,13 +155,13 @@ void main() {
     api.boat = null;
     await dropAnchor(tester);
 
+    expect(find.text('Is this device fixed on the boat?'), findsOneWidget);
     expect(
-      find.text(
-        'Is this device fixed on the boat? The anchor alarm only uses a '
-        'device that stays aboard.',
-      ),
+      find.text('The anchor alarm needs a device that stays aboard.'),
       findsOneWidget,
     );
+    expect(find.widgetWithText(TextButton, 'Carried'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Fixed'), findsOneWidget);
     expect(api.arms, isEmpty);
 
     await tester.tap(find.byKey(const Key('boatGpsYes')));
@@ -185,7 +185,13 @@ void main() {
     expect(api.arms, isEmpty);
     expect(api.boatGpsSet, isNot(contains(true)));
     expect(service.starts, 0);
-    expect(find.textContaining("can't be set from a carried"), findsWidgets);
+    expect(
+      find.text(
+        'No anchor alarm on a carried device: it moves without the boat. Use '
+        'one that stays aboard.',
+      ),
+      findsWidgets,
+    );
   });
 
   // #86: a phone or tablet never runs the anchor watch.
@@ -340,7 +346,10 @@ void main() {
       message: '',
     );
     await dropAnchor(tester);
-    expect(find.textContaining('not marked as fixed on the boat'), findsOne);
+    expect(
+      find.text('This device is not the Boat GPS. Set it in Settings, GPS.'),
+      findsOne,
+    );
 
     api.failArm = const BridgeError(
       kind: BridgeErrorKind.invalidInput,

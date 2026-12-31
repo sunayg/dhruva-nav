@@ -5,7 +5,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../anchor/anchor_sheet.dart' show anchorNotHereText, boatGpsQuestion;
+import '../anchor/anchor_sheet.dart' show anchorNotHereText;
 import '../engine/engine_api.dart';
 import '../gps/gps_off.dart';
 import '../theme.dart';
@@ -18,7 +18,7 @@ import 'settings_widgets.dart';
 const boatGpsOffWhileArmed =
     'The anchor alarm is on. Turning this off will set off the GPS lost '
     'alarm. Turn off?';
-const batteryRowLine = 'Lets a track go on with the screen off';
+const batteryRowLine = 'Keeps recording with the screen off';
 const simulatorWhileArmed =
     'The anchor alarm is on. It will keep using the real GPS once it has '
     'a fix.';
@@ -113,9 +113,6 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
 
   String _fmt(double v) => v == v.roundToDouble() ? '${v.round()}' : '$v';
 
-  String _say(BridgeError e) =>
-      e.message.isEmpty ? 'Engine error: ${e.kind.name}' : e.message;
-
   // ---- Boat GPS ----
 
   Future<void> _setBoat(bool on) async {
@@ -132,7 +129,7 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
       _api.setBoatGps(on);
       setState(() => _boat = on);
     } on BridgeError catch (e) {
-      setState(() => _boatError = _say(e));
+      setState(() => _boatError = errorText(e));
     }
   }
 
@@ -200,7 +197,7 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
     try {
       action();
     } on BridgeError catch (e) {
-      setState(() => _simError = _say(e));
+      setState(() => _simError = errorText(e));
     }
   }
 
@@ -227,8 +224,9 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
             _switchRow(
               theme,
               switchKey: const Key('boatGpsSwitch'),
-              title: 'This device is the boat GPS',
-              subtitle: boatGpsQuestion,
+              title: 'Boat GPS',
+              subtitle:
+                  'On if this device stays aboard. The anchor alarm needs it.',
               value: _boat,
               onChanged: _setBoat,
             )
@@ -374,7 +372,7 @@ class _GpsSettingsPageState extends State<GpsSettingsPage> {
             title: 'Simulator',
             subtitle:
                 "A pretend boat at the chart's centre. "
-                'Off again after a restart.',
+                'Turns off on restart.',
             value: on,
             onChanged: _setSimulator,
           ),

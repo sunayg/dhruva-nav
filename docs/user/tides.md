@@ -56,7 +56,7 @@ the sheet says so.
 - **Tides on the chart**: shows or hides the stations.
 - **Tide files.** Two sets are built in, XTide and TICON, each with a
   switch.
-- **+ Add tide files** (then **Choose files** or **Type a path**) adds
+- **Add files** (then **Choose files** or **Type a path**) adds
   your own XTide data: a `.tcd` file, or an `.IDX` file with its
   `HARMONIC` file. Dhruva keeps its own copy. Your
   files come before the built-in sets; **Move up** and **Move down** set

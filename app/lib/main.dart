@@ -277,7 +277,7 @@ class _BootAppState extends State<BootApp> {
               padding: const EdgeInsets.all(24),
               child: snap.hasError
                   ? SelectableText(
-                      'Could not start the chart engine:\n${snap.error}',
+                      'Dhruva could not start.\n${snap.error}',
                       style: const TextStyle(fontSize: 20),
                     )
                   : const Text(

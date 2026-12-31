@@ -81,7 +81,7 @@ String? magneticNote(VariationDto v, {ModelInfoDto? model}) {
         ? name
         : '$name, valid to ${validToText(validTo)}';
     return 'Magnetic model out of date ($detail). '
-        'Add a newer WMM.COF in Settings.';
+        'Update it in Settings, Display.';
   }
   if (v.dateSuspect) {
     return 'Device date looks wrong — magnetic values may be off';
