@@ -1033,6 +1033,28 @@ fn a_kept_mask_is_dropped_when_a_chart_comes_or_goes() {
     assert_eq!(mask(&e, area), without, "the removed chart is not");
 }
 
+/// Hiding a chart or the whole folder changes what is drawn, not what is
+/// checked: a kept mask is still what a fresh start would answer.
+#[test]
+fn a_kept_mask_is_right_after_charts_are_hidden_and_shown() {
+    let f = home_fixture(true);
+    let e = open(&f);
+    let area = (BUOY.0 - 0.01, BUOY.1 - 0.01, BUOY.0 + 0.01, BUOY.1 + 0.01);
+    let shown = mask(&e, area);
+    for path in [f.charts.join("DH5TEST1.000"), f.charts.clone()] {
+        for hidden in [true, false] {
+            e.set_chart_hidden(&path, hidden).unwrap();
+            let kept = mask(&e, area);
+            // The same charts and settings with nothing kept.
+            let fresh = open(&f);
+            fresh.set_chart_hidden(&path, hidden).unwrap();
+            assert_eq!(masks_held(&fresh), 0);
+            assert_eq!(kept, mask(&fresh, area), "{path:?} hidden: {hidden}");
+            assert_eq!(kept, shown);
+        }
+    }
+}
+
 /// The same for a CM93 offset, which moves the land of a set.
 #[test]
 fn a_kept_mask_is_dropped_when_a_cm93_offset_moves_the_land() {

@@ -24,9 +24,9 @@
 //! call looks up the distance from a point to a hazard set in the tiles its
 //! reach touches, on a grid over the edges.
 //!
-//! A finished safety mask is kept too ([`answers`]), because a routing
-//! plugin asks for the same blocks again for every route it compares and
-//! for the next search nearby. The kept mask is given back only when exactly
+//! A finished safety mask is kept too ([`answers`]), because a plugin that
+//! compares several routes asks for the same blocks again for each, and for
+//! the next search nearby. The kept mask is given back only when exactly
 //! the same is asked again: the same area, cell size, least depth and
 //! clearance, to the last bit, on the same charts. The charts are told apart
 //! by their generation ([`ChartData::generation`]: a scan's new catalog,
@@ -37,8 +37,8 @@
 //! as the least depth asked. Nor is a mask kept that used a tile built
 //! while something could not be read ([`ChartData::load_failures`]): a later
 //! try may read it. (A base map read that fails cannot be told apart from
-//! empty water, so it is not seen here.) A kept mask costs no chart work, so it is given
-//! even when the CPU budget is spent. It is bounded by bytes
+//! empty water, so it is not seen here.) A kept mask costs no chart work, so
+//! it is given even when the CPU budget is spent. It is bounded by bytes
 //! ([`MASK_CACHE_BYTES`]) and entries. Segment answers are never kept: the
 //! final check of a route reads the charts.
 //!
