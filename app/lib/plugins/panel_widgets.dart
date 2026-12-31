@@ -181,7 +181,10 @@ Widget buildPanelNode(UiNodeDto n, PanelContext c, {bool off = false}) {
     case UiKindDto.column:
       return Column(
         key: key,
-        crossAxisAlignment: CrossAxisAlignment.start,
+        // The main button is as wide under a message as it is alone.
+        crossAxisAlignment: hasHint(n, 'pin', 'bottom')
+            ? CrossAxisAlignment.stretch
+            : CrossAxisAlignment.start,
         children: [
           if (reason != null) OffReason(reason),
           for (final k in n.children) buildPanelNode(k, c, off: isOff),

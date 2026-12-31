@@ -141,6 +141,37 @@ void main() {
     );
   });
 
+  eachVariant('a pinned button is as wide under a message as alone', (
+    tester,
+    v,
+  ) async {
+    const pin = {'pin': 'bottom'};
+    double wide() =>
+        tester.getSize(find.byKey(const Key('panelButton_go'))).width;
+    UiNodeDto page(UiNodeDto foot) =>
+        _node('root', UiKindDto.column, children: [foot]);
+    api.panels[(_id, 'list')] = page(
+      _node('go', UiKindDto.button, label: 'Go', hints: pin),
+    );
+    await pumpPage(tester, v, view());
+    final alone = wide();
+    await change(
+      tester,
+      page(
+        _node(
+          'foot',
+          UiKindDto.column,
+          hints: pin,
+          children: [
+            _node('said', UiKindDto.button, label: 'No internet'),
+            _node('go', UiKindDto.button, label: 'Go'),
+          ],
+        ),
+      ),
+    );
+    expect(wide(), alone);
+  });
+
   eachVariant('a list that goes on has a soft edge until its end', (
     tester,
     v,
