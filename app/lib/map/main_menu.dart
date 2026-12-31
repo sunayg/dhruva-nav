@@ -39,7 +39,11 @@ class MainMenu extends StatelessWidget {
     this.hand,
     this.onFollowSun,
     this.colourLine,
+    this.columns = false,
   });
+
+  /// Two columns of rows, the left filled first: a phone on its side.
+  final bool columns;
 
   /// As [MenuColours].
   final bool auto;
@@ -75,7 +79,8 @@ class MainMenu extends StatelessWidget {
       child: Padding(
         padding: EdgeInsets.symmetric(
           horizontal: sizes.pagePad - sizes.gapSmall,
-          vertical: sizes.gapSmall,
+          // On its side every bit of height counts.
+          vertical: columns ? 0 : sizes.gapSmall,
         ),
         child: LayoutBuilder(
           builder: (context, box) {
@@ -83,7 +88,7 @@ class MainMenu extends StatelessWidget {
             final word = _longestWord(context);
             // A picture and the gap beside it.
             final picture = sizes.icon + sizes.gapSmall;
-            final room = box.maxWidth - 2 * sizes.gapSmall;
+            final room = box.maxWidth / (columns ? 2 : 1) - 2 * sizes.gapSmall;
             final arrow = word <= room - 2 * picture;
             final pictures = arrow || word <= room - picture;
 
@@ -131,33 +136,51 @@ class MainMenu extends StatelessWidget {
               dot: dot,
             );
 
+            final rows = [
+              if (showCharts) place(MenuPlace.charts, Icons.map),
+              place(MenuPlace.routes, Icons.route),
+              place(
+                MenuPlace.tracks,
+                Icons.timeline,
+                dot: recording
+                    ? _dot(const Key('tracksDot'), red, sizes)
+                    : null,
+              ),
+              place(MenuPlace.marks, Icons.place),
+              if (showAnchor)
+                place(
+                  MenuPlace.anchor,
+                  Icons.anchor,
+                  subtitle: anchorArmed ? 'Watch on' : null,
+                ),
+              for (final x in extras)
+                row(Key('menuExtra_${x.id}'), x.icon, x.label, x.onTap),
+              place(MenuPlace.settings, Icons.settings),
+            ];
+            final half = (rows.length + 1) ~/ 2;
+
             return Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (showCharts) place(MenuPlace.charts, Icons.map),
-                place(MenuPlace.routes, Icons.route),
-                place(
-                  MenuPlace.tracks,
-                  Icons.timeline,
-                  dot: recording
-                      ? _dot(const Key('tracksDot'), red, sizes)
-                      : null,
-                ),
-                place(MenuPlace.marks, Icons.place),
-                if (showAnchor)
-                  place(
-                    MenuPlace.anchor,
-                    Icons.anchor,
-                    subtitle: anchorArmed ? 'Watch on' : null,
-                  ),
-                for (final x in extras)
-                  row(Key('menuExtra_${x.id}'), x.icon, x.label, x.onTap),
-                place(MenuPlace.settings, Icons.settings),
+                if (columns)
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final column in [
+                        rows.sublist(0, half),
+                        rows.sublist(half),
+                      ])
+                        Expanded(child: Column(children: column)),
+                    ],
+                  )
+                else
+                  ...rows,
                 SizedBox(height: sizes.gapSmall),
                 // In Compact on the margin too; Comfortable keeps the
                 // width, for a phone with large text.
                 Padding(
+                  key: const Key('menuColourChoices'),
                   padding: EdgeInsets.symmetric(
                     horizontal: sizes.isCompact ? sizes.gapSmall : 0,
                   ),

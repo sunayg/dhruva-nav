@@ -4284,6 +4284,7 @@ class _ChartScreenState extends State<ChartScreen> {
   Widget _menu({
     required void Function(VoidCallback then) choose,
     required bool showCharts,
+    bool columns = false,
   }) => ListenableBuilder(
     listenable: Listenable.merge([
       widget.modeListenable,
@@ -4303,6 +4304,7 @@ class _ChartScreenState extends State<ChartScreen> {
         showAnchor: widget.watch.allowedHere,
         anchorArmed: widget.watch.armed,
         showCharts: showCharts,
+        columns: columns,
         onPlace: (p) => choose(switch (p) {
           MenuPlace.charts => _openCharts,
           MenuPlace.marks => _openMarks,
@@ -4326,20 +4328,59 @@ class _ChartScreenState extends State<ChartScreen> {
   );
 
   void _openMenu() {
+    final side = isOnItsSide(context);
+    final size = MediaQuery.sizeOf(context);
     showDhruvaSheet<void>(
       title: 'Menu',
       bodyScrolls: true,
       context: context,
       isScrollControlled: true,
-      builder: (sheet) => SingleChildScrollView(
-        child: _menu(
+      tight: side,
+      // On its side it takes all the height but the status bar's.
+      constraints: side
+          ? BoxConstraints(
+              maxWidth: DhruvaSizes.of(context).sheetWidth,
+              maxHeight: size.height - MediaQuery.paddingOf(context).top,
+            )
+          : null,
+      builder: (sheet) {
+        final menu = _menu(
           choose: (then) {
             Navigator.of(sheet).pop();
             then();
           },
           showCharts: false,
-        ),
-      ),
+          columns: side,
+        );
+        if (!side) return SingleChildScrollView(child: menu);
+        final theme = Theme.of(sheet);
+        // The sheet stands off the screen's sides: only what of a notch
+        // still reaches it is kept clear.
+        final media = MediaQuery.of(sheet);
+        final margin = math.max(
+          0.0,
+          (media.size.width - DhruvaSizes.of(sheet).sheetWidth) / 2,
+        );
+        final scroll = ScrollWithCue(
+          shrinkWrap: true,
+          fade: true,
+          background:
+              theme.bottomSheetTheme.modalBackgroundColor ??
+              theme.bottomSheetTheme.backgroundColor ??
+              theme.colorScheme.surfaceContainerLow,
+          child: menu,
+        );
+        return MediaQuery(
+          data: media.copyWith(
+            // The bottom is the sheet's own to keep clear.
+            padding: EdgeInsets.only(
+              left: math.max(0, media.padding.left - margin),
+              right: math.max(0, media.padding.right - margin),
+            ),
+          ),
+          child: scroll,
+        );
+      },
     );
   }
 

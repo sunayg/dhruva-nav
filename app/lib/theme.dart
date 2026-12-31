@@ -233,6 +233,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.treeIndent,
     required this.chartListItem,
     required this.sheetRow,
+    required this.sheetWidth,
     required this.draftMarker,
     required this.mapButtonGap,
     required this.pickRadius,
@@ -365,6 +366,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 24,
     chartListItem: 96,
     sheetRow: 56,
+    sheetWidth: 640,
     draftMarker: 16,
     mapButtonGap: 16,
     pickRadius: 24,
@@ -497,6 +499,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     treeIndent: 16,
     chartListItem: 72,
     sheetRow: 44,
+    sheetWidth: 640,
     draftMarker: 12,
     mapButtonGap: 8,
     pickRadius: 20,
@@ -665,6 +668,9 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// A row of a choice sheet (the chart sheet).
   final double sheetRow;
+
+  /// The widest a bottom sheet grows, as Material's own.
+  final double sheetWidth;
 
   /// The circle that marks a point of a plugin's draft on the chart.
   final double draftMarker;

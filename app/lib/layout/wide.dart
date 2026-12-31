@@ -70,6 +70,14 @@ bool isLowFree(BuildContext context) =>
             MediaQuery.viewInsetsOf(context).bottom <
         DhruvaSizes.of(context).lowFreeHeight;
 
+/// A phone on its side: a low screen that is not a wide window.
+bool isOnItsSide(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return !isWide(context) &&
+      size.width > size.height &&
+      size.height < DhruvaSizes.of(context).shortScreen;
+}
+
 /// A wide window with height to spare: a laptop or a large screen.
 bool isLargeWindow(BuildContext context) =>
     isWide(context) && MediaQuery.sizeOf(context).height >= mobLargeMinHeight;
