@@ -130,10 +130,22 @@ boat could not sail to none, with the arrival half an hour sooner. A
 strong tide trip went from 16 to none, arriving 9 minutes later in 13.5
 hours. A straight line put up a 3 nm channel full of shoals became 16
 checked tacks, all clear. Two things came out of it:
-- In a steady beat it tacked about every 0.3 nm, hence the turning cost.
+- In a steady beat it tacked about every 0.3 nm. With the turning cost, a
+  25 nm beat went from 123 legs to 22.
 - Ending legs at wind shifts filled the memory in strong tide. There the
   test program kept the old steps and put the tacks in afterwards. Step 4
   has to settle this.
+
+Then on the real charts, with a steady 15 kn dead ahead and dead astern, in
+Mumbai harbour, a Greek strait and the Dardanelles: all six searches gave
+routes with 1 to 6 turns, every leg clear and sailable.
+
+As a harder test the tacking step alone was handed one straight line from
+start to end. Five of six came out clear, some with tacks cut short by the
+chart. In the Greek strait the line crossed land, no tacks fitted, and the
+test program **handed the bad line back**. The search itself never makes a
+line across land, but a stretch where no tacks fit can happen. The real
+version must then search again or say "no route" and why (§8, §11).
 
 Motor boats have no such range and skip this. A sailing boat set to use
 its motor may motor straight there, and that leg says so.
@@ -182,6 +194,7 @@ The flow, results, saving and stops stay as they are. Differences:
 | Charts are busy | Wait and ask again; never skip a check |
 | A check gives no answer, or too few answers | Those legs count as closed |
 | The exact check fails a leg | Close it and search again, at most 8 rounds, then "no route" with the place |
+| No tacks fit a stretch | Close it and search again, as above; never hand back the line it could not sail |
 | Charts change while it runs | Drop the kept blocks and check the whole route again |
 | Memory limit reached | Stop and say so; an unchecked route is never offered |
 | Cancel | Answers within a second, as today |
@@ -227,6 +240,10 @@ Steps, each its own review:
 - **Sailable:** in every one of those routes, every 5-minute slice is
   inside the polar's range. Hormuz, a beat up a channel and a run straight
   downwind are named tests, with a limit on the number of tacks.
+- **Never a bad line:** the tacking step, given a line across land or a
+  channel too narrow to tack in, gives no route and the reason. Nothing
+  leaves the search unless the exact check and the last pass both passed
+  on the very legs shown.
 - **Time is honest:** the arrival is within 1 % of the last pass's.
 - **As good as today:** never more than 1 % later than the classic search
   where both find a route.
