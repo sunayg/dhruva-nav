@@ -841,53 +841,76 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         : _body(items, ctx, subPage);
     // Only the list says how tall it is; anything else gets half.
     final listed = _stopped == null && !form && _tree != null;
-    final page = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: panel == null
-          ? [header, ?error, Expanded(child: body)]
-          : [
-              ChartPanelHandle(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    header,
-                    if (low) ?_lowLine(ctx),
-                    ?error,
-                    SizedBox(height: sizes.gapSmall),
-                  ],
-                ),
-              ),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, box) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Expanded(
-                        child: _held(
-                          low,
-                          listed
-                              ? body
-                              : ChartPanelContent(whole: false, child: body),
-                        ),
-                      ),
-                      // Never more than there is, also the frame before the
-                      // panel has made room for it.
-                      ConstrainedBox(
-                        constraints: BoxConstraints(maxHeight: box.maxHeight),
-                        child: SingleChildScrollView(
-                          child: ChartPanelPinned(
-                            shown: low,
-                            child: _lowPin(ctx),
-                          ),
-                        ),
-                      ),
-                    ],
+    final handle = ChartPanelHandle(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          header,
+          if (low) ?_lowLine(ctx),
+          ?error,
+          SizedBox(height: sizes.gapSmall),
+        ],
+      ),
+    );
+    final page = panel == null
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              header,
+              ?error,
+              Expanded(child: body),
+            ],
+          )
+        : LayoutBuilder(
+            builder: (context, whole) => Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // The answer's line comes a frame before the panel has made
+                // room for it: never more than there is until then.
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: whole.maxHeight),
+                  child: ClipRect(
+                    child: OverflowBox(
+                      alignment: Alignment.topCenter,
+                      fit: OverflowBoxFit.deferToChild,
+                      minHeight: 0,
+                      maxHeight: double.infinity,
+                      child: handle,
+                    ),
                   ),
                 ),
-              ),
-            ],
-    );
+                Expanded(
+                  child: LayoutBuilder(
+                    builder: (context, box) => Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: _held(
+                            low,
+                            listed
+                                ? body
+                                : ChartPanelContent(whole: false, child: body),
+                          ),
+                        ),
+                        // Never more than there is, also the frame before the
+                        // panel has made room for it.
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxHeight: box.maxHeight),
+                          child: SingleChildScrollView(
+                            child: ChartPanelPinned(
+                              shown: low,
+                              child: _lowPin(ctx),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
     if (!widget.popsBack) return page;
     return PopScope(
       canPop: goBack == null,

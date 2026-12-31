@@ -789,6 +789,20 @@ void main() {
       await settle(tester);
     }
 
+    testWidgets('the_first_answer_while_low_fits_$n', (tester) async {
+      await plugins();
+      await start(tester, size);
+      api.panels.remove((_plugin, 'main'));
+      await openPlugin(tester);
+      await to(tester, PanelHeight.low);
+      expect(_summary, findsNothing);
+      api.panels[(_plugin, 'main')] = _answer();
+      // The line comes a frame before the panel has made room for it.
+      await send(tester, PluginEventKind.panelChanged);
+      expect(_summary.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('plugin_panel_low_$n', (tester) async {
       await plugins();
       await start(tester, size);
