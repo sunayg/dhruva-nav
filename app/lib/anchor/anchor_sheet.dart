@@ -243,8 +243,20 @@ class _AnchorSheetState extends State<AnchorSheet> {
         border: Border.all(color: scheme.primary, width: sizes.noticeBorder),
         borderRadius: BorderRadius.circular(sizes.noticeRadius),
       ),
-      child: Text(text, style: theme.textTheme.bodyLarge),
+      child: Text(text, style: sizes.rowDetail(theme.textTheme)),
     );
+    // Words that are no fault stand plain.
+    Widget note(String text, {Key? key}) => Padding(
+      key: key,
+      padding: EdgeInsets.only(bottom: sizes.gap),
+      child: Text(text, style: sizes.rowDetail(theme.textTheme)),
+    );
+    // In the app the strip on top says the state while the watch is on: the
+    // page gives its figures instead of the same sentence.
+    final figures =
+        armed &&
+        !_watch.state.isAlarm &&
+        ChartStripsLink.maybeOf(context) != null;
 
     return ListView(
       padding: EdgeInsets.all(sizes.pagePad),
@@ -269,22 +281,26 @@ class _AnchorSheetState extends State<AnchorSheet> {
           ),
         if (!_watch.allowedHere) ...[
           if (armed) ...[_status(context), SizedBox(height: sizes.gap)],
-          notice(anchorNotHereText, key: const Key('anchorNotHere')),
+          note(anchorNotHereText, key: const Key('anchorNotHere')),
           if (_error != null) notice(_error!, key: const Key('anchorError')),
           if (armed) _liftButton(context),
         ] else ...[
-          if (widget.limitation != null) notice(widget.limitation!),
-          _status(context),
+          if (widget.limitation != null) note(widget.limitation!),
+          if (figures) _figures(context, radius) else _status(context),
           SizedBox(height: sizes.gap),
-          Text(
-            radius == null ? 'Radius' : 'Radius ${radius.round()} m',
-            style: theme.textTheme.titleMedium,
-          ),
+          if (!figures)
+            Text(
+              radius == null ? 'Radius' : 'Radius ${radius.round()} m',
+              style: sizes.rowTitle(theme.textTheme),
+            ),
           if (!armed)
             SizedBox(
               height: DhruvaSizes.of(context).button,
               child: Slider(
                 key: const Key('radiusSlider'),
+                padding: EdgeInsets.symmetric(
+                  horizontal: sizes.sliderThumbRadius,
+                ),
                 min: minRadiusM,
                 max: maxRadiusM,
                 divisions: ((maxRadiusM - minRadiusM) / 5).round(),
@@ -321,25 +337,51 @@ class _AnchorSheetState extends State<AnchorSheet> {
   TextStyle? _buttonText(ThemeData theme) =>
       theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800);
 
+  /// The state in one large line; in a filled box when it is a fault.
   Widget _status(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final sizes = DhruvaSizes.of(context);
+    final fault = _watch.state.isAlarm;
+    final line = Text(
+      _watch.statusText,
+      style: sizes
+          .figure(theme.textTheme)
+          ?.copyWith(color: fault ? scheme.onPrimary : null),
+    );
+    const key = Key('anchorStatus');
+    if (!fault) return KeyedSubtree(key: key, child: line);
     return Container(
-      key: const Key('anchorStatus'),
+      key: key,
       padding: EdgeInsets.all(sizes.noticePad),
       decoration: BoxDecoration(
-        color: _watch.state.isAlarm ? scheme.primary : null,
-        border: Border.all(color: scheme.primary, width: sizes.noticeBorder),
+        color: scheme.primary,
         borderRadius: BorderRadius.circular(sizes.noticeRadius),
       ),
-      child: Text(
-        _watch.statusText,
-        style: theme.textTheme.titleLarge?.copyWith(
-          color: _watch.state.isAlarm ? scheme.onPrimary : null,
-          fontWeight: FontWeight.bold,
-        ),
-      ),
+      child: line,
+    );
+  }
+
+  /// The distance to the anchor and the radius, while watching.
+  Widget _figures(BuildContext context, double? radius) {
+    final text = Theme.of(context).textTheme;
+    final sizes = DhruvaSizes.of(context);
+    Widget figure(String name, String value) => Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(name, style: sizes.rowDetail(text)),
+        Text(value, style: sizes.figure(text)),
+      ],
+    );
+    return Wrap(
+      key: const Key('anchorStatus'),
+      spacing: sizes.sectionGap,
+      runSpacing: sizes.gapSmall,
+      children: [
+        figure('Distance', _watch.distanceText),
+        figure('Radius', radius == null ? '—' : '${radius.round()} m'),
+      ],
     );
   }
 
