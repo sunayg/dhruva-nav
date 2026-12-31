@@ -53,6 +53,19 @@ void main() {
         expect(t.full, t.low);
       });
 
+      test('the_time_bar_is_clear_of_the_status_bar', () {
+        ChartPanelSize size(double top) => ChartPanelSize.of(
+          page: const Size(411, 731),
+          safe: EdgeInsets.only(top: top),
+          bars: 84,
+          chrome: 140,
+          sizes: sizes,
+          rider: 100,
+        );
+        expect(size(40).full, 731 - 100 - 40);
+        expect(size(0).full, 731 - 100);
+      });
+
       test('side_width', () {
         expect(of(const Size(731, 411)).side, isTrue);
         expect(of(const Size(731, 411)).width, closeTo(336.26, 0.001));

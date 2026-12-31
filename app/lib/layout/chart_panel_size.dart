@@ -58,6 +58,8 @@ class ChartPanelSize {
     // Beside the chart nothing rides on the panel.
     final over = side ? 0.0 : rider;
     final low = math.min(chrome + bars + safe.bottom, page.height);
+    // What rides on the panel stays clear of the system's bar at the top.
+    final ridden = over > 0 ? over + safe.top : 0.0;
     final natural = content == null
         ? double.infinity
         : chrome + content + safe.bottom;
@@ -71,7 +73,7 @@ class ChartPanelSize {
               // More than half where [keep] of a list does not fit in it.
               math.max(page.height / 2, chrome + keep + safe.bottom),
               page.height -
-                  math.max(over, keep > 0 ? sizes.chartPanelTopGap : 0),
+                  math.max(ridden, keep > 0 ? sizes.chartPanelTopGap : 0),
             ),
             low,
           );
@@ -79,7 +81,10 @@ class ChartPanelSize {
         ? page.height
         : upTo(
             page.height -
-                math.max(sizes.chartPanelTopGap, over + keepFree * page.height),
+                math.max(
+                  math.max(sizes.chartPanelTopGap, ridden),
+                  over + keepFree * page.height,
+                ),
             half,
           );
     final room = math.max(0.0, page.width - safe.left - safe.right);
