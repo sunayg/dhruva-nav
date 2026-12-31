@@ -259,6 +259,7 @@ class ScrollWithCue extends StatefulWidget {
     this.foreground,
     this.shrinkWrap = false,
     this.showCue = true,
+    this.fade = false,
   });
 
   final Widget child;
@@ -270,6 +271,11 @@ class ScrollWithCue extends StatefulWidget {
   /// Show the "More below" bar. Off for the instrument strip, where the bar
   /// would cover the numbers it is squeezed to; the scroll bar still shows.
   final bool showCue;
+
+  /// Instead of the bar, fade the lower edge into [background] while there
+  /// is more: for the menu, whose rows the bar would cover. A tap goes
+  /// through it. Never for safety strips or alarms.
+  final bool fade;
 
   /// The cue's colours; the theme's primary and on-primary by default.
   final Color? background;
@@ -344,7 +350,26 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
                         child: widget.child,
                       ),
               ),
-              if (_more && widget.showCue)
+              if (_more && widget.fade)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: sizes.tapFloor,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      key: const Key('moreBelowFade'),
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [bg.withValues(alpha: 0), bg],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              if (_more && widget.showCue && !widget.fade)
                 // Not a Positioned with the bar's own size: that would let a
                 // bar of the tap floor stand in a cut-down area and be
                 // clipped to a sliver. The bar is given the area's height

@@ -527,7 +527,11 @@ class _SidebarState extends State<Sidebar> {
             // more below.
             builder: (_) => Material(
               color: Colors.transparent,
-              child: ScrollWithCue(child: widget.menu),
+              child: ScrollWithCue(
+                fade: true,
+                background: colors.panel.withValues(alpha: 1),
+                child: widget.menu,
+              ),
             ),
           ),
         ),

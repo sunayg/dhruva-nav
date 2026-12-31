@@ -124,6 +124,43 @@ void main() {
   NavigatorState sidebarNav(WidgetTester tester) =>
       tester.state<NavigatorState>(find.byKey(const Key('sidebarNavigator')));
 
+  for (final ui in [UiSize.comfortable, UiSize.compact]) {
+    for (final mode in [ColourModeDto.day, ColourModeDto.night]) {
+      testWidgets('menu_fades_and_covers_no_row_${ui.name}_${mode.name}', (
+        tester,
+      ) async {
+        tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await pump(tester, size: const Size(900, 500), ui: ui, mode: mode);
+        final fade = find.byKey(const Key('moreBelowFade'));
+        expect(fade, findsOneWidget);
+        expect(
+          find.descendant(
+            of: _sidebar,
+            matching: find.byKey(const Key('moreBelowCue')),
+          ),
+          findsNothing,
+        );
+        final box = tester.widget<DecoratedBox>(fade).decoration;
+        final colors =
+            ((box as BoxDecoration).gradient! as LinearGradient).colors;
+        expect(colors.first.a, 0);
+        expect(colors.last.a, 1);
+        if (mode == ColourModeDto.night) {
+          for (final c in colors) {
+            expect(c.r + c.g + c.b, 0);
+          }
+        }
+        // A tap goes through it to whatever is under it.
+        final hit = tester.hitTestOnBinding(tester.getCenter(fade));
+        expect(
+          hit.path.map((e) => e.target),
+          isNot(contains(tester.renderObject(fade))),
+        );
+      });
+    }
+  }
+
   // Whole-window runs: both densities, and as Linux.
   for (final ui in [UiSize.comfortable, UiSize.compact]) {
     for (final linux in [false, true]) {
