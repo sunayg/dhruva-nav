@@ -1493,9 +1493,18 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onPanel() {
     if (!mounted) return;
     final open = _panel.isOpen;
-    // It takes the place of a plugin's area sheet.
-    if (open && !_panelWasOpen) _closeViewArea();
     if (!open) _panelPlugin = null;
+    // A plugin's area goes with its page: closed, or another in its place.
+    // It also takes the place of one beside the chart.
+    if (_viewArea case final area? when area.over) {
+      if (identical(_panel.entry, area.entry)) {
+        _reframe(area, area.chart);
+      } else {
+        _closeViewArea();
+      }
+    } else if (open && !_panelWasOpen) {
+      _closeViewArea();
+    }
     _panelWasOpen = open;
     setState(() {});
   }
@@ -1647,7 +1656,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final chart = _chartSize ?? page;
     final inset = MapButtons.inset(context);
     final pad = MediaQuery.paddingOf(body);
-    final noButtons = wide || _viewArea?.frame != null;
+    final noButtons = wide || (_viewArea?.over ?? false);
     final buttons = noButtons
         ? 0.0
         : _edit != null || _placing
@@ -2247,7 +2256,7 @@ class _ChartScreenState extends State<ChartScreen> {
       }
     });
     if (wants) {
-      _openViewArea(info, sheet: !beside);
+      _openViewArea(info, over: !beside);
     } else if (!beside) {
       _showInPanel(plugin, panel);
     }
@@ -2312,6 +2321,15 @@ class _ChartScreenState extends State<ChartScreen> {
           final info = _pluginPanels
               .where((p) => p.plugin == open.plugin && p.panel == open.panel)
               .firstOrNull;
+          // While the chart picks its area: no pick or box beside that.
+          final area = switch (_viewArea) {
+            final a?
+                when a.over &&
+                    a.plugin == open.plugin &&
+                    a.panel == open.panel =>
+              a,
+            _ => null,
+          };
           return _withBearings(
             (mode) => ValueListenableBuilder<TidePrefs>(
               valueListenable: _tidePrefs,
@@ -2332,10 +2350,15 @@ class _ChartScreenState extends State<ChartScreen> {
                   _finishPlace(null, reopen: false);
                   _closePanel();
                 },
-                pickPlace: (node) => _pickForPanel(open, node),
+                pickPlace: area != null
+                    ? null
+                    : (node) => _pickForPanel(open, node),
                 picking: _pickingIn(open.plugin, open.panel),
                 back: _panelBack,
-                pickArea: (initial) => _pickAreaForPanel(open, initial),
+                pickArea: area != null
+                    ? null
+                    : (initial) => _pickAreaForPanel(open, initial),
+                viewArea: area?.controller,
                 live: _live,
                 units: PanelUnits.fromPrefs(prefs),
               ),
@@ -4733,10 +4756,39 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// Pick the area of [p] from the view. [sheet]: the panel is a sheet over
-  /// the chart, which draws back so that all on screen is in the frame
+  /// What a full area panel leaves to the chart, so that the frame and the
+  /// panel's button are still seen together.
+  static const _areaKeepsFree = 1 / 3;
+
+  /// The frame in what the panel leaves of a chart of size [chart], and the
+  /// camera that shows [camera]'s view inside it.
+  ({Rect frame, double zoom, LatLng centre}) _frameOver(
+    Size chart,
+    MapCamera camera,
+  ) {
+    final sizes = DhruvaSizes.of(context);
+    final body = _bodyKey.currentContext!;
+    final size = ChartPanelSize.of(
+      page: body.size!,
+      safe: MediaQuery.paddingOf(body),
+      // Neither moves the part of the chart a half or full panel leaves.
+      bars: 0,
+      chrome: 0,
+      sizes: sizes,
+      keepFree: _areaKeepsFree,
+    );
+    return frameView(
+      chart: chart,
+      free: (Offset.zero & chart).intersect(size.free(_panel.height)),
+      before: camera,
+      margin: sizes.gap,
+    );
+  }
+
+  /// Pick the area of [p] from the view. [over]: in the panel over the
+  /// chart, which draws back so that all on screen is in the frame beside or
   /// above it; else the panel is beside the chart and the frame is all of it.
-  void _openViewArea(PluginPanelInfoDto p, {required bool sheet}) {
+  void _openViewArea(PluginPanelInfoDto p, {required bool over}) {
     final camera = _map.camera;
     // The time bar is about to give the chart its room back.
     _chartTime.stopPlay();
@@ -4748,17 +4800,13 @@ class _ChartScreenState extends State<ChartScreen> {
       camera.nonRotatedSize.height + bar,
     );
     Rect? frame;
-    double covered = 0;
     ({double zoom, LatLng centre})? view;
-    if (sheet) {
-      final sizes = DhruvaSizes.of(context);
-      covered = chart.height * sizes.viewAreaSheetFraction;
-      final v = frameView(
-        chart: chart,
-        coveredBottom: covered,
-        before: camera,
-        margin: sizes.gap,
-      );
+    if (over) {
+      // The same page where it is open already, so that it keeps its state.
+      if (!_showsAlready(p.plugin, p.panel)) _showInPanel(p.plugin, p.panel);
+      // The frame and the button under it belong together: never low.
+      _panel.limit(lowest: PanelHeight.half, keepFree: _areaKeepsFree);
+      final v = _frameOver(chart, camera);
       frame = v.frame;
       view = (zoom: v.zoom, centre: v.centre);
     }
@@ -4766,9 +4814,8 @@ class _ChartScreenState extends State<ChartScreen> {
     final open = _ViewArea(
       plugin: p.plugin,
       panel: p.panel,
-      title: p.title,
+      entry: over ? _panel.entry : null,
       frame: frame,
-      height: covered,
       chart: chart,
       controller: ViewAreaController(
         map: _map,
@@ -4783,10 +4830,12 @@ class _ChartScreenState extends State<ChartScreen> {
       ),
     );
     setState(() => _viewArea = open);
+    _pluginPageTick.value++;
     if (view != null) _map.move(view.centre, view.zoom);
   }
 
-  /// The chart goes back to filling the screen with what is in the frame.
+  /// The chart goes back to filling the screen with what is in the frame,
+  /// and the panel over it goes too.
   void _closeViewArea() {
     final open = _viewArea;
     if (open == null) return;
@@ -4795,14 +4844,17 @@ class _ChartScreenState extends State<ChartScreen> {
     final camera = _map.camera;
     setState(() {
       _viewArea = null;
-      if (frame == null) _pluginSide = null;
+      if (!open.over) _pluginSide = null;
     });
-    if (frame == null) return;
-    _map.move(
-      camera.screenOffsetToLatLng(frame.center),
-      camera.zoom +
-          math.log(camera.nonRotatedSize.width / frame.width) / math.ln2,
-    );
+    if (frame != null) {
+      _map.move(
+        camera.screenOffsetToLatLng(frame.center),
+        camera.zoom +
+            math.log(camera.nonRotatedSize.width / frame.width) / math.ln2,
+      );
+    }
+    // Not what has taken its place.
+    if (open.over && identical(_panel.entry, open.entry)) _closePanel();
   }
 
   /// The open panel changed: with no area item left in it, the chart is
@@ -4811,7 +4863,15 @@ class _ChartScreenState extends State<ChartScreen> {
     final open = _viewArea;
     final side = _pluginSide;
     final shown = open != null ? (open.plugin, open.panel) : null;
-    final of = shown ?? (side != null ? (side.plugin, side.panel) : null);
+    // Over the chart, only while the plugin's own page is on top.
+    final over = _panel.canGoBack ? null : _panelPlugin;
+    final of =
+        shown ??
+        (side != null
+            ? (side.plugin, side.panel)
+            : over != null
+            ? (over.plugin, over.panel)
+            : null);
     if (of == null) return;
     final changed =
         e.kind == PluginEventKind.hostRestarted ||
@@ -4820,13 +4880,12 @@ class _ChartScreenState extends State<ChartScreen> {
             e.panel == of.$2);
     if (!changed) return;
     if (open == null) {
-      // Beside the chart an area item can come, or come back, while the
-      // panel is open.
+      // An area item can come, or come back, while the panel is open.
       final info = _pluginPanels
           .where((p) => p.plugin == of.$1 && p.panel == of.$2)
           .firstOrNull;
       if (info != null && _wantsViewArea(info)) {
-        _openViewArea(info, sheet: false);
+        _openViewArea(info, over: side == null);
       }
       return;
     }
@@ -4838,16 +4897,17 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  /// The area is over but its panel stays open: beside the chart, or in the
-  /// panel over it, which leaves the chart live. The camera stays.
+  /// The area is over but its panel stays open: beside the chart, or the
+  /// same page over it, which may now go low. The camera stays.
   void _endViewArea() {
     final open = _viewArea;
     if (open == null) return;
     open.controller.dispose();
     setState(() => _viewArea = null);
-    if (open.frame != null) {
+    if (open.over) {
       _sideFromButton = true;
-      _showInPanel(open.plugin, open.panel);
+      _pluginPageTick.value++;
+      _panel.limit();
     }
   }
 
@@ -4858,81 +4918,31 @@ class _ChartScreenState extends State<ChartScreen> {
     if (_viewArea != null && _viewAreaBlocked) _closeViewArea();
   }
 
-  /// The chart under the area sheet changed size (the device turned, a
-  /// strip came): the sheet and the frame are worked out again. The keyboard
-  /// moves neither.
+  /// The panel changed height, or the chart under it changed size (the
+  /// device turned, a strip came): the frame is worked out again. The
+  /// keyboard moves neither.
   void _reframe(_ViewArea open, Size chart) {
-    if (!mounted || !identical(_viewArea, open) || chart == open.chart) return;
-    final sizes = DhruvaSizes.of(context);
-    final covered = chart.height * sizes.viewAreaSheetFraction;
-    final v = frameView(
-      chart: chart,
-      coveredBottom: covered,
-      before: _map.camera,
-      margin: sizes.gap,
-    );
-    setState(() {
-      open
-        ..chart = chart
-        ..height = covered
-        ..frame = v.frame;
-    });
+    if (!mounted || !identical(_viewArea, open)) return;
+    if (MediaQueryData.fromView(View.of(context)).viewInsets.bottom > 0) return;
+    final frame = _frameOver(chart, _map.camera).frame;
+    final same = frame == open.frame;
+    open.chart = chart;
+    if (same) return;
+    setState(() => open.frame = frame);
     open.controller.moved();
   }
 
-  /// The panel that picks an area, as a sheet over the chart's lower part.
-  Widget _viewAreaSheet(_ViewArea open) => Positioned.fill(
+  /// Tells [_reframe] when the chart under the frame changes size.
+  Widget _viewAreaSizer(_ViewArea open) => Positioned.fill(
     child: LayoutBuilder(
       builder: (context, box) {
-        final keyboard = MediaQueryData.fromView(View.of(context))
-            .viewInsets
-            .bottom;
-        if (keyboard == 0 && box.biggest != open.chart) {
+        if (box.biggest != open.chart) {
           WidgetsBinding.instance.addPostFrameCallback(
             (_) => _reframe(open, box.biggest),
           );
         }
-        final height = keyboard > 0
-            ? math.min(open.height, box.maxHeight)
-            : box.maxHeight * DhruvaSizes.of(context).viewAreaSheetFraction;
-        return Align(
-          alignment: Alignment.bottomCenter,
-          child: SizedBox(
-            key: const Key('viewAreaSheet'),
-            width: box.maxWidth,
-            height: height,
-            child: _viewAreaPanel(open),
-          ),
-        );
+        return const SizedBox.shrink();
       },
-    ),
-  );
-
-  Widget _viewAreaPanel(_ViewArea open) => Material(
-    color: Theme.of(context).extension<DhruvaColors>()!.panel,
-    child: _withBearings(
-      (mode) => ValueListenableBuilder<TidePrefs>(
-        valueListenable: _tidePrefs,
-        builder: (context, prefs, _) => PluginPanelView(
-          api: widget.api,
-          plugin: open.plugin,
-          pluginName: _pluginNames[open.plugin] ?? open.plugin,
-          icon: _pluginIcons[open.plugin],
-          panel: open.panel,
-          title: open.title,
-          bearings: mode,
-          mobInHeader: true,
-          onClose: () {
-            _personClosed(open.plugin);
-            _closeViewArea();
-          },
-          onActed: () => _pressed(open.plugin),
-          viewArea: open.controller,
-          back: _panelBack,
-          live: _live,
-          units: PanelUnits.fromPrefs(prefs),
-        ),
-      ),
     ),
   );
 
@@ -4965,7 +4975,7 @@ class _ChartScreenState extends State<ChartScreen> {
       });
     }
     if (wants) {
-      _openViewArea(p, sheet: !beside);
+      _openViewArea(p, over: !beside);
     } else if (!beside) {
       _showInPanel(p.plugin, p.panel);
     }
@@ -6273,13 +6283,13 @@ class _ChartScreenState extends State<ChartScreen> {
                         if (_viewArea case final open?) ...[
                           // Beside the chart the area is all of it.
                           ViewAreaFrame(frame: open.frame),
-                          if (open.frame != null) _viewAreaSheet(open),
+                          if (open.over) _viewAreaSizer(open),
                         ],
                         // Under MOB and its buttons, never over them.
                         if (_placeMenu case final menu? when !menu.sheet)
                           _placePopup(menu),
                         // A sheet over the chart carries MOB itself.
-                        if (wide || _viewArea?.frame != null)
+                        if (wide || (_viewArea?.over ?? false))
                           const SizedBox.shrink()
                         else if (_edit == null)
                           Positioned.fill(
@@ -7326,23 +7336,24 @@ class _ViewArea {
   _ViewArea({
     required this.plugin,
     required this.panel,
-    required this.title,
+    required this.entry,
     required this.frame,
-    required this.height,
     required this.chart,
     required this.controller,
   });
 
   final String plugin;
   final String panel;
-  final String title;
 
-  /// The frame over the chart, when the panel is a sheet; null when it is
-  /// beside the chart.
+  /// Its page in the panel over the chart; null when the panel is beside the
+  /// chart.
+  final Object? entry;
+  bool get over => entry != null;
+
+  /// The frame over the chart; null beside the chart, where it is all of it.
   Rect? frame;
 
-  /// The sheet's height, and the chart's size it was worked out for.
-  double height;
+  /// The chart's size the frame was worked out for.
   Size chart;
   final ViewAreaController controller;
 }
