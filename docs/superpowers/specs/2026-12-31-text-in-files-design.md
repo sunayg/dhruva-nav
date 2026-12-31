@@ -1,6 +1,6 @@
 # All text in language files: design
 
-Status: proposed 2026-12-31, waits for Sunay's yes. Nothing is built.
+Status: approved by Sunay 2026-12-31, to build after 1.0. Nothing is built.
 
 ## What and why
 Sunay, 2026-12-31: "is it a good time to also separate all text in to l10n
@@ -121,7 +121,8 @@ The record is limited to what the tests reach. Messages no test shows are
 compared by hand in review, with the old and new text side by side.
 
 ## Order
-Starts only when the three "vague phrases" pull requests are merged.
+Starts after 1.0 is out (Sunay, 2026-12-31). Recount the text and recheck the
+code named above first.
 
 1. App: language files, the getter, the recording, and one small area.
 2. App: the other screens, in two or three pull requests by folder. Chart
