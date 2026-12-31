@@ -7,7 +7,11 @@
 //! `cells` run coarse to fine (by scale, `cell_scales`) within one chart
 //! folder, and folder by folder (top folder last, as the engine passes
 //! them): the cells of one folder stay together. The list is built finest
-//! first (rulings R15, R16, R20). With `cell_ranks` (see
+//! first (rulings R15, R16, R20). Under everything else of a CM93 cell
+//! lies an opaque "no data" (NODTA) fill of its coverage, cut to the tile:
+//! CM93 leaves gaps in its areas, which must not show a coarser cell's
+//! water, a raster or the world map (issue 359). The cell's own `ClipOut`s
+//! cut it as its other items. An ENC cell has none. With `cell_ranks` (see
 //! [`build_draw_list_ranked`]) a raster clip cuts only the cells of its own
 //! folder or of folders below it; without them every raster may cut:
 //! 1. For each cell, finest first: one `ClipOut` per ring of each raster in
@@ -1054,6 +1058,9 @@ pub fn build_draw_list_ranked(
                 rasters: (0..raster.len()).filter(|&k| wins(raster[k].0)).collect(),
                 ..Section::default()
             });
+            if !enc {
+                b.no_data(section, &coverage);
+            }
             b.cell(cell, section, &covered);
         }
         if !coverage.is_empty() {
@@ -1224,6 +1231,27 @@ impl Builder<'_> {
                 log::debug!("no symbol {name:?}; drawn as QUESMRK1");
                 self.question_mark
             }
+        }
+    }
+
+    /// The "no data" grey under everything else of a CM93 cell: its
+    /// coverage, read even-odd, cut to the tile as any area.
+    fn no_data(&mut self, section: usize, coverage: &[Vec<P>]) {
+        let rings: Vec<Vec<P>> = coverage
+            .iter()
+            .map(|r| tessellate::clip_ring(r, FILL_SQUARE))
+            .filter(|r| !r.is_empty())
+            .collect();
+        if let Some(vertices) = tessellate::tessellate(&rings)
+            && !vertices.is_empty()
+        {
+            let item = DrawItem::Triangles {
+                colour: self.colours.get("NODTA"),
+                alpha: fill_alpha(0),
+                vertices,
+            };
+            // The lowest priority and rank, and pushed first.
+            self.push(section, 0, RANK_AREA, item);
         }
     }
 

@@ -2,15 +2,16 @@
 
 //! CM93 cuts an obstruction or wreck area out of the depth area round it
 //! and expects the danger to fill the gap (issue 359). The danger is always
-//! filled.
+//! filled, and what is still a gap reads as "no data".
 
-use dhruva_core::{Bounds, LatLon, TileId, lonlat_to_world_px, world_px_to_lonlat};
+use dhruva_core::{Bounds, ColourMode, LatLon, TileId, lonlat_to_world_px, world_px_to_lonlat};
 use dhruva_s52::{
     CellContext, DisplayCategory, DrawItem, DrawList, Instruction, LOGICAL_PX_PER_MM, Library,
-    PickRequest, S52Settings, VectorRequest, build_draw_list, pick, portray, view_scale,
+    PickRequest, S52Settings, VectorRequest, build_draw_list, paint, pick, portray, view_scale,
 };
 use dhruva_s57::{CellSource, Feature, Geometry, PreparedCell, Prim, S57Cell};
 use std::collections::BTreeMap;
+use tiny_skia::Pixmap;
 
 const HOME: LatLon = LatLon {
     lat: 40.07,
@@ -536,5 +537,73 @@ fn the_water_round_a_danger_is_found_across_180_degrees() {
         got.iter()
             .any(|(i, _)| matches!(i, Instruction::Symbol { name, .. } if name == "ISODGR01")),
         "{got:?}"
+    );
+}
+
+// ---- What is still a gap reads as "no data" ----
+
+fn painted_middle(list: &DrawList, mode: ColourMode) -> [u8; 4] {
+    let mut p = Pixmap::new(256, 256).unwrap();
+    paint(list, lib(), mode, LOGICAL_PX_PER_MM, &mut p);
+    let c = p.pixel(128, 128).unwrap().demultiply();
+    [c.red(), c.green(), c.blue(), c.alpha()]
+}
+
+#[test]
+fn a_gap_in_a_cm93_cell_paints_as_no_data() {
+    let t = home_tile();
+    let gap = |source| {
+        cell(
+            source,
+            vec![ring(t, &COVER)],
+            vec![depare_round(t, &HOLE, "100")],
+        )
+    };
+    let fine = gap(CellSource::Cm93);
+    // A coarser cell with water everywhere, the gap too.
+    let coarse = cell(
+        CellSource::Cm93,
+        vec![ring(t, &COVER)],
+        vec![area(
+            "DEPARE",
+            vec![ring(t, &COVER)],
+            &[("DRVAL1", "100"), ("DRVAL2", "200")],
+        )],
+    );
+    for cells in [vec![&fine], vec![&coarse, &fine]] {
+        let l = list_at(
+            &cells,
+            t,
+            LOGICAL_PX_PER_MM,
+            settings(DisplayCategory::Standard),
+        );
+        assert!(
+            matches!(&l.items[0], DrawItem::Triangles { colour: c, alpha: 255, .. }
+                if *c == colour("NODTA")),
+            "the underlay is not first"
+        );
+        for mode in [ColourMode::Day, ColourMode::Dusk, ColourMode::Night] {
+            let got = painted_middle(&l, mode);
+            assert_eq!(got, lib().colour("NODTA", mode), "{mode:?}");
+            assert_ne!(got, lib().colour("DEPDW", mode), "{mode:?}");
+        }
+    }
+    let l = list(&gap(CellSource::S57), DisplayCategory::Standard);
+    assert_eq!(painted_middle(&l, ColourMode::Day)[3], 0, "an ENC gap");
+}
+
+#[test]
+fn a_cm93_cell_with_no_coverage_has_no_underlay() {
+    let t = home_tile();
+    let c = cell(
+        CellSource::Cm93,
+        Vec::new(),
+        vec![depare_round(t, &HOLE, "5")],
+    );
+    let l = list(&c, DisplayCategory::Standard);
+    assert!(
+        !l.items
+            .iter()
+            .any(|i| matches!(i, DrawItem::Triangles { colour: c, .. } if *c == colour("NODTA")))
     );
 }
