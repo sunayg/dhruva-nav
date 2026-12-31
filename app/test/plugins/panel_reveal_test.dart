@@ -280,4 +280,198 @@ void main() {
     await change(tester, page(4));
     inView(tester, 'Row 3');
   });
+
+  eachVariant('a page opens on the fields of its picked row', (
+    tester,
+    v,
+  ) async {
+    UiNodeDto page(String? picked) => _node(
+      'root',
+      UiKindDto.column,
+      children: [
+        _node('back', UiKindDto.button, label: 'Wind', hints: {'nav': 'back'}),
+        UiNodeDto(
+          id: 'winds',
+          kind: UiKindDto.rows,
+          children: const [],
+          facts: const [],
+          columns: const [],
+          rows: const [],
+          options: const [],
+          cells: const [],
+          hints: const [],
+          pickedRow: picked,
+          pickRows: [
+            for (var i = 0; i < 7; i++)
+              UiRowDto(
+                id: 'r$i',
+                title: 'Row $i',
+                detail: const [],
+                level: PluginLevelDto.info,
+              ),
+          ],
+        ),
+        _node('speed', UiKindDto.number, label: 'Speed'),
+        _node('from', UiKindDto.number, label: 'Direction'),
+        for (var i = 0; i < 8; i++)
+          _node('b$i', UiKindDto.button, label: 'More $i'),
+      ],
+    );
+    api.panels[(_id, 'list')] = _page();
+    await pumpPage(tester, v, view());
+    await change(tester, page('r6'));
+    expect(find.text('Speed').hitTestable(), findsOneWidget);
+    expect(find.text('Direction').hitTestable(), findsOneWidget);
+    await change(tester, _page());
+    expect(offset(tester), 0);
+    await change(tester, page(null));
+    expect(offset(tester), 0);
+  });
+
+  /// A main button, and under [lines] what the last job said.
+  UiNodeDto foot(int lines, {int above = 4}) => _node(
+    'root',
+    UiKindDto.column,
+    children: [
+      for (var i = 0; i < above; i++)
+        _node('a$i', UiKindDto.button, label: 'Choice $i'),
+      _node(
+        'foot',
+        UiKindDto.column,
+        hints: const {'pin': 'bottom'},
+        children: [
+          for (var i = 0; i < lines; i++)
+            _node('said$i', UiKindDto.button, label: 'Said $i'),
+          _node('go', UiKindDto.button, label: 'Go'),
+        ],
+      ),
+    ],
+  );
+
+  eachVariant('a pinned item that outgrows its place stays in view', (
+    tester,
+    v,
+  ) async {
+    api.panels[(_id, 'list')] = foot(0);
+    await pumpPage(tester, v, view());
+    await change(tester, foot(5));
+    expect(find.text('Go').hitTestable(), findsOneWidget);
+    expect(find.text('Said 4').hitTestable(), findsOneWidget);
+    // The person looks at something else: a further line leaves that be.
+    await tester.drag(find.byType(ListView).first, const Offset(0, 3000));
+    await tester.pumpAndSettle();
+    await change(tester, foot(6));
+    expect(offset(tester), 0);
+  });
+
+  testWidgets('one too large from the start leaves the page at its top', (
+    tester,
+  ) async {
+    const v = Variant(UiDensity.comfortable, false, ColourModeDto.day);
+    api.panels[(_id, 'list')] = foot(5);
+    await pumpPage(tester, v, view());
+    await tester.pumpAndSettle();
+    expect(offset(tester), 0);
+  });
+
+  group('a button that closes the panel once its job is on its way', () {
+    const v = Variant(UiDensity.comfortable, false, ColourModeDto.day);
+    late int closed;
+    setUp(() => closed = 0);
+
+    PluginJobDto job(
+      int id, {
+      double? fraction,
+      PluginJobState state = PluginJobState.running,
+      String plugin = _id,
+    }) => PluginJobDto(
+      plugin: plugin,
+      job: id,
+      state: state,
+      fraction: fraction,
+      text: '',
+      showed: false,
+    );
+
+    Future<void> open(WidgetTester tester, {bool hint = true}) async {
+      api.panels[(_id, 'list')] = _node(
+        'root',
+        UiKindDto.column,
+        children: [
+          _node(
+            'get',
+            UiKindDto.button,
+            label: 'Get',
+            hints: {if (hint) 'closes': 'job'},
+          ),
+          _node('other', UiKindDto.button, label: 'Other'),
+        ],
+      );
+      await pumpPage(
+        tester,
+        v,
+        Scaffold(
+          body: PluginPanelView(
+            api: api,
+            plugin: _id,
+            pluginName: 'Harbours',
+            panel: 'list',
+            onClose: () => closed++,
+          ),
+        ),
+      );
+    }
+
+    Future<void> jobs(WidgetTester tester, List<PluginJobDto> now) async {
+      api.emitPluginJobs(now);
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('closes at the first known part, once', (tester) async {
+      await open(tester);
+      await jobs(tester, [job(1, fraction: 0.5)]);
+      await tester.tap(find.text('Get'));
+      await tester.pumpAndSettle();
+      await jobs(tester, [
+        job(1, fraction: 0.6),
+        job(2),
+        job(3, fraction: 0.1, plugin: 'org.example.other'),
+      ]);
+      expect(closed, 0, reason: 'no part of its own job yet');
+      await jobs(tester, [job(2, fraction: 0.1)]);
+      expect(closed, 1);
+      await jobs(tester, [job(2, fraction: 0.2)]);
+      expect(closed, 1);
+    });
+
+    testWidgets('stays when the job ends before that', (tester) async {
+      await open(tester);
+      await tester.tap(find.text('Get'));
+      await tester.pumpAndSettle();
+      await jobs(tester, [job(2)]);
+      await jobs(tester, [job(2, state: PluginJobState.done)]);
+      await jobs(tester, [job(3, fraction: 0.1)]);
+      expect(closed, 0);
+    });
+
+    testWidgets('stays when the person went on to something else', (
+      tester,
+    ) async {
+      await open(tester);
+      await tester.tap(find.text('Get'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Other'));
+      await tester.pumpAndSettle();
+      await jobs(tester, [job(2, fraction: 0.1)]);
+      expect(closed, 0);
+    });
+
+    testWidgets('stays without the hint', (tester) async {
+      await open(tester, hint: false);
+      await tester.tap(find.text('Get'));
+      await tester.pumpAndSettle();
+      await jobs(tester, [job(2, fraction: 0.1)]);
+      expect(closed, 0);
+    });
+  });
 }

@@ -21,6 +21,7 @@ import '../theme.dart';
 import '../widgets/dhruva_sheet.dart';
 import '../widgets/icon_title.dart';
 import '../widgets/side_strips.dart' show MoreBelowFade;
+import 'job_chips.dart' show jobEnded;
 import 'off_frame.dart';
 import 'panel_rows.dart';
 import 'panel_units.dart';
@@ -175,6 +176,13 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   String? _pinId;
   double? _pinHeight;
 
+  /// The room the list and the pinned item share.
+  double _room = 0;
+
+  /// The pinned item was in view, and the person has not looked elsewhere:
+  /// when it grows out of its place it is followed into the list.
+  bool _pinInView = false;
+
   /// Why there is no panel: the engine stopped the plugin.
   PluginStoppedDto? _stopped;
 
@@ -230,10 +238,42 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     if (e.kind != EngineEventKind.plugins || !mounted) return;
     final p = e.plugin;
     if (p == null) return;
+    if (p.kind == PluginEventKind.jobsChanged) {
+      _closeForJob();
+      return;
+    }
     if (p.plugin != widget.plugin) return;
     if ((p.kind == PluginEventKind.panelChanged && p.panel == widget.panel) ||
         p.kind == PluginEventKind.stateChanged) {
       setState(_read);
+    }
+  }
+
+  /// Jobs that were there when a button with the hint `closes` = `job` was
+  /// pressed: the first of another one's parts closes the panel. Null when
+  /// nothing waits for that.
+  Set<int>? _jobsBefore;
+
+  Iterable<PluginJobDto> _ownJobs() {
+    try {
+      return widget.api.pluginJobs().where((j) => j.plugin == widget.plugin);
+    } catch (e) {
+      debugPrint('Could not read the plugin jobs: $e');
+      return const [];
+    }
+  }
+
+  void _closeForJob() {
+    final before = _jobsBefore;
+    if (before == null) return;
+    for (final j in _ownJobs()) {
+      if (before.contains(j.job.toInt())) continue;
+      // Over before its first part: what it says stays in view.
+      final over = jobEnded(j);
+      if (!over && j.fraction == null) continue;
+      _jobsBefore = null;
+      if (!over) widget.onClose?.call();
+      return;
     }
   }
 
@@ -265,6 +305,9 @@ class _PluginPanelViewState extends State<PluginPanelView> {
     _items = t == null ? const [] : flattenPanel(t);
     if (_startNewPageAtTop()) {
       _acted = null;
+      _pinInView = false;
+      final fields = _fieldsOfPick();
+      if (fields.isNotEmpty) _reveal(fields.first, fields.last);
     } else {
       _revealNew(had);
     }
@@ -318,6 +361,20 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       _acted = null;
       _show(acted.node, acted.node);
     });
+  }
+
+  /// The fields right under a list with a picked row: they belong to that
+  /// row, so a page that opens on it shows them.
+  List<String> _fieldsOfPick() {
+    final nodes = [for (final i in _items) ?i.node];
+    final at = nodes.indexWhere(
+      (n) => n.kind == UiKindDto.rows && n.pickedRow != null,
+    );
+    if (at < 0) return const [];
+    return [
+      for (final n in nodes.skip(at + 1).takeWhile((n) => _isField(n.kind)))
+        n.id,
+    ];
   }
 
   /// Rows further down are not laid out yet: a page at a time until they are.
@@ -394,6 +451,13 @@ class _PluginPanelViewState extends State<PluginPanelView> {
 
   Future<void> _act(String node, UiActionDto a, {String? saves}) async {
     widget.onActed?.call();
+    final pressed = _items
+        .expand((i) => _withChildren(i.node))
+        .where((n) => n.id == node)
+        .firstOrNull;
+    _jobsBefore = pressed != null && hasHint(pressed, 'closes', 'job')
+        ? {for (final j in _ownJobs()) j.job.toInt()}
+        : null;
     _acted = (node: node, at: LiveValues.clock(), height: _heightOf(node));
     try {
       if (widget.viewArea case final view?) {
@@ -420,6 +484,14 @@ class _PluginPanelViewState extends State<PluginPanelView> {
         _read();
         if (_stopped == null) _error = e.message;
       });
+    }
+  }
+
+  Iterable<UiNodeDto> _withChildren(UiNodeDto? n) sync* {
+    if (n == null) return;
+    yield n;
+    for (final c in n.children) {
+      yield* _withChildren(c);
     }
   }
 
@@ -744,12 +816,17 @@ class _PluginPanelViewState extends State<PluginPanelView> {
       }
       final w = buildPanelNode(n, ctx, off: item.off);
       return item == pin
-          ? _Measured(onHeight: _pinMeasured, child: w)
+          ? _LaidOut(
+              id: n.id,
+              rows: _laidOut,
+              child: _Measured(onHeight: _pinMeasured, child: w),
+            )
           : _LaidOut(id: n.id, rows: _laidOut, child: w);
     }
 
     return LayoutBuilder(
       builder: (context, box) {
+        _room = box.maxHeight;
         final pinned =
             pin != null &&
             (_pinHeight == null || _pinHeight! <= box.maxHeight / 2);
@@ -764,6 +841,7 @@ class _PluginPanelViewState extends State<PluginPanelView> {
           children: [
             Expanded(
               child: _GoesOn(
+                onDragged: () => _pinInView = false,
                 child: ListView.builder(
                   controller: _scroll,
                   padding: padding,
@@ -792,7 +870,14 @@ class _PluginPanelViewState extends State<PluginPanelView> {
   void _pinMeasured(double height) {
     if (height == _pinHeight) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && height != _pinHeight) setState(() => _pinHeight = height);
+      if (!mounted || height == _pinHeight) return;
+      setState(() => _pinHeight = height);
+      final id = _pinId;
+      if (height <= _room / 2) {
+        _pinInView = true;
+      } else if (_pinInView && id != null) {
+        _reveal(id, id);
+      }
     });
   }
 }
@@ -800,8 +885,10 @@ class _PluginPanelViewState extends State<PluginPanelView> {
 /// A soft edge and a thin line under a list while it goes on below, so that a
 /// row cut there is not taken for the last one.
 class _GoesOn extends StatefulWidget {
-  const _GoesOn({required this.child});
+  const _GoesOn({required this.onDragged, required this.child});
 
+  /// A finger or the wheel moved the list.
+  final VoidCallback onDragged;
   final Widget child;
 
   @override
@@ -833,7 +920,14 @@ class _GoesOnState extends State<_GoesOn> {
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: (n) => _see(n.metrics, n.depth),
       child: NotificationListener<ScrollNotification>(
-        onNotification: (n) => _see(n.metrics, n.depth),
+        onNotification: (n) {
+          if (n is UserScrollNotification &&
+              n.depth == 0 &&
+              n.direction != ScrollDirection.idle) {
+            widget.onDragged();
+          }
+          return _see(n.metrics, n.depth);
+        },
         child: Stack(
           fit: StackFit.expand,
           children: [
