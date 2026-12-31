@@ -103,7 +103,10 @@ fn coarse(file: &CellFile, index: &Index, cache: &mut Cache, dict: &Dictionary) 
         }
         for finer in [Level::E, Level::F, Level::G] {
             if finer > file.level {
-                pair(&mut out, f, &points, file.level, finer, index, cache, dict);
+                let date = &cell.cell.issue_date;
+                pair(
+                    &mut out, f, &points, file.level, date, finer, index, cache, dict,
+                );
             }
         }
     }
@@ -124,6 +127,7 @@ fn pair(
     danger: &Feature,
     points: &[LatLon],
     from: Level,
+    from_date: &str,
     to: Level,
     index: &Index,
     cache: &mut Cache,
@@ -132,6 +136,8 @@ fn pair(
     let mut n: Vec<Class> = Vec::new();
     // The shallowest DRVAL1 of the deep water found, for the examples.
     let mut deep_m = f64::INFINITY;
+    // The latest edition date of the finer cells.
+    let mut to_date = String::new();
     for &p in points {
         let key = (to, cell_index(p.lat, p.lon, to));
         if !index.contains_key(&key) {
@@ -150,6 +156,11 @@ fn pair(
             .collect();
         if holding.is_empty() {
             continue;
+        }
+        for c in &holding {
+            if c.cell.issue_date > to_date {
+                to_date.clone_from(&c.cell.issue_date);
+            }
         }
         let (class, depth) = classify(&holding, p);
         if class == Class::Deep {
@@ -185,12 +196,28 @@ fn pair(
         return;
     };
     out.add(format!("{levels} {verdict} (VALSOU <= {SAFETY_M} m)"));
+    out.add(format!(
+        "dates (VALSOU <= {SAFETY_M} m): {verdict}: {}",
+        compare(from_date, &to_date)
+    ));
     if verdict == "DEEPER WATER, no danger" && out.examples.len() < EXAMPLES {
         let p = points[points.len() / 2];
         out.examples.push(format!(
-            "{:.5} {:.5} {levels} VALSOU {valsou} finer DRVAL1 {deep_m}",
+            "{:.5} {:.5} {levels} VALSOU {valsou} finer DRVAL1 {deep_m} dates {from_date} -> {to_date}",
             p.lat, p.lon
         ));
+    }
+}
+
+/// How the finer cell's edition date compares with the coarser one's, both
+/// `YYYYMMDD`, empty when not given.
+fn compare(coarse: &str, fine: &str) -> &'static str {
+    let year = |d: &str| d.get(..4).and_then(|y| y.parse::<i32>().ok());
+    match (year(coarse), year(fine)) {
+        (Some(c), Some(f)) if f - c >= 2 => "finer chart 2 years or more newer",
+        (Some(c), Some(f)) if c - f >= 2 => "finer chart 2 years or more OLDER",
+        (Some(_), Some(_)) => "about the same date",
+        _ => "date missing",
     }
 }
 
