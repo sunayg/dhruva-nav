@@ -13,7 +13,7 @@ import '../theme.dart';
 enum PanelHeight { low, half, full }
 
 /// A drag let go faster than this goes on to the next height.
-const _flingVelocity = 300.0;
+const panelFlingVelocity = 300.0;
 
 /// The panel's share of the width when it is beside the chart, and the most
 /// it takes so that some chart is always left.
@@ -93,13 +93,13 @@ class ChartPanelSize {
   /// Where a drag let go at [height] ends up. [velocity] is in px/s, more
   /// than zero when the panel is growing.
   PanelHeight snap(double height, double velocity) {
-    if (velocity > _flingVelocity) {
+    if (velocity > panelFlingVelocity) {
       return PanelHeight.values.firstWhere(
         (h) => heightOf(h) > height,
         orElse: () => PanelHeight.full,
       );
     }
-    if (velocity < -_flingVelocity) {
+    if (velocity < -panelFlingVelocity) {
       return PanelHeight.values.reversed.firstWhere(
         (h) => heightOf(h) < height,
         orElse: () => PanelHeight.low,
