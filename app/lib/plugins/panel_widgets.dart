@@ -879,18 +879,19 @@ class _ChoiceNode extends StatelessWidget {
         : null;
     void pick(int i) =>
         ctx.act(node.id, UiActionDto(kind: UiActionKind.setChoice, index: i));
-    final label = Text(
-      node.label ?? '',
-      style: sizes.rowDetail(theme.textTheme),
-    );
+    // A plugin may leave the words out: no line and no gap then.
+    final words = node.label ?? '';
+    final label = Text(words, style: sizes.rowDetail(theme.textTheme));
+    final labelled = [
+      if (words.isNotEmpty) ...[label, SizedBox(height: sizes.gapSmall)],
+    ];
     if (hasHint(node, 'look', 'chips')) {
       return panelPad(
         context,
         Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            label,
-            SizedBox(height: sizes.gapSmall),
+            ...labelled,
             PanelChips(
               id: node.id,
               options: node.options,
@@ -909,8 +910,7 @@ class _ChoiceNode extends StatelessWidget {
             return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                label,
-                SizedBox(height: sizes.gapSmall),
+                ...labelled,
                 PanelSegments(
                   id: node.id,
                   options: node.options,
@@ -922,7 +922,7 @@ class _ChoiceNode extends StatelessWidget {
           }
           return Row(
             children: [
-              Expanded(child: label),
+              Expanded(child: words.isEmpty ? const SizedBox() : label),
               SizedBox(width: sizes.gap),
               // The value sits at the row's end, in up to half of it.
               Expanded(

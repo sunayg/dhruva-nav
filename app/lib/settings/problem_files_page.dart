@@ -33,16 +33,15 @@ const _groups = <ChartProblemDto, (String, String)>{
   ),
   ChartProblemDto.unreadable: (
     'Can’t be read',
-    'Damaged or cut short, so they are left out. Copy or download them again.',
+    'Not shown: damaged. Copy or download them again.',
   ),
   ChartProblemDto.unsupported: (
     'Not supported',
-    'Dhruva can’t read this kind of chart, so they are left out.',
+    'Not shown: Dhruva can’t read this kind.',
   ),
   ChartProblemDto.cancelled: (
     'Withdrawn',
-    'The chart maker has cancelled these charts, so they are left out. Get '
-        'the new ones.',
+    'Not shown: cancelled by the maker. Get the new ones.',
   ),
   ChartProblemDto.updateIgnored: (
     'Update not used',
@@ -56,7 +55,7 @@ const _groups = <ChartProblemDto, (String, String)>{
     'No access',
     'Dhruva is not allowed to read these.',
   ),
-  ChartProblemDto.other: ('Something else', 'Look under Details.'),
+  ChartProblemDto.other: ('Other problems', 'See Details.'),
 };
 
 /// The charts that failed, in plain words and by what to do, with Try

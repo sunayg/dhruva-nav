@@ -11,15 +11,15 @@ import '../theme.dart';
 
 /// A permission in plain words, for the install screen and a plugin's page.
 String permissionWords(PermissionDto p) => switch (p) {
-  PermissionDto.position => 'Know where your boat is',
-  PermissionDto.routesRead => 'Read your routes',
+  PermissionDto.position => 'See your position',
+  PermissionDto.routesRead => 'Read your routes, marks and tracks',
   PermissionDto.notices => 'Show notices',
   PermissionDto.propose =>
-    'Suggest routes, marks and tracks (you approve them)',
+    'Suggest routes, marks and tracks. You approve each one.',
   PermissionDto.files => 'Open files you pick',
   PermissionDto.network => 'Use the internet',
-  PermissionDto.fieldsRead => "Read other plugins' data, like wind",
-  PermissionDto.chartQuery => 'Check your chart for land and shallow water',
+  PermissionDto.fieldsRead => "Read other plugins' data",
+  PermissionDto.chartQuery => 'Check your charts',
 };
 
 /// Bytes as a number of real megabytes (1 MB = 1,000,000 bytes), to the

@@ -188,8 +188,8 @@ class _DepthBoxesState extends State<DepthBoxes> {
           Depth.safety,
           'Safety',
           shore.mediumShallow,
-          'Your draught plus a margin. The bold line. The line follows the '
-              'next depth line on your chart, so it can sit a little deeper.',
+          "Your draught plus a margin. The bold line sits at the chart's "
+              'next deeper depth line.',
         ),
         _row(
           Depth.shallow,

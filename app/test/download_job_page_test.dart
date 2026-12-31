@@ -414,8 +414,7 @@ void main() {
             PauseWhyDto.noInternet: 'Connection lost',
             PauseWhyDto.noAnswer: 'The server stopped responding. Tap Resume.',
             PauseWhyDto.metered: 'Waiting for Wi-Fi',
-            PauseWhyDto.changed:
-                'This pack changed on the server. Starting again.',
+            PauseWhyDto.changed: 'Newer charts found. Starting again.',
             PauseWhyDto.restarted: 'Paused after restart',
             PauseWhyDto.timedOut:
                 'Paused by Android after 6 hours. Tap Resume.',
@@ -582,7 +581,7 @@ void main() {
             job('r', JobPhaseDto.queued, done: 100, waitingForScan: true),
           ];
           await open(tester);
-          expect(line(tester), 'Waiting for the chart scan');
+          expect(line(tester), 'Waiting for charts to load');
           expect(find.byKey(const Key('cancelr')), findsOneWidget);
           api.emitDownload(
             job(
@@ -702,7 +701,7 @@ void main() {
           await settleDialog(tester);
           await tester.tap(find.byKey(const Key('discardConfirmButton')));
           await settleDialog(tester);
-          expect(find.text('This download is gone.'), findsOneWidget);
+          expect(find.text('This download was removed.'), findsOneWidget);
           expect(checks(), isEmpty);
         });
       }
@@ -885,7 +884,7 @@ void main() {
       ],
     );
     await pump(tester);
-    expect(find.text('The box is a rough guide.'), findsOneWidget);
+    expect(find.text('The box is approximate.'), findsOneWidget);
   });
 
   testWidgets('still_map_shows_a_box_across_180', (tester) async {

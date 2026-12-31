@@ -136,10 +136,6 @@ Future<bool> settingsConfirm(
   return ok ?? false;
 }
 
-/// The text of a bridge error.
-String settingsSay(Object e, String message, String kind) =>
-    message.isEmpty ? 'Engine error: $kind' : message;
-
 /// A row of a Settings list: the title, an optional grey line under it and
 /// an arrow. Tapping it opens a page.
 class SettingsRow extends StatelessWidget {

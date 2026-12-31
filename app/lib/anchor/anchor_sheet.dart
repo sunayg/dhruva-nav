@@ -11,9 +11,10 @@ import '../widgets/page_strips.dart';
 import 'alarm_service.dart' show alarmLimitation;
 import 'anchor_watch.dart';
 
-const boatGpsQuestion =
-    'Is this device fixed on the boat? The anchor alarm only uses a device '
-    'that stays aboard.';
+const boatGpsQuestion = 'Is this device fixed on the boat?';
+
+/// Under the question.
+const boatGpsNeeds = 'The anchor alarm needs a device that stays aboard.';
 
 /// Where the anchor watch would be, on a phone or tablet (#86).
 const anchorNotHereText =
@@ -21,8 +22,8 @@ const anchorNotHereText =
     "the boat, not on a phone's or tablet's own GPS.";
 
 const carriedDeviceText =
-    "The anchor alarm can't be set from a carried device: it would sound "
-    'when the device moves, not the boat. Use a device that stays aboard.';
+    'No anchor alarm on a carried device: it moves without the boat. Use one '
+    'that stays aboard.';
 
 /// The anchor page: drop anchor with a radius, then watch the distance.
 /// A full page (not a bottom sheet) so the SIMULATOR banner and the big
@@ -180,8 +181,8 @@ class _AnchorSheetState extends State<AnchorSheet> {
       barrierDismissible: false,
       builder: (dialog) => AlertDialog(
         scrollable: true,
-        title: const Text('Boat GPS'),
-        content: const Text(boatGpsQuestion),
+        title: const Text(boatGpsQuestion),
+        content: const Text(boatGpsNeeds),
         actions: [
           TextButton(
             key: const Key('boatGpsNo'),
@@ -189,7 +190,7 @@ class _AnchorSheetState extends State<AnchorSheet> {
               minimumSize: DhruvaSizes.of(dialog).dialogButton,
             ),
             onPressed: () => Navigator.of(dialog).pop(false),
-            child: const Text('No, it is carried'),
+            child: const Text('Carried'),
           ),
           TextButton(
             key: const Key('boatGpsYes'),
@@ -197,7 +198,7 @@ class _AnchorSheetState extends State<AnchorSheet> {
               minimumSize: DhruvaSizes.of(dialog).dialogButton,
             ),
             onPressed: () => Navigator.of(dialog).pop(true),
-            child: const Text('Yes, fixed aboard'),
+            child: const Text('Fixed'),
           ),
         ],
       ),

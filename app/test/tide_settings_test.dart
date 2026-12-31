@@ -154,7 +154,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
-  /// Press "+ Add tide files", then the choice ("tideChooseFiles" or
+  /// Press "Add files", then the choice ("tideChooseFiles" or
   /// "tideTypePath").
   Future<void> addVia(WidgetTester tester, String how) async {
     await tapKey(tester, 'tideAddFiles');
@@ -247,7 +247,7 @@ void main() {
       ];
       await pumpScreen(tester);
       expect(
-        find.text('No tide data: every set is off and no files are added'),
+        find.text('No tide data. Turn one on or add a file.'),
         findsOneWidget,
       );
     });
@@ -291,7 +291,9 @@ void main() {
       expect(find.byKey(const Key('tidePathField')), findsNothing);
       await addVia(tester, 'tideChooseFiles');
       expect(find.byKey(const Key('tidePathField')), findsOneWidget);
-      expect(find.textContaining("picker isn't available"), findsOneWidget);
+      expect(find.widgetWithText(TextButton, 'Add'), findsOneWidget);
+      expect(find.widgetWithText(OutlinedButton, 'Add files'), findsOneWidget);
+      expect(find.text('No file picker here. Type the path.'), findsOneWidget);
       expect(api.addedTideFiles, isEmpty);
       await tester.enterText(
         find.byKey(const Key('tidePathField')),
@@ -315,7 +317,7 @@ void main() {
       await tester.tap(find.byKey(const Key('tideTypePath')));
       await tester.pumpAndSettle();
       expect(platform.calls, isEmpty, reason: 'no picker');
-      expect(find.textContaining("picker isn't available"), findsNothing);
+      expect(find.textContaining('picker here'), findsNothing);
       await tester.enterText(
         find.byKey(const Key('tidePathField')),
         '/home/me/a.tcd',

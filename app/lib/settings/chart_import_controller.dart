@@ -551,10 +551,7 @@ class ChartImportController extends ChangeNotifier {
     if (_state != ChartImportState.stopped || id == null) return;
     if (source == null) {
       // Never silent: say why nothing happens.
-      _stoppedAgain(
-        'Dhruva lost track of where these charts came from. '
-        'Remove this import and import the charts again.',
-      );
+      _stoppedAgain("Can't resume this import. Remove it and start again.");
       return;
     }
     final mine = ++_generation;

@@ -139,7 +139,7 @@ void main() {
       await open(tester, v, units: const PanelUnits(height: HeightUnit.feet));
       expect(find.text('Harbours'), findsWidgets);
       expect(
-        find.textContaining('Made up, 9.8 ft', findRichText: true),
+        find.textContaining('Made up 9.8 ft', findRichText: true),
         findsOneWidget,
       );
       final first = find.byKey(const Key('pickRow_north'));
@@ -163,6 +163,66 @@ void main() {
       await close(tester);
     },
   );
+
+  for (final look in ['list', 'big']) {
+    eachVariant('a row with no title draws only its detail, $look', (
+      tester,
+      v,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final detail = [cell(UiCellKind.text, text: 'Wind forecast')];
+      final rows = [
+        row('a', '', detail: detail),
+        row('b', '', detail: [cell(UiCellKind.text, text: 'Thu 07:01')]),
+      ];
+      final node = rowsNode(rows, picked: 'b');
+      api.panels[(_id, 'list')] = look == 'list'
+          ? node
+          : UiNodeDto(
+              id: node.id,
+              kind: node.kind,
+              children: const [],
+              facts: const [],
+              columns: const [],
+              rows: const [],
+              options: const [],
+              cells: const [],
+              hints: const [UiHintDto(name: 'look', value: 'big')],
+              pickRows: rows,
+              pickedRow: 'b',
+            );
+      await open(tester, v);
+      expect(find.text(''), findsNothing);
+      final first = find.byKey(const Key('pickRow_a'));
+      final words = find.text('Wind forecast', findRichText: true);
+      expect(tester.getSize(first).height, greaterThanOrEqualTo(v.floor));
+      expect(tester.getSize(first).width, greaterThanOrEqualTo(v.floor));
+      expect(
+        tester.getCenter(words).dy,
+        moreOrLessEquals(tester.getCenter(first).dy, epsilon: 0.5),
+      );
+      final picked = find.byKey(const Key('pickRow_b'));
+      expect(
+        tester.getCenter(find.text('Thu 07:01', findRichText: true)).dy,
+        moreOrLessEquals(tester.getCenter(picked).dy, epsilon: 0.5),
+      );
+      // The picked one keeps its tick.
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('pickRow_b')),
+          matching: find.byIcon(Icons.check),
+        ),
+        findsOneWidget,
+      );
+      expect(find.semantics.byLabel(RegExp('Wind forecast')), findsOne);
+      await tester.tap(first);
+      await tester.pump();
+      expect(api.uiActions.single.action.text, 'a');
+      expect(tester.takeException(), isNull);
+      semantics.dispose();
+      await close(tester);
+    });
+  }
 
   eachVariant('field-here is at the boat, else mid-chart, and says which', (
     tester,

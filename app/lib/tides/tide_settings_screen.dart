@@ -177,7 +177,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
             _notice(
               theme,
               sizes,
-              'No tide data: every set is off and no files are added',
+              'No tide data. Turn one on or add a file.',
               const Key('tideNoData'),
             ),
           for (final s in _sources) _row(theme, sizes, s, users),
@@ -187,7 +187,7 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
             child: OutlinedButton(
               key: const Key('tideAddFiles'),
               onPressed: _busy ? null : _addFiles,
-              child: const Text('+ Add tide files'),
+              child: const Text('Add files'),
             ),
           ),
           if (_error != null)
@@ -469,8 +469,7 @@ class _TypePathDialogState extends State<_TypePathDialog> {
         children: [
           if (widget.pickerMissing) ...[
             Text(
-              "The file picker isn't available here. Type the file path "
-              'instead.',
+              'No file picker here. Type the path.',
               style: theme.textTheme.bodyLarge,
             ),
             SizedBox(height: sizes.gap),
@@ -499,7 +498,7 @@ class _TypePathDialogState extends State<_TypePathDialog> {
           key: const Key('tidePathAdd'),
           style: TextButton.styleFrom(minimumSize: button),
           onPressed: _done,
-          child: const Text('Add this file'),
+          child: const Text('Add'),
         ),
       ],
     );

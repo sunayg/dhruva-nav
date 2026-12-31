@@ -2696,6 +2696,10 @@ class FakeEngineApi extends EngineApi {
   @override
   UiNodeDto? pluginPanel(String id, String panel) => panels[(id, panel)];
 
+  /// Thrown by the next presses of a plugin's controls ([pluginUi] and
+  /// [pluginPressChartButton]).
+  BridgeError? pluginPressError;
+
   @override
   Future<void> pluginUi(
     String id,
@@ -2703,6 +2707,7 @@ class FakeEngineApi extends EngineApi {
     String node,
     UiActionDto a,
   ) async {
+    if (pluginPressError case final e?) throw e;
     final p = _plugin(id);
     if (p.state != PluginStateDto.running) {
       throw _plugErr(BridgeErrorKind.invalidInput, 'plugin is not running');
@@ -2981,6 +2986,7 @@ class FakeEngineApi extends EngineApi {
 
   @override
   Future<void> pluginPressChartButton(String plugin, String id) async {
+    if (pluginPressError case final e?) throw e;
     pressedChartButtons.add((plugin, id));
   }
 

@@ -259,6 +259,20 @@ void main() {
     expect(chip('list'), findsNothing);
   });
 
+  eachVariant('a press refused with no words still says so', (tester, v) async {
+    api.chartButtonList = [
+      button('again', [text('Read again')]),
+    ];
+    api.pluginPressError = const BridgeError(
+      kind: BridgeErrorKind.store,
+      message: '',
+    );
+    await start(tester, v);
+    await tester.tap(chip('again'));
+    await settle(tester);
+    expect(find.text('Something went wrong. Try again.'), findsOneWidget);
+  });
+
   eachVariant('a button with no panel only tells the plugin', (
     tester,
     v,

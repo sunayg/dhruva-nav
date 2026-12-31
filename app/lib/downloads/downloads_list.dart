@@ -22,7 +22,7 @@ String pauseLine(PauseWhyDto? why) => switch (why) {
   PauseWhyDto.noInternet => 'Connection lost',
   PauseWhyDto.noAnswer => 'The server stopped responding. Tap Resume.',
   PauseWhyDto.metered => 'Waiting for Wi-Fi',
-  PauseWhyDto.changed => 'This pack changed on the server. Starting again.',
+  PauseWhyDto.changed => 'Newer charts found. Starting again.',
   PauseWhyDto.restarted => 'Paused after restart',
   PauseWhyDto.timedOut => 'Paused by Android after 6 hours. Tap Resume.',
   PauseWhyDto.noRoom => 'Not enough space',
@@ -63,7 +63,7 @@ String jobLine(
   switch (j.phase) {
     case JobPhaseDto.queued:
       // A job from an earlier run waits for the first chart scan.
-      if (j.waitingForScan) return 'Waiting for the chart scan';
+      if (j.waitingForScan) return 'Waiting for charts to load';
       final running = controller.jobs
           .where(
             (o) =>

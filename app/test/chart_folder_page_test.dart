@@ -296,13 +296,12 @@ void main() {
   for (final (source, words) in [
     (
       null,
-      '2 charts leave the chart. 48 MB is freed. '
-          'The files in this folder are deleted.',
+      'Removes 2 charts and frees 48 MB. The files in this folder are '
+          'deleted.',
     ),
     (
       'content://tree/maps',
-      '2 charts leave the chart. 48 MB is freed. '
-          'Your originals are not touched.',
+      'Removes 2 charts and frees 48 MB. Your originals stay.',
     ),
     ('download:noaa-enc/state-ri', 'Frees 48 MB. You can download it again.'),
   ]) {
@@ -330,7 +329,7 @@ void main() {
     await open(tester, path: '/usb/maps/', android: true);
     await tapKey(tester, 'removeSet');
     expect(
-      find.text('1 chart leaves the chart. The files stay where they are.'),
+      find.text('Removes 1 chart from Dhruva. The files stay where they are.'),
       findsOneWidget,
     );
     f.api.chartList = [];
