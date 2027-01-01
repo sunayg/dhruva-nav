@@ -12,24 +12,31 @@ until the tide or the wind changes then gets there sooner. Asked by Sunay,
   anchor", 15 m at first. Both are kept for each boat.
 - On the route, a mark where to anchor, and how long.
 - In the result, "At anchor" with the whole time, and for each wait: from
-  when to when, "under 15 m deep", and to check the bottom and no-anchoring
-  areas on the chart.
+  when to when, and to check the depth, the bottom and no-anchoring areas
+  on the chart.
 
 ## Rules
 - It anchors only where that arrives sooner than sailing on, and for 30
   minutes or more.
 - With the motor on too, whichever arrives sooner is used.
-- The place is at least the safe depth, no deeper than "Deepest to anchor",
-  and the distance off land set in Limits is kept all round it, with room
+- The place is at least the safe depth, in a depth area that begins
+  shallower than "Deepest to anchor", and the distance off land set in Limits is kept all round it, with room
   to swing (5 times the deepest depth).
 - Only where vector charts give depths. Never on the built-in world map or
   on unknown depth.
 - Never in wind or waves over the boat's limits, and never past the
   forecast's end.
 - Nowhere to anchor: the route is found as it is today.
+- Trying waits takes at most about twice the work of the first search. Then
+  the route found without them stands.
 - It is a plan only. It does not arm the anchor watch.
 
 ## What it cannot know
+How deep a depth area goes. The plugin system gives only where it begins, so
+an area of 10 to 20 m counts as 10 m and the place may be deeper than set
+(found in review, 2027-01-01). The result therefore names no depth and says
+to check it. Giving plugins the deeper end is an addition for later.
+
 The plugin system tells Routing if water is deep enough, not what the bottom
 is, where cables lie or where anchoring is forbidden. The result says to
 check that. Reading those from the charts needs an addition to the plugin
