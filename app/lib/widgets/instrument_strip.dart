@@ -426,9 +426,6 @@ class _Columns extends StatelessWidget {
         }
         final column = widthOf(n);
         final pos = position;
-        debugPrint(
-          "DBG ${box.maxWidth} $n $column ${pos?.width(measure, sizes)} $widest ${cells.length}",
-        );
         // With one column, that column is a row of its own too.
         final ownRow =
             pos != null && (n == 1 || pos.width(measure, sizes) > column);
