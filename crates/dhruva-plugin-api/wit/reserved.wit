@@ -47,6 +47,75 @@ interface time-guest {
     on-time-event: func(e: time-event);
 }
 
+/// What a plugin is told about forecasts (interface `forecasts` in
+/// `host.wit`). A new interface, so the stage 4 `event` variant does not
+/// change.
+@since(version = 0.1.0)
+interface forecast-events {
+    use forecasts.{want};
+
+    /// One offer as the plugin that asked sees it. It never learns who the
+    /// supplier is beyond its name, nor the job that gets the forecast.
+    @since(version = 0.1.0)
+    record offered {
+        /// Made by the engine: give it to `forecasts.get`.
+        id: string,
+        title: string,
+        about: string,
+        /// When the forecast ends, UTC milliseconds.
+        ends-ms: s64,
+        /// The size of the download, as the supplier expects it.
+        size-bytes: u64,
+        /// The supplier's name as the app shows it. Put there by the engine.
+        supplier: string,
+    }
+
+    /// The answer to one `ask`.
+    @since(version = 0.1.0)
+    record offers-info {
+        ask: u64,
+        /// The network is metered now (mobile data). Say so beside the size.
+        metered: bool,
+        /// At most 32: the suppliers by name, each one's own order kept.
+        /// Empty: nobody can supply this.
+        offers: list<offered>,
+    }
+
+    @since(version = 0.1.0)
+    variant forecast-event {
+        /// To a supplier: another plugin wants a forecast (the ask number
+        /// and what is wanted). Answer with `forecasts.answer` within 2
+        /// seconds.
+        asked(tuple<u64, want>),
+        /// To the asker: what can be had.
+        offers(offers-info),
+        /// To the asker: how far the job of its `get` is (0 to 1 if known)
+        /// and a line of text. Only the latest waits.
+        progress(tuple<option<f32>, string>),
+        /// To the asker: the job is done. The data is in the field store.
+        done,
+        /// To the asker: the job was cancelled.
+        stopped,
+        /// To the asker: the job failed. One plain line, to show, never to
+        /// match on.
+        failed(string),
+    }
+}
+
+/// What a plugin exports to be told of forecasts. The export is optional: a
+/// plugin that wants the `forecast-asked` event kind must have it (the host
+/// refuses to load it otherwise), and so must one that calls `forecasts.ask`
+/// (without it `ask` is `unavailable`). Calls are one at a time with the
+/// others, quick and with the same deadline as `on-event`.
+@since(version = 0.1.0)
+interface forecast-guest {
+    use forecast-events.{forecast-event};
+
+    /// Nothing is kept for a plugin that is not running. An ask that is
+    /// replaced or cancelled takes its waiting events with it.
+    on-forecast-event: func(e: forecast-event);
+}
+
 /// Draft kinds for stage 6 (activate a route, arm the anchor). They are
 /// always drafts: a person says yes before anything changes.
 @unstable(feature = stage6-drafts)

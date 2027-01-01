@@ -27,15 +27,17 @@ world plugin {
     import jobs;
     import fields;
     import chart-query;
+    import forecasts;
 
     export guest;
 }
 
-// A plugin that also exports `time-guest`: what a plugin built with the SDK
-// is (the SDK gives a default handler that does nothing). The host's own
-// world is `plugin` above: it finds `time-guest` by name when it loads the
-// component, so a plugin that does not export it still loads.
+// A plugin that also exports `time-guest` and `forecast-guest`: what a plugin
+// built with the SDK is (the SDK gives default handlers that do nothing). The
+// host's own world is `plugin` above: it finds both exports by name when it
+// loads the component, so a plugin that does not export them still loads.
 world plugin-timed {
     include plugin;
     export time-guest;
+    export forecast-guest;
 }

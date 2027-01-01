@@ -116,6 +116,11 @@ interface types {
         /// stage 5.
         chart-time,
         fields-changed,
+        /// A plugin that lists it can supply forecasts: it is sent
+        /// `forecast-event.asked` (interface `forecast-events`) when another
+        /// plugin asks for one. It must export `forecast-guest`, or the host
+        /// refuses to load it.
+        forecast-asked,
     }
 
     record draft-result {

@@ -3269,6 +3269,7 @@ impl Engine {
                 nav_pub: inner.nav_pub.clone(),
                 drafts: inner.drafts.clone(),
                 charts: Some(Arc::new(EngineCharts::new(Arc::downgrade(&inner)))),
+                metered: inner.downloads.metered_flag(),
             });
             let _ = inner.plugins.set(manager);
         }

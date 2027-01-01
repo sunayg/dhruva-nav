@@ -25,8 +25,8 @@ pub mod bindings {
 }
 
 use bindings::dhruva::plugin::{
-    chart_query, drafts, fields, files, jobs, layers, log, nav, net, notices, route_drafts, routes,
-    settings, storage, timed_layers, types as w, ui,
+    chart_query, drafts, fields, files, forecasts, jobs, layers, log, nav, net, notices,
+    route_drafts, routes, settings, storage, timed_layers, types as w, ui,
 };
 
 /// The API version told to a plugin in `init-context`.
@@ -619,6 +619,34 @@ impl jobs::Host for PluginState {
 
     fn is_cancelled(&mut self, job: u64) -> wasmtime::Result<bool> {
         Ok(self.shared.is_cancelled(job))
+    }
+}
+
+impl forecasts::Host for PluginState {
+    fn ask(&mut self, want: forecasts::Want) -> Hosted<u64> {
+        // The offers would have nowhere to go.
+        if !self.shared.has_forecast_guest() {
+            return Ok(Err(w::HostError::Unavailable(
+                "this plugin does not export forecast-guest".into(),
+            )));
+        }
+        self.ask_with(p::Request::ForecastAsk(want.into()), |r| match r {
+            p::Reply::ForecastAsked { ask } => Some(ask),
+            _ => None,
+        })
+    }
+
+    fn answer(&mut self, ask: u64, offers: Vec<forecasts::Offer>) -> Hosted<()> {
+        let offers = offers.into_iter().map(Into::into).collect();
+        self.ask_done(p::Request::ForecastAnswer { ask, offers })
+    }
+
+    fn get(&mut self, ask: u64, offer: String) -> Hosted<()> {
+        self.ask_done(p::Request::ForecastGet { ask, offer })
+    }
+
+    fn cancel(&mut self, ask: u64) -> Hosted<()> {
+        self.ask_done(p::Request::ForecastCancel { ask })
     }
 }
 

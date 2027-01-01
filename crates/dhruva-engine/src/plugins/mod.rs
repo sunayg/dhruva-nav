@@ -52,6 +52,7 @@ mod engine_api;
 pub mod field_render;
 pub mod fields;
 pub mod files;
+pub mod forecasts;
 pub(crate) mod install;
 pub mod jobs;
 mod launcher;
@@ -365,6 +366,9 @@ pub struct StartArgs {
     /// The device's charts for `chart-query`. `None`: the service answers
     /// "unavailable".
     pub charts: Option<Arc<dyn chart_query::ChartData>>,
+    /// The network is metered now (set by downloads, read for forecast
+    /// offers).
+    pub metered: Arc<AtomicBool>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -412,6 +416,7 @@ pub(crate) type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// State the API reads without waiting for the supervisor.
 pub(crate) struct Shared {
+    pub metered: Arc<AtomicBool>,
     pub inbox: supervisor::Inbox,
     pub states: Mutex<BTreeMap<String, PluginState>>,
     pub status: Mutex<PluginsStatus>,
