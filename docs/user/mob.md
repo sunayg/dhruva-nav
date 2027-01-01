@@ -23,6 +23,7 @@ When the ring is full:
 - The alarm sounds and the full-screen MOB screen opens over every page.
 - A route you were following is paused (you can resume it later).
 - Track recording starts, if it was not on already. **Clear** ends that track.
+- The chart goes back to now when you press MOB, if you had moved its time.
 
 The MOB uses this device's GPS. It does not need the Boat GPS setting, so
 a carried phone works too.

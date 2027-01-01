@@ -5834,6 +5834,13 @@ pub struct PanelPickDto {
     pub row: String,
 }
 
+/// The times a plugin's panel is about, UTC milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeSpanDto {
+    pub from_ms: i64,
+    pub to_ms: i64,
+}
+
 /// A place of a plugin's panel that can be dragged on the chart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginPlaceDto {
@@ -6888,6 +6895,31 @@ impl DhruvaEngine {
                 node: p.node,
                 row: p.row,
             })
+    }
+
+    /// The times a panel is about, by which the time bar runs while it is
+    /// open. In memory, so it is sync.
+    #[frb(sync)]
+    pub fn plugin_time_span(&self, plugin: String, panel: String) -> Option<TimeSpanDto> {
+        self.engine
+            .plugin_time_span(&plugin, &panel)
+            .map(|(from_ms, to_ms)| TimeSpanDto { from_ms, to_ms })
+    }
+
+    /// The chart time that a tap at `at` means: when the point of the
+    /// panel's timed layer near it, within `radius_px` at `zoom`, is shown.
+    /// The way between two points whose ranges follow on counts as the
+    /// nearer one's.
+    pub fn plugin_time_near(
+        &self,
+        plugin: String,
+        panel: String,
+        at: LatLonDto,
+        zoom: f64,
+        radius_px: f64,
+    ) -> Option<i64> {
+        self.engine
+            .plugin_time_near(&plugin, &panel, at.into(), zoom, radius_px)
     }
 
     /// The places of plugin panels that can be dragged on the chart: those

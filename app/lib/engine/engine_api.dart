@@ -836,6 +836,23 @@ abstract class EngineApi {
     double radiusPx,
   );
 
+  /// The times a panel is about (hints `time-from` and `time-to` on its
+  /// root): while it is open the time bar runs between them. Null for a
+  /// panel that says none, or a plugin that does not run.
+  TimeSpanDto? pluginTimeSpan(String plugin, String panel);
+
+  /// The chart time that a tap at [at] means: when the point of the panel's
+  /// timed layer (hint `time-at`) within [radiusPx] at [zoom] is shown. The
+  /// way between two points whose ranges follow on counts as the nearer
+  /// one's.
+  Future<int?> pluginTimeNear(
+    String plugin,
+    String panel,
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  );
+
   /// The places of plugin panels that can be dragged on the chart (hint
   /// `chart`): not greyed out, of a running plugin, with their layer drawn.
   Future<List<PluginPlaceDto>> pluginPlaces();
@@ -1864,6 +1881,25 @@ class BridgeEngineApi extends EngineApi {
     double zoom,
     double radiusPx,
   ) => _engine.pluginPickAt(at: at, zoom: zoom, radiusPx: radiusPx);
+
+  @override
+  TimeSpanDto? pluginTimeSpan(String plugin, String panel) =>
+      _engine.pluginTimeSpan(plugin: plugin, panel: panel);
+
+  @override
+  Future<int?> pluginTimeNear(
+    String plugin,
+    String panel,
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  ) => _engine.pluginTimeNear(
+    plugin: plugin,
+    panel: panel,
+    at: at,
+    zoom: zoom,
+    radiusPx: radiusPx,
+  );
 
   @override
   Future<List<PluginPlaceDto>> pluginPlaces() => _engine.pluginPlaces();
