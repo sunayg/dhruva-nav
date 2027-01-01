@@ -20,15 +20,16 @@ use std::time::{Duration, Instant};
 
 use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, ColourModeKind, Event, EventKind, FaultKind, FieldShow, FixData,
-    FollowState, FollowStatus, FrameError, FromHost, HostError, LatLon, Level, Limits,
-    MAX_FILE_PART_BYTES, MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION, Permission,
-    PluginId, Reply, ReqId, Request, SampleValues, StorageOp, StoredFile, TimeEvent, ToHost, Value,
-    floats_to_le, read_frame_no_fds_measured, write_frame,
+    FollowState, FollowStatus, ForecastEvent, FrameError, FromHost, HostError, LatLon, Level,
+    Limits, MAX_FILE_PART_BYTES, MAX_FRAME_BYTES, MAX_HOST_MSG_COST, Offers, PROTOCOL_VERSION,
+    Permission, PluginId, Reply, ReqId, Request, SampleValues, StorageOp, StoredFile, TimeEvent,
+    ToHost, Value, floats_to_le, read_frame_no_fds_measured, write_frame,
 };
 
 use sha2::{Digest as _, Sha256};
 
 use super::code::PackageCode;
+use super::forecasts::{Alive, Broker, Supplier};
 use super::launcher::{ExitReason, HostConn, HostLauncher};
 use super::net::{self, PoolLimits};
 use super::outbox::Outbox;
@@ -431,6 +432,7 @@ struct PQueue {
 enum Outgoing {
     Event(Event),
     Time(TimeEvent),
+    Forecast(ForecastEvent),
 }
 
 struct Plug {
@@ -794,6 +796,8 @@ struct Sup {
     next_job: u64,
     /// "Fields changed" for the app.
     fields_gate: Gate,
+    /// Forecasts asked of one plugin by another.
+    forecasts: Broker,
     next_generation: u64,
     foreground: bool,
     /// The master switch.
@@ -905,6 +909,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         nav_pub,
         drafts,
         charts,
+        metered,
     } = args;
     let time = hooks.time.unwrap_or_else(PluginTime::real);
     #[cfg(feature = "test-hooks")]
@@ -943,6 +948,7 @@ pub(crate) fn start(args: StartArgs) -> Arc<PluginManager> {
         .as_ref()
         .map(|s| Arc::new(PackageCode::new(data_dir.join("plugins"), s.clone())));
     let shared = Arc::new(Shared {
+        metered,
         inbox: Inbox::new(),
         states: Mutex::new(BTreeMap::new()),
         status: Mutex::new(status),
@@ -1162,6 +1168,7 @@ impl Sup {
             next_call: 1,
             next_job: 1,
             fields_gate: Gate::default(),
+            forecasts: Broker::default(),
             next_generation: 0,
             foreground: true,
             master: true,
@@ -1326,6 +1333,10 @@ impl Sup {
         if let Some(t) = self.shared.notices.next_due() {
             due(t);
         }
+        // The time suppliers have to answer a forecast ask.
+        if let Some(t) = self.forecasts.next_due() {
+            due(t);
+        }
         // A layer update held back by the one-second rule.
         if let Some(t) = self.shared.layers.next_due() {
             due(t);
@@ -1375,6 +1386,9 @@ impl Sup {
             self.emit(PluginEvent::LayerChanged { id, layer });
         }
         self.settle_drafts();
+        // Runs that ended first: one that stopped has answered, with none.
+        self.sync_forecasts();
+        self.forecasts.due(now);
         let ids: Vec<String> = self.plugs.keys().cloned().collect();
         for id in ids {
             self.pump(&id, now);
@@ -2756,6 +2770,8 @@ impl Sup {
                     };
                     let tell = self.shared.jobs.ended(&pid, job, ended, self.now());
                     self.jobs_changed(tell);
+                    let end = result.as_ref().map(|_| ()).map_err(String::as_str);
+                    self.forecasts.ended(&pid, job, end);
                 }
                 if let Err(text) = result {
                     eprintln!(
@@ -3136,35 +3152,42 @@ impl Sup {
             Cmd::Master(on) => self.set_master(on),
             Cmd::Sync => self.sync_plugins(),
             Cmd::Picked { req, result } => self.on_picked(req, result),
-            Cmd::CancelJob { plugin, job } => {
-                // A job that has not been sent yet is simply dropped: the
-                // host never heard of it.
-                if let Some(p) = self.plugs.get_mut(&plugin)
-                    && p.pending_job.as_ref().is_some_and(|j| j.job == job)
-                {
-                    p.pending_job = None;
-                    let tell = self.shared.jobs.dropped(&plugin, job, self.now());
-                    self.jobs_changed(tell);
-                    return;
-                }
-                // Straight to the host: the call that runs the job is still
-                // running, and the cancel must not wait for it.
-                if let Some(p) = self.plugs.get(&plugin)
-                    && p.state == PluginState::Running
-                {
-                    let kind = p.kind();
-                    let tell = self.shared.jobs.stopping(&plugin, job, self.now());
-                    self.jobs_changed(tell);
-                    self.send(
-                        kind,
-                        ToHost::Cancel {
-                            plugin: PluginId(plugin),
-                            job,
-                        },
-                    );
-                }
-            }
+            Cmd::CancelJob { plugin, job } => self.cancel_job(&plugin, job),
             Cmd::TestJob { plugin, job, name } => self.test_job(&plugin, job, name),
+        }
+    }
+
+    /// The person's Cancel of a job (its chip or its progress bar), or the
+    /// `forecasts.cancel` of the ask that started it.
+    fn cancel_job(&mut self, id: &str, job: u64) {
+        // A job that has not been sent yet is simply dropped: the host never
+        // heard of it.
+        if let Some(p) = self.plugs.get_mut(id)
+            && p.pending_job.as_ref().is_some_and(|j| j.job == job)
+        {
+            p.pending_job = None;
+            let tell = self.shared.jobs.dropped(id, job, self.now());
+            self.jobs_changed(tell);
+            self.forecasts.cancelled(id, job);
+            self.forecasts.ended(id, job, Ok(()));
+            return;
+        }
+        // Straight to the host: the call that runs the job is still running,
+        // and the cancel must not wait for it.
+        if let Some(p) = self.plugs.get(id)
+            && p.state == PluginState::Running
+        {
+            let kind = p.kind();
+            let tell = self.shared.jobs.stopping(id, job, self.now());
+            self.jobs_changed(tell);
+            self.forecasts.cancelled(id, job);
+            self.send(
+                kind,
+                ToHost::Cancel {
+                    plugin: PluginId(id.to_string()),
+                    job,
+                },
+            );
         }
     }
 
@@ -3516,6 +3539,19 @@ impl Sup {
         let mut denied = false;
         let event = if let Some(e) = p.queue.fifo.pop_front() {
             Outgoing::Event(e)
+        } else if let Some(mut e) = self.forecasts.next_event(id) {
+            // An asker whose permission was taken away hears no more. (A
+            // supplier needs none to be asked.)
+            if !matches!(e, ForecastEvent::Asked { .. })
+                && !perms::allowed(&self.store, id, Permission::FieldsRead)
+            {
+                self.forecasts.drop_asker(id);
+                denied = true;
+            }
+            if let ForecastEvent::Offers { metered, .. } = &mut e {
+                *metered = self.shared.metered.load(Ordering::SeqCst);
+            }
+            Outgoing::Forecast(e)
         } else if let Some(e) = p.queue.time_fifo.pop_front() {
             Outgoing::Time(e)
         } else if let Some(e) = p.queue.chart_time.take() {
@@ -3572,6 +3608,7 @@ impl Sup {
             call: match &event {
                 Outgoing::Event(e) => Call::Event(e.clone()),
                 Outgoing::Time(e) => Call::TimeEvent(e.clone()),
+                Outgoing::Forecast(e) => Call::ForecastEvent(e.clone()),
             },
         };
         if conn.outbox.push(msg).is_ok() {
@@ -3594,6 +3631,7 @@ impl Sup {
                     p.last_fields_sent = None;
                 }
                 Outgoing::Time(e) => p.queue.time_fifo.push_front(e),
+                Outgoing::Forecast(e) => self.forecasts.put_back(id, e),
             }
         }
     }
@@ -3920,6 +3958,10 @@ impl Sup {
                 self.propose(id, d)
             }
             Request::StartJob { name, args } => self.start_job(id, name, args, now),
+            Request::ForecastAsk(_)
+            | Request::ForecastAnswer { .. }
+            | Request::ForecastGet { .. }
+            | Request::ForecastCancel { .. } => self.serve_forecasts(id, request, now),
             Request::FieldsShow(list) => self.show_fields(id, list),
             // Handled by `serve_io`.
             Request::Fetch(_) | Request::StartFetch(_) | Request::PickFile { .. } => {
@@ -3993,8 +4035,24 @@ impl Sup {
         args: &[(String, Value)],
         now: Duration,
     ) -> Result<Reply, HostError> {
-        let next = self.next_job;
         let pressed = self.pressed(id)?;
+        let job = self.queue_job(id, name, args, Some(pressed), now)?;
+        Ok(Reply::JobStarted { job })
+    }
+
+    /// Queues one of the plugin's jobs, with its chip: the name and the
+    /// arguments are checked, then the one-job rule. Whoever calls it has
+    /// checked that a person pressed something. `panel`: the one its chip
+    /// opens.
+    fn queue_job(
+        &mut self,
+        id: &str,
+        name: &str,
+        args: &[(String, Value)],
+        panel: Option<String>,
+        now: Duration,
+    ) -> Result<u64, HostError> {
+        let next = self.next_job;
         let p = self.plugs.get_mut(id).ok_or(HostError::NotAllowed)?;
         let info = p
             .offers
@@ -4020,9 +4078,92 @@ impl Sup {
             name: name.to_string(),
             args: args.to_vec(),
         });
-        let tell = self.shared.jobs.started(id, next, Some(pressed), now);
+        let tell = self.shared.jobs.started(id, next, panel, now);
         self.jobs_changed(tell);
-        Ok(Reply::JobStarted { job: next })
+        Ok(next)
+    }
+
+    // ------------------------------------------------------------ forecasts
+
+    /// Tells the broker which runs are over.
+    fn sync_forecasts(&mut self) {
+        let plugs = &self.plugs;
+        self.forecasts.sync(|id| {
+            let p = plugs.get(id)?;
+            // One that loads may have asked in `init`.
+            let loading = p.state == PluginState::Starting && p.load_sent_at.is_some();
+            (p.state == PluginState::Running || loading).then(|| Alive {
+                epoch: p.epoch.load(Ordering::SeqCst),
+                job: p.job.or(p.pending_job.as_ref().map(|j| j.job)),
+            })
+        });
+    }
+
+    /// `forecasts`: one plugin asks, others supply, and `get` starts a
+    /// supplier's job after the asker's press. Neither is told the other's
+    /// id.
+    fn serve_forecasts(
+        &mut self,
+        id: &str,
+        request: Request,
+        now: Duration,
+    ) -> Result<Reply, HostError> {
+        self.sync_forecasts();
+        let epoch = |p: &Plug| p.epoch.load(Ordering::SeqCst);
+        let me = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
+        let my_epoch = epoch(me);
+        match request {
+            Request::ForecastAsk(want) => {
+                self.may(id, Permission::FieldsRead)?;
+                let suppliers: Vec<Supplier> = self
+                    .plugs
+                    .iter()
+                    .filter(|(_, p)| {
+                        p.state == PluginState::Running && p.wants(EventKind::ForecastAsked)
+                    })
+                    .map(|(other, p)| Supplier {
+                        id: other.clone(),
+                        epoch: epoch(p),
+                    })
+                    .collect();
+                let ask = self.forecasts.ask(id, my_epoch, &want, &suppliers, now)?;
+                Ok(Reply::ForecastAsked { ask })
+            }
+            Request::ForecastAnswer { ask, offers } => {
+                let commands = me.offers.as_ref().map_or(&[][..], |o| &o.commands[..]);
+                let name = self.plugin_name(id);
+                let commands = commands.to_vec();
+                self.forecasts.answer(id, &name, &commands, ask, offers)?;
+                Ok(Reply::Done)
+            }
+            Request::ForecastGet { ask, offer } => {
+                // No press, no download: asked before anything else.
+                self.pressed(id)?;
+                self.may(id, Permission::FieldsRead)?;
+                let picked = self.forecasts.pick(id, ask, &offer)?;
+                let gone = || HostError::Unavailable("the supplier is not running".into());
+                let p = self
+                    .plugs
+                    .get(&picked.supplier)
+                    .filter(|p| p.state == PluginState::Running && epoch(p) == picked.epoch)
+                    .ok_or_else(gone)?;
+                let panel = p.offers.as_ref().and_then(|o| {
+                    let menu = o.panels.iter().find(|x| x.menu)?;
+                    Some(menu.id.clone())
+                });
+                let job =
+                    self.queue_job(&picked.supplier, &picked.job, &picked.args, panel, now)?;
+                self.forecasts.started(id, &picked, job);
+                Ok(Reply::Done)
+            }
+            Request::ForecastCancel { ask } => {
+                if let Some((supplier, job)) = self.forecasts.cancel(id, ask)? {
+                    self.cancel_job(&supplier, job);
+                }
+                Ok(Reply::Done)
+            }
+            _ => Err(HostError::Failed("not handled here".into())),
+        }
     }
 
     /// Layers (plan Task 14): stored under the layer store's own short
@@ -4240,6 +4381,8 @@ impl Sup {
             } => {
                 let jobs = &self.shared.jobs;
                 self.jobs_changed(jobs.progress(id, job, fraction, &text, now));
+                // A job says how far it is to whoever had it started.
+                self.forecasts.progress(id, job, fraction, &text);
                 let panels = &self.shared.panels;
                 match panels.set_progress(id, job, fraction, &text, now) {
                     None => Ok(Reply::Done),

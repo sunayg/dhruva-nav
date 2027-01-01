@@ -5,8 +5,8 @@
 
 use crate::bounds::{MAX_ARGS, MAX_OFFER_ITEMS, capped_vec};
 use crate::msg::{CommandInfo, Value};
-use crate::{FieldQuantity, MAX_ARG_TEXT_BYTES, MAX_PANEL_TIME_MS, MIN_PANEL_TIME_MS};
 use crate::{Bbox, check_job_args};
+use crate::{FieldQuantity, MAX_ARG_TEXT_BYTES, MAX_PANEL_TIME_MS, MIN_PANEL_TIME_MS};
 use serde::{Deserialize, Serialize};
 
 /// Offers one supplier may answer with.
@@ -65,7 +65,10 @@ pub struct ForecastOffered {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ForecastEvent {
     /// To a supplier.
-    Asked { ask: u64, want: ForecastWant },
+    Asked {
+        ask: u64,
+        want: ForecastWant,
+    },
     /// To the asker.
     Offers {
         ask: u64,
@@ -135,10 +138,7 @@ pub fn check_forecast_offers(
         return Err(format!("at most {MAX_FORECAST_OFFERS} offers"));
     }
     for o in offers {
-        if o.title
-            .chars()
-            .all(|c| c.is_control() || c.is_whitespace())
-        {
+        if o.title.chars().all(|c| c.is_control() || c.is_whitespace()) {
             return Err("an offer has no title".into());
         }
         if o.title.trim().chars().count() > MAX_FORECAST_TITLE_CHARS {
