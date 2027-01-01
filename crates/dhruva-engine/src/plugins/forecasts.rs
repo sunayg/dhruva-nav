@@ -260,7 +260,7 @@ impl Broker {
         let id = a.id;
         // A supplier that has not been told yet need not be.
         self.unask(id);
-        self.to_asker(asker, event);
+        self.queue_for_asker(asker, event);
     }
 
     /// Takes a waiting `asked` back from every supplier.
@@ -271,7 +271,7 @@ impl Broker {
         self.queues.retain(|_, q| !q.is_empty());
     }
 
-    fn to_asker(&mut self, asker: &str, event: ForecastEvent) {
+    fn queue_for_asker(&mut self, asker: &str, event: ForecastEvent) {
         let q = self.queues.entry(asker.to_string()).or_default();
         // Only the latest progress waits.
         if matches!(event, ForecastEvent::Progress { .. }) {
@@ -417,7 +417,7 @@ impl Broker {
         let fraction = fraction
             .filter(|f| f.is_finite())
             .map(|f| f.clamp(0.0, 1.0));
-        self.to_asker(
+        self.queue_for_asker(
             &asker,
             ForecastEvent::Progress {
                 fraction,
@@ -450,7 +450,7 @@ impl Broker {
         if let Some(a) = self.asks.get_mut(&asker) {
             a.job = None;
         }
-        self.to_asker(&asker, event);
+        self.queue_for_asker(&asker, event);
     }
 
     /// Drops what is about a run that is over: an asker's ask, a supplier's

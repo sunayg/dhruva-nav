@@ -62,7 +62,9 @@ fn ask() -> String {
 }
 
 fn get(i: usize) -> String {
-    let id = OFFERS.with_borrow(|o| o.get(i).cloned()).unwrap_or_default();
+    let id = OFFERS
+        .with_borrow(|o| o.get(i).cloned())
+        .unwrap_or_default();
     outcome(forecasts::get(ASK.get(), &id))
 }
 

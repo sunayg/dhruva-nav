@@ -4,6 +4,8 @@
 
 use dhruva_plugin_protocol::*;
 
+type Change<T> = fn(&mut T);
+
 fn want() -> ForecastWant {
     ForecastWant {
         area: Bbox {
@@ -49,7 +51,7 @@ fn a_good_want_passes_also_across_180() {
 
 #[test]
 fn a_bad_want_is_refused() {
-    let cases: Vec<(&str, fn(&mut ForecastWant))> = vec![
+    let cases: Vec<(&str, Change<ForecastWant>)> = vec![
         ("nan", |w| w.area.south_deg = f64::NAN),
         ("inf", |w| w.area.east_deg = f64::INFINITY),
         ("lat", |w| w.area.north_deg = 90.5),
@@ -92,7 +94,7 @@ fn a_bad_answer_is_refused() {
     assert_eq!(check_forecast_offers(&[], &cmds), Ok(()));
     assert_eq!(check_forecast_offers(&vec![offer(); 8], &cmds), Ok(()));
     assert!(check_forecast_offers(&vec![offer(); 9], &cmds).is_err());
-    let cases: Vec<(&str, fn(&mut ForecastOffer))> = vec![
+    let cases: Vec<(&str, Change<ForecastOffer>)> = vec![
         ("no title", |o| o.title = " \n ".into()),
         ("long title", |o| o.title = "é".repeat(61)),
         ("long about", |o| o.about = "x".repeat(121)),
