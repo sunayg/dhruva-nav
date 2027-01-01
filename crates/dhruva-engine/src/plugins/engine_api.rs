@@ -12,7 +12,6 @@ use dhruva_plugin_protocol::{
 
 use super::StoppedPanel;
 use super::jobs::JobView;
-use super::layers::SAME_PX;
 use super::panels::ActionError;
 use super::view_box::ViewBox;
 use super::{
@@ -560,7 +559,8 @@ impl Engine {
     /// `zoom`, at whatever time it is shown. Kept inside the panel's time
     /// span if it has one. A layer that is not drawn never takes a tap.
     /// None too where a row of the panel's chart list is drawn more than
-    /// 4 px nearer than that: the tap is that row's.
+    /// 4 px nearer than that and does not run through the places the time
+    /// came from: the tap is that row's.
     pub fn plugin_time_near(
         &self,
         plugin: &str,
@@ -582,7 +582,7 @@ impl Engine {
             return None;
         }
         let at_ms = self.chart_ms_or(None);
-        let (near, found) = m
+        let hit = m
             .shared
             .layers
             .time_near(plugin, &layer, at, zoom, radius_px, at_ms)?;
@@ -594,18 +594,15 @@ impl Engine {
             .filter(|l| self.layer_drawn(plugin, &l.layer))
             .any(|l| {
                 let ids = l.rows.iter().map(String::as_str).collect();
-                let row = m
-                    .shared
-                    .layers
-                    .nearest(plugin, &l.layer, &ids, at, zoom, radius_px, at_ms);
-                row.is_some_and(|(d, _)| d + SAME_PX < near)
+                let layers = &m.shared.layers;
+                layers.nearer_line(plugin, &l.layer, &ids, at, zoom, radius_px, at_ms, &hit)
             });
         if nearer_row {
             return None;
         }
         Some(match m.shared.panels.time_span(plugin, panel) {
-            Some((from, to)) => found.clamp(from, to),
-            None => found,
+            Some((from, to)) => hit.time_ms.clamp(from, to),
+            None => hit.time_ms,
         })
     }
 

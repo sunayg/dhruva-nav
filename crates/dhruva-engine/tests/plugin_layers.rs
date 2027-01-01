@@ -3028,3 +3028,46 @@ fn with_no_chart_list_a_nearer_line_takes_nothing() {
     let (r, _h) = two_routes(&[(HIGH, 20.0), (HIGH, 20.2)], false);
     assert!(near(&r, HIGH, 20.1).is_some());
 }
+
+/// A tack: `low` runs east, turns 90° at (10° N, 20.1° E) and runs north,
+/// with a timed place at each end only, so the way between them cuts the
+/// corner. `high` is the same shape 12 px south and east. Gives, for `zoom`,
+/// the rig and the place so many px east and north of the corner.
+fn tack(zoom: f64) -> (Rig, FakeHost, impl Fn(f64, f64) -> (f64, f64)) {
+    let px = 360.0 / (256.0 * zoom.exp2());
+    let at = move |east: f64, north: f64| (10.0 + north * px * 0.985, 20.1 + east * px);
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    let always = |f: Feature| (f, 0, 4_102_444_800_000);
+    let (from, corner, to) = (at(-20.0, 0.0), at(0.0, 0.0), at(0.0, 20.0));
+    let mut all = vec![
+        always(track("low", &[from, corner, to])),
+        always(track(
+            "high",
+            &[at(-20.0, -12.0), at(12.0, -12.0), at(12.0, 20.0)],
+        )),
+    ];
+    all.extend(places(&[from, to], 1000));
+    r.set_timed_layer(&h, A, LINES, all).unwrap();
+    let mut tree = UiNode::new("root", UiKind::Column, vec![]);
+    tree.children = vec![list_of(&["low", "high"], Some(LINES))];
+    tree.hints = owned(&[("time-at", LINES)]);
+    set_tree(&r, &h, tree);
+    (r, h, at)
+}
+
+#[test]
+fn a_tap_on_a_tack_gives_the_time() {
+    for zoom in [15.0, 16.0] {
+        let (r, _h, at) = tack(zoom);
+        let near = |(lat, lon): (f64, f64)| {
+            let tap = GeoLatLon { lat, lon };
+            r.engine.plugin_time_near(A, "main", tap, zoom, RADIUS)
+        };
+        // The corner is 14 px from the way that cuts it.
+        assert!(near(at(0.0, 0.0)).is_some(), "corner at {zoom}");
+        assert!(near(at(-10.0, 0.0)).is_some(), "leg at {zoom}");
+        // The other route's line is still its own.
+        assert_eq!(near(at(-10.0, -12.0)), None, "other at {zoom}");
+    }
+}

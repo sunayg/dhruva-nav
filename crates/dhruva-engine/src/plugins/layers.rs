@@ -102,7 +102,14 @@ pub const LABEL_CHARS: usize = 100;
 pub const FILL_ALPHA_CAP: u8 = 128;
 pub const FILL_ALPHA_CAP_NIGHT: u8 = 89;
 /// A tap cannot tell apart what is this close to being as near, px.
-pub(super) const SAME_PX: f64 = 4.0;
+const SAME_PX: f64 = 4.0;
+/// Where a tap finds a time: how far the nearest timed point or way is, the
+/// time, and the places the time came from.
+pub(crate) struct TimeHit {
+    nearest_px: f64,
+    pub(crate) time_ms: i64,
+    ends: [LatLon; 2],
+}
 /// The size of a plugin symbol, in millimetres.
 const SYMBOL_MM: f64 = 6.0;
 /// The flag stands on its place (0,0), unlike the other symbols, which are
@@ -784,8 +791,7 @@ impl Layers {
     /// the straight way gives the nearer one's time, unless more than one
     /// point starts then. Of all at most 4 px farther than the nearest one
     /// within `radius_px`, the one whose time is closest to `at_ms`. Lines,
-    /// areas, texts and plain layers have none. With it, how far the nearest
-    /// of all is, px.
+    /// areas, texts and plain layers have none.
     pub(crate) fn time_near(
         &self,
         plugin: &str,
@@ -794,7 +800,7 @@ impl Layers {
         zoom: f64,
         radius_px: f64,
         at_ms: i64,
-    ) -> Option<(f64, i64)> {
+    ) -> Option<TimeHit> {
         let stored = lock(&self.inner)
             .slots
             .get(&(plugin.to_string(), layer.to_string()))?
@@ -816,10 +822,11 @@ impl Layers {
                 .and_modify(|one| *one = None)
                 .or_insert(Some((i, p)));
         }
-        let mut hits: Vec<(f64, i64)> = Vec::new();
+        // With each, the ends of its way; a point's twice.
+        let mut hits: Vec<(f64, i64, [LatLon; 2])> = Vec::new();
         for (i, (p, t)) in points().enumerate() {
             if let Some(d) = tap.place(p) {
-                hits.push((d, t.from_ms));
+                hits.push((d, t.from_ms, [p, p]));
             }
             let next = [t.to_ms, t.to_ms.saturating_add(1)]
                 .into_iter()
@@ -831,17 +838,71 @@ impl Layers {
             if let Some((from_ms, Some((_, q)))) = next
                 && let Some((d, nearer_q)) = tap.way(p, q)
             {
-                hits.push((d, if nearer_q { from_ms } else { t.from_ms }));
+                let time = if nearer_q { from_ms } else { t.from_ms };
+                hits.push((d, time, [p, q]));
             }
         }
         let nearest = hits.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
         hits.into_iter()
             .filter(|h| h.0 <= nearest + SAME_PX)
             .min_by(|a, b| {
-                let off = |h: &(f64, i64)| h.1.abs_diff(at_ms);
+                let off = |h: &(f64, i64, [LatLon; 2])| h.1.abs_diff(at_ms);
                 off(a).cmp(&off(b)).then(a.0.total_cmp(&b.0))
             })
-            .map(|h| (nearest, h.1))
+            .map(|h| TimeHit {
+                nearest_px: nearest,
+                time_ms: h.1,
+                ends: h.2,
+            })
+    }
+
+    /// Whether the tap of `hit` is another line's: a feature of a layer shown
+    /// at `at_ms` whose id is in `ids` is drawn more than 4 px nearer to `at`,
+    /// and what has its id does not pass within 4 px of both ends of the hit.
+    /// Where it does, the boat runs along it: at a bend the straight way
+    /// between two places is far from the line they are on.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn nearer_line(
+        &self,
+        plugin: &str,
+        layer: &str,
+        ids: &HashSet<&str>,
+        at: Geo,
+        zoom: f64,
+        radius_px: f64,
+        at_ms: i64,
+        hit: &TimeHit,
+    ) -> bool {
+        let Some(stored) = lock(&self.inner)
+            .slots
+            .get(&(plugin.to_string(), layer.to_string()))
+            .and_then(|s| s.live.clone())
+        else {
+            return false;
+        };
+        let tap = Tap::new(at, zoom, radius_px);
+        let shown = || {
+            let all = stored.features.iter().enumerate();
+            all.filter(|(i, _)| stored.shows(*i, at_ms))
+                .filter_map(|(_, f)| {
+                    let id = f.id.as_deref().filter(|id| ids.contains(id))?;
+                    Some((id, &f.geometry))
+                })
+        };
+        let runs_along = |row: &str| {
+            hit.ends.iter().all(|end| {
+                let end = Geo {
+                    lat: end.lat_deg,
+                    lon: end.lon_deg,
+                };
+                let close = Tap::new(end, zoom, SAME_PX);
+                shown().any(|(id, g)| id == row && close.distance(g).is_some())
+            })
+        };
+        shown().any(|(id, g)| {
+            let near = tap.distance(g);
+            near.is_some_and(|d| d + SAME_PX < hit.nearest_px) && !runs_along(id)
+        })
     }
 
     /// Make the index and the crossing counts on a worker, now, so a tile
