@@ -4685,6 +4685,8 @@ fn wire__crate__api__DhruvaEngine_list_marks_page_impl(
             let api_offset = <u32>::sse_decode(&mut deserializer);
             let api_limit = <u32>::sse_decode(&mut deserializer);
             let api_query = <Option<String>>::sse_decode(&mut deserializer);
+            let api_near = <Option<crate::api::LatLonDto>>::sse_decode(&mut deserializer);
+            let api_by_name = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, crate::api::BridgeError>((move || {
@@ -4707,6 +4709,8 @@ fn wire__crate__api__DhruvaEngine_list_marks_page_impl(
                         api_offset,
                         api_limit,
                         api_query,
+                        api_near,
+                        api_by_name,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
