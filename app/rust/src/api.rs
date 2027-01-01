@@ -5664,7 +5664,8 @@ impl From<proto::FieldQuantity> for FieldQuantityDto {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldLayerDto {
     pub id: String,
-    /// The id of the plugin that publishes it.
+    /// The id of the plugin that shows it, or, when it is not on the chart,
+    /// of the one that publishes it.
     pub plugin: String,
     pub quantity: FieldQuantityDto,
     /// The source text the plugin gave ("GFS 0.25° · NOAA").
@@ -5696,7 +5697,7 @@ impl From<dhruva_engine::plugins::field_render::FieldLayerInfo> for FieldLayerDt
     fn from(l: dhruva_engine::plugins::field_render::FieldLayerInfo) -> Self {
         FieldLayerDto {
             id: l.id,
-            plugin: l.publisher,
+            plugin: l.shown_by.unwrap_or(l.publisher),
             quantity: l.quantity.into(),
             source: l.source,
             run_ms: l.run_ms,

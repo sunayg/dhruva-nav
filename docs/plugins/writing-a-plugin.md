@@ -372,6 +372,7 @@ sent. The app knows these:
 | Hint | On | What the app does |
 |------|----|-------------------|
 | `on-chart` = `while-open` | the root node of a panel | Your drawing shows only while your panel is open (see below) |
+| `fields` = `mine` | the root node of a panel | While your panel is open the chart draws only the fields you show, and no fields if you show none. Other plugins' lines and marks stay. Other plugins that show fields keep only their warning buttons on the chart |
 | `time-from` and `time-to` = UTC milliseconds | the root node of a panel | While the panel is open the time bar runs between them (see below) |
 | `time-at` = a timed layer's id | the root node of a panel | A tap near a point of that layer, or the way between two, moves the chart time to it (see below) |
 | `area` = `view` | an `Area` | The chart's view chooses the box. Your fields are not drawn and the time bar steps aside while the panel is open |
@@ -737,6 +738,8 @@ other plugins with `fields_read` can read them. Read the comments on
   sends.
 - **Nothing is drawn until you ask.** `fields.show` takes your own fields,
   each with a look that fits its quantity (`numbers` fits all), at most 16.
+  With `fields_read` it may name another plugin's field too; it is then
+  drawn while your own switch or panel says so.
   Each call replaces the last list; an empty one takes your fields off the
   chart. Show again after you publish a new download, and remember what the
   person chose yourself (`storage`): the app keeps no choice of its own.
@@ -749,8 +752,8 @@ other plugins with `fields_read` can read them. Read the comments on
   says so, or when a job they started calls `show`. A plugin with the hint
   `on-chart` = `while-open` has no such switch: its panel decides.
 - `list-fields` promises no order. To follow the chart, take the fields with
-  `shown` set (drawn now: your plugin is switched on or, with `on-chart`,
-  its panel is open); otherwise choose
+  `shown` set (drawn now, by you or another plugin, so it also follows a
+  panel with `fields` = `mine`); otherwise choose
   by quantity, run time and area.
 - When nothing you show has data at the chart time, Dhruva says so itself
   in a line at the time bar, under your plugin's name, also for one quantity
@@ -768,6 +771,13 @@ other plugins with `fields_read` can read them. Read the comments on
   memory: ask for more in the manifest (`memory_mib`). `read-grid` returns
   the grids with their times, the step at or before the start time and one
   point beyond each edge.
+
+**Seeing a result over its own data.** If your panel shows a result that
+was made from certain fields, put `fields` = `mine` on its root and name
+those fields in `fields.show`, whether you or another plugin published them.
+While the panel is open the person sees that data and no other, even after a
+newer run has arrived. If a field you used is gone, do not show another in
+its place: show none, and say so in the panel.
 
 **Coming in a later version.** `chart-query` (land and depth checks along
 legs) is written down but not released. It is `@unstable`, so a plugin that
