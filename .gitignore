@@ -22,6 +22,10 @@
 # Results of the tablet and desktop performance runs
 /build/
 /plugins/target/
+/libs/*/target/
+/libs/*/fuzz/target/
+/libs/*/fuzz/corpus/
+/libs/*/fuzz/artifacts/
 /crates/dhruva-plugin-sdk/target/
 /crates/dhruva-plugin-testkit/target/
 /crates/dhruva-engine/hooks-check/target/
