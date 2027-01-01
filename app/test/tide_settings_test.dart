@@ -699,7 +699,7 @@ void main() {
     test('files_picked_but_none_has_a_path_is_picker_unavailable', () async {
       final p = DefaultSettingsPlatform(
         isAndroid: false,
-        filesPicker: () async => [null, null],
+        filesPicker: (_) async => [null, null],
       );
       await expectLater(p.pickFiles(), throwsA(isA<PickerUnavailable>()));
     });
@@ -707,14 +707,43 @@ void main() {
     test('some_paths_are_returned_cancel_is_null', () async {
       final some = DefaultSettingsPlatform(
         isAndroid: false,
-        filesPicker: () async => ['/a', null, '/b'],
+        filesPicker: (_) async => ['/a', null, '/b'],
       );
       expect(await some.pickFiles(), ['/a', '/b']);
       final none = DefaultSettingsPlatform(
         isAndroid: false,
-        filesPicker: () async => [],
+        filesPicker: (_) async => [],
       );
       expect(await none.pickFiles(), isNull);
+    });
+
+    test('tide_and_chart_files_have_their_own_titles', () async {
+      final titles = <String>[];
+      final p = DefaultSettingsPlatform(
+        isAndroid: false,
+        filesPicker: (title) async {
+          titles.add(title);
+          return ['/a.KAP', null];
+        },
+      );
+      expect(await p.pickFiles(), ['/a.KAP']);
+      expect(await p.pickChartFiles(), ['/a.KAP']);
+      expect(titles, ['Tide files', 'Chart files']);
+    });
+
+    test('chart_files_cancel_is_null_and_any_failure_is_unavailable', () async {
+      DefaultSettingsPlatform platform(Future<List<String?>> Function() pick) =>
+          DefaultSettingsPlatform(isAndroid: false, filesPicker: (_) => pick());
+      expect(await platform(() async => []).pickChartFiles(), isNull);
+      for (final fail in <Future<List<String?>> Function()>[
+        () async => [null],
+        () async => throw StateError('no portal'),
+      ]) {
+        await expectLater(
+          platform(fail).pickChartFiles(),
+          throwsA(isA<PickerUnavailable>()),
+        );
+      }
     });
 
     testWidgets('tides_page_title_is_not_a_duplicate_heading', (tester) async {

@@ -15,7 +15,8 @@ const uninstallLine =
     'Uninstalling Dhruva deletes its copies. Keep your originals.';
 
 /// Asks what to add. Android copies a folder or files in, and also takes a
-/// USB copy into [chartsDir]; Linux reads a folder where it is.
+/// USB copy into [chartsDir]; Linux reads a folder or chart files where they
+/// are, picked or typed.
 Future<AddFiles?> askAddFiles(
   BuildContext context, {
   required bool android,
@@ -65,13 +66,13 @@ Future<AddFiles?> askAddFiles(
             'All charts in one folder',
             AddFiles.folder,
           ),
+          row(
+            android ? 'importFilesButton' : 'chooseFilesButton',
+            'Files',
+            'Pick one or more',
+            AddFiles.files,
+          ),
           if (android) ...[
-            row(
-              'importFilesButton',
-              'Files',
-              'Pick one or more',
-              AddFiles.files,
-            ),
             const Divider(),
             Text(
               'By USB: copy charts into '

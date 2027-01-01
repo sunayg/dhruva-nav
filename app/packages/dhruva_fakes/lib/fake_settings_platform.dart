@@ -44,6 +44,16 @@ class FakeSettingsPlatform implements SettingsPlatform {
     return pickedFiles;
   }
 
+  /// What the chart file picker returns (null = cancelled).
+  List<String>? pickedChartFiles;
+
+  @override
+  Future<List<String>?> pickChartFiles() async {
+    calls.add('pickChartFiles');
+    if (pickerMissing) throw const PickerUnavailable('no portal');
+    return pickedChartFiles;
+  }
+
   /// What the plugin picker returns (null = cancelled), and how often its
   /// bytes were read.
   PickedPluginFile? pickedPlugin;

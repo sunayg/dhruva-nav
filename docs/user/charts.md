@@ -136,6 +136,10 @@ folder, and only drops a folder you added from the list.
 3. Dhruva reads the folder and every folder inside it. It shows
    `Reading charts…` while it does.
 
+To add single chart files, tap **Add files**, then **Files**, and pick one
+or more. **Type path** also takes the path of one chart file. A file that
+is not a chart Dhruva can read is listed under problem files.
+
 Dhruva reads the files where they are. Unzipped NOAA ENC downloads work as
 they are; there is no need to move the cells out of their folders.
 

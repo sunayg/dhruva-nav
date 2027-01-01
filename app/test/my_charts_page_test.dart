@@ -416,11 +416,23 @@ void main() {
       await tapKey(tester, 'addFilesButton');
       expect(find.text('Folder'), findsOneWidget);
       expect(find.text('Type path'), findsOneWidget);
-      expect(find.text('Files'), findsNothing);
+      expect(find.text('Files'), findsOneWidget);
+      expect(find.text('Pick one or more'), findsOneWidget);
+      expect(k('importFilesButton'), findsNothing);
+      expectOrder(tester, [
+        'chooseFolderButton',
+        'chooseFilesButton',
+        'typePathButton',
+      ]);
       expect(k('uninstallLine'), findsNothing);
       expect(k('usbLine'), findsNothing);
       final floor = DhruvaSizes.forDensity(density).tapFloor;
-      for (final key in ['chooseFolderButton', 'typePathButton', 'addCancel']) {
+      for (final key in [
+        'chooseFolderButton',
+        'chooseFilesButton',
+        'typePathButton',
+        'addCancel',
+      ]) {
         expect(tester.getSize(k(key)).height, greaterThanOrEqualTo(floor));
       }
       await tapKey(tester, 'chooseFolderButton');
@@ -441,6 +453,70 @@ void main() {
       await tester.enterText(k('folderPathField'), '/sd/C');
       await tapKey(tester, 'folderPathAdd');
       expect(api.setChartDirsCalls.last, ['/home/a/Picked', '/sd/C']);
+    });
+  }
+
+  Future<void> pickFiles(WidgetTester tester) async {
+    await tapKey(tester, 'addFilesButton');
+    await tapKey(tester, 'chooseFilesButton');
+  }
+
+  for (final density in UiDensity.values) {
+    testWidgets('linux_pick_chart_files ${density.name}', (tester) async {
+      api.dirs = ['/c/Mine'];
+      await pump(tester, density, linux: true);
+      api.setChartDirsCalls.clear(); // the scan on opening
+      platform.pickedChartFiles = ['/h/a.KAP', '/c/Mine', '/h/b.mbtiles'];
+      await pickFiles(tester);
+      expect(platform.calls, ['pickChartFiles']);
+      // One scan; the listed one is skipped.
+      expect(api.setChartDirsCalls, [
+        ['/c/Mine', '/h/a.KAP', '/h/b.mbtiles'],
+      ]);
+      expect(find.text('Already in the list'), findsNothing);
+      // All of them again.
+      platform.pickedChartFiles = ['/h/b.mbtiles', '/h/a.KAP'];
+      await pickFiles(tester);
+      expect(find.text('Already in the list'), findsOneWidget);
+      expect(api.setChartDirsCalls, hasLength(1));
+    });
+
+    testWidgets('linux_pick_chart_files_cancelled ${density.name}', (
+      tester,
+    ) async {
+      await pump(tester, density, linux: true);
+      await pickFiles(tester);
+      expect(platform.calls, ['pickChartFiles']);
+      expect(api.setChartDirsCalls, isEmpty);
+      expect(k('folderPathField'), findsNothing);
+      expect(k('folderError'), findsNothing);
+    });
+
+    testWidgets('linux_no_file_picker_falls_back_to_typing ${density.name}', (
+      tester,
+    ) async {
+      platform.pickerMissing = true;
+      await pump(tester, density, linux: true);
+      await pickFiles(tester);
+      expect(platform.calls, ['pickChartFiles']);
+      expect(find.textContaining('picker here'), findsOneWidget);
+      await tester.enterText(k('folderPathField'), '/typed/a.kap');
+      await tapKey(tester, 'folderPathAdd');
+      expect(api.setChartDirsCalls, [
+        ['/typed/a.kap'],
+      ]);
+    });
+
+    testWidgets('android_add_files_is_unchanged ${density.name}', (
+      tester,
+    ) async {
+      await pump(tester, density, android: true);
+      await tapKey(tester, 'addFilesButton');
+      expect(k('importFolderButton'), findsOneWidget);
+      expect(k('importFilesButton'), findsOneWidget);
+      expect(k('chooseFilesButton'), findsNothing);
+      expect(k('typePathButton'), findsNothing);
+      expect(k('usbLine'), findsOneWidget);
     });
   }
 

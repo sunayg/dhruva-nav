@@ -58,6 +58,9 @@ abstract class SettingsPlatform {
   /// Throws [PickerUnavailable] if no picker can be shown.
   Future<List<String>?> pickFiles();
 
+  /// Ask the user for one or more chart files, as [pickFiles] does.
+  Future<List<String>?> pickChartFiles();
+
   /// Ask the user for a plugin file. Null if cancelled. Throws
   /// [PickerUnavailable] if no picker can be shown. The bytes are read only
   /// when [PickedPluginFile.read] is called.
@@ -104,7 +107,7 @@ class DefaultSettingsPlatform implements SettingsPlatform {
   _dataFilePicker;
 
   /// The picked paths (null where a file has none); for tests.
-  final Future<List<String?>> Function()? _filesPicker;
+  final Future<List<String?>> Function(String title)? _filesPicker;
 
   @override
   Future<String?> pickDirectory() async {
@@ -129,10 +132,15 @@ class DefaultSettingsPlatform implements SettingsPlatform {
   }
 
   @override
-  Future<List<String>?> pickFiles() async {
+  Future<List<String>?> pickFiles() => _pickPaths('Tide files');
+
+  @override
+  Future<List<String>?> pickChartFiles() => _pickPaths('Chart files');
+
+  Future<List<String>?> _pickPaths(String title) async {
     // Any failure means "no picker here", as for pickDirectory.
     try {
-      final paths = await (_filesPicker ?? _filesPick)();
+      final paths = await (_filesPicker ?? _filesPick)(title);
       if (paths.isEmpty) return null; // cancelled
       final real = [for (final p in paths) ?p];
       // Files were picked but none has a path (a content:// URI, say):
@@ -148,11 +156,12 @@ class DefaultSettingsPlatform implements SettingsPlatform {
     }
   }
 
-  /// Several files, as real paths (a file with none gives null). Tide
-  /// files have no one extension (a HARMONIC file has none), so any type.
-  static Future<List<String?>> _filesPick() async {
+  /// Several files, as real paths (a file with none gives null). Any type:
+  /// a HARMONIC tide file has no extension, and the Linux portal's filter
+  /// minds case, where chart files are often `.KAP`.
+  static Future<List<String?>> _filesPick(String title) async {
     final picked = await FilePicker.pickFiles(
-      dialogTitle: 'Tide files',
+      dialogTitle: title,
       type: FileType.any,
     );
     return [for (final f in picked) f.path];

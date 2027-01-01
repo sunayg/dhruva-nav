@@ -298,24 +298,35 @@ class _MyChartsPageState extends State<MyChartsPage> {
       );
       return;
     }
-    String? picked;
+    List<String>? picked;
     if (what == AddFiles.typePath) {
-      picked = await askFolderPath(context, pickerMissing: false);
+      picked = await _typedPath(pickerMissing: false);
     } else {
       try {
-        picked = await _platform.pickDirectory();
+        if (what == AddFiles.files) {
+          picked = await _platform.pickChartFiles();
+        } else {
+          final folder = await _platform.pickDirectory();
+          if (folder != null) picked = [folder];
+        }
       } on PickerUnavailable {
         if (!mounted) return;
-        picked = await askFolderPath(context, pickerMissing: true);
+        picked = await _typedPath(pickerMissing: true);
       }
     }
     if (!mounted || picked == null) return;
-    final path = picked;
-    if (_api.chartDirs().contains(path)) {
+    final paths = picked;
+    if (paths.every(_api.chartDirs().contains)) {
       setState(() => _error = 'Already in the list');
       return;
     }
-    await _changeDirs((dirs) => dirs.contains(path) ? dirs : [...dirs, path]);
+    // One scan for them all.
+    await _changeDirs((dirs) => {...dirs, ...paths}.toList());
+  }
+
+  Future<List<String>?> _typedPath({required bool pickerMissing}) async {
+    final path = await askFolderPath(context, pickerMissing: pickerMissing);
+    return path == null ? null : [path];
   }
 
   Future<void> _startImport(ChartImportRequest request) => _open(
