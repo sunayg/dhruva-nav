@@ -78,10 +78,9 @@ fn the_plugin_asks_shows_gets_and_hears_the_end() {
     assert_eq!(press(&mut kit, "get-0"), "get-0 ok ()");
     assert_eq!(press(&mut kit, "cancel"), "cancel ok ()");
     assert_eq!(kit.forecast_cancels(), [1]);
-    // At most one ask a second, by the kit's clock.
-    assert!(press(&mut kit, "ask").contains("RateLimited"));
-    kit.clock().advance_ms(1000);
+    // An ask is never refused for coming soon after another.
     assert_eq!(press(&mut kit, "ask"), "ask ok 2");
+    assert_eq!(press(&mut kit, "ask"), "ask ok 3");
 }
 
 #[test]

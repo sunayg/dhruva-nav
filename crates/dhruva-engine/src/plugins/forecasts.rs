@@ -23,8 +23,9 @@ use super::services::strip_text;
 
 /// How long suppliers have to answer.
 pub const ANSWER_WAIT: Duration = Duration::from_secs(2);
-/// A plugin may ask this often.
-pub const ASK_EVERY: Duration = Duration::from_secs(1);
+/// A plugin's asks are sent to the suppliers this far apart at least. One
+/// that comes sooner is held until then; a later one takes its place.
+pub const SEND_EVERY: Duration = Duration::from_secs(1);
 /// Events that wait for one asker, at most (more only if a person pressed
 /// that often while the plugin ran a job; the oldest go).
 const ASKER_QUEUE_MAX: usize = 8;
@@ -77,13 +78,22 @@ struct Ask {
     /// The asker's run.
     epoch: u64,
     suppliers: BTreeMap<String, Asked>,
-    /// Until when answers are taken; `None` once the offers are made.
-    deadline: Option<Duration>,
+    stage: Stage,
     /// The offers reached the asker.
     delivered: bool,
     offers: Vec<Held>,
     /// The job its `get` started and that has not ended.
     job: Option<Running>,
+}
+
+/// Where an ask is before its offers are made.
+enum Stage {
+    /// Not sent yet: when it may be, and what it asks.
+    Held(Duration, ForecastWant),
+    /// Sent: until when answers are taken.
+    Collecting(Duration),
+    /// The offers are made.
+    Made,
 }
 
 #[derive(Default)]
@@ -92,7 +102,8 @@ pub struct Broker {
     asks: BTreeMap<String, Ask>,
     /// Events waiting, by the plugin they are for.
     queues: BTreeMap<String, VecDeque<ForecastEvent>>,
-    last_ask: BTreeMap<String, Duration>,
+    /// When each plugin's last ask was sent.
+    last_sent: BTreeMap<String, Duration>,
     asked_so_far: u64,
     offers_so_far: u64,
 }
@@ -109,59 +120,78 @@ fn invalid(why: &str) -> HostError {
 
 impl Broker {
     /// `forecasts.ask` (its permission is checked). It takes the place of
-    /// the plugin's last one. With no supplier the empty offers wait at
-    /// once.
+    /// the plugin's last one, and is held until [`Broker::send`] sends it:
+    /// call that at once.
     pub fn ask(
         &mut self,
         asker: &str,
         epoch: u64,
         want: &ForecastWant,
-        suppliers: &[Supplier],
         now: Duration,
     ) -> Result<u64, HostError> {
         check_forecast_want(want).map_err(HostError::InvalidInput)?;
-        if self
-            .last_ask
-            .get(asker)
-            .is_some_and(|t| now < *t + ASK_EVERY)
-        {
-            return Err(HostError::RateLimited);
-        }
-        self.last_ask.insert(asker.to_string(), now);
         self.drop_asker(asker);
         self.asked_so_far += 1;
         let id = self.asked_so_far;
-        let mut asked = BTreeMap::new();
-        for s in suppliers.iter().filter(|s| s.id != asker) {
-            self.queues
-                .entry(s.id.clone())
-                .or_default()
-                .push_back(ForecastEvent::Asked {
-                    ask: id,
-                    want: want.clone(),
-                });
-            asked.insert(
-                s.id.clone(),
-                Asked {
-                    epoch: s.epoch,
-                    answer: None,
-                },
-            );
-        }
+        let at = self
+            .last_sent
+            .get(asker)
+            .map_or(now, |t| now.max(*t + SEND_EVERY));
         self.asks.insert(
             asker.to_string(),
             Ask {
                 id,
                 epoch,
-                suppliers: asked,
-                deadline: Some(now + ANSWER_WAIT),
+                suppliers: BTreeMap::new(),
+                stage: Stage::Held(at, want.clone()),
                 delivered: false,
                 offers: Vec::new(),
                 job: None,
             },
         );
-        self.finish_if_answered(asker);
         Ok(id)
+    }
+
+    /// The askers whose ask is to be sent now.
+    pub fn due_to_send(&self, now: Duration) -> Vec<String> {
+        self.asks
+            .iter()
+            .filter(|(_, a)| matches!(a.stage, Stage::Held(at, _) if at <= now))
+            .map(|(asker, _)| asker.clone())
+            .collect()
+    }
+
+    /// Sends the asks whose time has come to the `suppliers` there are now.
+    /// With none for an asker, its empty offers wait at once.
+    pub fn send(&mut self, suppliers: &[Supplier], now: Duration) {
+        for asker in self.due_to_send(now) {
+            let Some(a) = self.asks.get_mut(&asker) else {
+                continue;
+            };
+            let Stage::Held(_, want) =
+                std::mem::replace(&mut a.stage, Stage::Collecting(now + ANSWER_WAIT))
+            else {
+                continue;
+            };
+            for s in suppliers.iter().filter(|s| s.id != asker) {
+                self.queues
+                    .entry(s.id.clone())
+                    .or_default()
+                    .push_back(ForecastEvent::Asked {
+                        ask: a.id,
+                        want: want.clone(),
+                    });
+                a.suppliers.insert(
+                    s.id.clone(),
+                    Asked {
+                        epoch: s.epoch,
+                        answer: None,
+                    },
+                );
+            }
+            self.last_sent.insert(asker.clone(), now);
+            self.finish_if_answered(&asker);
+        }
     }
 
     /// `forecasts.answer`. `name` is the supplier's display name and
@@ -191,7 +221,7 @@ impl Broker {
         if s.answer.is_some() {
             return Err(invalid("already answered"));
         }
-        if a.deadline.is_none() {
+        if !matches!(a.stage, Stage::Collecting(_)) {
             return Ok(());
         }
         s.answer = Some((line(name), offers));
@@ -201,7 +231,8 @@ impl Broker {
 
     fn finish_if_answered(&mut self, asker: &str) {
         if self.asks.get(asker).is_some_and(|a| {
-            a.deadline.is_some() && a.suppliers.values().all(|s| s.answer.is_some())
+            matches!(a.stage, Stage::Collecting(_))
+                && a.suppliers.values().all(|s| s.answer.is_some())
         }) {
             self.finish(asker);
         }
@@ -213,7 +244,7 @@ impl Broker {
         let Some(a) = self.asks.get_mut(asker) else {
             return;
         };
-        a.deadline = None;
+        a.stage = Stage::Made;
         // One that stopped was given an empty answer before this.
         let unanswered = a.suppliers.values().filter(|s| s.answer.is_none()).count();
         let mut answers: Vec<(String, &String, u64, Vec<ForecastOffer>)> = a
@@ -307,7 +338,7 @@ impl Broker {
         let ids: BTreeSet<&String> = self
             .asks
             .values()
-            .filter(|a| a.deadline.is_some())
+            .filter(|a| matches!(a.stage, Stage::Collecting(_)))
             .flat_map(|a| a.suppliers.keys())
             .collect();
         ids.into_iter().cloned().collect()
@@ -318,7 +349,7 @@ impl Broker {
     pub fn withdraw(&mut self, supplier: &str) {
         let mut askers = Vec::new();
         for (asker, a) in &mut self.asks {
-            if a.deadline.is_none() {
+            if !matches!(a.stage, Stage::Collecting(_)) {
                 continue;
             }
             if let Some(s) = a.suppliers.get_mut(supplier) {
@@ -342,7 +373,7 @@ impl Broker {
         let over: Vec<String> = self
             .asks
             .iter()
-            .filter(|(_, a)| a.deadline.is_some_and(|t| t <= now))
+            .filter(|(_, a)| matches!(a.stage, Stage::Collecting(t) if t <= now))
             .map(|(asker, _)| asker.clone())
             .collect();
         for asker in over {
@@ -351,7 +382,13 @@ impl Broker {
     }
 
     pub fn next_due(&self) -> Option<Duration> {
-        self.asks.values().filter_map(|a| a.deadline).min()
+        self.asks
+            .values()
+            .filter_map(|a| match a.stage {
+                Stage::Held(t, _) | Stage::Collecting(t) => Some(t),
+                Stage::Made => None,
+            })
+            .min()
     }
 
     /// The next event for this plugin. `metered` of the offers is the
@@ -513,7 +550,7 @@ impl Broker {
             {
                 lost.push((r.supplier.clone(), r.job));
             }
-            if a.deadline.is_none() {
+            if !matches!(a.stage, Stage::Collecting(_)) {
                 continue;
             }
             for (id, s) in &mut a.suppliers {
@@ -535,7 +572,7 @@ impl Broker {
             }
             self.finish_if_answered(&asker);
         }
-        self.last_ask.retain(|id, _| alive(id).is_some());
+        self.last_sent.retain(|id, _| alive(id).is_some());
     }
 }
 

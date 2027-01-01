@@ -408,6 +408,87 @@ impl Rig {
     }
 }
 
+// A plugin has no timer: an ask that comes too soon is taken and sent later.
+
+fn asked(ask: u64) -> ForecastEvent {
+    ForecastEvent::Asked { ask, want: want() }
+}
+
+#[test]
+fn an_ask_within_a_second_is_taken_and_sent_when_the_second_is_over() {
+    let r = Rig::up();
+    let first = r.asks();
+    assert_eq!(r.event(B), asked(first));
+    let second = r.asks();
+    let last = r.asks();
+    assert!(first < second && second < last);
+    r.not_asked();
+    r.time.advance(Duration::from_millis(1000));
+    // The last one only.
+    assert_eq!(r.event(B), asked(last));
+    // The two seconds count from now.
+    r.time.advance(Duration::from_millis(1999));
+    r.settle();
+    r.time.advance(Duration::from_millis(1));
+    assert_eq!(r.event(A), nothing(last, 1));
+}
+
+#[test]
+fn suppliers_are_those_there_are_when_it_is_sent() {
+    let r = Rig::up();
+    r.asks();
+    r.event(B);
+    let held = r.asks();
+    r.revoke(B, Permission::RoutesRead);
+    r.time.advance(Duration::from_millis(1000));
+    assert_eq!(r.event(A), nothing(held, 0));
+    r.not_asked();
+}
+
+#[test]
+fn an_ask_held_back_is_dropped_by_cancel_or_a_lost_permission() {
+    let r = Rig::up();
+    r.asks();
+    r.event(B);
+    let held = r.asks();
+    let cancel = Request::ForecastCancel { ask: held };
+    assert_eq!(r.ask(A, cancel), Ok(Reply::Done));
+    r.time.advance(Duration::from_millis(1000));
+    r.not_asked();
+
+    let r = Rig::up();
+    r.asks();
+    r.event(B);
+    r.asks();
+    r.revoke(A, Permission::FieldsRead);
+    r.time.advance(Duration::from_millis(1000));
+    r.not_asked();
+}
+
+#[test]
+fn a_plugin_that_loops_on_ask_is_held_by_the_limit_on_all_calls() {
+    let r = Rig::up();
+    // B is busy, so what it is asked waits for it.
+    let busy = r.press(B);
+    let mut taken = Vec::new();
+    let refused = loop {
+        match r.ask(A, Request::ForecastAsk(want())) {
+            Ok(Reply::ForecastAsked { ask }) => taken.push(ask),
+            other => break other,
+        }
+        assert!(taken.len() <= 100, "nothing holds it back");
+    };
+    assert_eq!(refused, Err(HostError::RateLimited));
+    assert!(taken.len() >= 90, "{}", taken.len());
+    // The first went at once, and was taken back unseen when it was replaced.
+    // The others are held: only the last of them is ever sent.
+    r.done(busy);
+    r.not_asked();
+    r.time.advance(Duration::from_millis(1000));
+    assert_eq!(r.event(B), asked(*taken.last().unwrap()));
+    r.not_asked();
+}
+
 // The area and times of a want can show where a person is going: only a
 // plugin that may read routes is a supplier.
 
@@ -682,8 +763,12 @@ impl Real {
     /// The asker and the supplier, both running.
     fn pair() -> Real {
         let r = Real::new("forecast-probe", &[(A, "Routing"), (B, "Weather")]);
+        // The panel set in `init` is applied just after the plugin runs.
         for id in [A, B] {
-            wait_until("running", || r.state(id) == Some(PluginState::Running));
+            wait_until("running", || {
+                r.state(id) == Some(PluginState::Running)
+                    && r.engine.plugin_panel(id, "main").is_some()
+            });
         }
         r
     }
@@ -771,8 +856,6 @@ fn a_supplier_running_a_job_is_counted_as_unanswered() {
             .iter()
             .any(|j| j.plugin == B && j.state == JobState::Running)
     });
-    // At most one ask a second.
-    std::thread::sleep(Duration::from_millis(1100));
     r.press("ask");
     let offers = r.line("forecast offers 2 ");
     assert!(offers.ends_with("unanswered=1 "), "{offers}");
