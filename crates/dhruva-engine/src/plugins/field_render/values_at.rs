@@ -150,7 +150,7 @@ impl Engine {
         let all = m.fields().coverage();
         let mut by_plugin: std::collections::BTreeMap<&str, Vec<&Coverage>> = Default::default();
         for c in &all {
-            by_plugin.entry(&c.publisher).or_default().push(c);
+            by_plugin.entry(&c.shown_by).or_default().push(c);
         }
         if by_plugin.is_empty() {
             return Vec::new();

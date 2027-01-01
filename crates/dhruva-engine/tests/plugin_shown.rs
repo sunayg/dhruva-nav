@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use dhruva_core::{ColourMode, LatLon as Place};
 use dhruva_engine::plugins::field_render::{FieldLook, FieldNumber};
+use dhruva_engine::plugins::fields::{Budget, FieldStore};
 use dhruva_engine::plugins::{PluginCode, PluginHooks, PluginState, PluginTime};
 use dhruva_engine::{Engine, PluginStore};
 use dhruva_plugin_protocol::*;
@@ -66,12 +67,23 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
+        Rig::with_b(&[])
+    }
+
+    /// B may read other plugins' fields.
+    fn reader() -> Rig {
+        Rig::with_b(&[Permission::FieldsRead])
+    }
+
+    fn with_b(granted: &[Permission]) -> Rig {
         let dir = TempDir::new().unwrap();
         let data = dir.path().join("data");
         std::fs::create_dir_all(&data).unwrap();
         {
             let store = PluginStore::open(&data).unwrap();
-            for p in [plug(A), plug(B)] {
+            let mut b = plug(B);
+            b.granted = granted.to_vec();
+            for p in [plug(A), b] {
                 store.upsert(&p).unwrap();
             }
         }
@@ -962,10 +974,25 @@ fn a_bad_view_hides_nothing() {
 
 impl Rig {
     fn set_main(&self, h: &FakeHost, plugin: &str, goes: bool) {
+        let hints: &[(&str, &str)] = if goes {
+            &[("on-chart", "while-open")]
+        } else {
+            &[]
+        };
+        self.set_hints(h, plugin, hints);
+    }
+
+    /// Plugin's `main` panel, with these hints on its root.
+    fn set_hints(&self, h: &FakeHost, plugin: &str, hints: &[(&str, &str)]) {
         let mut tree = UiNode::new("root", UiKind::Column, vec![]);
-        if goes {
-            tree.hints = vec![("on-chart".into(), "while-open".into())];
-        }
+        tree.hints = hints
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        self.set_tree(h, plugin, tree);
+    }
+
+    fn set_tree(&self, h: &FakeHost, plugin: &str, tree: UiNode) {
         let set = Request::SetPanel {
             panel: "main".into(),
             tree,
@@ -1078,4 +1105,330 @@ fn a_job_does_not_turn_on_the_switch_of_one_that_goes_with_its_panel() {
     assert_eq!(r.drawn(), Vec::<String>::new(), "closed");
     r.set_main(&h, A, false);
     assert!(!r.engine.plugin_shown(A));
+}
+
+// ------------------------------- another's fields, and a panel's own alone
+
+const MINE: &[(&str, &str)] = &[("fields", "mine")];
+
+/// A run of wind an hour newer than `wind`'s, from the same source.
+fn newer(dataset: &'static str, kn: f32) -> Sent {
+    Sent {
+        run_ms: T0 + HOUR,
+        ..wind(dataset, kn)
+    }
+}
+
+fn chart_button(id: &str, level: Level) -> ChartButton {
+    ChartButton {
+        id: id.into(),
+        label: vec![Cell::Text("B".into())],
+        level,
+        opens: None,
+        outside_only: false,
+    }
+}
+
+impl Rig {
+    fn buttons(&self, h: &FakeHost, plugin: &str, ids: &[(&str, Level)]) {
+        let list = ids.iter().map(|&(id, l)| chart_button(id, l)).collect();
+        let set = Request::SetChartButtons(list);
+        assert_eq!(self.ask(h, plugin, set), Ok(Reply::Done));
+    }
+
+    fn button_ids(&self) -> Vec<String> {
+        self.engine
+            .plugin_chart_buttons()
+            .into_iter()
+            .map(|b| format!("{}/{}", b.plugin, b.id))
+            .collect()
+    }
+
+    fn open_panel(&self, plugin: Option<&str>) {
+        self.engine.set_open_plugin_panel(plugin);
+    }
+}
+
+fn ids(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+#[test]
+fn anothers_field_needs_the_permission_to_read_it() {
+    let r = Rig::new();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    assert_eq!(
+        r.show(&h, B, &[(&id, NUMBERS)]),
+        Err(HostError::InvalidInput("no such field of yours".into()))
+    );
+    assert_eq!(r.drawn(), Vec::<String>::new());
+}
+
+#[test]
+fn a_reader_shows_anothers_field() {
+    let r = Rig::reader();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    assert_eq!(
+        r.show(&h, B, &[(&id, LookName::Isolines)]),
+        Err(HostError::InvalidInput(
+            "that look does not fit the field".into()
+        ))
+    );
+    assert_eq!(r.show(&h, B, &[(&id, NUMBERS)]), Ok(Reply::Done));
+    assert_eq!(r.drawn(), ["10"]);
+    // `shown` follows what is drawn.
+    match r.ask(&h, A, Request::FieldsList) {
+        Ok(Reply::Fields(v)) => assert!(v[0].shown),
+        other => panic!("{other:?}"),
+    }
+    // Switched off, B draws it no more.
+    r.engine.set_plugin_shown(B, false).unwrap();
+    assert_eq!(r.drawn(), Vec::<String>::new());
+}
+
+#[test]
+fn a_panel_alone_draws_only_what_its_plugin_shows() {
+    let r = Rig::reader();
+    let h = r.up();
+    let old = r.send_field(&h, A, wind("old", 10.0));
+    let new = r.send_field(&h, A, newer("new", 12.0));
+    r.show(&h, A, &[(&new, NUMBERS)]).unwrap();
+    r.show(&h, B, &[(&old, NUMBERS)]).unwrap();
+    r.set_hints(&h, B, MINE);
+    assert_eq!(r.drawn(), ["12"]);
+    let shown_by = |r: &Rig| {
+        let on = r.engine.field_layers().into_iter().find(|l| l.on);
+        on.and_then(|l| l.shown_by)
+    };
+    assert_eq!(shown_by(&r).as_deref(), Some(A));
+    r.open_panel(Some(B));
+    assert_eq!(r.drawn(), ["10"]);
+    // The line round the data asks for the areas of the one that shows it.
+    assert_eq!(shown_by(&r).as_deref(), Some(B));
+    assert_eq!(r.engine.shown_areas(B).len(), 1);
+    r.open_panel(Some(A));
+    assert_eq!(r.drawn(), ["12"]);
+    r.open_panel(Some(B));
+    assert_eq!(r.drawn(), ["10"]);
+    r.open_panel(None);
+    assert_eq!(r.drawn(), ["12"]);
+}
+
+#[test]
+fn a_panel_alone_with_an_empty_list_draws_no_field() {
+    let r = Rig::reader();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    r.show(&h, A, &[(&id, NUMBERS)]).unwrap();
+    r.set_hints(&h, B, MINE);
+    assert_eq!(r.drawn(), ["10"]);
+    r.open_panel(Some(B));
+    assert_eq!(r.drawn(), Vec::<String>::new());
+    assert_eq!(r.engine.chart_time_steps(), Vec::<i64>::new());
+    assert!(r.engine.field_layers().iter().all(|l| !l.on));
+    r.open_panel(None);
+    assert_eq!(r.drawn(), ["10"]);
+}
+
+#[test]
+fn a_panel_alone_whose_field_is_gone_shows_no_other() {
+    let r = Rig::reader();
+    let h = r.up();
+    let old = r.send_field(&h, A, wind("old", 10.0));
+    let new = r.send_field(&h, A, newer("new", 12.0));
+    r.show(&h, A, &[(&new, NUMBERS)]).unwrap();
+    r.show(&h, B, &[(&old, NUMBERS)]).unwrap();
+    r.set_hints(&h, B, MINE);
+    r.open_panel(Some(B));
+    let remove = Request::FieldRemove(old);
+    assert_eq!(r.ask(&h, A, remove), Ok(Reply::Done));
+    assert_eq!(r.drawn(), Vec::<String>::new());
+    r.open_panel(None);
+    assert_eq!(r.drawn(), ["12"]);
+}
+
+#[test]
+fn a_panel_alone_keeps_back_others_buttons_but_not_warnings() {
+    let r = Rig::reader();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    r.show(&h, A, &[(&id, NUMBERS)]).unwrap();
+    r.buttons(&h, A, &[("info", Level::Info), ("warn", Level::Warning)]);
+    r.buttons(&h, B, &[("mine", Level::Info)]);
+    r.set_hints(&h, B, MINE);
+    let all = ids(&["org.a/info", "org.a/warn", "org.b/mine"]);
+    assert_eq!(r.button_ids(), all);
+    r.open_panel(Some(B));
+    assert_eq!(r.button_ids(), ids(&["org.a/warn", "org.b/mine"]));
+    // A press that was on its way is taken, as for one switched off.
+    assert!(r.engine.plugin_press_chart_button(A, "info").is_ok());
+    // One that shows nothing keeps its buttons.
+    r.show(&h, A, &[]).unwrap();
+    assert_eq!(r.button_ids(), all);
+    r.show(&h, A, &[(&id, NUMBERS)]).unwrap();
+    assert_eq!(r.button_ids(), ids(&["org.a/warn", "org.b/mine"]));
+    r.open_panel(None);
+    assert_eq!(r.button_ids(), all);
+}
+
+#[test]
+fn the_app_is_told_when_a_panel_alone_changes_the_chart_and_only_then() {
+    let r = Rig::reader();
+    let h = r.up();
+    let rx = r.engine.subscribe();
+    r.set_hints(&h, B, MINE);
+    r.told(&rx);
+    // Nothing anywhere to keep back.
+    r.open_panel(Some(B));
+    assert_eq!(r.told(&rx), (0, 0));
+    r.open_panel(None);
+    assert_eq!(r.told(&rx), (0, 0));
+
+    wind_and_button(&r, &h);
+    r.told(&rx);
+    r.open_panel(Some(B));
+    assert_eq!(r.told(&rx), (1, 1));
+    assert_eq!(r.drawn(), Vec::<String>::new());
+    assert!(r.button_ids().is_empty());
+    r.open_panel(Some(B));
+    r.set_hints(&h, B, MINE);
+    assert_eq!(r.told(&rx), (0, 0));
+    // A shows nothing now: its button comes back.
+    r.show(&h, A, &[]).unwrap();
+    assert_eq!(r.told(&rx).1, 1);
+    assert_eq!(r.button_ids(), ids(&["org.a/b"]));
+    r.open_panel(None);
+    assert_eq!(r.told(&rx), (0, 0));
+}
+
+#[test]
+fn the_hint_leaves_with_a_newer_tree() {
+    let r = Rig::reader();
+    let h = r.up();
+    wind_and_button(&r, &h);
+    let rx = r.engine.subscribe();
+    r.open_panel(Some(B));
+    r.told(&rx);
+    r.set_hints(&h, B, MINE);
+    assert_eq!(r.told(&rx), (1, 1));
+    assert_eq!(r.drawn(), Vec::<String>::new());
+    r.set_hints(&h, B, &[]);
+    assert_eq!(r.told(&rx), (1, 1));
+    assert_eq!(r.drawn(), ["10"]);
+    assert_eq!(r.button_ids(), ids(&["org.a/b"]));
+}
+
+#[test]
+fn a_panel_alone_draws_a_field_its_publisher_switched_off() {
+    let r = Rig::reader();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    r.show(&h, A, &[(&id, NUMBERS)]).unwrap();
+    r.show(&h, B, &[(&id, NUMBERS)]).unwrap();
+    r.engine.set_plugin_shown(A, false).unwrap();
+    assert_eq!(r.drawn(), ["10"], "B shows it too");
+    r.set_hints(&h, B, MINE);
+    r.open_panel(Some(B));
+    assert_eq!(r.drawn(), ["10"]);
+    r.open_panel(None);
+    assert!(!r.engine.plugin_shown(A), "nobody's switch is changed");
+}
+
+#[test]
+fn a_reader_that_goes_with_its_panel_adds_the_field_only_while_open() {
+    let r = Rig::reader();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    r.set_main(&h, B, true);
+    r.show(&h, B, &[(&id, NUMBERS)]).unwrap();
+    assert_eq!(r.drawn(), Vec::<String>::new());
+    r.open_panel(Some(B));
+    assert_eq!(r.drawn(), ["10"]);
+    r.open_panel(None);
+    assert_eq!(r.drawn(), Vec::<String>::new());
+}
+
+#[test]
+fn a_panel_alone_that_is_switched_off_or_removed_leaves_the_others_as_before() {
+    for uninstall in [false, true] {
+        let r = Rig::reader();
+        let h = r.up();
+        wind_and_button(&r, &h);
+        r.set_hints(&h, B, MINE);
+        r.open_panel(Some(B));
+        assert_eq!(r.drawn(), Vec::<String>::new());
+        let rx = r.engine.subscribe();
+        r.told(&rx);
+        if uninstall {
+            r.engine.plugin_remove(B).unwrap();
+        } else {
+            r.engine.plugin_set_on(B, false).unwrap();
+        }
+        let (fields, buttons) = r.told(&rx);
+        assert!(fields >= 1 && buttons >= 1, "{fields} {buttons}");
+        assert_eq!(r.drawn(), ["10"]);
+        assert_eq!(r.button_ids(), ids(&["org.a/b"]));
+    }
+}
+
+#[test]
+fn gaps_and_shown_areas_name_the_plugin_that_shows() {
+    let r = Rig::reader();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    r.show(&h, B, &[(&id, NUMBERS)]).unwrap();
+    assert_eq!(r.engine.shown_areas(A), []);
+    assert_eq!(r.engine.shown_areas(B), [bbox(0.0, 0.0, 40.0, 45.0)]);
+    let b_gap = FieldGap {
+        plugin: B.into(),
+        plugin_name: B.into(),
+        ..gap(&[], 3, false)
+    };
+    assert_eq!(r.gaps(5), std::slice::from_ref(&b_gap));
+    // The publisher's own look is used first.
+    r.show(&h, A, &[(&id, NUMBERS)]).unwrap();
+    assert_eq!(r.gaps(5), [gap(&[], 3, false)]);
+    // A panel alone is the only one that shows.
+    r.set_hints(&h, B, MINE);
+    r.open_panel(Some(B));
+    assert_eq!(r.gaps(5), [b_gap]);
+}
+
+#[test]
+fn the_hint_below_the_root_does_nothing() {
+    let r = Rig::reader();
+    let h = r.up();
+    let id = r.send_field(&h, A, wind("a", 10.0));
+    r.show(&h, A, &[(&id, NUMBERS)]).unwrap();
+    let mut child = UiNode::new("child", UiKind::Column, vec![]);
+    child.hints = vec![("fields".into(), "mine".into())];
+    r.set_tree(&h, B, UiNode::new("root", UiKind::Column, vec![child]));
+    r.open_panel(Some(B));
+    assert_eq!(r.drawn(), ["10"]);
+}
+
+#[test]
+fn a_dataset_another_plugin_shows_is_kept() {
+    let dir = TempDir::new().unwrap();
+    let store = FieldStore::new(dir.path().join("f"), Budget::platform());
+    let meta = FieldMeta {
+        dataset: "d".into(),
+        quantity: FieldQuantity::WindMps,
+        level: FieldLevel::Surface,
+        part: 0,
+        run_time_ms: T0,
+        valid_times_ms: vec![T0],
+        source: "Model".into(),
+    };
+    let grid = Grid {
+        area: bbox(0.0, 0.0, 1.0, 1.0),
+        columns: 2,
+        rows: 2,
+        values: vec![0.0; 8],
+    };
+    let id = store.publish(A, meta, vec![grid]).unwrap();
+    store.show(B, &[(id, FieldLook::Numbers)], true).unwrap();
+    assert_eq!(store.pinned_datasets(), [(A.to_string(), "d".to_string())]);
 }

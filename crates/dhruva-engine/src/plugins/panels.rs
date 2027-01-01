@@ -358,17 +358,18 @@ impl Panels {
             .map(|e| e.tree.clone())
     }
 
-    /// Whether the root of this panel's tree says that the plugin's drawing
-    /// goes with the panel (hint `on-chart` = `while-open`). `None`: there
-    /// is no tree.
-    pub(super) fn goes_with_panel(&self, plugin: &str, panel: &str) -> Option<bool> {
+    /// What the root of this panel's tree says about the chart: that the
+    /// plugin's drawing goes with the panel (hint `on-chart` = `while-open`),
+    /// and that only its fields are drawn while it is open (`fields` =
+    /// `mine`). `None`: there is no tree.
+    pub(super) fn root_hints(&self, plugin: &str, panel: &str) -> Option<(bool, bool)> {
         lock(&self.m)
             .get(&(plugin.to_string(), panel.to_string()))
             .map(|e| {
-                e.tree
-                    .hints
-                    .iter()
-                    .any(|(k, v)| k == "on-chart" && v == "while-open")
+                let has = |name: &str, value: &str| {
+                    e.tree.hints.iter().any(|(k, v)| k == name && v == value)
+                };
+                (has("on-chart", "while-open"), has("fields", "mine"))
             })
     }
 

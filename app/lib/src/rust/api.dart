@@ -2505,7 +2505,8 @@ class FieldHereDto {
 class FieldLayerDto {
   final String id;
 
-  /// The id of the plugin that publishes it.
+  /// The id of the plugin that shows it, or, when it is not on the chart,
+  /// of the one that publishes it.
   final String plugin;
   final FieldQuantityDto quantity;
 
