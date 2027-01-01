@@ -40,12 +40,19 @@ pub struct Instance {
     /// by name when the component is loaded: the host's world (`plugin`)
     /// does not list it, so a component without it still links.
     time: Option<wasmtime::component::Func>,
+    /// `forecast-guest.on-forecast-event`, found the same way.
+    forecast: Option<wasmtime::component::Func>,
 }
 
 /// The name of the optional export: the interface in this host's package
 /// version ([`API_VERSION`]).
 fn time_guest_name() -> String {
     format!("dhruva:plugin/time-guest@{API_VERSION}")
+}
+
+/// The other optional export.
+fn forecast_guest_name() -> String {
+    format!("dhruva:plugin/forecast-guest@{API_VERSION}")
 }
 
 /// A plugin the host knows about. The instance is `None` while loading and
@@ -264,6 +271,12 @@ impl Runtime {
             .get_export_index(&mut store, None, &time_guest_name())
             .and_then(|i| instance.get_export_index(&mut store, Some(&i), "on-time-event"))
             .and_then(|i| instance.get_func(&mut store, i));
+        let forecast = instance
+            .get_export_index(&mut store, None, &forecast_guest_name())
+            .and_then(|i| instance.get_export_index(&mut store, Some(&i), "on-forecast-event"))
+            .and_then(|i| instance.get_func(&mut store, i));
+        // `init` may ask already.
+        entry.shared.set_forecast_guest(forecast.is_some());
         let ctx = w::InitContext {
             api_version: API_VERSION.to_string(),
             settings_json: args.settings_json,
@@ -295,7 +308,19 @@ impl Runtime {
                     .to_string(),
             ));
         }
-        *lock(&entry.inst) = Some(Instance { store, guest, time });
+        if offers.wants.contains(&p::EventKind::ForecastAsked) && forecast.is_none() {
+            return Err(LoadError::Plain(
+                "this plugin asks for forecast-asked events but does not export forecast-guest \
+                 (build it with a newer SDK)"
+                    .to_string(),
+            ));
+        }
+        *lock(&entry.inst) = Some(Instance {
+            store,
+            guest,
+            time,
+            forecast,
+        });
         Ok((offers, fresh))
     }
 
@@ -356,7 +381,12 @@ impl Runtime {
             entry.limits.quick_ms
         };
         let quick = Some(Duration::from_millis(u64::from(quick_ms)));
-        let Instance { store, guest, time } = inst;
+        let Instance {
+            store,
+            guest,
+            time,
+            forecast,
+        } = inst;
         let g = guest.dhruva_plugin_guest();
 
         let result: wasmtime::Result<Result<CallOutput, String>> = match call {
@@ -373,6 +403,14 @@ impl Runtime {
                         .map(|()| Ok(CallOutput::Done))
                 }
                 None => Ok(Err("the plugin does not export time-guest".into())),
+            },
+            Call::ForecastEvent(e) => match forecast {
+                Some(f) => {
+                    begin_call(store, &self.host, quick, None);
+                    f.call(&mut *store, &[forecast_val(&e)], &mut [])
+                        .map(|()| Ok(CallOutput::Done))
+                }
+                None => Ok(Err("the plugin does not export forecast-guest".into())),
             },
             Call::Ui {
                 panel,
@@ -524,6 +562,103 @@ fn time_val(e: &p::TimeEvent) -> Val {
         p::TimeEvent::FieldDropped(id) => case("field-dropped", Some(Val::String(id.clone()))),
         p::TimeEvent::FieldReplaced(id) => case("field-replaced", Some(Val::String(id.clone()))),
         p::TimeEvent::FieldsChanged => case("fields-changed", None),
+    }
+}
+
+/// A `forecast-event` as a dynamic value, as [`time_val`].
+fn forecast_val(e: &p::ForecastEvent) -> Val {
+    let case =
+        |name: &str, payload: Option<Val>| Val::Variant(name.to_string(), payload.map(Box::new));
+    let record = |fields: Vec<(&str, Val)>| {
+        Val::Record(
+            fields
+                .into_iter()
+                .map(|(n, v)| (n.to_string(), v))
+                .collect(),
+        )
+    };
+    let text = |s: &String| Val::String(s.clone());
+    match e {
+        p::ForecastEvent::Asked { ask, want } => {
+            let a = &want.area;
+            let area = record(vec![
+                ("south-deg", Val::Float64(a.south_deg)),
+                ("west-deg", Val::Float64(a.west_deg)),
+                ("north-deg", Val::Float64(a.north_deg)),
+                ("east-deg", Val::Float64(a.east_deg)),
+            ]);
+            let quantities = want
+                .quantities
+                .iter()
+                .map(|q| Val::Enum(quantity_name(*q).to_string()))
+                .collect();
+            let want = record(vec![
+                ("area", area),
+                ("from-ms", Val::S64(want.from_ms)),
+                ("to-ms", Val::S64(want.to_ms)),
+                ("quantities", Val::List(quantities)),
+            ]);
+            case("asked", Some(Val::Tuple(vec![Val::U64(*ask), want])))
+        }
+        p::ForecastEvent::Offers {
+            ask,
+            metered,
+            offers,
+        } => {
+            let offers = offers
+                .iter()
+                .map(|o| {
+                    record(vec![
+                        ("id", text(&o.id)),
+                        ("title", text(&o.title)),
+                        ("about", text(&o.about)),
+                        ("ends-ms", Val::S64(o.ends_ms)),
+                        ("size-bytes", Val::U64(o.size_bytes)),
+                        ("supplier", text(&o.supplier)),
+                    ])
+                })
+                .collect();
+            let info = record(vec![
+                ("ask", Val::U64(*ask)),
+                ("metered", Val::Bool(*metered)),
+                ("offers", Val::List(offers)),
+            ]);
+            case("offers", Some(info))
+        }
+        p::ForecastEvent::Progress { fraction, text: t } => {
+            let fraction = Val::Option(fraction.map(|f| Box::new(Val::Float32(f))));
+            case("progress", Some(Val::Tuple(vec![fraction, text(t)])))
+        }
+        p::ForecastEvent::Done => case("done", None),
+        p::ForecastEvent::Stopped => case("stopped", None),
+        p::ForecastEvent::Failed(t) => case("failed", Some(text(t))),
+    }
+}
+
+/// The case of `field-quantity`.
+fn quantity_name(q: p::FieldQuantity) -> &'static str {
+    use p::FieldQuantity as Q;
+    match q {
+        Q::WindMps => "wind-mps",
+        Q::GustMps => "gust-mps",
+        Q::PressureMslPa => "pressure-msl-pa",
+        Q::CurrentMps => "current-mps",
+        Q::WaveHeightM => "wave-height-m",
+        Q::WaveDirMeanFromDeg => "wave-dir-mean-from-deg",
+        Q::WaveDirPeakFromDeg => "wave-dir-peak-from-deg",
+        Q::WavePeriodMeanS => "wave-period-mean-s",
+        Q::WavePeriodPeakS => "wave-period-peak-s",
+        Q::WindWaveHeightM => "wind-wave-height-m",
+        Q::WindWaveDirFromDeg => "wind-wave-dir-from-deg",
+        Q::WindWavePeriodS => "wind-wave-period-s",
+        Q::SwellHeightM => "swell-height-m",
+        Q::SwellDirFromDeg => "swell-dir-from-deg",
+        Q::SwellPeriodS => "swell-period-s",
+        Q::RainRateKgM2S => "rain-rate-kg-m2-s",
+        Q::AirTemperatureK => "air-temperature-k",
+        Q::SeaTemperatureK => "sea-temperature-k",
+        Q::CapeJKg => "cape-j-kg",
+        Q::CloudCoverPct => "cloud-cover-pct",
     }
 }
 

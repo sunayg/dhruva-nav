@@ -165,6 +165,8 @@ pub enum Call {
     },
     /// A chart time or field event, for a plugin that exports `time-guest`.
     TimeEvent(TimeEvent),
+    /// A forecast event, for a plugin that exports `forecast-guest`.
+    ForecastEvent(crate::forecast::ForecastEvent),
 }
 
 // ---------------------------------------------------------------- host -> engine
@@ -404,6 +406,27 @@ pub enum Request {
     /// answer (`Reply::Fetched` or the error) comes whenever it is ready.
     /// Only in a job; one not answered when the job ends never is.
     StartFetch(FetchRequest),
+    /// `forecasts.ask`. Needs `Permission::FieldsRead`. Answer:
+    /// `Reply::ForecastAsked`.
+    ForecastAsk(crate::forecast::ForecastWant),
+    /// `forecasts.answer`. Answer: `Reply::Done`.
+    ForecastAnswer {
+        ask: u64,
+        // The decoder lets a few more through, so the engine says so itself.
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_OFFER_ITEMS>")]
+        offers: Vec<crate::forecast::ForecastOffer>,
+    },
+    /// `forecasts.get`, only inside `on-ui`. Needs `Permission::FieldsRead`.
+    /// Answer: `Reply::Done`.
+    ForecastGet {
+        ask: u64,
+        #[serde(deserialize_with = "bytes_str::<_, 256>")]
+        offer: String,
+    },
+    /// `forecasts.cancel`. Answer: `Reply::Done`.
+    ForecastCancel {
+        ask: u64,
+    },
 }
 
 /// A press in a panel or a chart button, taken by `jobs.wait`.
@@ -562,6 +585,10 @@ pub enum Reply {
     },
     /// The answer to `Request::NextPress`.
     Press(Option<PanelPress>),
+    /// The answer to `ForecastAsk`: the number of the ask.
+    ForecastAsked {
+        ask: u64,
+    },
 }
 
 /// The values one field gives in a sample, as `f32` little-endian bytes.
@@ -638,6 +665,10 @@ pub enum EventKind {
     /// Wanted by a plugin: it is sent `field-dropped`, `field-replaced` and,
     /// with `fields-read`, `fields-changed` ([`TimeEvent`]). The plugin must export `time-guest`.
     FieldsChanged,
+    /// Wanted by a plugin that can supply forecasts: it is sent `asked`
+    /// ([`crate::forecast::ForecastEvent`]). The plugin must export
+    /// `forecast-guest`.
+    ForecastAsked,
 }
 
 /// Events of the interface `time-events`, delivered through the optional

@@ -17,6 +17,7 @@ pub mod bounds;
 pub mod chart_query;
 pub mod data_check;
 pub mod fields;
+pub mod forecast;
 pub mod frame;
 pub mod msg;
 
@@ -24,6 +25,7 @@ pub use bounds::*;
 pub use chart_query::*;
 pub use data_check::*;
 pub use fields::*;
+pub use forecast::*;
 pub use frame::*;
 pub use msg::*;
 
@@ -46,8 +48,11 @@ pub use msg::*;
 /// `jobs.start`: `Request::StartJob` and `Reply::JobStarted`. 8 after the panel
 /// gaps before 1.0: `UiNode` has `off` and `hints`, `UiKind::Position` has a
 /// `name`, `UiAction::SetPosition` carries a [`PickedPlace`], and
-/// `TimeEvent::FieldsChanged` is new.
-pub const PROTOCOL_VERSION: u16 = 9;
+/// `TimeEvent::FieldsChanged` is new. 10 after `forecasts`:
+/// `EventKind::ForecastAsked`, `Request::ForecastAsk`, `ForecastAnswer`,
+/// `ForecastGet` and `ForecastCancel`, `Reply::ForecastAsked` and
+/// `Call::ForecastEvent`.
+pub const PROTOCOL_VERSION: u16 = 10;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`

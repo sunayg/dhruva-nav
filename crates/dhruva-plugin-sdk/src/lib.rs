@@ -37,28 +37,126 @@
 //! being dropped past that); nothing is kept for a plugin that is not
 //! running. A plugin that wants those kinds but has no `time-guest`
 //! export is refused at load.
+//!
+//! # Forecasts
+//!
+//! One plugin can ask for a forecast and another supply it, and neither
+//! knows the other. Both are told through a third export, `forecast-guest`,
+//! one call: `on_forecast_event`. Implement [`ForecastGuest`] and export with
+//! [`export_plugin_with_forecasts!`] (or
+//! [`export_plugin_with_time_and_forecasts!`] if you implement both).
+//!
+//! The one that asks needs the `fields-read` permission:
+//!
+//! ```ignore
+//! let ask = forecasts::ask(&forecasts::Want { area, from_ms, to_ms,
+//!     quantities: vec![fields::FieldQuantity::WindMps] })?;
+//!
+//! impl ForecastGuest for Asker {
+//!     fn on_forecast_event(e: ForecastEvent) {
+//!         match e {
+//!             // Show them. After a press, in `on_ui`:
+//!             // `forecasts::get(info.ask, &offer.id)`.
+//!             ForecastEvent::Offers(info) => {}
+//!             ForecastEvent::Progress((fraction, text)) => {}
+//!             // The data is in the field store.
+//!             ForecastEvent::Done => {}
+//!             ForecastEvent::Stopped | ForecastEvent::Failed(_) => {}
+//!             ForecastEvent::Asked(_) => {}
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! The one that supplies lists `EventKind::ForecastAsked` in `wants` and
+//! offers jobs with `is_job`:
+//!
+//! ```ignore
+//! impl ForecastGuest for Supplier {
+//!     fn on_forecast_event(e: ForecastEvent) {
+//!         if let ForecastEvent::Asked((ask, want)) = e {
+//!             // At most 8, the best first; an empty list for none.
+//!             let _ = forecasts::answer(ask, &[forecasts::Offer {
+//!                 title: "GFS 5 days".into(), about: "0.25°".into(),
+//!                 ends_ms, size_bytes,
+//!                 job: "fetch".into(),
+//!                 args: vec![("days".into(), Value::Int(5))],
+//!             }]);
+//!         }
+//!     }
+//! }
+//! // `run_job("fetch", args)` must return an `Err` with one line for the
+//! // person when it did not get the forecast.
+//! ```
 
 wit_bindgen::generate!({
     world: "plugin-timed",
     path: "../dhruva-plugin-api/wit",
     pub_export_macro: true,
-    export_macro_name: "export_plugin_with_time",
+    export_macro_name: "export_all_guests",
     default_bindings_module: "dhruva_plugin_sdk",
 });
 
+pub use exports::dhruva::plugin::forecast_guest::Guest as ForecastGuest;
 pub use exports::dhruva::plugin::guest::Guest;
 pub use exports::dhruva::plugin::time_guest::Guest as TimeGuest;
 
 /// Export your plugin (it implements [`Guest`]). It also exports `time-guest`
-/// with a handler that does nothing; use [`export_plugin_with_time!`] to act
-/// on chart-time and field events.
+/// and `forecast-guest` with handlers that do nothing; use one of the other
+/// `export_plugin_with_...` macros to act on those events.
 #[macro_export]
 macro_rules! export_plugin {
+    ($ty:ident) => {
+        $crate::__no_time_events!($ty);
+        $crate::__no_forecast_events!($ty);
+        $crate::export_all_guests!($ty);
+    };
+}
+
+/// [`export_plugin!`] for a plugin that implements [`TimeGuest`].
+#[macro_export]
+macro_rules! export_plugin_with_time {
+    ($ty:ident) => {
+        $crate::__no_forecast_events!($ty);
+        $crate::export_all_guests!($ty);
+    };
+}
+
+/// [`export_plugin!`] for a plugin that implements [`ForecastGuest`].
+#[macro_export]
+macro_rules! export_plugin_with_forecasts {
+    ($ty:ident) => {
+        $crate::__no_time_events!($ty);
+        $crate::export_all_guests!($ty);
+    };
+}
+
+/// [`export_plugin!`] for a plugin that implements [`TimeGuest`] and
+/// [`ForecastGuest`].
+#[macro_export]
+macro_rules! export_plugin_with_time_and_forecasts {
+    ($ty:ident) => {
+        $crate::export_all_guests!($ty);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __no_time_events {
     ($ty:ident) => {
         impl $crate::TimeGuest for $ty {
             fn on_time_event(_e: $crate::dhruva::plugin::time_events::TimeEvent) {}
         }
-        $crate::export_plugin_with_time!($ty);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __no_forecast_events {
+    ($ty:ident) => {
+        impl $crate::ForecastGuest for $ty {
+            fn on_forecast_event(_e: $crate::dhruva::plugin::forecast_events::ForecastEvent) {}
+        }
     };
 }
 
@@ -68,12 +166,14 @@ pub mod storage;
 
 /// Everything a plugin usually needs.
 pub mod prelude {
+    pub use crate::ForecastGuest;
     pub use crate::TimeGuest;
+    pub use crate::dhruva::plugin::forecast_events::{ForecastEvent, Offered, OffersInfo};
     pub use crate::dhruva::plugin::time_events::TimeEvent;
     pub use crate::dhruva::plugin::types::*;
     pub use crate::dhruva::plugin::{
-        chart_query, drafts, fields, files, layers, log, nav, net, notices, route_drafts, routes,
-        settings, storage, timed_layers, ui,
+        chart_query, drafts, fields, files, forecasts, layers, log, nav, net, notices,
+        route_drafts, routes, settings, storage, timed_layers, ui,
     };
     pub use crate::exports::dhruva::plugin::guest::Guest;
     pub use crate::jobs;
