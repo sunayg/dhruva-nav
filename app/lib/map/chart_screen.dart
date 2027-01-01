@@ -5700,10 +5700,11 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// The plugin's name; with the panel's title after it when the plugin has
-  /// more than one panel.
+  /// more than one row in the Menu.
   String _panelRowName(PluginPanelInfoDto p) {
     final name = _pluginNames[p.plugin] ?? p.plugin;
-    final many = _pluginPanels.where((q) => q.plugin == p.plugin).length > 1;
+    final many =
+        _pluginPanels.where((q) => q.plugin == p.plugin && q.menu).length > 1;
     return many && p.title.isNotEmpty ? '$name: ${p.title}' : name;
   }
 
