@@ -295,6 +295,9 @@ list with `info.unanswered` above 0: a supplier is busy, ask again later;
 empty with 0: nobody can supply this. `offers` comes within 2 seconds of the
 ask being sent.
 
+When the network changes, `offers` comes again for the same ask, with the new
+`metered`. Always show the newest.
+
 Ask whenever what you want changes: you need no timer. Suppliers are sent at
 most one ask of yours a second; one that comes sooner gets its number at once
 and is sent when that second is over, unless a newer one replaced it.

@@ -798,6 +798,8 @@ struct Sup {
     fields_gate: Gate,
     /// Fields asked of one plugin by another.
     supply: Broker,
+    /// `shared.metered` as the last pass saw it: what offers are sent with.
+    metered_seen: bool,
     next_generation: u64,
     foreground: bool,
     /// The master switch.
@@ -1169,6 +1171,7 @@ impl Sup {
             next_job: 1,
             fields_gate: Gate::default(),
             supply: Broker::default(),
+            metered_seen: false,
             next_generation: 0,
             foreground: true,
             master: true,
@@ -1395,6 +1398,12 @@ impl Sup {
             }
         }
         self.supply.due(now);
+        // Read once a pass, so offers never say what is not looked at again.
+        let metered = self.shared.metered.load(Ordering::SeqCst);
+        if metered != self.metered_seen {
+            self.metered_seen = metered;
+            self.supply.offers_again();
+        }
         let ids: Vec<String> = self.plugs.keys().cloned().collect();
         for id in ids {
             self.pump(&id, now);
@@ -3563,7 +3572,7 @@ impl Sup {
                 denied = true;
             }
             if let SupplyEvent::Offers { metered, .. } = &mut e {
-                *metered = self.shared.metered.load(Ordering::SeqCst);
+                *metered = self.metered_seen;
             }
             Outgoing::Supply(e)
         } else if let Some(e) = p.queue.time_fifo.pop_front() {
