@@ -13,6 +13,7 @@
 2. **Opening a route.** If the chart shows a time outside the route, it goes to its start, and the bar says "Showing Thu 7 Jan 06:00, not now" with Now beside it. A time inside the route stays. The same when another route is picked. This happens when the range changes, never again by itself: after a press on Now the chart stays at now, and the slider has no knob if now is outside.
 3. **Closing it.** If only the app had moved the time (2), the chart goes back to now. A time the person chose stays.
    The app's own move also stands only while the time bar is on the page: with no room for the bar (a phone on its side under a strip) the chart shows now, moves to the range again when the bar is back, and a tap does not move the time.
+   Each new man overboard press brings the chart to now, also a time the person chose, and stops Play and a drag: arrows for another time mislead. A time chosen during the MOB stays.
 4. **Steps.** With a range, Previous and Next go to whole clock steps: the smallest of 5, 10, 15, 30 min, 1, 2, 3, 6, 12, 24 h that makes at most 60 steps; the two ends are steps too. Play goes one step every 0.3 s. Without a range both are as today.
 5. **Dragging.** The chart follows the knob, in every range. Today it changes on lift.
 6. **A click on the route** (on the boat's places or on the way between two that follow on) moves the time to when the boat is there. A click on another route picks it, as today, and then moves the time. Laptop and phone.
@@ -46,7 +47,7 @@ Ignored unless both times are numbers from 1970 to 9999 and `time-from` < `time-
 
 - No plugin named in app code. Logic that reads hints or finds a place is in Rust; Dart shows and asks.
 - No existing WIT type, record, enum or protocol message changes.
-- During an alarm or a MOB the app never moves the chart time by itself, except back to now when the panel closes or the time bar leaves the page, and a tap never does (as picks today).
+- During an alarm or a MOB the app never moves the chart time by itself, except back to now when the panel closes or the time bar leaves the page, and back to now at each MOB press, and a tap never does (as picks today).
 - Every new widget test in Compact and Comfortable; size tests also as Linux. No hard-coded sizes. No white at Night.
 - Tests first. While working run only affected tests; `flutter test -j 1`.
 - Tap targets as today. Text: exactly as above.

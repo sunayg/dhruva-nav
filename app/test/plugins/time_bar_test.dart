@@ -1863,6 +1863,20 @@ void main() {
       }
     }
 
+    /// A MOB press, and from its screen back to the chart.
+    Future<void> mob(WidgetTester tester) async {
+      api.markMob();
+      await settle(tester);
+      // The screen offers the chart once the alarm is silenced.
+      api.silenceMob();
+      await settle(tester);
+      final chart = find.byKey(const Key('mobChartButton'));
+      if (chart.evaluate().isNotEmpty) {
+        await tester.tap(chart);
+        await settle(tester);
+      }
+    }
+
     Future<void> start(
       WidgetTester tester,
       Variant v,
@@ -2214,33 +2228,31 @@ void main() {
           await settle(tester);
           await tapUnder(tester);
           expect(api.timeNearAsks, isEmpty);
-          expect(api.chartTimeMs, closedAt());
+          expect(api.chartTimeMs, null);
         });
 
-        for (final alarm in ['man overboard', 'an anchor alarm']) {
-          both('a time chosen by hand stays through $alarm', (tester) async {
-            api.boat = true;
-            api.config = const AnchorConfigDto(
-              anchor: LatLonDto(lat: 15.4, lon: 73.8),
-              radiusM: 40,
-            );
-            await start(tester, v, size);
-            await open(tester);
-            await press(tester, 'timeBarNext');
-            final chosen = api.chartTimeMs!;
-            alarm == 'man overboard'
-                ? api.markMob()
-                : api.emitAnchor(
-                    const AnchorStateDto(
-                      kind: AnchorStateKind.dragging,
-                      isAlarm: true,
-                      distanceM: 87,
-                    ),
-                  );
-            await settle(tester);
-            expect(api.chartTimeMs, chosen);
-          });
-        }
+        both('a time chosen by hand stays through an anchor alarm', (
+          tester,
+        ) async {
+          api.boat = true;
+          api.config = const AnchorConfigDto(
+            anchor: LatLonDto(lat: 15.4, lon: 73.8),
+            radiusM: 40,
+          );
+          await start(tester, v, size);
+          await open(tester);
+          await press(tester, 'timeBarNext');
+          final chosen = api.chartTimeMs!;
+          api.emitAnchor(
+            const AnchorStateDto(
+              kind: AnchorStateKind.dragging,
+              isAlarm: true,
+              distanceM: 87,
+            ),
+          );
+          await settle(tester);
+          expect(api.chartTimeMs, chosen);
+        });
 
         both('during an anchor alarm nothing moves the time', (tester) async {
           api.boat = true;
@@ -2277,17 +2289,119 @@ void main() {
           expect(tester.takeException(), isNull);
         });
 
-        both('man overboard never moves the time itself', (tester) async {
+        both('man overboard brings the time to now, and no range moves it', (
+          tester,
+        ) async {
           await start(tester, v, size);
           await open(tester);
-          api.markMob();
-          await settle(tester);
-          // The phone's panel has closed, which gives the app's move back;
-          // the laptop's stays, and so does the time.
-          expect(api.chartTimeMs, closedAt());
+          await mob(tester);
+          expect(api.chartTimeMs, isNull);
           panel(later);
           await settle(tester);
-          expect(api.chartTimeMs, closedAt());
+          expect(api.chartTimeMs, isNull);
+        });
+
+        both('man overboard brings a time chosen by hand to now', (
+          tester,
+        ) async {
+          await start(tester, v, size);
+          await open(tester);
+          await press(tester, 'timeBarNext');
+          expect(api.chartTimeMs, isNotNull);
+          await mob(tester);
+          expect(api.chartTimeMs, isNull);
+          expect(barText(tester), isNot(contains('not now')));
+        });
+
+        both('a time chosen during man overboard stays until the next press', (
+          tester,
+        ) async {
+          await start(tester, v, size);
+          await open(tester);
+          await mob(tester);
+          await press(tester, 'timeBarNext');
+          final chosen = api.chartTimeMs!;
+          // The search goes on: a tick, silence, a moved mark.
+          final state = api.mob;
+          api.emitMob(
+            MobStateDto(
+              active: true,
+              marks: state.marks,
+              targetId: state.targetId,
+              causes: state.causes,
+              sounding: state.sounding,
+              elapsedS: state.elapsedS + 60,
+              tickSeq: state.tickSeq + 60,
+              restored: state.restored,
+              simulatorNote: state.simulatorNote,
+            ),
+          );
+          await settle(tester);
+          api.silenceMob();
+          await settle(tester);
+          api.moveMobMark(
+            state.marks.single.id,
+            const LatLonDto(lat: 18.93, lon: 72.84),
+          );
+          await settle(tester);
+          expect(api.chartTimeMs, chosen);
+          await mob(tester);
+          expect(api.chartTimeMs, isNull);
+        });
+
+        both('ending man overboard leaves the time', (tester) async {
+          await start(tester, v, size);
+          await mob(tester);
+          await press(tester, 'timeBarNext');
+          final chosen = api.chartTimeMs!;
+          await api.clearMob(0);
+          await settle(tester);
+          expect(api.mob.active, isFalse);
+          expect(api.chartTimeMs, chosen);
+        });
+
+        both('a page built during man overboard leaves the time', (
+          tester,
+        ) async {
+          api.markMob();
+          final chosen = w.nowMs + 3 * w.hourMs;
+          api.setChartTime(chosen);
+          await start(tester, v, size);
+          await settle(tester);
+          expect(api.chartTimeMs, chosen);
+        });
+
+        both('man overboard stops Play', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          await tester.tap(find.byKey(const Key('timeBarPlay')));
+          await tester.pump(const Duration(milliseconds: 400));
+          await mob(tester);
+          await wait(tester);
+          expect(api.chartTimeMs, isNull);
+          expect(find.byIcon(Icons.pause), findsNothing);
+        });
+
+        both('man overboard ends a drag on the slider', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          final slider = tester.getRect(find.byKey(const Key('timeSlider')));
+          final finger = await tester.startGesture(
+            slider.centerLeft + const Offset(20, 0),
+          );
+          await finger.moveBy(const Offset(40, 0));
+          await finger.moveBy(const Offset(40, 0));
+          await settle(tester);
+          expect(api.chartTimeMs, isNotNull);
+          api.markMob();
+          await tester.pump();
+          expect(api.chartTimeMs, isNull);
+          // The finger is still down, and moves, and lifts.
+          await finger.moveBy(const Offset(40, 0));
+          await settle(tester);
+          await finger.up();
+          await settle(tester);
+          expect(api.chartTimeMs, isNull);
         });
 
         both('man overboard drops a move that was still to come', (
@@ -2319,7 +2433,7 @@ void main() {
           panel(trip);
           await wait(tester);
           expect(api.timeNearAsks, hasLength(1));
-          expect(api.chartTimeMs, closedAt());
+          expect(api.chartTimeMs, isNull);
         });
 
         both('a box drawn for the panel keeps the time', (tester) async {

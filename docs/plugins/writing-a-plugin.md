@@ -333,7 +333,8 @@ the first, or neither is read. If the chart shows a time outside the range
 when it opens or changes, the chart moves to `time-from`. When the panel
 closes the chart goes back to now, unless the person moved the time. Where
 there is no room for the time bar, and during an alarm or man overboard, the
-app does not move the chart into your range.
+app does not move the chart into your range. Each man overboard press brings
+the chart back to now.
 
 `time-at` = the id of one of your timed layers lets a tap on the chart move
 the time: near a point of that layer, the chart goes to the start of the time

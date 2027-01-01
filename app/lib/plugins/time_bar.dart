@@ -388,8 +388,14 @@ class ChartTimeController extends ChangeNotifier {
     if (s != null) seek(s);
   }
 
+  /// Goes up with each [now]: a finger still on the slider then moves the
+  /// time no more.
+  int get nows => _nows;
+  int _nows = 0;
+
   /// Back to now.
   void now() {
+    _nows++;
     stopPlay();
     _dropDrag();
     _byHand();
@@ -799,6 +805,12 @@ class _TimeSliderState extends State<_TimeSlider> {
   /// While a finger is down: the time it points at. The chart follows it.
   int? _drag;
 
+  /// [ChartTimeController.nows] when the finger went down.
+  int _nows = 0;
+
+  /// The chart was sent to now under the finger: what it does is over.
+  bool get _over => widget.controller.nows != _nows;
+
   @override
   void dispose() {
     // Gone with the finger still down: no lift or cancel will come.
@@ -809,7 +821,8 @@ class _TimeSliderState extends State<_TimeSlider> {
   void _cancel() {
     if (_drag == null) return;
     setState(() => _drag = null);
-    widget.controller.cancelDrag();
+    // Over already: the time before the drag is not to come back.
+    if (!_over) widget.controller.cancelDrag();
   }
 
   int? _at(double dx, double width, int a, int b) {
@@ -829,7 +842,7 @@ class _TimeSliderState extends State<_TimeSlider> {
     if (a == null || b == null || a == b) {
       return const SizedBox.shrink(key: Key('timeSlider'));
     }
-    final shown = _drag ?? c.time.utcMs;
+    final shown = (_over ? null : _drag) ?? c.time.utcMs;
     final now = c.nowMs;
     final ticks = c._span == null
         ? [for (final (ms, day) in dayTicks(a, b, widget.units)) (ms, day, 0)]
@@ -852,24 +865,25 @@ class _TimeSliderState extends State<_TimeSlider> {
           // A drag under way ends as a lift also when the system takes the
           // pointer away, so that is watched for here.
           child: Listener(
+            onPointerDown: (_) => _nows = c.nows,
             onPointerCancel: (_) => _cancel(),
             child: GestureDetector(
               key: const Key('timeSlider'),
               behavior: HitTestBehavior.opaque,
               onTapUp: (d) {
                 final ms = _at(d.localPosition.dx, w, a, b);
-                if (ms != null) c.seek(ms);
+                if (ms != null && !_over) c.seek(ms);
               },
               onHorizontalDragUpdate: (d) {
                 final ms = _at(d.localPosition.dx, w, a, b);
-                if (ms == null) return;
+                if (ms == null || _over) return;
                 setState(() => _drag = ms);
                 c.drag(ms);
               },
               onHorizontalDragEnd: (_) {
                 final ms = _drag;
                 setState(() => _drag = null);
-                if (ms != null) c.seek(ms);
+                if (ms != null && !_over) c.seek(ms);
               },
               onHorizontalDragCancel: _cancel,
               child: CustomPaint(

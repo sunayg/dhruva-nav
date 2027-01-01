@@ -698,6 +698,21 @@ class _ChartScreenState extends State<ChartScreen> {
 
   bool _mobSeen = false;
 
+  /// The MOB marks there were at the last look: a new one is a new press.
+  Set<String> _mobMarksSeen = const {};
+
+  /// A MOB press brings the chart time to now, also a time the person chose:
+  /// wind and tide arrows for another time would mislead. Nothing else of a
+  /// MOB does, so a time chosen during it stays.
+  void _nowOnMobPress() {
+    final marks = {for (final m in widget.mob.state.marks) m.id};
+    final pressed =
+        widget.mob.active &&
+        (!_mobSeen || marks.any((id) => !_mobMarksSeen.contains(id)));
+    _mobMarksSeen = marks;
+    if (pressed) _chartTime.now();
+  }
+
   void _noteHeights() => _lift.value = _placing && _panelHeight > 0
       ? _panelHeight - _instrumentsHeight - _barsHeight
       : 0;
@@ -707,6 +722,8 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onMobChanged() {
     // A MOB started or ended: a position may be needed, or not.
     _readMissing();
+    // Before [_mobSeen] takes the new state.
+    _nowOnMobPress();
     // A route being drawn is laid out for the MOB (see [_editAtSide]).
     if (widget.mob.active != _mobSeen) {
       _mobSeen = widget.mob.active;
@@ -1063,6 +1080,7 @@ class _ChartScreenState extends State<ChartScreen> {
     widget.watch.addListener(_alarmEndsPick);
     widget.mob.addListener(_alarmEndsPick);
     _mobSeen = widget.mob.active;
+    _mobMarksSeen = {for (final m in widget.mob.state.marks) m.id};
     widget.mob.addListener(_onMobChanged);
     _placingSeen = widget.mob.placingId;
     _chartAskedSeen = widget.mob.chartAsked;
