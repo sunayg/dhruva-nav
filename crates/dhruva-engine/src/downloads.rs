@@ -1778,7 +1778,12 @@ impl Engine {
     /// resumes by itself when it ends.
     pub fn set_metered(&self, metered: bool) {
         let d = &self.inner.downloads;
-        d.metered.store(metered, Ordering::SeqCst);
+        // Before `d.state` is locked: nothing is held while waking.
+        if d.metered.swap(metered, Ordering::SeqCst) != metered
+            && let Some(p) = self.plugin_manager()
+        {
+            p.metered_changed();
+        }
         if !metered {
             return;
         }

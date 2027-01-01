@@ -797,6 +797,11 @@ impl Real {
         }
     }
 
+    fn count(&self, what: &str) -> usize {
+        let logs = self.logs.lock().unwrap();
+        logs.iter().filter(|l| l.contains(what)).count()
+    }
+
     fn press(&self, node: &str) {
         self.engine
             .plugin_ui(A, "main", node, UiAction::Press)
@@ -842,6 +847,23 @@ fn one_real_plugin_gets_fields_from_another() {
     r.press("cancel");
     r.line("org.a: [Info] supply stopped");
     assert!(r.engine.plugin_jobs().is_empty());
+}
+
+#[test]
+fn a_real_asker_is_sent_its_offers_again_when_the_network_changes() {
+    let r = Real::pair();
+    r.press("ask");
+    let first = r.line("org.a: [Info] supply offers 1 metered=false");
+    // Nothing is asked again: the same offers come with the new flag.
+    r.engine.set_metered(true);
+    let again = r.line("org.a: [Info] supply offers 1 metered=true");
+    assert_eq!(again, first.replace("metered=false", "metered=true"));
+    r.engine.set_metered(false);
+    wait_until("the third", || r.count(&first) == 2);
+    assert_eq!(r.count("org.b: [Info] supply asked"), 1);
+    // They are still the ones to get.
+    r.press("get-0");
+    r.line("org.a: [Info] supply get-0 ok");
 }
 
 #[test]

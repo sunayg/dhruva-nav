@@ -39,7 +39,7 @@ On a panel's root only, all plain text:
 | Hint | Value | What the app does |
 |---|---|---|
 | `time-from`, `time-to` | UTC milliseconds | While this panel is open the time bar runs between them. Both, or neither |
-| `time-at` | a timed layer's id | A tap near a **point** of that layer moves the chart time to the start of that point's range. The straight way between two points counts too where the second's range follows on the first's (no moment between them) and only one point starts then; it gives the nearer point's time |
+| `time-at` | a timed layer's id | A tap near a **point** of that layer moves the chart time to the start of that point's range. The straight way between two points counts too where the second's range follows on the first's (no moment between them) and only one point starts then; it gives the nearer point's time. Not where a row of the panel's `chart` list is drawn more than 4 px nearer to the tap and does not run through the point or both ends of the way: that tap picks the row |
 
 Ignored unless both times are numbers from 1970 to 9999 and `time-from` < `time-to`. A range says nothing about alarms or following.
 

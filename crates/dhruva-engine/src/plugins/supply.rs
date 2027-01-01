@@ -81,8 +81,28 @@ struct Ask {
     /// The offers reached the asker.
     delivered: bool,
     offers: Vec<Held>,
+    /// Said with the offers.
+    unanswered: u32,
+    /// The offers, which the asker has, are to be sent to it once more.
+    /// Kept out of its queue, so it pushes nothing out.
+    again: bool,
+    /// `again` was set once: offers that come back from a send were not
+    /// the first, and the asker still has them.
+    repeated: bool,
     /// The job its `get` started and that has not ended.
     job: Option<Running>,
+}
+
+impl Ask {
+    fn offers_event(&self) -> SupplyEvent {
+        SupplyEvent::Offers {
+            ask: self.id,
+            // Filled in when it is sent.
+            metered: false,
+            unanswered: self.unanswered,
+            offers: self.offers.iter().map(|h| h.shown.clone()).collect(),
+        }
+    }
 }
 
 /// Where an ask is before its offers are made.
@@ -145,6 +165,9 @@ impl Broker {
                 stage: Stage::Held(at, want.clone()),
                 delivered: false,
                 offers: Vec::new(),
+                unanswered: 0,
+                again: false,
+                repeated: false,
                 job: None,
             },
         );
@@ -282,14 +305,9 @@ impl Broker {
                 });
             }
         }
-        let event = SupplyEvent::Offers {
-            ask: a.id,
-            // Filled in when it is sent.
-            metered: false,
-            unanswered: u32::try_from(unanswered).unwrap_or(u32::MAX),
-            offers: held.iter().map(|h| h.shown.clone()).collect(),
-        };
+        a.unanswered = u32::try_from(unanswered).unwrap_or(u32::MAX);
         a.offers = held;
+        let event = a.offers_event();
         let id = a.id;
         // A supplier that has not been told yet need not be.
         self.unask(id);
@@ -390,9 +408,28 @@ impl Broker {
             .min()
     }
 
+    /// What is said with the offers (`metered`) changed: every asker that
+    /// has its offers is to get them again. Offers still on their way need
+    /// nothing, for they say it as it is when they are sent.
+    pub fn offers_again(&mut self) {
+        for a in self.asks.values_mut() {
+            if a.delivered {
+                a.again = true;
+                a.repeated = true;
+            }
+        }
+    }
+
     /// The next event for this plugin. `metered` of the offers is the
     /// caller's to set.
     pub fn next_event(&mut self, plugin: &str) -> Option<SupplyEvent> {
+        // A repeat goes before what waits.
+        if let Some(a) = self.asks.get_mut(plugin)
+            && a.again
+        {
+            a.again = false;
+            return Some(a.offers_event());
+        }
         let q = self.queues.get_mut(plugin)?;
         let e = q.pop_front();
         if q.is_empty() {
@@ -411,6 +448,10 @@ impl Broker {
         if matches!(event, SupplyEvent::Offers { .. })
             && let Some(a) = self.asks.get_mut(plugin)
         {
+            if a.repeated {
+                a.again = true;
+                return;
+            }
             a.delivered = false;
         }
         self.queues

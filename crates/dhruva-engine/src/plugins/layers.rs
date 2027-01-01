@@ -101,6 +101,15 @@ pub const LABEL_CHARS: usize = 100;
 /// and Dusk, 35% at Night (as a draw-list alpha).
 pub const FILL_ALPHA_CAP: u8 = 128;
 pub const FILL_ALPHA_CAP_NIGHT: u8 = 89;
+/// A tap cannot tell apart what is this close to being as near, px.
+const SAME_PX: f64 = 4.0;
+/// Where a tap finds a time: how far the nearest timed point or way is, the
+/// time, and the places the time came from.
+pub(crate) struct TimeHit {
+    nearest_px: f64,
+    pub(crate) time_ms: i64,
+    ends: [LatLon; 2],
+}
 /// The size of a plugin symbol, in millimetres.
 const SYMBOL_MM: f64 = 6.0;
 /// The flag stands on its place (0,0), unlike the other symbols, which are
@@ -791,9 +800,7 @@ impl Layers {
         zoom: f64,
         radius_px: f64,
         at_ms: i64,
-    ) -> Option<i64> {
-        /// Points this much farther than the nearest are as good.
-        const SAME_PX: f64 = 4.0;
+    ) -> Option<TimeHit> {
         let stored = lock(&self.inner)
             .slots
             .get(&(plugin.to_string(), layer.to_string()))?
@@ -815,10 +822,11 @@ impl Layers {
                 .and_modify(|one| *one = None)
                 .or_insert(Some((i, p)));
         }
-        let mut hits: Vec<(f64, i64)> = Vec::new();
+        // With each, the ends of its way; a point's twice.
+        let mut hits: Vec<(f64, i64, [LatLon; 2])> = Vec::new();
         for (i, (p, t)) in points().enumerate() {
             if let Some(d) = tap.place(p) {
-                hits.push((d, t.from_ms));
+                hits.push((d, t.from_ms, [p, p]));
             }
             let next = [t.to_ms, t.to_ms.saturating_add(1)]
                 .into_iter()
@@ -830,17 +838,71 @@ impl Layers {
             if let Some((from_ms, Some((_, q)))) = next
                 && let Some((d, nearer_q)) = tap.way(p, q)
             {
-                hits.push((d, if nearer_q { from_ms } else { t.from_ms }));
+                let time = if nearer_q { from_ms } else { t.from_ms };
+                hits.push((d, time, [p, q]));
             }
         }
         let nearest = hits.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
         hits.into_iter()
             .filter(|h| h.0 <= nearest + SAME_PX)
             .min_by(|a, b| {
-                let off = |h: &(f64, i64)| h.1.abs_diff(at_ms);
+                let off = |h: &(f64, i64, [LatLon; 2])| h.1.abs_diff(at_ms);
                 off(a).cmp(&off(b)).then(a.0.total_cmp(&b.0))
             })
-            .map(|h| h.1)
+            .map(|h| TimeHit {
+                nearest_px: nearest,
+                time_ms: h.1,
+                ends: h.2,
+            })
+    }
+
+    /// Whether the tap of `hit` is another line's: a feature of a layer shown
+    /// at `at_ms` whose id is in `ids` is drawn more than 4 px nearer to `at`,
+    /// and what has its id does not pass within 4 px of both ends of the hit.
+    /// Where it does, the boat runs along it: at a bend the straight way
+    /// between two places is far from the line they are on.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn nearer_line(
+        &self,
+        plugin: &str,
+        layer: &str,
+        ids: &HashSet<&str>,
+        at: Geo,
+        zoom: f64,
+        radius_px: f64,
+        at_ms: i64,
+        hit: &TimeHit,
+    ) -> bool {
+        let Some(stored) = lock(&self.inner)
+            .slots
+            .get(&(plugin.to_string(), layer.to_string()))
+            .and_then(|s| s.live.clone())
+        else {
+            return false;
+        };
+        let tap = Tap::new(at, zoom, radius_px);
+        let shown = || {
+            let all = stored.features.iter().enumerate();
+            all.filter(|(i, _)| stored.shows(*i, at_ms))
+                .filter_map(|(_, f)| {
+                    let id = f.id.as_deref().filter(|id| ids.contains(id))?;
+                    Some((id, &f.geometry))
+                })
+        };
+        let runs_along = |row: &str| {
+            hit.ends.iter().all(|end| {
+                let end = Geo {
+                    lat: end.lat_deg,
+                    lon: end.lon_deg,
+                };
+                let close = Tap::new(end, zoom, SAME_PX);
+                shown().any(|(id, g)| id == row && close.distance(g).is_some())
+            })
+        };
+        shown().any(|(id, g)| {
+            let near = tap.distance(g);
+            near.is_some_and(|d| d + SAME_PX < hit.nearest_px) && !runs_along(id)
+        })
     }
 
     /// Make the index and the crossing counts on a worker, now, so a tile
@@ -2245,12 +2307,13 @@ fn draw_feature(
             let w = project(std::slice::from_ref(at), z);
             for o in c.copies(&w) {
                 let u = c.unit(w[0], o);
-                // A flag reaches up from its place, so it is drawn in every
-                // tile it meets (each cuts it at its edge). A label is
-                // never cut, so one tile draws it.
+                // A plugin symbol is lines and filled shapes, which each
+                // tile cuts at its edge: drawn in every tile it meets. An
+                // S-52 symbol and a label are never cut, so one tile draws
+                // them.
                 let meets = match symbol {
-                    Symbol::Plugin(PluginSymbol::Flag) => flag_meets_tile(u, *rotation_deg, c),
-                    _ => in_tile(u),
+                    Symbol::Plugin(p) => symbol_meets_tile(*p, u, *rotation_deg, c),
+                    Symbol::S52(_) => in_tile(u),
                 };
                 if !meets {
                     continue;
@@ -2291,28 +2354,48 @@ fn label_item(text: &str, at: [f64; 2], colour: u16, offset_px: f64, vjust: u8) 
 
 // -------------------------------------------------------------- symbols
 
-/// Whether the box around a flag at `u` (tile units), turned `rot_deg`
+/// The points that bound a plugin symbol (units of [`SYMBOL_MM`], y down),
+/// its lines' width and outline aside.
+fn symbol_bounds(p: PluginSymbol) -> &'static [[f64; 2]] {
+    match p {
+        PluginSymbol::Dot => &[[-0.22, -0.22], [0.22, -0.22], [-0.22, 0.22], [0.22, 0.22]],
+        PluginSymbol::Cross => &[[-0.4, 0.0], [0.4, 0.0], [0.0, -0.4], [0.0, 0.4]],
+        PluginSymbol::Arrow => &[[0.0, 0.5], [0.0, -0.5], [-0.2, -0.12], [0.2, -0.12]],
+        PluginSymbol::Barb => &[[0.0, 0.5], [0.0, -0.5], [0.3, -0.35], [0.3, -0.15]],
+        PluginSymbol::Flag => &[
+            [-FLAG_DOT, -FLAG_DOT],
+            [FLAG_DOT, -FLAG_DOT],
+            [-FLAG_DOT, FLAG_DOT],
+            [FLAG_DOT, FLAG_DOT],
+            FLAG_TOP,
+            FLAG_TIP,
+        ],
+        PluginSymbol::Boat => &[
+            [0.0, -0.5],
+            [0.2, -0.1],
+            [0.2, 0.4],
+            [-0.2, 0.4],
+            [-0.2, -0.1],
+        ],
+    }
+}
+
+/// Whether the box around a symbol at `u` (tile units), turned `rot_deg`
 /// clockwise, overlaps the tile.
-fn flag_meets_tile(u: [f64; 2], rot_deg: f32, c: &Ctx) -> bool {
+fn symbol_meets_tile(sym: PluginSymbol, u: [f64; 2], rot_deg: f32, c: &Ctx) -> bool {
     let size = SYMBOL_MM * c.ppm * UNITS_PER_PX;
+    // Half a line, and the outline some symbols have under it.
+    let pad = (0.2 * c.ppm + f64::from(glyphs::OUTLINE_PX)) * UNITS_PER_PX;
     let (s, co) = f64::from(rot_deg).to_radians().sin_cos();
-    let corners = [
-        [-FLAG_DOT, -FLAG_DOT],
-        [FLAG_DOT, -FLAG_DOT],
-        [-FLAG_DOT, FLAG_DOT],
-        [FLAG_DOT, FLAG_DOT],
-        FLAG_TOP,
-        FLAG_TIP,
-    ];
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-    for [x, y] in corners {
+    for &[x, y] in symbol_bounds(sym) {
         let p = [x * co - y * s, x * s + y * co];
         for k in 0..2 {
             lo[k] = lo[k].min(u[k] + p[k] * size);
             hi[k] = hi[k].max(u[k] + p[k] * size);
         }
     }
-    (0..2).all(|k| hi[k] > 0.0 && lo[k] < 4096.0)
+    (0..2).all(|k| hi[k] + pad > 0.0 && lo[k] - pad < 4096.0)
 }
 
 /// A symbol as draw-list items at `at` (tile units), turned `rot_deg`
@@ -2380,8 +2463,8 @@ fn symbol_items(
             vertices: v,
         }
     };
-    // The dot and the flag mark a place: an outline under them, as under
-    // the wind barbs, so that they stand out on any chart.
+    // The dot, the flag and the boat mark a place: an outline under them, as
+    // under the wind barbs, so that they stand out on any chart.
     let edge = f64::from(glyphs::OUTLINE_PX) / (SYMBOL_MM * c.ppm);
     let under = |pts: &[[f64; 2]]| DrawItem::Line {
         colour: glyphs::OUTLINE,
@@ -2421,15 +2504,29 @@ fn symbol_items(
             out.push(fill(&pennant));
             out.push(disc(FLAG_DOT, colour));
         }
+        // A light hull with an edge in its colour: it lies on a route
+        // drawn in that same colour.
         PluginSymbol::Boat => {
-            out.push(line(&[
+            let [bow, right, aft_right, aft_left, left] = [
                 [0.0, -0.5],
                 [0.2, -0.1],
                 [0.2, 0.4],
                 [-0.2, 0.4],
                 [-0.2, -0.1],
-                [0.0, -0.5],
-            ]));
+            ];
+            let around = [bow, right, aft_right, aft_left, left, bow];
+            out.push(under(&around));
+            let hull = [
+                [bow, right, aft_right],
+                [bow, aft_right, aft_left],
+                [bow, aft_left, left],
+            ];
+            out.push(DrawItem::Triangles {
+                colour: glyphs::OUTLINE,
+                alpha: 255,
+                vertices: hull.as_flattened().iter().map(|p| at_(*p)).collect(),
+            });
+            out.push(line(&around));
         }
     }
 }

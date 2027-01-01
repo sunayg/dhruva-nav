@@ -295,6 +295,9 @@ list with `info.unanswered` above 0: a supplier is busy, ask again later;
 empty with 0: nobody can supply this. `offers` comes within 2 seconds of the
 ask being sent.
 
+When the network changes, `offers` comes again for the same ask, with the new
+`metered`. Always show the newest.
+
 Ask whenever what you want changes: you need no timer. Suppliers are sent at
 most one ask of yours a second; one that comes sooner gets its number at once
 and is sent when that second is over, unless a newer one replaced it.
@@ -435,8 +438,12 @@ are not joined across a gap in time, nor where more than one point starts at
 that moment, as with several boats at the same times. Lines, areas and texts
 do not count, so put a point wherever a time should be found, and let the
 ranges follow on along a route. Where several are close together, as on a
-route out and back, the one closest to the time on the chart wins. A range
-says nothing about alarms or route following.
+route out and back, the one closest to the time on the chart wins. Where the
+line or point of a row in this panel's `chart` list is more than 4 px nearer
+to the tap than any of that, and does not run through the point or both ends
+of the straight way, the tap picks the row instead of moving the time. So a
+line may bend between two points, as on a tack. A range says nothing about
+alarms or route following.
 
 **Times are the app's job.** A plugin cannot know the user's time zone, so it
 never works out "tomorrow", a day or a clock time itself. It sends a moment
