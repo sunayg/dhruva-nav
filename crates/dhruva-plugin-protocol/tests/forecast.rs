@@ -170,6 +170,7 @@ fn messages_come_back_as_they_were_sent() {
         ForecastEvent::Offers {
             ask: 1,
             metered: true,
+            unanswered: 2,
             offers: vec![ForecastOffered {
                 id: "o1".into(),
                 title: "t".into(),

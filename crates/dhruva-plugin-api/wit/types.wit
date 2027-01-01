@@ -119,7 +119,9 @@ interface types {
         /// A plugin that lists it can supply forecasts: it is sent
         /// `forecast-event.asked` (interface `forecast-events`) when another
         /// plugin asks for one. It must export `forecast-guest`, or the host
-        /// refuses to load it.
+        /// refuses to load it. It is sent only while it has the
+        /// `routes-read` permission (see `forecasts`); without it the plugin
+        /// still loads and is simply not asked.
         forecast-asked,
     }
 

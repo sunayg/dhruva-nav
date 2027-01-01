@@ -41,7 +41,7 @@ fn plug(id: &str) -> InstalledPlugin {
         key: None,
         source: InstallSource::File,
         on: true,
-        granted: vec![Permission::FieldsRead],
+        granted: vec![Permission::FieldsRead, Permission::RoutesRead],
         revoked: vec![],
         memory_bytes: 128 << 20,
         storage_bytes: 64 << 20,
@@ -54,12 +54,21 @@ fn plug(id: &str) -> InstalledPlugin {
 /// The data folder with `plugins` installed, each with a manifest that gives
 /// it a name.
 fn installed(plugins: &[(&str, &str)]) -> TempDir {
+    installed_with(plugins, &[])
+}
+
+/// [`installed`], with the permission `without.1` never granted to
+/// `without.0`.
+fn installed_with(plugins: &[(&str, &str)], without: &[(&str, Permission)]) -> TempDir {
     let dir = TempDir::new().unwrap();
     let data = dir.path().join("data");
     std::fs::create_dir_all(&data).unwrap();
     let store = PluginStore::open(&data).unwrap();
     for (id, name) in plugins {
-        store.upsert(&plug(id)).unwrap();
+        let mut p = plug(id);
+        p.granted
+            .retain(|g| !without.iter().any(|(who, w)| who == id && w == g));
+        store.upsert(&p).unwrap();
         let folder = data.join("plugins").join(id);
         std::fs::create_dir_all(&folder).unwrap();
         let manifest = format!(
@@ -154,7 +163,11 @@ impl Rig {
     /// A asks, B (named "Weather") supplies. Both loaded, each with a button
     /// `go` on `main`.
     fn up() -> Rig {
-        let dir = installed(&[(A, "Routing"), (B, "Weather")]);
+        Rig::without(&[])
+    }
+
+    fn without(without: &[(&str, Permission)]) -> Rig {
+        let dir = installed_with(&[(A, "Routing"), (B, "Weather")], without);
         let clock = FakeClock::new();
         let time = PluginTime::test();
         let (launcher, hosts) = FakeLauncher::new();
@@ -355,14 +368,109 @@ fn a_silent_supplier_is_waited_for_two_seconds() {
     };
     r.event(B);
     r.time.advance(Duration::from_millis(2000));
-    assert_eq!(
-        r.event(A),
-        ForecastEvent::Offers {
-            ask,
-            metered: false,
-            offers: vec![]
-        }
-    );
+    assert_eq!(r.event(A), nothing(ask, 1));
+}
+
+fn nothing(ask: u64, unanswered: u32) -> ForecastEvent {
+    ForecastEvent::Offers {
+        ask,
+        metered: false,
+        unanswered,
+        offers: vec![],
+    }
+}
+
+impl Rig {
+    fn asks(&self) -> u64 {
+        let Ok(Reply::ForecastAsked { ask }) = self.ask(A, Request::ForecastAsk(want())) else {
+            panic!("not asked")
+        };
+        ask
+    }
+
+    fn revoke(&self, id: &str, p: Permission) {
+        self.engine.plugin_revoke(id, p, true).unwrap();
+        self.settle();
+    }
+
+    /// No forecast event comes to B.
+    fn not_asked(&self) {
+        assert_eq!(
+            self.host.wait_for(Duration::from_millis(300), |m| matches!(
+                m,
+                ToHost::Call {
+                    call: Call::ForecastEvent(ForecastEvent::Asked { .. }),
+                    ..
+                }
+            )),
+            None
+        );
+    }
+}
+
+// The area and times of a want can show where a person is going: only a
+// plugin that may read routes is a supplier.
+
+#[test]
+fn a_supplier_without_routes_read_is_not_asked() {
+    let r = Rig::without(&[(B, Permission::RoutesRead)]);
+    assert_eq!(r.state(B), Some(PluginState::Running), "it still loads");
+    let ask = r.asks();
+    // At once: there is nobody to wait for.
+    assert_eq!(r.event(A), nothing(ask, 0));
+    r.not_asked();
+    let answer = Request::ForecastAnswer {
+        ask,
+        offers: vec![offer()],
+    };
+    assert_eq!(r.ask(B, answer), Err(HostError::NotAllowed));
+}
+
+#[test]
+fn a_permission_taken_away_before_the_asked_went_drops_it() {
+    let r = Rig::up();
+    // B is busy, so its asked waits.
+    let busy = r.press(B);
+    let ask = r.asks();
+    r.revoke(B, Permission::RoutesRead);
+    r.done(busy);
+    assert_eq!(r.event(A), nothing(ask, 0));
+    r.not_asked();
+}
+
+#[test]
+fn a_permission_taken_away_before_it_answered_counts_as_none() {
+    let r = Rig::up();
+    let ask = r.asks();
+    r.event(B);
+    r.revoke(B, Permission::RoutesRead);
+    // Nobody is waited for any more.
+    assert_eq!(r.event(A), nothing(ask, 0));
+    let answer = Request::ForecastAnswer {
+        ask,
+        offers: vec![offer()],
+    };
+    assert_eq!(r.ask(B, answer), Err(HostError::NotAllowed));
+}
+
+#[test]
+fn a_permission_taken_away_from_a_silent_supplier_counts_as_none() {
+    let r = Rig::up();
+    let ask = r.asks();
+    r.event(B);
+    r.revoke(B, Permission::RoutesRead);
+    r.time.advance(Duration::from_millis(2000));
+    assert_eq!(r.event(A), nothing(ask, 0));
+}
+
+#[test]
+fn a_permission_taken_away_after_the_offers_leaves_nothing_to_get() {
+    let r = Rig::up();
+    let (ask, offer) = r.offered();
+    r.revoke(B, Permission::RoutesRead);
+    let ui = r.press(A);
+    assert!(matches!(r.get(ask, &offer), Err(HostError::Unavailable(_))));
+    r.done(ui);
 }
 
 #[test]
@@ -627,7 +735,7 @@ fn one_real_plugin_gets_a_forecast_from_another() {
     r.line("forecast answered ok");
     let offers = r.line("org.a: [Info] forecast offers");
     assert!(
-        offers.contains("metered=true")
+        offers.contains("metered=true unanswered=0")
             && offers.contains("[Probe ok|Weather|100000000|100000]")
             && offers.contains("[Probe fail|Weather|"),
         "{offers}"
@@ -649,6 +757,25 @@ fn one_real_plugin_gets_a_forecast_from_another() {
     r.press("cancel");
     r.line("org.a: [Info] forecast stopped");
     assert!(r.engine.plugin_jobs().is_empty());
+}
+
+#[test]
+fn a_supplier_running_a_job_is_counted_as_unanswered() {
+    let r = Real::pair();
+    r.press("ask");
+    r.line("forecast offers 1 metered=false unanswered=0");
+    r.press("get-2");
+    wait_until("the job runs", || {
+        r.engine
+            .plugin_jobs()
+            .iter()
+            .any(|j| j.plugin == B && j.state == JobState::Running)
+    });
+    // At most one ask a second.
+    std::thread::sleep(Duration::from_millis(1100));
+    r.press("ask");
+    let offers = r.line("forecast offers 2 ");
+    assert!(offers.ends_with("unanswered=1 "), "{offers}");
 }
 
 #[test]

@@ -260,6 +260,13 @@ interface net {
 ///
 /// A plugin has one live ask. The asker and the supplier both export
 /// `forecast-guest`.
+///
+/// **Privacy.** The area and times of a `want` can show where a person is
+/// going. So a plugin is a supplier only while it has the `routes-read`
+/// permission: without it, it is not asked (it still loads). Taken away
+/// after it was asked, it counts as having answered with none: it is not
+/// sent an `asked` that waits, its `answer` is `not-allowed` and an offer it
+/// made cannot be got (`unavailable`).
 @since(version = 0.1.0)
 interface forecasts {
     use types.{host-error, arg};

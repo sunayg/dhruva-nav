@@ -69,6 +69,18 @@ fn events(b: &mut Broker, who: &str) -> Vec<ForecastEvent> {
     std::iter::from_fn(|| b.next_event(who)).collect()
 }
 
+/// How many the offers say did not answer.
+fn unanswered(b: &mut Broker) -> (usize, u32) {
+    match events(b, A).as_slice() {
+        [
+            ForecastEvent::Offers {
+                offers, unanswered, ..
+            },
+        ] => (offers.len(), *unanswered),
+        other => panic!("not offers: {other:?}"),
+    }
+}
+
 /// The offers the asker is sent, as (id, title, supplier).
 fn offers(b: &mut Broker) -> Vec<(String, String, String)> {
     match events(b, A).as_slice() {
@@ -112,6 +124,7 @@ fn no_supplier_means_empty_offers_at_once() {
         vec![ForecastEvent::Offers {
             ask: n,
             metered: false,
+            unanswered: 0,
             offers: vec![]
         }]
     );
@@ -436,4 +449,53 @@ fn the_events_that_wait_are_bounded() {
         b.ended(W, job, Ok(()));
     }
     assert!(events(&mut b, A).len() <= 8);
+}
+
+#[test]
+fn the_offers_say_how_many_did_not_answer() {
+    // Nobody to ask.
+    let mut b = Broker::default();
+    ask(&mut b, &[], 0);
+    assert_eq!(unanswered(&mut b), (0, 0));
+    // All answered.
+    let n = ask(&mut b, &[W], 1000);
+    answer(&mut b, W, "Weather", n, &[]).unwrap();
+    assert_eq!(unanswered(&mut b), (0, 0));
+    // One of two is slow, and one of those that answered badly counts too.
+    let n = ask(&mut b, &[W, Z], 2000);
+    answer(&mut b, W, "Weather", n, &["w"]).unwrap();
+    b.due(ms(4000));
+    assert_eq!(unanswered(&mut b), (1, 1));
+    let n = ask(&mut b, &[W, Z], 5000);
+    assert!(answer(&mut b, W, "Weather", n, &[" "]).is_err());
+    b.due(ms(7000));
+    assert_eq!(unanswered(&mut b), (0, 2));
+    // One that stopped has answered, with none.
+    ask(&mut b, &[W, Z], 8000);
+    b.sync(|id| if id == W { None } else { alive(None) });
+    b.due(ms(10_000));
+    assert_eq!(unanswered(&mut b), (0, 1));
+}
+
+#[test]
+fn a_supplier_that_may_no_longer_supply_has_answered_with_none() {
+    // Before it was told: the asked goes too.
+    let mut b = Broker::default();
+    ask(&mut b, &[W, Z], 0);
+    assert_eq!(b.waiting(), [W, Z]);
+    b.withdraw(W);
+    assert_eq!(events(&mut b, W), vec![]);
+    b.due(ms(2000));
+    assert_eq!(unanswered(&mut b), (0, 1));
+    assert!(b.waiting().is_empty(), "the offers went");
+    // After it answered, while another is waited for: its offers go.
+    let n = ask(&mut b, &[W, Z], 3000);
+    answer(&mut b, W, "Weather", n, &["w"]).unwrap();
+    b.withdraw(W);
+    answer(&mut b, Z, "Zed", n, &["z"]).unwrap();
+    assert_eq!(unanswered(&mut b), (1, 0));
+    // The last one waited for: the offers go at once.
+    ask(&mut b, &[W], 6000);
+    b.withdraw(W);
+    assert_eq!(unanswered(&mut b), (0, 0));
 }

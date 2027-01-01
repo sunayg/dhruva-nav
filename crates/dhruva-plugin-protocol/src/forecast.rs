@@ -74,6 +74,8 @@ pub enum ForecastEvent {
         ask: u64,
         /// The network is metered now.
         metered: bool,
+        /// Suppliers asked, still running, that did not answer in time.
+        unanswered: u32,
         #[serde(deserialize_with = "capped_vec::<_, _, MAX_FORECAST_LISTED>")]
         offers: Vec<ForecastOffered>,
     },

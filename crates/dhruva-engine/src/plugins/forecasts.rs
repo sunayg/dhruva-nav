@@ -11,7 +11,7 @@
 //! What it holds is bounded: one ask a plugin; for each, one answer a
 //! supplier (at most 64 KiB); and few events waiting for each plugin.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use dhruva_plugin_protocol::{
@@ -214,6 +214,8 @@ impl Broker {
             return;
         };
         a.deadline = None;
+        // One that stopped was given an empty answer before this.
+        let unanswered = a.suppliers.values().filter(|s| s.answer.is_none()).count();
         let mut answers: Vec<(String, &String, u64, Vec<ForecastOffer>)> = a
             .suppliers
             .iter_mut()
@@ -254,6 +256,7 @@ impl Broker {
             ask: a.id,
             // Filled in when it is sent.
             metered: false,
+            unanswered: u32::try_from(unanswered).unwrap_or(u32::MAX),
             offers: held.iter().map(|h| h.shown.clone()).collect(),
         };
         a.offers = held;
@@ -296,6 +299,41 @@ impl Broker {
         }
         if let Some(a) = self.asks.remove(asker) {
             self.unask(a.id);
+        }
+    }
+
+    /// The suppliers of the asks whose offers are still to be made.
+    pub fn waiting(&self) -> Vec<String> {
+        let ids: BTreeSet<&String> = self
+            .asks
+            .values()
+            .filter(|a| a.deadline.is_some())
+            .flat_map(|a| a.suppliers.keys())
+            .collect();
+        ids.into_iter().cloned().collect()
+    }
+
+    /// The plugin may not supply any more: on every ask that still waits it
+    /// has answered with none, and an `asked` it was not yet sent is dropped.
+    pub fn withdraw(&mut self, supplier: &str) {
+        let mut askers = Vec::new();
+        for (asker, a) in &mut self.asks {
+            if a.deadline.is_none() {
+                continue;
+            }
+            if let Some(s) = a.suppliers.get_mut(supplier) {
+                s.answer = Some((String::new(), Vec::new()));
+                askers.push(asker.clone());
+            }
+        }
+        if let Some(q) = self.queues.get_mut(supplier) {
+            q.retain(|e| !matches!(e, ForecastEvent::Asked { .. }));
+            if q.is_empty() {
+                self.queues.remove(supplier);
+            }
+        }
+        for asker in askers {
+            self.finish_if_answered(&asker);
         }
     }
 

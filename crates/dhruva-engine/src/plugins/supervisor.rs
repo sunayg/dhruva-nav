@@ -1388,6 +1388,11 @@ impl Sup {
         self.settle_drafts();
         // Runs that ended first: one that stopped has answered, with none.
         self.sync_forecasts();
+        for id in self.forecasts.waiting() {
+            if !self.may_supply(&id) {
+                self.forecasts.withdraw(&id);
+            }
+        }
         self.forecasts.due(now);
         let ids: Vec<String> = self.plugs.keys().cloned().collect();
         for id in ids {
@@ -3540,11 +3545,16 @@ impl Sup {
         let event = if let Some(e) = p.queue.fifo.pop_front() {
             Outgoing::Event(e)
         } else if let Some(mut e) = self.forecasts.next_event(id) {
-            // An asker whose permission was taken away hears no more. (A
-            // supplier needs none to be asked.)
-            if !matches!(e, ForecastEvent::Asked { .. })
-                && !perms::allowed(&self.store, id, Permission::FieldsRead)
-            {
+            // An asker whose permission was taken away hears no more, and a
+            // supplier whose permission was is not told what is asked.
+            if matches!(e, ForecastEvent::Asked { .. }) {
+                if !perms::allowed(&self.store, id, Permission::RoutesRead) {
+                    self.forecasts.withdraw(id);
+                    // The asker's offers may be ready: another pass.
+                    self.shared.inbox.wake();
+                    denied = true;
+                }
+            } else if !perms::allowed(&self.store, id, Permission::FieldsRead) {
                 self.forecasts.drop_asker(id);
                 denied = true;
             }
@@ -4085,6 +4095,13 @@ impl Sup {
 
     // ------------------------------------------------------------ forecasts
 
+    /// The area and times of a want can show where a person is going, so
+    /// only a plugin that may read routes is a supplier. Asked of the store
+    /// each time.
+    fn may_supply(&self, id: &str) -> bool {
+        perms::allowed(&self.store, id, Permission::RoutesRead)
+    }
+
     /// Tells the broker which runs are over.
     fn sync_forecasts(&mut self) {
         let plugs = &self.plugs;
@@ -4118,8 +4135,10 @@ impl Sup {
                 let suppliers: Vec<Supplier> = self
                     .plugs
                     .iter()
-                    .filter(|(_, p)| {
-                        p.state == PluginState::Running && p.wants(EventKind::ForecastAsked)
+                    .filter(|(other, p)| {
+                        p.state == PluginState::Running
+                            && p.wants(EventKind::ForecastAsked)
+                            && self.may_supply(other)
                     })
                     .map(|(other, p)| Supplier {
                         id: other.clone(),
@@ -4130,6 +4149,11 @@ impl Sup {
                 Ok(Reply::ForecastAsked { ask })
             }
             Request::ForecastAnswer { ask, offers } => {
+                if !self.may_supply(id) {
+                    self.forecasts.withdraw(id);
+                    return Err(HostError::NotAllowed);
+                }
+                let me = self.plugs.get(id).ok_or(HostError::NotAllowed)?;
                 let commands = me.offers.as_ref().map_or(&[][..], |o| &o.commands[..]);
                 let name = self.plugin_name(id);
                 let commands = commands.to_vec();
@@ -4141,11 +4165,12 @@ impl Sup {
                 self.pressed(id)?;
                 self.may(id, Permission::FieldsRead)?;
                 let picked = self.forecasts.pick(id, ask, &offer)?;
-                let gone = || HostError::Unavailable("the supplier is not running".into());
+                let gone = || HostError::Unavailable("the supplier cannot supply".into());
                 let p = self
                     .plugs
                     .get(&picked.supplier)
                     .filter(|p| p.state == PluginState::Running && epoch(p) == picked.epoch)
+                    .filter(|_| self.may_supply(&picked.supplier))
                     .ok_or_else(gone)?;
                 let panel = p.offers.as_ref().and_then(|o| {
                     let menu = o.panels.iter().find(|x| x.menu)?;
