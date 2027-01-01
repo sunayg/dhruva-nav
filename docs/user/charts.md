@@ -130,11 +130,14 @@ folder, and only drops a folder you added from the list.
 ## Adding a chart folder (Linux)
 
 1. Open **Menu → Settings → My charts**.
-2. Tap **Add files**, then **Folder**. If the picker can't reach it (for
-   example an SD card or USB drive), tap **Type path** instead, type the
-   path and tap **Add**.
-3. Dhruva reads the folder and every folder inside it. It shows
+2. Tap **Add files**, then **Folders**, and pick one or more. If your system
+   has no file picker, Dhruva asks for the path: type it and tap **Add**.
+3. Dhruva reads each folder and every folder inside it. It shows
    `Reading charts…` while it does.
+
+To add single chart files, tap **Add files**, then **Files**, and pick one
+or more. A file that is not a chart Dhruva can read is listed under problem
+files.
 
 Dhruva reads the files where they are. Unzipped NOAA ENC downloads work as
 they are; there is no need to move the cells out of their folders.
