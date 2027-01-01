@@ -7,19 +7,19 @@ use crate::chart::ChartSet;
 use crate::checks;
 use crate::clock::FakeClock;
 use crate::folder::{KitFolder, PickedFiles};
-use crate::forecasts::ForecastRules;
 use crate::jobs::{Doing, JobRules};
 use crate::replies::RecordedReplies;
 use crate::services::Services;
+use crate::supply::SupplyRules;
 use crate::world::World;
 use dhruva_plugin_host::testkit::Unstable;
 use dhruva_plugin_host::{HostConfig, run};
 use dhruva_plugin_protocol::{
-    Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData, ForecastEvent,
-    ForecastOffer, ForecastOffered, ForecastWant, FromHost, HostError, LatLon, Limits,
-    MAX_LABEL_CHARS, Notice, Offers, PLACE_PANEL, PanelPress, Permission, PickedPlace, PluginId,
-    Reply, Request, ToHost, UiAction, UiNode, Value, check_forecast_want, check_position,
-    read_frame, write_frame,
+    Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData, FromHost,
+    HostError, LatLon, Limits, MAX_LABEL_CHARS, Notice, Offers, PLACE_PANEL, PanelPress,
+    Permission, PickedPlace, PluginId, Reply, Request, SupplyEvent, SupplyOffer, SupplyOffered,
+    SupplyWant, ToHost, UiAction, UiNode, Value, check_position, check_supply_want, read_frame,
+    write_frame,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -150,8 +150,8 @@ struct Shared {
     picked: Mutex<PickedFiles>,
     /// `jobs.start`: what the plugin is doing, and the job it started.
     jobs: Mutex<JobRules>,
-    /// `forecasts`: asks, answers and the press rule.
-    forecasts: Mutex<ForecastRules>,
+    /// `supply`: asks, answers and the press rule.
+    supply: Mutex<SupplyRules>,
     /// The jobs a panel press started, run after their `on-ui` call.
     started: Mutex<Vec<StartedJob>>,
     /// Presses waiting for `jobs.wait`.
@@ -437,25 +437,25 @@ impl Shared {
                 done(Ok(()))
             }
             Request::StartJob { name, args } => lock(&self.jobs).start(&name, &args),
-            Request::ForecastAsk(want) => reply(
+            Request::SupplyAsk(want) => reply(
                 self.allowed(Permission::FieldsRead)
-                    .and_then(|()| lock(&self.forecasts).ask(want)),
+                    .and_then(|()| lock(&self.supply).ask(want)),
             ),
-            Request::ForecastAnswer { ask, offers } => {
+            Request::SupplyAnswer { ask, offers } => {
                 let commands = lock(&self.jobs).commands.clone();
                 reply(
                     self.allowed(Permission::RoutesRead)
-                        .and_then(|()| lock(&self.forecasts).answer(ask, offers, &commands)),
+                        .and_then(|()| lock(&self.supply).answer(ask, offers, &commands)),
                 )
             }
-            Request::ForecastGet { ask, offer } => {
+            Request::SupplyGet { ask, offer } => {
                 let pressed = lock(&self.jobs).doing == Doing::Ui;
                 reply(
                     self.allowed(Permission::FieldsRead)
-                        .and_then(|()| lock(&self.forecasts).get(ask, offer, pressed)),
+                        .and_then(|()| lock(&self.supply).get(ask, offer, pressed)),
                 )
             }
-            Request::ForecastCancel { ask } => reply(lock(&self.forecasts).cancel(ask)),
+            Request::SupplyCancel { ask } => reply(lock(&self.supply).cancel(ask)),
             Request::NextPress { .. } => {
                 let press = lock(&self.during_job).pop_front();
                 lock(&self.jobs).doing = match press {
@@ -767,7 +767,7 @@ impl KitBuilder {
             folder,
             picked: Mutex::new(self.picked),
             jobs: Mutex::new(JobRules::default()),
-            forecasts: Mutex::new(ForecastRules::default()),
+            supply: Mutex::new(SupplyRules::default()),
             started: Mutex::new(Vec::new()),
             during_job: Mutex::new(VecDeque::new()),
             cancel_after: Mutex::new(None),
@@ -1054,39 +1054,39 @@ impl Kit {
         self.call(Call::TimeEvent(e)).map(|_| ())
     }
 
-    // ---------------------------------------------------- forecasts
+    // ---------------------------------------------------- supply
 
-    /// Delivers a forecast event to the guest's `forecast-guest` export, as
+    /// Delivers a supply event to the guest's `supply-guest` export, as
     /// the engine does. Offers sent for the plugin's live ask can then be
     /// got from a press ([`Kit::ui`]); `done`, `stopped` and `failed` end
     /// the job of that `get`.
-    pub fn forecast_event(&mut self, e: ForecastEvent) -> Result<(), CallError> {
-        lock(&self.shared.forecasts).told(&e);
-        self.call(Call::ForecastEvent(e)).map(|_| ())
+    pub fn supply_event(&mut self, e: SupplyEvent) -> Result<(), CallError> {
+        lock(&self.shared.supply).told(&e);
+        self.call(Call::SupplyEvent(e)).map(|_| ())
     }
 
     /// The offers for the plugin's live ask, as the engine sends them when
     /// every supplier answered.
-    pub fn forecast_offers(
+    pub fn supply_offers(
         &mut self,
         metered: bool,
-        offers: &[ForecastOffered],
+        offers: &[SupplyOffered],
     ) -> Result<(), CallError> {
-        self.forecast_offers_unanswered(metered, 0, offers)
+        self.supply_offers_unanswered(metered, 0, offers)
     }
 
-    /// [`Kit::forecast_offers`] when `unanswered` suppliers did not answer
+    /// [`Kit::supply_offers`] when `unanswered` suppliers did not answer
     /// in time.
-    pub fn forecast_offers_unanswered(
+    pub fn supply_offers_unanswered(
         &mut self,
         metered: bool,
         unanswered: u32,
-        offers: &[ForecastOffered],
+        offers: &[SupplyOffered],
     ) -> Result<(), CallError> {
-        let ask = lock(&self.shared.forecasts)
+        let ask = lock(&self.shared.supply)
             .live()
             .ok_or_else(|| CallError::Failed("the plugin has not asked".into()))?;
-        self.forecast_event(ForecastEvent::Offers {
+        self.supply_event(SupplyEvent::Offers {
             ask,
             metered,
             unanswered,
@@ -1094,38 +1094,35 @@ impl Kit {
         })
     }
 
-    /// Asks the plugin, as a supplier, for a forecast, and gives what it
+    /// Asks the plugin, as a supplier, for fields, and gives what it
     /// answered while it handled that (`None`: nothing). The kit does not
-    /// check that it wants `forecast-asked`. The app asks only a plugin with
+    /// check that it wants `supply-asked`. The app asks only a plugin with
     /// `routes-read`, so without that permission this is an error.
-    pub fn ask_forecast(
-        &mut self,
-        want: ForecastWant,
-    ) -> Result<Option<Vec<ForecastOffer>>, CallError> {
+    pub fn ask_supply(&mut self, want: SupplyWant) -> Result<Option<Vec<SupplyOffer>>, CallError> {
         if !self.shared.permissions.contains(&Permission::RoutesRead) {
             return Err(CallError::Failed(
                 "the app would not ask this plugin: it has no routes-read permission".into(),
             ));
         }
-        check_forecast_want(&want).map_err(CallError::Failed)?;
-        let ask = lock(&self.shared.forecasts).put_to_it();
-        self.call(Call::ForecastEvent(ForecastEvent::Asked { ask, want }))?;
-        Ok(lock(&self.shared.forecasts).answers.get(&ask).cloned())
+        check_supply_want(&want).map_err(CallError::Failed)?;
+        let ask = lock(&self.shared.supply).put_to_it();
+        self.call(Call::SupplyEvent(SupplyEvent::Asked { ask, want }))?;
+        Ok(lock(&self.shared.supply).answers.get(&ask).cloned())
     }
 
-    /// The forecasts the plugin asked for: each ask's number and want.
-    pub fn forecast_asks(&self) -> Vec<(u64, ForecastWant)> {
-        lock(&self.shared.forecasts).asks.clone()
+    /// What the plugin asked for: each ask's number and want.
+    pub fn supply_asks(&self) -> Vec<(u64, SupplyWant)> {
+        lock(&self.shared.supply).asks.clone()
     }
 
-    /// The offers the plugin got with `forecasts.get`: ask and offer id.
-    pub fn forecast_gets(&self) -> Vec<(u64, String)> {
-        lock(&self.shared.forecasts).gets.clone()
+    /// The offers the plugin got with `supply.get`: ask and offer id.
+    pub fn supply_gets(&self) -> Vec<(u64, String)> {
+        lock(&self.shared.supply).gets.clone()
     }
 
     /// The asks the plugin cancelled.
-    pub fn forecast_cancels(&self) -> Vec<u64> {
-        lock(&self.shared.forecasts).cancels.clone()
+    pub fn supply_cancels(&self) -> Vec<u64> {
+        lock(&self.shared.supply).cancels.clone()
     }
 
     /// The person moved the time bar to `utc_ms`.

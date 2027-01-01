@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-//! `forecasts` as the engine rules it, for the kit: a plugin under test is
+//! `supply` as the engine rules it, for the kit: a plugin under test is
 //! the asker, the supplier or both, and the test plays the other side.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use dhruva_plugin_protocol::{
-    CommandInfo, ForecastEvent, ForecastOffer, ForecastWant, HostError, Reply,
-    check_forecast_offers, check_forecast_want,
+    CommandInfo, HostError, Reply, SupplyEvent, SupplyOffer, SupplyWant, check_supply_offers,
+    check_supply_want,
 };
 
 /// The first number the kit gives an ask it puts to the plugin as a
@@ -14,13 +14,13 @@ use dhruva_plugin_protocol::{
 const OTHERS_ASKS: u64 = 1000;
 
 #[derive(Default)]
-pub(crate) struct ForecastRules {
+pub(crate) struct SupplyRules {
     /// The plugin's asks, oldest first.
-    pub asks: Vec<(u64, ForecastWant)>,
+    pub asks: Vec<(u64, SupplyWant)>,
     pub gets: Vec<(u64, String)>,
     pub cancels: Vec<u64>,
     /// The plugin's answers, by ask.
-    pub answers: BTreeMap<u64, Vec<ForecastOffer>>,
+    pub answers: BTreeMap<u64, Vec<SupplyOffer>>,
     /// The asks put to the plugin.
     asked: BTreeSet<u64>,
     put: u64,
@@ -35,26 +35,26 @@ fn invalid(why: &str) -> HostError {
     HostError::InvalidInput(why.into())
 }
 
-impl ForecastRules {
+impl SupplyRules {
     /// The engine holds an ask that comes within a second of one it sent;
     /// no plugin sees that, so the kit takes every ask at once.
-    pub fn ask(&mut self, want: ForecastWant) -> Result<Reply, HostError> {
-        check_forecast_want(&want).map_err(HostError::InvalidInput)?;
+    pub fn ask(&mut self, want: SupplyWant) -> Result<Reply, HostError> {
+        check_supply_want(&want).map_err(HostError::InvalidInput)?;
         let ask = self.asks.len() as u64 + 1;
         self.asks.push((ask, want));
         self.live = Some(ask);
         self.offers = None;
         self.running = false;
-        Ok(Reply::ForecastAsked { ask })
+        Ok(Reply::SupplyAsked { ask })
     }
 
     pub fn answer(
         &mut self,
         ask: u64,
-        offers: Vec<ForecastOffer>,
+        offers: Vec<SupplyOffer>,
         commands: &[CommandInfo],
     ) -> Result<Reply, HostError> {
-        check_forecast_offers(&offers, commands).map_err(HostError::InvalidInput)?;
+        check_supply_offers(&offers, commands).map_err(HostError::InvalidInput)?;
         if !self.asked.contains(&ask) {
             return Err(invalid("this plugin was not asked"));
         }
@@ -111,20 +111,20 @@ impl ForecastRules {
     }
 
     /// The test sends the plugin an event: what the engine would now know.
-    pub fn told(&mut self, e: &ForecastEvent) {
+    pub fn told(&mut self, e: &SupplyEvent) {
         match e {
-            ForecastEvent::Asked { ask, .. } => {
+            SupplyEvent::Asked { ask, .. } => {
                 self.asked.insert(*ask);
             }
-            ForecastEvent::Offers { ask, offers, .. } => {
+            SupplyEvent::Offers { ask, offers, .. } => {
                 if self.live == Some(*ask) {
                     self.offers = Some(offers.iter().map(|o| o.id.clone()).collect());
                 }
             }
-            ForecastEvent::Done | ForecastEvent::Stopped | ForecastEvent::Failed(_) => {
+            SupplyEvent::Done | SupplyEvent::Stopped | SupplyEvent::Failed(_) => {
                 self.running = false;
             }
-            ForecastEvent::Progress { .. } => {}
+            SupplyEvent::Progress { .. } => {}
         }
     }
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Forecasts from one plugin to another (marks and forecast design
-//! 2027-01-01, §3.3): who asked, which suppliers answered with what, which
+//! Fields from one plugin to another (design of 2027-01-01, §3.3): who asked, which suppliers answered with what, which
 //! job a `get` started, and the events waiting for each plugin.
 //!
 //! A state machine only. It runs no plugin code, reads no file and has no
@@ -15,8 +14,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 use dhruva_plugin_protocol::{
-    CommandInfo, ForecastEvent, ForecastOffer, ForecastOffered, ForecastWant, HostError,
-    MAX_FORECAST_LISTED, MAX_LABEL_CHARS, Value, check_forecast_offers, check_forecast_want,
+    CommandInfo, HostError, MAX_LABEL_CHARS, MAX_SUPPLY_LISTED, SupplyEvent, SupplyOffer,
+    SupplyOffered, SupplyWant, Value, check_supply_offers, check_supply_want,
 };
 
 use super::services::strip_text;
@@ -56,14 +55,14 @@ pub struct Alive {
 }
 
 struct Held {
-    shown: ForecastOffered,
+    shown: SupplyOffered,
     picked: Picked,
 }
 
 struct Asked {
     epoch: u64,
     /// Its display name and offers, once it answered.
-    answer: Option<(String, Vec<ForecastOffer>)>,
+    answer: Option<(String, Vec<SupplyOffer>)>,
 }
 
 struct Running {
@@ -89,7 +88,7 @@ struct Ask {
 /// Where an ask is before its offers are made.
 enum Stage {
     /// Not sent yet: when it may be, and what it asks.
-    Held(Duration, ForecastWant),
+    Held(Duration, SupplyWant),
     /// Sent: until when answers are taken.
     Collecting(Duration),
     /// The offers are made.
@@ -101,7 +100,7 @@ pub struct Broker {
     /// By asker.
     asks: BTreeMap<String, Ask>,
     /// Events waiting, by the plugin they are for.
-    queues: BTreeMap<String, VecDeque<ForecastEvent>>,
+    queues: BTreeMap<String, VecDeque<SupplyEvent>>,
     /// When each plugin's last ask was sent.
     last_sent: BTreeMap<String, Duration>,
     asked_so_far: u64,
@@ -119,17 +118,17 @@ fn invalid(why: &str) -> HostError {
 }
 
 impl Broker {
-    /// `forecasts.ask` (its permission is checked). It takes the place of
+    /// `supply.ask` (its permission is checked). It takes the place of
     /// the plugin's last one, and is held until [`Broker::send`] sends it:
     /// call that at once.
     pub fn ask(
         &mut self,
         asker: &str,
         epoch: u64,
-        want: &ForecastWant,
+        want: &SupplyWant,
         now: Duration,
     ) -> Result<u64, HostError> {
-        check_forecast_want(want).map_err(HostError::InvalidInput)?;
+        check_supply_want(want).map_err(HostError::InvalidInput)?;
         self.drop_asker(asker);
         self.asked_so_far += 1;
         let id = self.asked_so_far;
@@ -177,7 +176,7 @@ impl Broker {
                 self.queues
                     .entry(s.id.clone())
                     .or_default()
-                    .push_back(ForecastEvent::Asked {
+                    .push_back(SupplyEvent::Asked {
                         ask: a.id,
                         want: want.clone(),
                     });
@@ -194,7 +193,7 @@ impl Broker {
         }
     }
 
-    /// `forecasts.answer`. `name` is the supplier's display name and
+    /// `supply.answer`. `name` is the supplier's display name and
     /// `commands` what it offers. An answer that comes after the offers
     /// went, or for an ask that is gone, is dropped without an error.
     pub fn answer(
@@ -203,9 +202,9 @@ impl Broker {
         name: &str,
         commands: &[CommandInfo],
         ask: u64,
-        offers: Vec<ForecastOffer>,
+        offers: Vec<SupplyOffer>,
     ) -> Result<(), HostError> {
-        check_forecast_offers(&offers, commands).map_err(HostError::InvalidInput)?;
+        check_supply_offers(&offers, commands).map_err(HostError::InvalidInput)?;
         let Some((asker, a)) = self.asks.iter_mut().find(|(_, a)| a.id == ask) else {
             return if ask >= 1 && ask <= self.asked_so_far {
                 Ok(())
@@ -247,7 +246,7 @@ impl Broker {
         a.stage = Stage::Made;
         // One that stopped was given an empty answer before this.
         let unanswered = a.suppliers.values().filter(|s| s.answer.is_none()).count();
-        let mut answers: Vec<(String, &String, u64, Vec<ForecastOffer>)> = a
+        let mut answers: Vec<(String, &String, u64, Vec<SupplyOffer>)> = a
             .suppliers
             .iter_mut()
             .filter_map(|(id, s)| {
@@ -261,12 +260,12 @@ impl Broker {
         let mut held = Vec::new();
         for (name, id, epoch, offers) in answers {
             for o in offers {
-                if held.len() == MAX_FORECAST_LISTED {
+                if held.len() == MAX_SUPPLY_LISTED {
                     break;
                 }
                 self.offers_so_far += 1;
                 held.push(Held {
-                    shown: ForecastOffered {
+                    shown: SupplyOffered {
                         id: format!("o{}", self.offers_so_far),
                         title: line(&o.title),
                         about: line(&o.about),
@@ -283,7 +282,7 @@ impl Broker {
                 });
             }
         }
-        let event = ForecastEvent::Offers {
+        let event = SupplyEvent::Offers {
             ask: a.id,
             // Filled in when it is sent.
             metered: false,
@@ -300,18 +299,18 @@ impl Broker {
     /// Takes a waiting `asked` back from every supplier.
     fn unask(&mut self, ask: u64) {
         for q in self.queues.values_mut() {
-            q.retain(|e| !matches!(e, ForecastEvent::Asked { ask: a, .. } if *a == ask));
+            q.retain(|e| !matches!(e, SupplyEvent::Asked { ask: a, .. } if *a == ask));
         }
         self.queues.retain(|_, q| !q.is_empty());
     }
 
-    fn queue_for_asker(&mut self, asker: &str, event: ForecastEvent) {
+    fn queue_for_asker(&mut self, asker: &str, event: SupplyEvent) {
         let q = self.queues.entry(asker.to_string()).or_default();
         // Only the latest progress waits.
-        if matches!(event, ForecastEvent::Progress { .. }) {
-            q.retain(|e| !matches!(e, ForecastEvent::Progress { .. }));
+        if matches!(event, SupplyEvent::Progress { .. }) {
+            q.retain(|e| !matches!(e, SupplyEvent::Progress { .. }));
         }
-        let news = |e: &ForecastEvent| !matches!(e, ForecastEvent::Asked { .. });
+        let news = |e: &SupplyEvent| !matches!(e, SupplyEvent::Asked { .. });
         if q.iter().filter(|e| news(e)).count() >= ASKER_QUEUE_MAX
             && let Some(i) = q.iter().position(news)
         {
@@ -323,7 +322,7 @@ impl Broker {
     /// The asker hears no more of its ask. A job it started goes on.
     pub fn drop_asker(&mut self, asker: &str) {
         if let Some(q) = self.queues.get_mut(asker) {
-            q.retain(|e| matches!(e, ForecastEvent::Asked { .. }));
+            q.retain(|e| matches!(e, SupplyEvent::Asked { .. }));
             if q.is_empty() {
                 self.queues.remove(asker);
             }
@@ -358,7 +357,7 @@ impl Broker {
             }
         }
         if let Some(q) = self.queues.get_mut(supplier) {
-            q.retain(|e| !matches!(e, ForecastEvent::Asked { .. }));
+            q.retain(|e| !matches!(e, SupplyEvent::Asked { .. }));
             if q.is_empty() {
                 self.queues.remove(supplier);
             }
@@ -393,13 +392,13 @@ impl Broker {
 
     /// The next event for this plugin. `metered` of the offers is the
     /// caller's to set.
-    pub fn next_event(&mut self, plugin: &str) -> Option<ForecastEvent> {
+    pub fn next_event(&mut self, plugin: &str) -> Option<SupplyEvent> {
         let q = self.queues.get_mut(plugin)?;
         let e = q.pop_front();
         if q.is_empty() {
             self.queues.remove(plugin);
         }
-        if matches!(e, Some(ForecastEvent::Offers { .. }))
+        if matches!(e, Some(SupplyEvent::Offers { .. }))
             && let Some(a) = self.asks.get_mut(plugin)
         {
             a.delivered = true;
@@ -408,8 +407,8 @@ impl Broker {
     }
 
     /// It could not be sent: it goes first again.
-    pub fn put_back(&mut self, plugin: &str, event: ForecastEvent) {
-        if matches!(event, ForecastEvent::Offers { .. })
+    pub fn put_back(&mut self, plugin: &str, event: SupplyEvent) {
+        if matches!(event, SupplyEvent::Offers { .. })
             && let Some(a) = self.asks.get_mut(plugin)
         {
             a.delivered = false;
@@ -420,7 +419,7 @@ impl Broker {
             .push_front(event);
     }
 
-    /// `forecasts.get` (its permission and the press are checked): what to
+    /// `supply.get` (its permission and the press are checked): what to
     /// start.
     pub fn pick(&self, asker: &str, ask: u64, offer: &str) -> Result<Picked, HostError> {
         let a = self
@@ -449,12 +448,12 @@ impl Broker {
                 cancelled: false,
             });
             if let Some(q) = self.queues.get_mut(asker) {
-                q.retain(|e| !matches!(e, ForecastEvent::Progress { .. }));
+                q.retain(|e| !matches!(e, SupplyEvent::Progress { .. }));
             }
         }
     }
 
-    /// `forecasts.cancel`: the supplier and job to cancel, if this ask has
+    /// `supply.cancel`: the supplier and job to cancel, if this ask has
     /// one running. An ask that still waits for its offers is dropped.
     pub fn cancel(&mut self, asker: &str, ask: u64) -> Result<Option<(String, u64)>, HostError> {
         let a = self
@@ -494,7 +493,7 @@ impl Broker {
             .map(|f| f.clamp(0.0, 1.0));
         self.queue_for_asker(
             &asker,
-            ForecastEvent::Progress {
+            SupplyEvent::Progress {
                 fraction,
                 text: line(text),
             },
@@ -515,11 +514,11 @@ impl Broker {
             return;
         };
         let event = match result {
-            _ if r.cancelled => ForecastEvent::Stopped,
-            Ok(()) => ForecastEvent::Done,
+            _ if r.cancelled => SupplyEvent::Stopped,
+            Ok(()) => SupplyEvent::Done,
             Err(why) => {
                 let why = line(why);
-                ForecastEvent::Failed(if why.is_empty() { "Failed".into() } else { why })
+                SupplyEvent::Failed(if why.is_empty() { "Failed".into() } else { why })
             }
         };
         if let Some(a) = self.asks.get_mut(&asker) {
@@ -565,7 +564,7 @@ impl Broker {
         }
         for (asker, supplier, ask) in silent {
             if let Some(q) = self.queues.get_mut(&supplier) {
-                q.retain(|e| !matches!(e, ForecastEvent::Asked { ask: a, .. } if *a == ask));
+                q.retain(|e| !matches!(e, SupplyEvent::Asked { ask: a, .. } if *a == ask));
                 if q.is_empty() {
                     self.queues.remove(&supplier);
                 }
@@ -577,5 +576,5 @@ impl Broker {
 }
 
 #[cfg(test)]
-#[path = "forecasts_tests.rs"]
+#[path = "supply_tests.rs"]
 mod tests;

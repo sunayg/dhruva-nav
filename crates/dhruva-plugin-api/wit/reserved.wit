@@ -47,22 +47,22 @@ interface time-guest {
     on-time-event: func(e: time-event);
 }
 
-/// What a plugin is told about forecasts (interface `forecasts` in
-/// `host.wit`). A new interface, so the stage 4 `event` variant does not
+/// What a plugin is told about asks for fields and their supply (interface
+/// `supply` in `host.wit`). A new interface, so the stage 4 `event` variant does not
 /// change.
 @since(version = 0.1.0)
-interface forecast-events {
-    use forecasts.{want};
+interface supply-events {
+    use supply.{want};
 
     /// One offer as the plugin that asked sees it. It never learns who the
-    /// supplier is beyond its name, nor the job that gets the forecast.
+    /// supplier is beyond its name, nor the job that gets the fields.
     @since(version = 0.1.0)
     record offered {
-        /// Made by the engine: give it to `forecasts.get`.
+        /// Made by the engine: give it to `supply.get`.
         id: string,
         title: string,
         about: string,
-        /// When the forecast ends, UTC milliseconds.
+        /// When the fields end, UTC milliseconds.
         ends-ms: s64,
         /// The size of the download, as the supplier expects it.
         size-bytes: u64,
@@ -86,9 +86,9 @@ interface forecast-events {
     }
 
     @since(version = 0.1.0)
-    variant forecast-event {
-        /// To a supplier: another plugin wants a forecast (the ask number
-        /// and what is wanted). Answer with `forecasts.answer` within 2
+    variant supply-event {
+        /// To a supplier: another plugin wants fields (the ask number
+        /// and what is wanted). Answer with `supply.answer` within 2
         /// seconds.
         asked(tuple<u64, want>),
         /// To the asker: what can be had.
@@ -106,18 +106,18 @@ interface forecast-events {
     }
 }
 
-/// What a plugin exports to be told of forecasts. The export is optional: a
-/// plugin that wants the `forecast-asked` event kind must have it (the host
-/// refuses to load it otherwise), and so must one that calls `forecasts.ask`
+/// What a plugin exports to be told of supply events. The export is optional: a
+/// plugin that wants the `supply-asked` event kind must have it (the host
+/// refuses to load it otherwise), and so must one that calls `supply.ask`
 /// (without it `ask` is `unavailable`). Calls are one at a time with the
 /// others, quick and with the same deadline as `on-event`.
 @since(version = 0.1.0)
-interface forecast-guest {
-    use forecast-events.{forecast-event};
+interface supply-guest {
+    use supply-events.{supply-event};
 
     /// Nothing is kept for a plugin that is not running. An ask that is
     /// replaced or cancelled takes its waiting events with it.
-    on-forecast-event: func(e: forecast-event);
+    on-supply-event: func(e: supply-event);
 }
 
 /// Draft kinds for stage 6 (activate a route, arm the anchor). They are

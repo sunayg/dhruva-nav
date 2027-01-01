@@ -5,7 +5,7 @@
 //! mismatch.
 
 use crate::linker::bindings::dhruva::plugin::{
-    chart_query as wc, fields as wf, forecasts as wfc, route_drafts, types as w,
+    chart_query as wc, fields as wf, route_drafts, supply as wsu, types as w,
 };
 use dhruva_plugin_protocol as p;
 
@@ -52,7 +52,7 @@ unit_enum!(
         DraftResult,
         ChartTime,
         FieldsChanged,
-        ForecastAsked
+        SupplyAsked
     ]
 );
 unit_enum!(w::FollowState, p::FollowState, [Off, Following, Arrived]);
@@ -666,11 +666,11 @@ impl From<w::Offers> for p::Offers {
     }
 }
 
-// ---------------------------------------------------------------- forecasts
+// ---------------------------------------------------------------- supply
 
-impl From<wfc::Want> for p::ForecastWant {
-    fn from(x: wfc::Want) -> Self {
-        p::ForecastWant {
+impl From<wsu::Want> for p::SupplyWant {
+    fn from(x: wsu::Want) -> Self {
+        p::SupplyWant {
             area: x.area.into(),
             from_ms: x.from_ms,
             to_ms: x.to_ms,
@@ -679,9 +679,9 @@ impl From<wfc::Want> for p::ForecastWant {
     }
 }
 
-impl From<wfc::Offer> for p::ForecastOffer {
-    fn from(x: wfc::Offer) -> Self {
-        p::ForecastOffer {
+impl From<wsu::Offer> for p::SupplyOffer {
+    fn from(x: wsu::Offer) -> Self {
+        p::SupplyOffer {
             title: x.title,
             about: x.about,
             ends_ms: x.ends_ms,

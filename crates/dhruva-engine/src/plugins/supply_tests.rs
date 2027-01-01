@@ -6,15 +6,15 @@ use super::*;
 use dhruva_plugin_protocol::{Bbox, EffectClass, FieldQuantity};
 
 const A: &str = "org.asker";
-const W: &str = "org.weather";
+const W: &str = "org.supplier";
 const Z: &str = "org.zed";
 
 fn ms(n: u64) -> Duration {
     Duration::from_millis(n)
 }
 
-fn want() -> ForecastWant {
-    ForecastWant {
+fn want() -> SupplyWant {
+    SupplyWant {
         area: Bbox {
             south_deg: 1.0,
             west_deg: 2.0,
@@ -37,8 +37,8 @@ fn commands() -> Vec<CommandInfo> {
     }]
 }
 
-fn offer(title: &str) -> ForecastOffer {
-    ForecastOffer {
+fn offer(title: &str) -> SupplyOffer {
+    SupplyOffer {
         title: title.into(),
         about: "about".into(),
         ends_ms: 30,
@@ -72,7 +72,7 @@ fn answer(b: &mut Broker, who: &str, name: &str, n: u64, titles: &[&str]) -> Res
     b.answer(who, name, &commands(), n, offers)
 }
 
-fn events(b: &mut Broker, who: &str) -> Vec<ForecastEvent> {
+fn events(b: &mut Broker, who: &str) -> Vec<SupplyEvent> {
     std::iter::from_fn(|| b.next_event(who)).collect()
 }
 
@@ -80,7 +80,7 @@ fn events(b: &mut Broker, who: &str) -> Vec<ForecastEvent> {
 fn unanswered(b: &mut Broker) -> (usize, u32) {
     match events(b, A).as_slice() {
         [
-            ForecastEvent::Offers {
+            SupplyEvent::Offers {
                 offers, unanswered, ..
             },
         ] => (offers.len(), *unanswered),
@@ -91,7 +91,7 @@ fn unanswered(b: &mut Broker) -> (usize, u32) {
 /// The offers the asker is sent, as (id, title, supplier).
 fn offers(b: &mut Broker) -> Vec<(String, String, String)> {
     match events(b, A).as_slice() {
-        [ForecastEvent::Offers { offers, .. }] => offers
+        [SupplyEvent::Offers { offers, .. }] => offers
             .iter()
             .map(|o| (o.id.clone(), o.title.clone(), o.supplier.clone()))
             .collect(),
@@ -104,7 +104,7 @@ fn offered() -> (Broker, u64, Vec<(String, String, String)>) {
     let mut b = Broker::default();
     let n = ask(&mut b, &[W], 0);
     events(&mut b, W);
-    answer(&mut b, W, "Weather", n, &["one", "two"]).unwrap();
+    answer(&mut b, W, "Supplier", n, &["one", "two"]).unwrap();
     let list = offers(&mut b);
     (b, n, list)
 }
@@ -128,7 +128,7 @@ fn no_supplier_means_empty_offers_at_once() {
     let n = ask(&mut b, &[A], 0);
     assert_eq!(
         events(&mut b, A),
-        vec![ForecastEvent::Offers {
+        vec![SupplyEvent::Offers {
             ask: n,
             metered: false,
             unanswered: 0,
@@ -144,21 +144,21 @@ fn two_suppliers_come_by_name_each_in_its_own_order() {
     let n = ask(&mut b, &[W, Z], 0);
     assert_eq!(
         events(&mut b, W),
-        vec![ForecastEvent::Asked {
+        vec![SupplyEvent::Asked {
             ask: n,
             want: want()
         }]
     );
     events(&mut b, Z);
     // "Alpha" is the id that sorts last: the name decides.
-    answer(&mut b, W, "Weather", n, &["w1", "w2"]).unwrap();
+    answer(&mut b, W, "Supplier", n, &["w1", "w2"]).unwrap();
     assert_eq!(events(&mut b, A), vec![], "one has not answered");
     answer(&mut b, Z, "Alpha\n", n, &["z1"]).unwrap();
     let got = offers(&mut b);
     let shown: Vec<(&str, &str)> = got.iter().map(|o| (o.1.as_str(), o.2.as_str())).collect();
     assert_eq!(
         shown,
-        [("z1", "Alpha"), ("w1", "Weather"), ("w2", "Weather")]
+        [("z1", "Alpha"), ("w1", "Supplier"), ("w2", "Supplier")]
     );
     let mut ids: Vec<&str> = got.iter().map(|o| o.0.as_str()).collect();
     ids.dedup();
@@ -170,7 +170,7 @@ fn after_two_seconds_it_goes_without_the_slow_one() {
     let mut b = Broker::default();
     let n = ask(&mut b, &[W, Z], 100);
     assert_eq!(b.next_due(), Some(ms(2100)));
-    answer(&mut b, W, "Weather", n, &["w1"]).unwrap();
+    answer(&mut b, W, "Supplier", n, &["w1"]).unwrap();
     b.due(ms(2099));
     assert_eq!(events(&mut b, A), vec![]);
     b.due(ms(2100));
@@ -191,25 +191,25 @@ fn a_bad_answer_does_not_count() {
         answer(
             &mut b,
             W,
-            "Weather",
+            "Supplier",
             n,
             &["1", "2", "3", "4", "5", "6", "7", "8", "9"],
         ),
-        answer(&mut b, W, "Weather", n, &[&"x".repeat(61)]),
-        b.answer(W, "Weather", &[], n, vec![offer("no such job")]),
+        answer(&mut b, W, "Supplier", n, &[&"x".repeat(61)]),
+        b.answer(W, "Supplier", &[], n, vec![offer("no such job")]),
         // Never asked, and no such ask.
         answer(&mut b, Z, "Zed", n, &["z"]),
-        answer(&mut b, W, "Weather", n + 1, &["w"]),
-        answer(&mut b, W, "Weather", 0, &["w"]),
+        answer(&mut b, W, "Supplier", n + 1, &["w"]),
+        answer(&mut b, W, "Supplier", 0, &["w"]),
     ];
     for r in bad {
         assert!(matches!(r, Err(HostError::InvalidInput(_))), "{r:?}");
     }
     assert_eq!(events(&mut b, A), vec![]);
-    answer(&mut b, W, "Weather", n, &["w1"]).unwrap();
+    answer(&mut b, W, "Supplier", n, &["w1"]).unwrap();
     assert_eq!(offers(&mut b).len(), 1);
     // Once per ask.
-    assert!(answer(&mut b, W, "Weather", n, &["w2"]).is_err());
+    assert!(answer(&mut b, W, "Supplier", n, &["w2"]).is_err());
 }
 
 #[test]
@@ -223,7 +223,7 @@ fn the_list_is_bounded_and_the_text_is_one_line() {
         answer(&mut b, id, id, n, &titles).unwrap();
     }
     let got = offers(&mut b);
-    assert_eq!(got.len(), MAX_FORECAST_LISTED);
+    assert_eq!(got.len(), MAX_SUPPLY_LISTED);
     assert!(
         got[0].1.starts_with('a') && !got[0].1.contains(['\n', '\u{202e}']),
         "{:?}",
@@ -240,15 +240,15 @@ fn a_new_ask_takes_the_old_ones_place() {
     // Only the new one waits for the supplier.
     assert_eq!(
         events(&mut b, W),
-        vec![ForecastEvent::Asked {
+        vec![SupplyEvent::Asked {
             ask: second,
             want: want()
         }]
     );
     // The answer to the old one is dropped.
-    assert_eq!(answer(&mut b, W, "Weather", first, &["old"]), Ok(()));
+    assert_eq!(answer(&mut b, W, "Supplier", first, &["old"]), Ok(()));
     assert_eq!(events(&mut b, A), vec![]);
-    answer(&mut b, W, "Weather", second, &["new"]).unwrap();
+    answer(&mut b, W, "Supplier", second, &["new"]).unwrap();
     assert_eq!(offers(&mut b)[0].1, "new");
 }
 
@@ -279,7 +279,7 @@ fn a_new_ask_leaves_the_old_job_running_and_unheard() {
 fn get_needs_the_live_ask_delivered_offers_and_no_job_of_its_own() {
     let mut b = Broker::default();
     let n = ask(&mut b, &[W], 0);
-    answer(&mut b, W, "Weather", n, &["one"]).unwrap();
+    answer(&mut b, W, "Supplier", n, &["one"]).unwrap();
     // Made, but not with the asker yet.
     assert!(matches!(
         b.pick(A, n, "o1"),
@@ -316,11 +316,11 @@ fn progress_keeps_the_latest_and_one_end_follows() {
     assert_eq!(
         events(&mut b, A),
         vec![
-            ForecastEvent::Progress {
+            SupplyEvent::Progress {
                 fraction: Some(1.0),
                 text: "b c".into()
             },
-            ForecastEvent::Done
+            SupplyEvent::Done
         ]
     );
 }
@@ -330,14 +330,14 @@ fn an_error_is_failed_with_its_text_and_a_cancel_is_stopped() {
     for (error, shown) in [("No wind\nthere", "No wind there"), ("  ", "Failed")] {
         let (mut b, _) = running();
         b.ended(W, 7, Err(error));
-        assert_eq!(events(&mut b, A), vec![ForecastEvent::Failed(shown.into())]);
+        assert_eq!(events(&mut b, A), vec![SupplyEvent::Failed(shown.into())]);
     }
     for result in [Ok(()), Err("cancelled")] {
         let (mut b, _) = running();
         b.cancelled(W, 7);
         b.progress(W, 7, None, "still");
         b.ended(W, 7, result);
-        assert_eq!(events(&mut b, A), vec![ForecastEvent::Stopped]);
+        assert_eq!(events(&mut b, A), vec![SupplyEvent::Stopped]);
     }
 }
 
@@ -362,7 +362,7 @@ fn cancel_drops_an_ask_that_waits() {
     assert_eq!(b.cancel(A, n), Ok(None));
     assert_eq!(events(&mut b, W), vec![]);
     assert_eq!(b.next_due(), None);
-    assert_eq!(answer(&mut b, W, "Weather", n, &["late"]), Ok(()));
+    assert_eq!(answer(&mut b, W, "Supplier", n, &["late"]), Ok(()));
     assert_eq!(events(&mut b, A), vec![]);
 }
 
@@ -385,7 +385,7 @@ fn a_supplier_that_stops_has_answered_with_none() {
 
 #[test]
 fn a_supplier_that_stops_mid_job_is_failed() {
-    let stopped = vec![ForecastEvent::Failed("Stopped".into())];
+    let stopped = vec![SupplyEvent::Failed("Stopped".into())];
     let cases: [fn(&str) -> Option<Alive>; 3] = [
         // Not running.
         |id| if id == W { None } else { alive(None) },
@@ -412,7 +412,7 @@ fn a_supplier_that_stops_mid_job_is_failed() {
     let (mut b, _) = running();
     b.cancelled(W, 7);
     b.sync(|_| alive(None));
-    assert_eq!(events(&mut b, A), vec![ForecastEvent::Stopped]);
+    assert_eq!(events(&mut b, A), vec![SupplyEvent::Stopped]);
 }
 
 #[test]
@@ -462,15 +462,15 @@ fn the_offers_say_how_many_did_not_answer() {
     assert_eq!(unanswered(&mut b), (0, 0));
     // All answered.
     let n = ask(&mut b, &[W], 1000);
-    answer(&mut b, W, "Weather", n, &[]).unwrap();
+    answer(&mut b, W, "Supplier", n, &[]).unwrap();
     assert_eq!(unanswered(&mut b), (0, 0));
     // One of two is slow, and one of those that answered badly counts too.
     let n = ask(&mut b, &[W, Z], 2000);
-    answer(&mut b, W, "Weather", n, &["w"]).unwrap();
+    answer(&mut b, W, "Supplier", n, &["w"]).unwrap();
     b.due(ms(4000));
     assert_eq!(unanswered(&mut b), (1, 1));
     let n = ask(&mut b, &[W, Z], 5000);
-    assert!(answer(&mut b, W, "Weather", n, &[" "]).is_err());
+    assert!(answer(&mut b, W, "Supplier", n, &[" "]).is_err());
     b.due(ms(7000));
     assert_eq!(unanswered(&mut b), (0, 2));
     // One that stopped has answered, with none.
@@ -493,7 +493,7 @@ fn a_supplier_that_may_no_longer_supply_has_answered_with_none() {
     assert!(b.waiting().is_empty(), "the offers went");
     // After it answered, while another is waited for: its offers go.
     let n = ask(&mut b, &[W, Z], 3000);
-    answer(&mut b, W, "Weather", n, &["w"]).unwrap();
+    answer(&mut b, W, "Supplier", n, &["w"]).unwrap();
     b.withdraw(W);
     answer(&mut b, Z, "Zed", n, &["z"]).unwrap();
     assert_eq!(unanswered(&mut b), (1, 0));
@@ -503,8 +503,8 @@ fn a_supplier_that_may_no_longer_supply_has_answered_with_none() {
     assert_eq!(unanswered(&mut b), (0, 0));
 }
 
-fn asked(ask: u64) -> ForecastEvent {
-    ForecastEvent::Asked { ask, want: want() }
+fn asked(ask: u64) -> SupplyEvent {
+    SupplyEvent::Asked { ask, want: want() }
 }
 
 #[test]

@@ -73,13 +73,16 @@ does not start the search by itself.
 
 ### 3.3 The new API part
 
-A host interface `forecasts` and an **optional** guest export
-`forecast-guest` (found by name, as `time-guest` is, so a plugin without it
-still loads). One new `event-kind`, `forecast-asked`: a plugin that lists it
+The API is named `supply`, in general words, because the app names no plugin
+(`check-plugin-independence.sh`).
+
+A host interface `supply` and an **optional** guest export
+`supply-guest` (found by name, as `time-guest` is, so a plugin without it
+still loads). One new `event-kind`, `supply-asked`: a plugin that lists it
 in `wants` can supply forecasts.
 
 ```wit
-interface forecasts {                       // host
+interface supply {                       // host
   record want { area: bbox, from-ms: s64, to-ms: s64,
                 quantities: list<field-quantity> }
   record offer { id: string, title: string, about: string,
@@ -93,8 +96,8 @@ interface forecasts {                       // host
   get: func(ask: u64, offer: string) -> result<_, host-error>;
   cancel: func(ask: u64) -> result<_, host-error>;
 }
-interface forecast-guest {                  // optional export
-  variant forecast-event {
+interface supply-guest {                  // optional export
+  variant supply-event {
     asked(tuple<u64, want>),                // to suppliers
     offers(offers-info),                    // to the asker
     progress(tuple<option<f32>, string>),
@@ -102,7 +105,7 @@ interface forecast-guest {                  // optional export
     stopped,                                // a person cancelled it
     failed(string),                         // one plain line, to show, never to match on
   }
-  on-forecast-event: func(e: forecast-event);
+  on-supply-event: func(e: supply-event);
 }
 ```
 

@@ -166,7 +166,7 @@ in its own module so you can unit-test it on the host:
 | `run-command(name, args)` | the app or a panel runs a command you offered | short work |
 | `run-job(job, name, args)` | a long job | check `jobs::is_cancelled` now and then |
 | `on-time-event(e)` (optional export `time-guest`) | the chart time moved, a field you read was replaced or dropped, or the list of fields changed | `ChartTimeChanged(ms)`, `ChartTimeNow`, `FieldReplaced(id)`, `FieldDropped(id)`, `FieldsChanged` |
-| `on-forecast-event(e)` (optional export `forecast-guest`) | another plugin asks you for a forecast, or news of the one you asked for | `Asked`, `Offers`, `Progress`, `Done`, `Stopped`, `Failed` |
+| `on-supply-event(e)` (optional export `supply-guest`) | another plugin asks you for fields, or news of the ones you asked for | `Asked`, `Offers`, `Progress`, `Done`, `Stopped`, `Failed` |
 
 Calls to a plugin run one at a time. `init` and the other calls have
 deadlines (see Limits).
@@ -255,38 +255,39 @@ event, at most one a second, and your own changes send you none. Do not
 answer it by publishing a field at once: two plugins that do so would wake
 each other for ever.
 
-### Forecasts from another plugin
+### Fields from another plugin
 
-One plugin can ask for a forecast and another can supply it. Neither learns
-who the other is: the asker sees the supplier's name and offers, and the
-engine starts the supplier's own job after a person's press. The weather
-itself comes through the field store (`fields`), as always.
+One plugin can ask for fields over an area and a time, and another can
+supply them: a weather forecast, for example. Neither learns who the other
+is: the asker sees the supplier's name and offers, and the engine starts the
+supplier's own job after a person's press. The fields themselves come through
+the field store (`fields`), as always.
 
-Implement `ForecastGuest` and export with
-`dhruva_plugin_sdk::export_plugin_with_forecasts!` (or
-`export_plugin_with_time_and_forecasts!`).
+Implement `SupplyGuest` and export with
+`dhruva_plugin_sdk::export_plugin_with_supply!` (or
+`export_plugin_with_time_and_supply!`).
 
 **Asking** needs `fields-read`:
 
 ```rust
-let ask = forecasts::ask(&forecasts::Want {
+let ask = supply::ask(&supply::Want {
     area,                     // west above east: across 180°
     from_ms, to_ms,
     quantities: vec![fields::FieldQuantity::WindMps],
 })?;
 
-// in on_forecast_event
-ForecastEvent::Offers(info) => { /* show them: title, about, ends_ms,
+// in on_supply_event
+SupplyEvent::Offers(info) => { /* show them: title, about, ends_ms,
     size_bytes, supplier; say "mobile data" if info.metered */ }
-ForecastEvent::Progress((fraction, text)) => { /* a bar, with Cancel */ }
-ForecastEvent::Done => { /* read the fields */ }
-ForecastEvent::Stopped => { /* cancelled */ }
-ForecastEvent::Failed(why) => { /* show `why` */ }
+SupplyEvent::Progress((fraction, text)) => { /* a bar, with Cancel */ }
+SupplyEvent::Done => { /* read the fields */ }
+SupplyEvent::Stopped => { /* cancelled */ }
+SupplyEvent::Failed(why) => { /* show `why` */ }
 
 // in on_ui, after the person pressed Download
-forecasts::get(ask, &offer_id)?;
+supply::get(ask, &offer_id)?;
 // and for a Cancel button
-forecasts::cancel(ask)?;
+supply::cancel(ask)?;
 ```
 
 Show the size before the button: the press is the person's yes. An empty
@@ -300,12 +301,12 @@ and is sent when that second is over, unless a newer one replaced it.
 
 **Supplying** needs `routes-read` in your manifest: the area and times of an
 ask can show where a person is going. Without it your plugin loads and is
-not asked. List `EventKind::ForecastAsked` in `wants` and answer each ask,
+not asked. List `EventKind::SupplyAsked` in `wants` and answer each ask,
 with an empty list if you have nothing:
 
 ```rust
-ForecastEvent::Asked((ask, want)) => {
-    forecasts::answer(ask, &[forecasts::Offer {
+SupplyEvent::Asked((ask, want)) => {
+    supply::answer(ask, &[supply::Offer {
         title: "GFS 5 days".into(),
         about: "0.25°".into(),
         ends_ms, size_bytes,
@@ -316,7 +317,7 @@ ForecastEvent::Asked((ask, want)) => {
 ```
 
 Answer from what you already know: no network call, you have 2 seconds. If
-your job does not get the forecast it must return an `Err` with one short
+your job does not get the fields it must return an `Err` with one short
 line for the person, never an `Ok`. `get` starts it like a press of your own:
 the same chip and Cancel, your permissions and hosts, one job at a time. You
 are not asked while you run a job.
@@ -334,13 +335,13 @@ The limits, all kept by the engine:
 - A supplier that crashes or is switched off during your job is
   `Failed("Stopped")`.
 
-In the test kit you play the other side: `kit.forecast_asks()`,
-`kit.forecast_offers(metered, &offers)` (or `forecast_offers_unanswered`),
-`kit.forecast_event(e)`,
-`kit.forecast_gets()` and `kit.forecast_cancels()` for an asker, and
-`kit.ask_forecast(want)`, which gives what a supplier answered (give the kit
+In the test kit you play the other side: `kit.supply_asks()`,
+`kit.supply_offers(metered, &offers)` (or `supply_offers_unanswered`),
+`kit.supply_event(e)`,
+`kit.supply_gets()` and `kit.supply_cancels()` for an asker, and
+`kit.ask_supply(want)`, which gives what a supplier answered (give the kit
 `Permission::RoutesRead`). The sample
-is `plugins/forecast-probe`.
+is `plugins/supply-probe`.
 
 **A place from the chart.** A `Position` control has a "Pick" button. The
 person taps the chart or one of their marks, and you get

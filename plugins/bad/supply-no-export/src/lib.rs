@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-//! Test plugin: wants the `forecast-asked` event kind but exports only
-//! `guest`, not `forecast-guest`. The host refuses it at load with a plain
+//! Test plugin: wants the `supply-asked` event kind but exports only
+//! `guest`, not `supply-guest`. The host refuses it at load with a plain
 //! reason. With the setting `no-wants` it asks for nothing and loads, and its
 //! command `ask` shows what asking without the export gets.
 
 wit_bindgen::generate!({
-    world: "forecast-no-export",
+    world: "supply-no-export",
     path: "wit",
     generate_all,
 });
 
 use dhruva::plugin::fields::{Bbox, FieldQuantity};
-use dhruva::plugin::forecasts;
+use dhruva::plugin::supply;
 use dhruva::plugin::types::*;
 use exports::dhruva::plugin::guest::Guest;
 
@@ -22,7 +22,7 @@ impl Guest for NoExport {
         let wants = if ctx.settings_json.contains("no-wants") {
             Vec::new()
         } else {
-            vec![EventKind::ForecastAsked]
+            vec![EventKind::SupplyAsked]
         };
         Ok(Offers {
             layers: Vec::new(),
@@ -44,7 +44,7 @@ impl Guest for NoExport {
     fn on_ui(_panel: String, _node: String, _action: UiAction) {}
 
     fn run_command(_name: String, _args: Vec<Arg>) -> Result<Value, String> {
-        let want = forecasts::Want {
+        let want = supply::Want {
             area: Bbox {
                 south_deg: 0.0,
                 west_deg: 0.0,
@@ -55,7 +55,7 @@ impl Guest for NoExport {
             to_ms: 1,
             quantities: vec![FieldQuantity::WindMps],
         };
-        Ok(Value::Text(format!("{:?}", forecasts::ask(&want))))
+        Ok(Value::Text(format!("{:?}", supply::ask(&want))))
     }
 
     fn run_job(_job: u64, _name: String, _args: Vec<Arg>) -> Result<Value, String> {

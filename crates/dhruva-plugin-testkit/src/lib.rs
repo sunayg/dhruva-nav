@@ -27,20 +27,20 @@ pub mod checks;
 pub mod clock;
 pub mod fields;
 pub mod folder;
-mod forecasts;
 pub mod geo;
 mod jobs;
 pub mod replies;
 mod services;
 mod session;
+mod supply;
 pub mod world;
 
 pub use chart::ChartSet;
 pub use clock::FakeClock;
 pub use dhruva_plugin_protocol as protocol;
 pub use dhruva_plugin_protocol::{
-    Bbox, Call, CallOutput, Event, FaultKind, FieldQuantity, FixData, ForecastEvent, ForecastOffer,
-    ForecastOffered, ForecastWant, LatLon, Permission, UiAction, Value,
+    Bbox, Call, CallOutput, Event, FaultKind, FieldQuantity, FixData, LatLon, Permission,
+    SupplyEvent, SupplyOffer, SupplyOffered, SupplyWant, UiAction, Value,
 };
 pub use fields::PublishedField;
 pub use replies::RecordedReplies;

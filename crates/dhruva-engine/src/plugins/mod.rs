@@ -52,7 +52,6 @@ mod engine_api;
 pub mod field_render;
 pub mod fields;
 pub mod files;
-pub mod forecasts;
 pub(crate) mod install;
 pub mod jobs;
 mod launcher;
@@ -68,6 +67,7 @@ pub mod services;
 pub mod storage;
 mod store;
 mod supervisor;
+pub mod supply;
 pub mod validate;
 mod view_box;
 
@@ -366,7 +366,7 @@ pub struct StartArgs {
     /// The device's charts for `chart-query`. `None`: the service answers
     /// "unavailable".
     pub charts: Option<Arc<dyn chart_query::ChartData>>,
-    /// The network is metered now (set by downloads, read for forecast
+    /// The network is metered now (set by downloads, read for supply
     /// offers).
     pub metered: Arc<AtomicBool>,
 }

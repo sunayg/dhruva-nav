@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-//! Test plugin for `forecasts`. It is both sides: install it twice under two
+//! Test plugin for `supply`. It is both sides: install it twice under two
 //! ids and one asks while the other supplies (for the engine's and the test
-//! kit's tests). Everything that happens is logged as `forecast ...`.
+//! kit's tests). Everything that happens is logged as `supply ...`.
 //!
 //! As a supplier (unless its settings say `no-supply`) it offers three things
 //! for any ask: a job that works (`ok`), one that fails (`fail`) and one that
@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 use dhruva_plugin_sdk::dhruva::plugin::fields::{Bbox, FieldQuantity};
 use dhruva_plugin_sdk::prelude::*;
 
-struct ForecastProbe;
+struct SupplyProbe;
 
 thread_local! {
     /// The live ask and the ids of the offers it got.
@@ -27,7 +27,7 @@ thread_local! {
 fn say(text: String) {
     log::log(&LogLine {
         level: LogLevel::Info,
-        text: format!("forecast {text}"),
+        text: format!("supply {text}"),
     });
 }
 
@@ -38,8 +38,8 @@ fn outcome<T: std::fmt::Debug>(r: Result<T, HostError>) -> String {
     }
 }
 
-fn want() -> forecasts::Want {
-    forecasts::Want {
+fn want() -> supply::Want {
+    supply::Want {
         area: Bbox {
             south_deg: 40.0,
             west_deg: 170.0,
@@ -53,7 +53,7 @@ fn want() -> forecasts::Want {
 }
 
 fn ask() -> String {
-    let r = forecasts::ask(&want());
+    let r = supply::ask(&want());
     if let Ok(n) = r {
         ASK.set(n);
         OFFERS.with_borrow_mut(Vec::clear);
@@ -65,13 +65,13 @@ fn get(i: usize) -> String {
     let id = OFFERS
         .with_borrow(|o| o.get(i).cloned())
         .unwrap_or_default();
-    outcome(forecasts::get(ASK.get(), &id))
+    outcome(supply::get(ASK.get(), &id))
 }
 
-fn offer(mode: &str) -> forecasts::Offer {
-    forecasts::Offer {
+fn offer(mode: &str) -> supply::Offer {
+    supply::Offer {
         title: format!("Probe {mode}"),
-        about: "A made-up forecast".to_string(),
+        about: "Made-up fields".to_string(),
         ends_ms: 100_000_000,
         size_bytes: 100_000,
         job: "fetch".to_string(),
@@ -90,7 +90,7 @@ fn button(id: &str) -> Node {
     )
 }
 
-impl Guest for ForecastProbe {
+impl Guest for SupplyProbe {
     fn init(ctx: InitContext) -> Result<Offers, String> {
         let buttons = ["ask", "get-0", "get-1", "get-2", "cancel"].map(button);
         let tree = Node::new("root", UiKind::Column, buttons.into()).flatten();
@@ -105,7 +105,7 @@ impl Guest for ForecastProbe {
         let wants = if ctx.settings_json.contains("no-supply") {
             vec![]
         } else {
-            vec![EventKind::ForecastAsked]
+            vec![EventKind::SupplyAsked]
         };
         Ok(Offers {
             panels: vec![PanelInfo {
@@ -128,7 +128,7 @@ impl Guest for ForecastProbe {
     fn on_ui(_panel: String, node: String, _action: UiAction) {
         let said = match node.as_str() {
             "ask" => ask(),
-            "cancel" => outcome(forecasts::cancel(ASK.get())),
+            "cancel" => outcome(supply::cancel(ASK.get())),
             other => match other.strip_prefix("get-").and_then(|i| i.parse().ok()) {
                 Some(i) => get(i),
                 None => return,
@@ -164,10 +164,10 @@ impl Guest for ForecastProbe {
     }
 }
 
-impl ForecastGuest for ForecastProbe {
-    fn on_forecast_event(e: ForecastEvent) {
+impl SupplyGuest for SupplyProbe {
+    fn on_supply_event(e: SupplyEvent) {
         match e {
-            ForecastEvent::Asked((ask, w)) => {
+            SupplyEvent::Asked((ask, w)) => {
                 say(format!(
                     "asked {ask} {} {} {} {} {} {} {:?}",
                     w.area.south_deg,
@@ -181,10 +181,10 @@ impl ForecastGuest for ForecastProbe {
                 let offers = ["ok", "fail", "wait"].map(offer);
                 say(format!(
                     "answered {}",
-                    outcome(forecasts::answer(ask, &offers))
+                    outcome(supply::answer(ask, &offers))
                 ));
             }
-            ForecastEvent::Offers(info) => {
+            SupplyEvent::Offers(info) => {
                 let list: Vec<String> = info
                     .offers
                     .iter()
@@ -205,14 +205,14 @@ impl ForecastGuest for ForecastProbe {
                 ASK.set(info.ask);
                 OFFERS.set(info.offers.into_iter().map(|o| o.id).collect());
             }
-            ForecastEvent::Progress((fraction, text)) => {
+            SupplyEvent::Progress((fraction, text)) => {
                 say(format!("progress {fraction:?} {text}"));
             }
-            ForecastEvent::Done => say("done".to_string()),
-            ForecastEvent::Stopped => say("stopped".to_string()),
-            ForecastEvent::Failed(why) => say(format!("failed {why}")),
+            SupplyEvent::Done => say("done".to_string()),
+            SupplyEvent::Stopped => say("stopped".to_string()),
+            SupplyEvent::Failed(why) => say(format!("failed {why}")),
         }
     }
 }
 
-dhruva_plugin_sdk::export_plugin_with_forecasts!(ForecastProbe);
+dhruva_plugin_sdk::export_plugin_with_supply!(SupplyProbe);

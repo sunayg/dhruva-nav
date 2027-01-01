@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 [package]
-name = "forecast-no-export"
-description = "Test plugin that asks for forecast-asked events but does not export forecast-guest; the host refuses it at load"
+name = "supply-no-export"
+description = "Test plugin that asks for supply-asked events but does not export supply-guest; the host refuses it at load"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

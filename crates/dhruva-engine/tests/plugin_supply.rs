@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Forecasts from one plugin to another (marks and forecast design
+//! Fields from one plugin to another (design
 //! 2027-01-01, §3.3). The broker's own rules are tested with it
-//! (`src/plugins/forecasts_tests.rs`); here is the engine around it, first
-//! with a fake host, then with the real host and the `forecast-probe`
+//! (`src/plugins/supply_tests.rs`); here is the engine around it, first
+//! with a fake host, then with the real host and the `supply-probe`
 //! plugin, installed twice: one asks, the other supplies.
 
 mod common;
@@ -127,8 +127,8 @@ fn offers(wants: Vec<EventKind>, menu: bool) -> Offers {
     }
 }
 
-fn want() -> ForecastWant {
-    ForecastWant {
+fn want() -> SupplyWant {
+    SupplyWant {
         area: Bbox {
             south_deg: 1.0,
             west_deg: 2.0,
@@ -141,8 +141,8 @@ fn want() -> ForecastWant {
     }
 }
 
-fn offer() -> ForecastOffer {
-    ForecastOffer {
+fn offer() -> SupplyOffer {
+    SupplyOffer {
         title: "GFS".into(),
         about: "".into(),
         ends_ms: 30,
@@ -187,7 +187,7 @@ impl Rig {
                 panic!("no load")
             };
             let wants = if plugin.0 == B {
-                vec![EventKind::ForecastAsked]
+                vec![EventKind::SupplyAsked]
             } else {
                 vec![]
             };
@@ -274,11 +274,11 @@ impl Rig {
         });
     }
 
-    /// The next forecast event to this plugin, and the call done.
-    fn event(&self, plugin: &str) -> ForecastEvent {
+    /// The next supply event to this plugin, and the call done.
+    fn event(&self, plugin: &str) -> SupplyEvent {
         let (id, call) = self.call(plugin);
-        let Call::ForecastEvent(e) = call else {
-            panic!("not a forecast event: {call:?}")
+        let Call::SupplyEvent(e) = call else {
+            panic!("not a supply event: {call:?}")
         };
         self.done(id);
         e
@@ -295,16 +295,16 @@ impl Rig {
 
     /// A asks and B answers: the ask and the offer's id.
     fn offered(&self) -> (u64, String) {
-        let Ok(Reply::ForecastAsked { ask }) = self.ask(A, Request::ForecastAsk(want())) else {
+        let Ok(Reply::SupplyAsked { ask }) = self.ask(A, Request::SupplyAsk(want())) else {
             panic!("not asked")
         };
-        assert_eq!(self.event(B), ForecastEvent::Asked { ask, want: want() });
-        let answer = Request::ForecastAnswer {
+        assert_eq!(self.event(B), SupplyEvent::Asked { ask, want: want() });
+        let answer = Request::SupplyAnswer {
             ask,
             offers: vec![offer()],
         };
         assert_eq!(self.ask(B, answer), Ok(Reply::Done));
-        let ForecastEvent::Offers { offers, .. } = self.event(A) else {
+        let SupplyEvent::Offers { offers, .. } = self.event(A) else {
             panic!("no offers")
         };
         (ask, offers[0].id.clone())
@@ -312,7 +312,7 @@ impl Rig {
 
     fn get(&self, ask: u64, offer: &str) -> Result<Reply, HostError> {
         let offer = offer.to_string();
-        self.ask(A, Request::ForecastGet { ask, offer })
+        self.ask(A, Request::SupplyGet { ask, offer })
     }
 
     /// A press on A that gets the offer, and B's job call.
@@ -341,16 +341,16 @@ impl Rig {
 fn the_offers_name_the_supplier_and_say_if_the_network_is_metered() {
     let r = Rig::up();
     r.engine.set_metered(true);
-    let Ok(Reply::ForecastAsked { ask }) = r.ask(A, Request::ForecastAsk(want())) else {
+    let Ok(Reply::SupplyAsked { ask }) = r.ask(A, Request::SupplyAsk(want())) else {
         panic!("not asked")
     };
     r.event(B);
-    let answer = Request::ForecastAnswer {
+    let answer = Request::SupplyAnswer {
         ask,
         offers: vec![offer()],
     };
     assert_eq!(r.ask(B, answer), Ok(Reply::Done));
-    let ForecastEvent::Offers {
+    let SupplyEvent::Offers {
         metered, offers, ..
     } = r.event(A)
     else {
@@ -363,7 +363,7 @@ fn the_offers_name_the_supplier_and_say_if_the_network_is_metered() {
 #[test]
 fn a_silent_supplier_is_waited_for_two_seconds() {
     let r = Rig::up();
-    let Ok(Reply::ForecastAsked { ask }) = r.ask(A, Request::ForecastAsk(want())) else {
+    let Ok(Reply::SupplyAsked { ask }) = r.ask(A, Request::SupplyAsk(want())) else {
         panic!("not asked")
     };
     r.event(B);
@@ -371,8 +371,8 @@ fn a_silent_supplier_is_waited_for_two_seconds() {
     assert_eq!(r.event(A), nothing(ask, 1));
 }
 
-fn nothing(ask: u64, unanswered: u32) -> ForecastEvent {
-    ForecastEvent::Offers {
+fn nothing(ask: u64, unanswered: u32) -> SupplyEvent {
+    SupplyEvent::Offers {
         ask,
         metered: false,
         unanswered,
@@ -382,7 +382,7 @@ fn nothing(ask: u64, unanswered: u32) -> ForecastEvent {
 
 impl Rig {
     fn asks(&self) -> u64 {
-        let Ok(Reply::ForecastAsked { ask }) = self.ask(A, Request::ForecastAsk(want())) else {
+        let Ok(Reply::SupplyAsked { ask }) = self.ask(A, Request::SupplyAsk(want())) else {
             panic!("not asked")
         };
         ask
@@ -393,13 +393,13 @@ impl Rig {
         self.settle();
     }
 
-    /// No forecast event comes to B.
+    /// No supply event comes to B.
     fn not_asked(&self) {
         assert_eq!(
             self.host.wait_for(Duration::from_millis(300), |m| matches!(
                 m,
                 ToHost::Call {
-                    call: Call::ForecastEvent(ForecastEvent::Asked { .. }),
+                    call: Call::SupplyEvent(SupplyEvent::Asked { .. }),
                     ..
                 }
             )),
@@ -410,8 +410,8 @@ impl Rig {
 
 // A plugin has no timer: an ask that comes too soon is taken and sent later.
 
-fn asked(ask: u64) -> ForecastEvent {
-    ForecastEvent::Asked { ask, want: want() }
+fn asked(ask: u64) -> SupplyEvent {
+    SupplyEvent::Asked { ask, want: want() }
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn an_ask_held_back_is_dropped_by_cancel_or_a_lost_permission() {
     r.asks();
     r.event(B);
     let held = r.asks();
-    let cancel = Request::ForecastCancel { ask: held };
+    let cancel = Request::SupplyCancel { ask: held };
     assert_eq!(r.ask(A, cancel), Ok(Reply::Done));
     r.time.advance(Duration::from_millis(1000));
     r.not_asked();
@@ -472,8 +472,8 @@ fn a_plugin_that_loops_on_ask_is_held_by_the_limit_on_all_calls() {
     let busy = r.press(B);
     let mut taken = Vec::new();
     let refused = loop {
-        match r.ask(A, Request::ForecastAsk(want())) {
-            Ok(Reply::ForecastAsked { ask }) => taken.push(ask),
+        match r.ask(A, Request::SupplyAsk(want())) {
+            Ok(Reply::SupplyAsked { ask }) => taken.push(ask),
             other => break other,
         }
         assert!(taken.len() <= 100, "nothing holds it back");
@@ -500,7 +500,7 @@ fn a_supplier_without_routes_read_is_not_asked() {
     // At once: there is nobody to wait for.
     assert_eq!(r.event(A), nothing(ask, 0));
     r.not_asked();
-    let answer = Request::ForecastAnswer {
+    let answer = Request::SupplyAnswer {
         ask,
         offers: vec![offer()],
     };
@@ -527,7 +527,7 @@ fn a_permission_taken_away_before_it_answered_counts_as_none() {
     r.revoke(B, Permission::RoutesRead);
     // Nobody is waited for any more.
     assert_eq!(r.event(A), nothing(ask, 0));
-    let answer = Request::ForecastAnswer {
+    let answer = Request::SupplyAnswer {
         ask,
         offers: vec![offer()],
     };
@@ -585,13 +585,13 @@ fn get_starts_the_suppliers_job_as_its_own_press_would() {
     assert_eq!(r.ask(B, progress), Ok(Reply::Done));
     assert_eq!(
         r.event(A),
-        ForecastEvent::Progress {
+        SupplyEvent::Progress {
             fraction: Some(0.5),
             text: "half way".into()
         }
     );
     r.done(call);
-    assert_eq!(r.event(A), ForecastEvent::Done);
+    assert_eq!(r.event(A), SupplyEvent::Done);
 }
 
 #[test]
@@ -616,7 +616,7 @@ fn cancel_stops_the_job_this_ask_started_and_it_is_stopped() {
     let (ask, offer) = r.offered();
     let (call, job) = r.got(ask, &offer);
     // The cancel goes to the host before the answer to the asker does.
-    r.send(A, Request::ForecastCancel { ask });
+    r.send(A, Request::SupplyCancel { ask });
     let cancel = r
         .host
         .wait_for(WAIT, |m| matches!(m, ToHost::Cancel { .. }));
@@ -628,7 +628,7 @@ fn cancel_stops_the_job_this_ask_started_and_it_is_stopped() {
         })
     );
     r.done(call);
-    assert_eq!(r.event(A), ForecastEvent::Stopped);
+    assert_eq!(r.event(A), SupplyEvent::Stopped);
 }
 
 #[test]
@@ -644,7 +644,7 @@ fn the_chips_cancel_before_the_job_runs_is_stopped_too() {
     let [j] = r.jobs().try_into().unwrap();
     assert_eq!(j.state, JobState::Waiting);
     r.engine.plugin_cancel_job(B, j.job);
-    assert_eq!(r.event(A), ForecastEvent::Stopped);
+    assert_eq!(r.event(A), SupplyEvent::Stopped);
     r.done(busy);
 }
 
@@ -654,7 +654,7 @@ fn a_supplier_switched_off_mid_job_is_failed() {
     let (ask, offer) = r.offered();
     r.got(ask, &offer);
     r.engine.plugin_set_on(B, false).unwrap();
-    assert_eq!(r.event(A), ForecastEvent::Failed("Stopped".into()));
+    assert_eq!(r.event(A), SupplyEvent::Failed("Stopped".into()));
     // And gone: not to be had again.
     let ui = r.press(A);
     assert!(matches!(r.get(ask, &offer), Err(HostError::Unavailable(_))));
@@ -671,20 +671,20 @@ fn a_supplier_that_crashes_or_is_removed_mid_job_is_failed() {
         kind: FaultKind::Trap,
         text: "boom".into(),
     });
-    assert_eq!(r.event(A), ForecastEvent::Failed("Stopped".into()));
+    assert_eq!(r.event(A), SupplyEvent::Failed("Stopped".into()));
 
     let r = Rig::up();
     let (ask, offer) = r.offered();
     r.got(ask, &offer);
     r.engine.plugin_remove(B).unwrap();
-    assert_eq!(r.event(A), ForecastEvent::Failed("Stopped".into()));
+    assert_eq!(r.event(A), SupplyEvent::Failed("Stopped".into()));
 }
 
 #[test]
 fn without_fields_read_nothing_is_asked_or_told() {
     let r = Rig::up();
     assert_eq!(
-        r.ask(B, Request::ForecastCancel { ask: 1 }),
+        r.ask(B, Request::SupplyCancel { ask: 1 }),
         Err(HostError::InvalidInput("not this plugin's ask".into()))
     );
     let (ask, offer) = r.offered();
@@ -700,7 +700,7 @@ fn without_fields_read_nothing_is_asked_or_told() {
         r.host.wait_for(Duration::from_millis(300), |m| matches!(
             m,
             ToHost::Call {
-                call: Call::ForecastEvent(_),
+                call: Call::SupplyEvent(_),
                 ..
             }
         )),
@@ -762,7 +762,7 @@ impl Real {
 
     /// The asker and the supplier, both running.
     fn pair() -> Real {
-        let r = Real::new("forecast-probe", &[(A, "Routing"), (B, "Weather")]);
+        let r = Real::new("supply-probe", &[(A, "Routing"), (B, "Weather")]);
         // The panel set in `init` is applied just after the plugin runs.
         for id in [A, B] {
             wait_until("running", || {
@@ -805,11 +805,11 @@ impl Real {
 }
 
 #[test]
-fn one_real_plugin_gets_a_forecast_from_another() {
+fn one_real_plugin_gets_fields_from_another() {
     let r = Real::pair();
     r.engine.set_metered(true);
     r.press("ask");
-    let asked = r.line("org.b: [Info] forecast asked");
+    let asked = r.line("org.b: [Info] supply asked");
     // The want arrives whole, also across 180°.
     assert!(
         asked.contains("40 170 45 -170 1000000 90000000")
@@ -817,8 +817,8 @@ fn one_real_plugin_gets_a_forecast_from_another() {
             && asked.contains("WaveHeightM"),
         "{asked}"
     );
-    r.line("forecast answered ok");
-    let offers = r.line("org.a: [Info] forecast offers");
+    r.line("supply answered ok");
+    let offers = r.line("org.a: [Info] supply offers");
     assert!(
         offers.contains("metered=true unanswered=0")
             && offers.contains("[Probe ok|Weather|100000000|100000]")
@@ -826,13 +826,13 @@ fn one_real_plugin_gets_a_forecast_from_another() {
         "{offers}"
     );
     r.press("get-0");
-    r.line("org.a: [Info] forecast get-0 ok");
-    r.line("forecast progress Some(0.5) half");
-    r.line("org.a: [Info] forecast done");
+    r.line("org.a: [Info] supply get-0 ok");
+    r.line("supply progress Some(0.5) half");
+    r.line("org.a: [Info] supply done");
     r.press("get-1");
-    r.line("forecast failed No data for that");
+    r.line("supply failed No data for that");
     r.press("get-2");
-    r.line("forecast get-2 ok");
+    r.line("supply get-2 ok");
     wait_until("the job runs", || {
         r.engine
             .plugin_jobs()
@@ -840,7 +840,7 @@ fn one_real_plugin_gets_a_forecast_from_another() {
             .any(|j| j.plugin == B && j.state == JobState::Running)
     });
     r.press("cancel");
-    r.line("org.a: [Info] forecast stopped");
+    r.line("org.a: [Info] supply stopped");
     assert!(r.engine.plugin_jobs().is_empty());
 }
 
@@ -848,7 +848,7 @@ fn one_real_plugin_gets_a_forecast_from_another() {
 fn a_supplier_running_a_job_is_counted_as_unanswered() {
     let r = Real::pair();
     r.press("ask");
-    r.line("forecast offers 1 metered=false unanswered=0");
+    r.line("supply offers 1 metered=false unanswered=0");
     r.press("get-2");
     wait_until("the job runs", || {
         r.engine
@@ -857,13 +857,13 @@ fn a_supplier_running_a_job_is_counted_as_unanswered() {
             .any(|j| j.plugin == B && j.state == JobState::Running)
     });
     r.press("ask");
-    let offers = r.line("forecast offers 2 ");
+    let offers = r.line("supply offers 2 ");
     assert!(offers.ends_with("unanswered=1 "), "{offers}");
 }
 
 #[test]
-fn a_plugin_that_wants_forecast_asked_without_the_export_is_refused() {
-    let r = Real::new("forecast-no-export", &[(A, "Old")]);
+fn a_plugin_that_wants_supply_asked_without_the_export_is_refused() {
+    let r = Real::new("supply-no-export", &[(A, "Old")]);
     wait_until("refused", || {
         matches!(r.state(A), Some(PluginState::Stopped { .. }))
     });
@@ -871,7 +871,7 @@ fn a_plugin_that_wants_forecast_asked_without_the_export_is_refused() {
         unreachable!()
     };
     assert!(
-        reason.contains("forecast-guest") && reason.contains("forecast-asked"),
+        reason.contains("supply-guest") && reason.contains("supply-asked"),
         "{reason}"
     );
 }

@@ -22,8 +22,8 @@ writes the code; Opus reviews each task.
 - **F1 API and protocol.** WIT, protocol messages and bounds, SDK default
   (an export that does nothing), host linker, test kit, guide text. Protocol
   number up by one; both plugins are rebuilt once. Tests: a plugin without the
-  export loads; one that wants `forecast-asked` without it is refused.
-- **F2 Engine broker.** `crates/dhruva-engine/src/plugins/forecasts.rs`.
+  export loads; one that wants `supply-asked` without it is refused.
+- **F2 Engine broker.** `crates/dhruva-engine/src/plugins/supply.rs`.
   Tests: no supplier, two suppliers, late and oversized answers, `get` without
   a press, busy supplier, supplier crash and switch-off mid-job, cancel, the
   asker gone, a new ask in place of the old.

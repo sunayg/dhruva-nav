@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
-//! `forecasts` on the wire (protocol 10) and the rules of a want and of an
+//! `supply` on the wire (protocol 10) and the rules of a want and of an
 //! answer.
 
 use dhruva_plugin_protocol::*;
 
 type Change<T> = fn(&mut T);
 
-fn want() -> ForecastWant {
-    ForecastWant {
+fn want() -> SupplyWant {
+    SupplyWant {
         area: Bbox {
             south_deg: 10.0,
             west_deg: 20.0,
@@ -30,8 +30,8 @@ fn job(name: &str, is_job: bool, takes_position: bool) -> CommandInfo {
     }
 }
 
-fn offer() -> ForecastOffer {
-    ForecastOffer {
+fn offer() -> SupplyOffer {
+    SupplyOffer {
         title: "GFS 5 days".into(),
         about: "0.25°".into(),
         ends_ms: 5_000,
@@ -43,15 +43,15 @@ fn offer() -> ForecastOffer {
 
 #[test]
 fn a_good_want_passes_also_across_180() {
-    assert_eq!(check_forecast_want(&want()), Ok(()));
+    assert_eq!(check_supply_want(&want()), Ok(()));
     let mut w = want();
     (w.area.west_deg, w.area.east_deg) = (170.0, -170.0);
-    assert_eq!(check_forecast_want(&w), Ok(()));
+    assert_eq!(check_supply_want(&w), Ok(()));
 }
 
 #[test]
 fn a_bad_want_is_refused() {
-    let cases: Vec<(&str, Change<ForecastWant>)> = vec![
+    let cases: Vec<(&str, Change<SupplyWant>)> = vec![
         ("nan", |w| w.area.south_deg = f64::NAN),
         ("inf", |w| w.area.east_deg = f64::INFINITY),
         ("lat", |w| w.area.north_deg = 90.5),
@@ -83,18 +83,18 @@ fn a_bad_want_is_refused() {
     for (what, change) in cases {
         let mut w = want();
         change(&mut w);
-        assert!(check_forecast_want(&w).is_err(), "{what}");
+        assert!(check_supply_want(&w).is_err(), "{what}");
     }
 }
 
 #[test]
 fn a_bad_answer_is_refused() {
     let cmds = [job("fetch", true, false), job("peek", false, false)];
-    assert_eq!(check_forecast_offers(&[offer()], &cmds), Ok(()));
-    assert_eq!(check_forecast_offers(&[], &cmds), Ok(()));
-    assert_eq!(check_forecast_offers(&vec![offer(); 8], &cmds), Ok(()));
-    assert!(check_forecast_offers(&vec![offer(); 9], &cmds).is_err());
-    let cases: Vec<(&str, Change<ForecastOffer>)> = vec![
+    assert_eq!(check_supply_offers(&[offer()], &cmds), Ok(()));
+    assert_eq!(check_supply_offers(&[], &cmds), Ok(()));
+    assert_eq!(check_supply_offers(&vec![offer(); 8], &cmds), Ok(()));
+    assert!(check_supply_offers(&vec![offer(); 9], &cmds).is_err());
+    let cases: Vec<(&str, Change<SupplyOffer>)> = vec![
         ("no title", |o| o.title = " \n ".into()),
         ("long title", |o| o.title = "é".repeat(61)),
         ("long about", |o| o.about = "x".repeat(121)),
@@ -117,18 +117,18 @@ fn a_bad_answer_is_refused() {
     for (what, change) in cases {
         let mut o = offer();
         change(&mut o);
-        assert!(check_forecast_offers(&[o], &cmds).is_err(), "{what}");
+        assert!(check_supply_offers(&[o], &cmds).is_err(), "{what}");
     }
     let mut o = offer();
     o.title = "é".repeat(60);
     o.about = "x".repeat(120);
-    assert_eq!(check_forecast_offers(&[o], &cmds), Ok(()));
+    assert_eq!(check_supply_offers(&[o], &cmds), Ok(()));
     // The whole answer is bounded.
     let mut o = offer();
     o.args = (0..5)
         .map(|i| (format!("a{i}"), Value::Text("x".repeat(16 * 1024))))
         .collect();
-    assert!(check_forecast_offers(&[o], &cmds).is_err());
+    assert!(check_supply_offers(&[o], &cmds).is_err());
 }
 
 #[test]
@@ -139,7 +139,7 @@ fn the_new_cases_are_last_on_the_wire() {
         [9]
     );
     assert_eq!(
-        postcard::to_allocvec(&EventKind::ForecastAsked).unwrap(),
+        postcard::to_allocvec(&EventKind::SupplyAsked).unwrap(),
         [10]
     );
 }
@@ -147,31 +147,31 @@ fn the_new_cases_are_last_on_the_wire() {
 #[test]
 fn messages_come_back_as_they_were_sent() {
     let requests = [
-        Request::ForecastAsk(want()),
-        Request::ForecastAnswer {
+        Request::SupplyAsk(want()),
+        Request::SupplyAnswer {
             ask: 3,
             offers: vec![offer()],
         },
-        Request::ForecastGet {
+        Request::SupplyGet {
             ask: 3,
             offer: "o1".into(),
         },
-        Request::ForecastCancel { ask: 3 },
+        Request::SupplyCancel { ask: 3 },
     ];
     for r in requests {
         let bytes = postcard::to_allocvec(&r).unwrap();
         assert_eq!(postcard::from_bytes::<Request>(&bytes).unwrap(), r);
     }
     let events = [
-        ForecastEvent::Asked {
+        SupplyEvent::Asked {
             ask: 1,
             want: want(),
         },
-        ForecastEvent::Offers {
+        SupplyEvent::Offers {
             ask: 1,
             metered: true,
             unanswered: 2,
-            offers: vec![ForecastOffered {
+            offers: vec![SupplyOffered {
                 id: "o1".into(),
                 title: "t".into(),
                 about: "a".into(),
@@ -180,16 +180,16 @@ fn messages_come_back_as_they_were_sent() {
                 supplier: "Weather".into(),
             }],
         },
-        ForecastEvent::Progress {
+        SupplyEvent::Progress {
             fraction: Some(0.5),
             text: "half".into(),
         },
-        ForecastEvent::Done,
-        ForecastEvent::Stopped,
-        ForecastEvent::Failed("No".into()),
+        SupplyEvent::Done,
+        SupplyEvent::Stopped,
+        SupplyEvent::Failed("No".into()),
     ];
     for e in events {
-        let c = Call::ForecastEvent(e);
+        let c = Call::SupplyEvent(e);
         let bytes = postcard::to_allocvec(&c).unwrap();
         assert_eq!(postcard::from_bytes::<Call>(&bytes).unwrap(), c);
     }

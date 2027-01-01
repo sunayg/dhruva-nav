@@ -501,19 +501,19 @@ pub fn check_request(req: &mut p::Request) -> Result<(), HostError> {
             }
             p::check_id(name, "job name").map_err(HostError::InvalidInput)?;
         }
-        // Forecasts: the rules of a want, and what the decoder would refuse.
+        // Supply: the rules of a want, and what the decoder would refuse.
         // The engine checks an answer against the plugin's jobs.
-        p::Request::ForecastAsk(want) => {
-            p::check_forecast_want(want).map_err(HostError::InvalidInput)?;
+        p::Request::SupplyAsk(want) => {
+            p::check_supply_want(want).map_err(HostError::InvalidInput)?;
         }
-        p::Request::ForecastAnswer { offers, .. } => {
+        p::Request::SupplyAnswer { offers, .. } => {
             if offers.len() > p::MAX_OFFER_ITEMS
                 || offers.iter().any(|o| o.args.len() > p::MAX_ARGS)
             {
                 return Err(too_large());
             }
         }
-        p::Request::ForecastGet { offer, .. } => {
+        p::Request::SupplyGet { offer, .. } => {
             p::check_short_id(offer, "offer id").map_err(HostError::InvalidInput)?;
         }
         p::Request::PickFile { title, extensions } => {

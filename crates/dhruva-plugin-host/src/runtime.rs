@@ -40,8 +40,8 @@ pub struct Instance {
     /// by name when the component is loaded: the host's world (`plugin`)
     /// does not list it, so a component without it still links.
     time: Option<wasmtime::component::Func>,
-    /// `forecast-guest.on-forecast-event`, found the same way.
-    forecast: Option<wasmtime::component::Func>,
+    /// `supply-guest.on-supply-event`, found the same way.
+    supply: Option<wasmtime::component::Func>,
 }
 
 /// The name of the optional export: the interface in this host's package
@@ -51,8 +51,8 @@ fn time_guest_name() -> String {
 }
 
 /// The other optional export.
-fn forecast_guest_name() -> String {
-    format!("dhruva:plugin/forecast-guest@{API_VERSION}")
+fn supply_guest_name() -> String {
+    format!("dhruva:plugin/supply-guest@{API_VERSION}")
 }
 
 /// A plugin the host knows about. The instance is `None` while loading and
@@ -276,12 +276,12 @@ impl Runtime {
             .get_export_index(&mut store, None, &time_guest_name())
             .and_then(|i| instance.get_export_index(&mut store, Some(&i), "on-time-event"))
             .and_then(|i| instance.get_func(&mut store, i));
-        let forecast = instance
-            .get_export_index(&mut store, None, &forecast_guest_name())
-            .and_then(|i| instance.get_export_index(&mut store, Some(&i), "on-forecast-event"))
+        let supply = instance
+            .get_export_index(&mut store, None, &supply_guest_name())
+            .and_then(|i| instance.get_export_index(&mut store, Some(&i), "on-supply-event"))
             .and_then(|i| instance.get_func(&mut store, i));
         // `init` may ask already.
-        entry.shared.set_forecast_guest(forecast.is_some());
+        entry.shared.set_supply_guest(supply.is_some());
         let ctx = w::InitContext {
             api_version: API_VERSION.to_string(),
             settings_json: args.settings_json,
@@ -313,9 +313,9 @@ impl Runtime {
                     .to_string(),
             ));
         }
-        if offers.wants.contains(&p::EventKind::ForecastAsked) && forecast.is_none() {
+        if offers.wants.contains(&p::EventKind::SupplyAsked) && supply.is_none() {
             return Err(LoadError::Plain(
-                "this plugin asks for forecast-asked events but does not export forecast-guest \
+                "this plugin asks for supply-asked events but does not export supply-guest \
                  (build it with a newer SDK)"
                     .to_string(),
             ));
@@ -324,7 +324,7 @@ impl Runtime {
             store,
             guest,
             time,
-            forecast,
+            supply,
         });
         Ok((offers, fresh))
     }
@@ -390,7 +390,7 @@ impl Runtime {
             store,
             guest,
             time,
-            forecast,
+            supply,
         } = inst;
         let g = guest.dhruva_plugin_guest();
 
@@ -409,13 +409,13 @@ impl Runtime {
                 }
                 None => Ok(Err("the plugin does not export time-guest".into())),
             },
-            Call::ForecastEvent(e) => match forecast {
+            Call::SupplyEvent(e) => match supply {
                 Some(f) => {
                     begin_call(store, &self.host, quick, None);
-                    f.call(&mut *store, &[forecast_val(&e)], &mut [])
+                    f.call(&mut *store, &[supply_val(&e)], &mut [])
                         .map(|()| Ok(CallOutput::Done))
                 }
-                None => Ok(Err("the plugin does not export forecast-guest".into())),
+                None => Ok(Err("the plugin does not export supply-guest".into())),
             },
             Call::Ui {
                 panel,
@@ -570,8 +570,8 @@ fn time_val(e: &p::TimeEvent) -> Val {
     }
 }
 
-/// A `forecast-event` as a dynamic value, as [`time_val`].
-fn forecast_val(e: &p::ForecastEvent) -> Val {
+/// A `supply-event` as a dynamic value, as [`time_val`].
+fn supply_val(e: &p::SupplyEvent) -> Val {
     let case =
         |name: &str, payload: Option<Val>| Val::Variant(name.to_string(), payload.map(Box::new));
     let record = |fields: Vec<(&str, Val)>| {
@@ -584,7 +584,7 @@ fn forecast_val(e: &p::ForecastEvent) -> Val {
     };
     let text = |s: &String| Val::String(s.clone());
     match e {
-        p::ForecastEvent::Asked { ask, want } => {
+        p::SupplyEvent::Asked { ask, want } => {
             let a = &want.area;
             let area = record(vec![
                 ("south-deg", Val::Float64(a.south_deg)),
@@ -605,7 +605,7 @@ fn forecast_val(e: &p::ForecastEvent) -> Val {
             ]);
             case("asked", Some(Val::Tuple(vec![Val::U64(*ask), want])))
         }
-        p::ForecastEvent::Offers {
+        p::SupplyEvent::Offers {
             ask,
             metered,
             unanswered,
@@ -632,13 +632,13 @@ fn forecast_val(e: &p::ForecastEvent) -> Val {
             ]);
             case("offers", Some(info))
         }
-        p::ForecastEvent::Progress { fraction, text: t } => {
+        p::SupplyEvent::Progress { fraction, text: t } => {
             let fraction = Val::Option(fraction.map(|f| Box::new(Val::Float32(f))));
             case("progress", Some(Val::Tuple(vec![fraction, text(t)])))
         }
-        p::ForecastEvent::Done => case("done", None),
-        p::ForecastEvent::Stopped => case("stopped", None),
-        p::ForecastEvent::Failed(t) => case("failed", Some(text(t))),
+        p::SupplyEvent::Done => case("done", None),
+        p::SupplyEvent::Stopped => case("stopped", None),
+        p::SupplyEvent::Failed(t) => case("failed", Some(text(t))),
     }
 }
 

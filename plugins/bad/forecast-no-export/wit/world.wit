@@ -1,7 +1,0 @@
-// SPDX-License-Identifier: Apache-2.0 OR MIT
-// The plain plugin world: `guest` is exported, `forecast-guest` is not.
-package dhruva:forecast-no-export-test;
-
-world forecast-no-export {
-    include dhruva:plugin/plugin@0.2.0;
-}
