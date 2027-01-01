@@ -713,6 +713,210 @@ void main() {
     }
   });
 
+  group('folding', () {
+    var folded = true;
+
+    Future<void> pumpFold(
+      WidgetTester tester,
+      Variant v, {
+      bool start = true,
+      TimeBarPart part = TimeBarPart.all,
+      double scale = 1,
+    }) async {
+      folded = start;
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpPage(
+        tester,
+        v,
+        Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: StatefulBuilder(
+              builder: (context, setState) => TimeBar(
+                controller: controller,
+                units: w.units,
+                folded: folded,
+                onFold: (v) => setState(() => folded = v),
+                part: part,
+              ),
+            ),
+          ),
+        ),
+        view: const Size(360, 700),
+      );
+    }
+
+    final bar = find.byKey(const Key('timeBar'));
+    final fold = find.byKey(const Key('timeBarFold'));
+    final slider = find.byKey(const Key('timeSlider'));
+    final text = find.byKey(const Key('timeBarText'));
+    final now = find.byKey(const Key('timeBarNow'));
+    final later = DateTime.utc(2026, 12, 30, 2).millisecondsSinceEpoch;
+
+    eachVariant('folded shows the time on one line and no slider', (
+      tester,
+      v,
+    ) async {
+      await pumpFold(tester, v);
+      expect(find.text('Tue 14:00  now'), findsOneWidget);
+      expect(slider, findsNothing);
+      for (final k in ['timeBarPrevious', 'timeBarNext', 'timeBarPlay']) {
+        expect(find.byKey(Key(k)), findsNothing);
+      }
+      final line = tester.getSize(fold);
+      expect(line.width, greaterThanOrEqualTo(360 - 2 * 16));
+      expect(line.height, greaterThanOrEqualTo(v.floor));
+      expect(tester.getSize(bar).height, line.height);
+      await expectNoWhite(tester, v);
+    });
+
+    eachVariant('a tap opens the slider and a tap folds it', (tester, v) async {
+      final semantics = tester.ensureSemantics();
+      await pumpFold(tester, v);
+      expect(find.byTooltip('Change time'), findsOneWidget);
+      expect(
+        tester.getSemantics(fold),
+        isSemantics(isButton: true, hasExpandedState: true, isExpanded: false),
+      );
+      await tester.tap(fold);
+      await tester.pump();
+      expect(folded, isFalse);
+      expect(slider, findsOneWidget);
+      expect(find.byTooltip('Hide slider'), findsOneWidget);
+      expect(
+        tester.getSemantics(fold),
+        isSemantics(hasExpandedState: true, isExpanded: true),
+      );
+      await tester.tap(fold);
+      await tester.pump();
+      expect(slider, findsNothing);
+      semantics.dispose();
+    });
+
+    eachVariant('folded, another time shows with Now beside it', (
+      tester,
+      v,
+    ) async {
+      await pumpFold(tester, v);
+      controller.seek(later);
+      await tester.pump();
+      expect(find.text('Showing Wed 02:00, not now'), findsOneWidget);
+      final theme = Theme.of(tester.element(text));
+      expect(
+        tester.widget<Text>(text).style!.color,
+        theme.extension<DhruvaColors>()!.warning,
+      );
+      final size = tester.getSize(now);
+      expect(size.width, greaterThanOrEqualTo(v.floor));
+      expect(size.height, greaterThanOrEqualTo(v.floor));
+      expect(tester.getRect(now).overlaps(tester.getRect(fold)), isFalse);
+      await tester.tap(now);
+      await tester.pump();
+      expect(api.chartTimeSets.last, isNull);
+      expect(find.text('Tue 14:00  now'), findsOneWidget);
+      expect(folded, isTrue);
+      expect(slider, findsNothing);
+    });
+
+    eachVariant('the lines for ended data show while folded', (
+      tester,
+      v,
+    ) async {
+      api.fieldGapsAt = (_) => [
+        FieldGapDto(
+          plugin: 'org.example.buoys',
+          pluginName: 'Buoys',
+          quantities: const [FieldQuantityDto.wind],
+          before: false,
+          edgeMs: w.nowMs,
+        ),
+      ];
+      controller.dispose();
+      controller = ChartTimeController(
+        api: api,
+        nowMs: () => w.nowMs,
+        place: () => const LatLonDto(lat: 18.9, lon: 72.8),
+      );
+      await pumpFold(tester, v);
+      expect(
+        find.byKey(const Key('fieldGap_org.example.buoys')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('no wind data after'), findsOneWidget);
+    });
+
+    eachVariant('nothing is cut at 200 % text', (tester, v) async {
+      await pumpFold(tester, v, scale: 2);
+      controller.seek(later);
+      await tester.pump();
+      for (final open in [false, true]) {
+        expect(tester.takeException(), isNull);
+        for (final f in [text, find.byKey(const Key('timeBarOffset')), now]) {
+          final r = tester.getRect(f);
+          expect(r.left, greaterThanOrEqualTo(0), reason: '$f');
+          expect(r.right, lessThanOrEqualTo(360), reason: '$f');
+        }
+        expect(
+          tester.renderObject<RenderParagraph>(text).didExceedMaxLines,
+          isFalse,
+        );
+        if (!open) {
+          await tester.tap(fold);
+          await tester.pump();
+        }
+      }
+    });
+
+    eachVariant('the line part has no slider, even when open', (
+      tester,
+      v,
+    ) async {
+      await pumpFold(tester, v, start: false, part: TimeBarPart.line);
+      expect(text, findsOneWidget);
+      expect(fold, findsOneWidget);
+      expect(slider, findsNothing);
+    });
+
+    eachVariant('the slider part is the slider row alone', (tester, v) async {
+      await pumpFold(tester, v, start: false, part: TimeBarPart.slider);
+      expect(slider, findsOneWidget);
+      expect(find.byKey(const Key('timeBarPlay')), findsOneWidget);
+      expect(text, findsNothing);
+      expect(fold, findsNothing);
+      await pumpPage(
+        tester,
+        v,
+        Scaffold(
+          body: TimeBar(
+            controller: controller,
+            units: w.units,
+            folded: true,
+            onFold: (_) {},
+            part: TimeBarPart.slider,
+          ),
+        ),
+      );
+      expect(slider, findsNothing);
+    });
+
+    eachVariant('without onFold it is as before', (tester, v) async {
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      await pumpPage(
+        tester,
+        v,
+        Scaffold(
+          body: TimeBar(controller: controller, units: w.units, folded: true),
+        ),
+      );
+      expect(slider, findsOneWidget);
+      expect(fold, findsNothing);
+    });
+  });
+
   group('where the data ends (#228)', () {
     const buoys = 'org.example.buoys';
     final friNoon = DateTime.utc(2027, 1, 1, 12).millisecondsSinceEpoch;

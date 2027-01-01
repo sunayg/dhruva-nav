@@ -281,6 +281,10 @@ String fieldGapText(FieldGapDto g, PanelUnits units) {
 /// under it.
 const _trackAt = 0.36;
 
+/// Which of the bar a [TimeBar] shows: all of it, or, for a phone on its
+/// side, the lines and the time in one place and the slider in another.
+enum TimeBarPart { all, line, slider }
+
 /// The time bar: Previous, Next, Now, Play and a slider with day ticks. It
 /// shows nothing while no time-based layer is on. It lives in the chart
 /// page's column, above the instrument strip, so it covers no strip.
@@ -290,7 +294,18 @@ class TimeBar extends StatelessWidget {
     required this.controller,
     required this.units,
     this.onGap,
+    this.folded = false,
+    this.onFold,
+    this.part = TimeBarPart.all,
   });
+
+  /// Only with [onFold]: the slider's row is put away.
+  final bool folded;
+
+  /// Makes the time's line a button that folds the slider away and back.
+  final ValueChanged<bool>? onFold;
+
+  final TimeBarPart part;
 
   final ChartTimeController controller;
   final PanelUnits units;
@@ -303,7 +318,16 @@ class TimeBar extends StatelessWidget {
     listenable: controller,
     builder: (context, _) {
       if (!controller.visible) return const SizedBox.shrink();
-      return _TimeBarBody(controller: controller, units: units, onGap: onGap);
+      final open = onFold == null || !folded;
+      if (part == TimeBarPart.slider && !open) return const SizedBox.shrink();
+      return _TimeBarBody(
+        controller: controller,
+        units: units,
+        onGap: onGap,
+        open: open,
+        onFold: onFold,
+        part: part,
+      );
     },
   );
 }
@@ -313,7 +337,15 @@ class _TimeBarBody extends StatelessWidget {
     required this.controller,
     required this.units,
     required this.onGap,
+    required this.open,
+    required this.onFold,
+    required this.part,
   });
+
+  /// The slider's row is shown.
+  final bool open;
+  final ValueChanged<bool>? onFold;
+  final TimeBarPart part;
 
   final ChartTimeController controller;
   final PanelUnits units;
@@ -371,120 +403,153 @@ class _TimeBarBody extends StatelessWidget {
         : sizes.timeBarButton;
     final text = chartTimeText(c.time, units);
     final line = theme.textTheme.titleMedium;
+    // The whole time always shows. If it does not fit beside Now, it wraps
+    // to a second line; it is never cut.
+    final words = Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: sizes.gapSmall,
+      children: [
+        Text(
+          text,
+          key: const Key('timeBarText'),
+          style: isNow
+              ? line
+              : line?.copyWith(color: caution, fontWeight: FontWeight.bold),
+        ),
+        if (!isNow)
+          Text(
+            hoursFromNow(c.time.utcMs, c.nowMs),
+            key: const Key('timeBarOffset'),
+            style: line,
+          ),
+      ],
+    );
+    final timeLine = ConstrainedBox(
+      // The same height with and without the Now button, so the bar does not
+      // jump when the time moves off now.
+      constraints: BoxConstraints(minHeight: sizes.timeBarButton),
+      child: Row(
+        children: [
+          Expanded(child: onFold == null ? words : _foldButton(context, words)),
+          if (!isNow)
+            TextButton(
+              key: const Key('timeBarNow'),
+              style: TextButton.styleFrom(
+                // The normal text colour of the mode: red in
+                // Night, as strong as the other actions there.
+                foregroundColor: theme.colorScheme.onSurface,
+                minimumSize: Size(
+                  sizes.timeBarButton * 1.5,
+                  sizes.timeBarButton,
+                ),
+                visualDensity: VisualDensity.standard,
+              ),
+              onPressed: c.now,
+              child: const Text('Now'),
+            ),
+        ],
+      ),
+    );
     return Material(
-      key: const Key('timeBar'),
+      key: Key(part == TimeBarPart.slider ? 'timeBarSliderPart' : 'timeBar'),
       color: theme.scaffoldBackgroundColor,
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: sizes.timeBarHeight),
+        constraints: BoxConstraints(
+          minHeight: part == TimeBarPart.all && open ? sizes.timeBarHeight : 0,
+        ),
         child: Padding(
           padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              for (final g in c.gaps) _gapLine(context, g, caution),
-              ConstrainedBox(
-                // The same height with and without the Now button, so the
-                // bar does not jump when the time moves off now.
-                constraints: BoxConstraints(minHeight: sizes.timeBarButton),
-                child: Row(
-                  children: [
-                    // The whole time always shows. If it does not fit beside
-                    // Now, it wraps to a second line; it is never cut.
-                    Expanded(
-                      child: Wrap(
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: sizes.gapSmall,
-                        children: [
-                          Text(
-                            text,
-                            key: const Key('timeBarText'),
-                            style: isNow
-                                ? line
-                                : line?.copyWith(
-                                    color: caution,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                          ),
-                          if (!isNow)
-                            Text(
-                              hoursFromNow(c.time.utcMs, c.nowMs),
-                              key: const Key('timeBarOffset'),
-                              style: line,
-                            ),
-                        ],
-                      ),
-                    ),
-                    if (!isNow)
-                      TextButton(
-                        key: const Key('timeBarNow'),
-                        style: TextButton.styleFrom(
-                          // The normal text colour of the mode: red in
-                          // Night, as strong as the other actions there.
-                          foregroundColor: theme.colorScheme.onSurface,
-                          minimumSize: Size(
-                            sizes.timeBarButton * 1.5,
-                            sizes.timeBarButton,
-                          ),
-                          visualDensity: VisualDensity.standard,
+              if (part != TimeBarPart.slider) ...[
+                for (final g in c.gaps) _gapLine(context, g, caution),
+                timeLine,
+              ],
+              if (part != TimeBarPart.line && open)
+                SizedBox(
+                  height: rowHeight,
+                  child: Row(
+                    crossAxisAlignment: level
+                        ? CrossAxisAlignment.start
+                        : CrossAxisAlignment.center,
+                    children: [
+                      SizedBox(
+                        height: sizes.timeBarButton,
+                        child: IconButton(
+                          key: const Key('timeBarPrevious'),
+                          tooltip: 'Previous step',
+                          style: style,
+                          icon: const Icon(Icons.chevron_left),
+                          onPressed: c.previousStep == null ? null : c.previous,
                         ),
-                        onPressed: c.now,
-                        child: const Text('Now'),
                       ),
-                  ],
+                      Expanded(
+                        child: _TimeSlider(
+                          controller: c,
+                          units: units,
+                          height: rowHeight,
+                          trackY: level
+                              ? sizes.timeBarButton / 2
+                              : sizes.timeBarButton * _trackAt,
+                        ),
+                      ),
+                      SizedBox(
+                        height: sizes.timeBarButton,
+                        child: IconButton(
+                          key: const Key('timeBarNext'),
+                          tooltip: 'Next step',
+                          style: style,
+                          icon: const Icon(Icons.chevron_right),
+                          onPressed: c.nextStep == null ? null : c.next,
+                        ),
+                      ),
+                      SizedBox(
+                        height: sizes.timeBarButton,
+                        child: IconButton(
+                          key: const Key('timeBarPlay'),
+                          tooltip: c.playing ? 'Pause' : 'Play',
+                          style: style,
+                          icon: Icon(
+                            c.playing ? Icons.pause : Icons.play_arrow,
+                          ),
+                          onPressed: c.first == c.last ? null : c.togglePlay,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              SizedBox(
-                height: rowHeight,
-                child: Row(
-                  crossAxisAlignment: level
-                      ? CrossAxisAlignment.start
-                      : CrossAxisAlignment.center,
-                  children: [
-                    SizedBox(
-                      height: sizes.timeBarButton,
-                      child: IconButton(
-                        key: const Key('timeBarPrevious'),
-                        tooltip: 'Previous step',
-                        style: style,
-                        icon: const Icon(Icons.chevron_left),
-                        onPressed: c.previousStep == null ? null : c.previous,
-                      ),
-                    ),
-                    Expanded(
-                      child: _TimeSlider(
-                        controller: c,
-                        units: units,
-                        height: rowHeight,
-                        trackY: level
-                            ? sizes.timeBarButton / 2
-                            : sizes.timeBarButton * _trackAt,
-                      ),
-                    ),
-                    SizedBox(
-                      height: sizes.timeBarButton,
-                      child: IconButton(
-                        key: const Key('timeBarNext'),
-                        tooltip: 'Next step',
-                        style: style,
-                        icon: const Icon(Icons.chevron_right),
-                        onPressed: c.nextStep == null ? null : c.next,
-                      ),
-                    ),
-                    SizedBox(
-                      height: sizes.timeBarButton,
-                      child: IconButton(
-                        key: const Key('timeBarPlay'),
-                        tooltip: c.playing ? 'Pause' : 'Play',
-                        style: style,
-                        icon: Icon(c.playing ? Icons.pause : Icons.play_arrow),
-                        onPressed: c.first == c.last ? null : c.togglePlay,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// The time's line as a button for the slider: the whole width but Now's.
+  Widget _foldButton(BuildContext context, Widget words) {
+    final sizes = DhruvaSizes.of(context);
+    return MergeSemantics(
+      child: Semantics(
+        button: true,
+        expanded: open,
+        child: Tooltip(
+          message: open ? 'Hide slider' : 'Change time',
+          child: InkWell(
+            key: const Key('timeBarFold'),
+            onTap: () => onFold!(open),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: sizes.timeBarButton),
+              child: Row(
+                children: [
+                  Expanded(child: words),
+                  SizedBox(width: sizes.gapSmall),
+                  // Points the way the bar will go, as the instruments' does.
+                  Icon(open ? Icons.expand_more : Icons.expand_less),
+                ],
+              ),
+            ),
           ),
         ),
       ),
