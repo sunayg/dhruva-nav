@@ -547,12 +547,13 @@ String formatSpeed(double bytesPerSecond) {
   return null;
 }
 
-/// The box round the charts below [folder]; null when it holds none.
+/// The box round the charts below [folder] (or the chart file it is itself);
+/// null when it holds none.
 PackBoxDto? chartsBox(List<ChartInfoDto> charts, String folder) {
   final dir = folder.endsWith('/') ? folder : '$folder/';
   PackBoxDto? box;
   for (final c in charts) {
-    if (!c.path.startsWith(dir)) continue;
+    if (c.path != folder && !c.path.startsWith(dir)) continue;
     box = box == null
         ? PackBoxDto(
             westDeg: c.west,

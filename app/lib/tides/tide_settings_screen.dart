@@ -37,6 +37,9 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
   String? _error;
   bool _busy = false;
 
+  /// A picker or the path box is open.
+  bool _picking = false;
+
   StreamSubscription<EngineEventDto>? _sub;
 
   EngineApi get _api => widget.api;
@@ -84,58 +87,28 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
     });
   }
 
-  /// "+ Add tide files": a small choice, then the picker or a typed path.
+  /// "Add files": the system picker, or a typed path where there is none.
   Future<void> _addFiles() async {
-    final how = await showClearDialog<String>(
-      context: context,
-      builder: (dialog) => SimpleDialog(
-        children: [
-          for (final (key, label, value) in const [
-            ('tideChooseFiles', 'Choose files', 'pick'),
-            ('tideTypePath', 'Type a path', 'type'),
-          ])
-            SimpleDialogOption(
-              key: Key(key),
-              onPressed: () => Navigator.of(dialog).pop(value),
-              child: SizedBox(
-                height: DhruvaSizes.of(dialog).button,
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    label,
-                    style: Theme.of(dialog).textTheme.titleLarge,
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-    if (how == null || !mounted) return;
+    if (_picking) return; // one press, one picker
+    _picking = true;
     List<String>? picked;
-    if (how == 'type') {
-      final path = await _typePath(pickerMissing: false);
+    try {
+      picked = await _platform.pickFiles();
+    } on PickerUnavailable {
+      if (!mounted) return;
+      final path = await showClearDialog<String>(
+        context: context,
+        builder: (_) => const _TypePathDialog(),
+      );
       if (path != null) picked = [path];
-    } else {
-      try {
-        picked = await _platform.pickFiles();
-      } on PickerUnavailable {
-        if (!mounted) return;
-        final path = await _typePath(pickerMissing: true);
-        if (path != null) picked = [path];
-      }
+    } finally {
+      _picking = false;
     }
     if (!mounted || picked == null || picked.isEmpty) return;
     setState(() => _busy = true);
     await _run(() => _api.addTideFiles(picked!));
     if (mounted) setState(() => _busy = false);
   }
-
-  Future<String?> _typePath({required bool pickerMissing}) =>
-      showClearDialog<String>(
-        context: context,
-        builder: (_) => _TypePathDialog(pickerMissing: pickerMissing),
-      );
 
   Future<void> _remove(TideSourceDto s) async {
     final ok = await confirmDelete(
@@ -428,12 +401,9 @@ class _TideSettingsScreenState extends State<TideSettingsScreen> {
   }
 }
 
-/// The typed-path box of the add step.
+/// For when the file picker can't be opened: says so and asks for a path.
 class _TypePathDialog extends StatefulWidget {
-  const _TypePathDialog({required this.pickerMissing});
-
-  /// The picker failed: say so above the box.
-  final bool pickerMissing;
+  const _TypePathDialog();
 
   @override
   State<_TypePathDialog> createState() => _TypePathDialogState();
@@ -465,13 +435,11 @@ class _TypePathDialogState extends State<_TypePathDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (widget.pickerMissing) ...[
-            Text(
-              'No file picker here. Type the path.',
-              style: theme.textTheme.bodyLarge,
-            ),
-            SizedBox(height: sizes.gap),
-          ],
+          Text(
+            'No file picker here. Type the path.',
+            style: theme.textTheme.bodyLarge,
+          ),
+          SizedBox(height: sizes.gap),
           TextField(
             key: const Key('tidePathField'),
             controller: _controller,
