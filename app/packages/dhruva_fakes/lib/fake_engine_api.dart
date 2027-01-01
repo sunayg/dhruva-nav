@@ -2746,7 +2746,11 @@ class FakeEngineApi extends EngineApi {
       throw _plugErr(BridgeErrorKind.invalidInput, 'plugin is not running');
     }
     uiActions.add((plugin: id, panel: panel, node: node, action: a));
+    await pluginUiGate;
   }
+
+  /// While set, [pluginUi] answers only once it completes (a slow plugin).
+  Future<void>? pluginUiGate;
 
   @override
   Future<void> pluginPressSave(
@@ -3031,6 +3035,47 @@ class FakeEngineApi extends EngineApi {
   ) async {
     panelPickTaps.add((at, zoom, radiusPx));
     return panelPick;
+  }
+
+  /// Set to answer [pluginTimeSpan] with this, whatever the panel says.
+  TimeSpanDto? timeSpan;
+
+  /// As the engine reads them: the hints `time-from` and `time-to` on the
+  /// root of the tree in [panels], both numbers from 1970 to 9999 and in
+  /// order.
+  @override
+  TimeSpanDto? pluginTimeSpan(String plugin, String panel) {
+    if (timeSpan case final set?) return set;
+    final hints = panels[(plugin, panel)]?.hints;
+    int? ms(String name) {
+      final v = hints?.where((h) => h.name == name).firstOrNull?.value;
+      if (v == null || !RegExp(r'^\+?[0-9]+$').hasMatch(v)) return null;
+      final n = int.tryParse(v);
+      return n != null && n <= 253402300799999 ? n : null;
+    }
+
+    final from = ms('time-from');
+    final to = ms('time-to');
+    if (from == null || to == null || from >= to) return null;
+    return TimeSpanDto(fromMs: from, toMs: to);
+  }
+
+  /// What [pluginTimeNear] answers, or throws, and what it was asked.
+  int? timeNear;
+  Object? timeNearError;
+  final List<(String, String, LatLonDto, double, double)> timeNearAsks = [];
+
+  @override
+  Future<int?> pluginTimeNear(
+    String plugin,
+    String panel,
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  ) async {
+    timeNearAsks.add((plugin, panel, at, zoom, radiusPx));
+    if (timeNearError case final e?) throw e;
+    return timeNear;
   }
 
   /// What [pluginLayerBounds] answers, by (plugin, layer).
