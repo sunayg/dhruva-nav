@@ -330,12 +330,12 @@ void main() {
     api
       ..dirs = ['/a', '/b']
       ..hold = Completer<void>();
-    platform.picked = '/new';
+    platform.pickedFolders = ['/new'];
     await pump(tester, UiDensity.compact);
     await tapKey(tester, 'addFilesButton');
     await tapKey(tester, 'chooseFolderButton');
     await tapKey(tester, 'addFilesButton');
-    platform.picked = '/newer';
+    platform.pickedFolders = ['/newer'];
     await tapKey(tester, 'chooseFolderButton');
     expect(api.setChartDirsCalls, isEmpty);
     api.hold!.complete();
@@ -411,16 +411,26 @@ void main() {
 
   for (final density in UiDensity.values) {
     testWidgets('linux_add_files ${density.name}', (tester) async {
-      platform.picked = '/home/a/Picked';
+      platform.pickedFolders = ['/home/a/Picked'];
       await pump(tester, density, linux: true);
       await tapKey(tester, 'addFilesButton');
-      expect(find.text('Folder'), findsOneWidget);
-      expect(find.text('Type path'), findsOneWidget);
-      expect(find.text('Files'), findsNothing);
+      expect(find.text('Folders'), findsOneWidget);
+      expect(find.text('Folder'), findsNothing);
+      expect(find.text('All charts in one folder'), findsNothing);
+      expect(find.text('Type path'), findsNothing);
+      expect(k('typePathButton'), findsNothing);
+      expect(find.text('Files'), findsOneWidget);
+      expect(find.text('Pick one or more'), findsNWidgets(2));
+      expect(k('importFilesButton'), findsNothing);
+      expectOrder(tester, ['chooseFolderButton', 'chooseFilesButton']);
       expect(k('uninstallLine'), findsNothing);
       expect(k('usbLine'), findsNothing);
       final floor = DhruvaSizes.forDensity(density).tapFloor;
-      for (final key in ['chooseFolderButton', 'typePathButton', 'addCancel']) {
+      for (final key in [
+        'chooseFolderButton',
+        'chooseFilesButton',
+        'addCancel',
+      ]) {
         expect(tester.getSize(k(key)).height, greaterThanOrEqualTo(floor));
       }
       await tapKey(tester, 'chooseFolderButton');
@@ -432,15 +442,117 @@ void main() {
       await tapKey(tester, 'chooseFolderButton');
       expect(find.text('Already in the list'), findsOneWidget);
       expect(api.setChartDirsCalls, hasLength(1));
-      // A typed path, without the picker's complaint.
-      platform.calls.clear();
+      // With no picker, a typed path joins the list.
+      platform.pickerMissing = true;
       await tapKey(tester, 'addFilesButton');
-      await tapKey(tester, 'typePathButton');
-      expect(platform.calls, isEmpty);
-      expect(find.textContaining('picker here'), findsNothing);
+      await tapKey(tester, 'chooseFolderButton');
       await tester.enterText(k('folderPathField'), '/sd/C');
       await tapKey(tester, 'folderPathAdd');
       expect(api.setChartDirsCalls.last, ['/home/a/Picked', '/sd/C']);
+    });
+  }
+
+  Future<void> pickFiles(WidgetTester tester) async {
+    await tapKey(tester, 'addFilesButton');
+    await tapKey(tester, 'chooseFilesButton');
+  }
+
+  for (final density in UiDensity.values) {
+    testWidgets('linux_pick_chart_files ${density.name}', (tester) async {
+      api.dirs = ['/c/Mine'];
+      await pump(tester, density, linux: true);
+      api.setChartDirsCalls.clear(); // the scan on opening
+      platform.pickedChartFiles = ['/h/a.KAP', '/c/Mine', '/h/b.mbtiles'];
+      await pickFiles(tester);
+      expect(platform.calls, ['pickChartFiles']);
+      // One scan; the listed one is skipped.
+      expect(api.setChartDirsCalls, [
+        ['/c/Mine', '/h/a.KAP', '/h/b.mbtiles'],
+      ]);
+      expect(find.text('Already in the list'), findsNothing);
+      // All of them again.
+      platform.pickedChartFiles = ['/h/b.mbtiles', '/h/a.KAP'];
+      await pickFiles(tester);
+      expect(find.text('Already in the list'), findsOneWidget);
+      expect(api.setChartDirsCalls, hasLength(1));
+    });
+
+    testWidgets('linux_pick_chart_files_cancelled ${density.name}', (
+      tester,
+    ) async {
+      await pump(tester, density, linux: true);
+      await pickFiles(tester);
+      expect(platform.calls, ['pickChartFiles']);
+      expect(api.setChartDirsCalls, isEmpty);
+      expect(k('folderPathField'), findsNothing);
+      expect(k('folderError'), findsNothing);
+    });
+
+    testWidgets('linux_no_file_picker_falls_back_to_typing ${density.name}', (
+      tester,
+    ) async {
+      platform.pickerMissing = true;
+      await pump(tester, density, linux: true);
+      await pickFiles(tester);
+      expect(platform.calls, ['pickChartFiles']);
+      expect(find.textContaining('picker here'), findsOneWidget);
+      await tester.enterText(k('folderPathField'), '/typed/a.kap');
+      await tapKey(tester, 'folderPathAdd');
+      expect(api.setChartDirsCalls, [
+        ['/typed/a.kap'],
+      ]);
+    });
+
+    testWidgets('android_add_files_is_unchanged ${density.name}', (
+      tester,
+    ) async {
+      await pump(tester, density, android: true);
+      await tapKey(tester, 'addFilesButton');
+      expect(k('importFolderButton'), findsOneWidget);
+      expect(k('importFilesButton'), findsOneWidget);
+      expect(k('chooseFilesButton'), findsNothing);
+      expect(k('typePathButton'), findsNothing);
+      expect(k('usbLine'), findsOneWidget);
+      expect(find.text('Folder'), findsOneWidget);
+      expect(find.text('All charts in one folder'), findsOneWidget);
+      expect(find.text('Folders'), findsNothing);
+    });
+  }
+
+  Future<void> pickFolders(WidgetTester tester) async {
+    await tapKey(tester, 'addFilesButton');
+    await tapKey(tester, 'chooseFolderButton');
+  }
+
+  for (final density in UiDensity.values) {
+    testWidgets('linux_pick_chart_folders ${density.name}', (tester) async {
+      api.dirs = ['/c/Mine'];
+      await pump(tester, density, linux: true);
+      api.setChartDirsCalls.clear(); // the scan on opening
+      platform.pickedFolders = ['/h/A', '/c/Mine', '/h/B'];
+      await pickFolders(tester);
+      expect(platform.calls, ['pickChartFolders']);
+      // One scan; the listed one is skipped.
+      expect(api.setChartDirsCalls, [
+        ['/c/Mine', '/h/A', '/h/B'],
+      ]);
+      expect(find.text('Already in the list'), findsNothing);
+      // All of them again.
+      platform.pickedFolders = ['/h/B', '/h/A'];
+      await pickFolders(tester);
+      expect(find.text('Already in the list'), findsOneWidget);
+      expect(api.setChartDirsCalls, hasLength(1));
+    });
+
+    testWidgets('linux_pick_chart_folders_cancelled ${density.name}', (
+      tester,
+    ) async {
+      await pump(tester, density, linux: true);
+      await pickFolders(tester);
+      expect(platform.calls, ['pickChartFolders']);
+      expect(api.setChartDirsCalls, isEmpty);
+      expect(k('folderPathField'), findsNothing);
+      expect(k('folderError'), findsNothing);
     });
   }
 
