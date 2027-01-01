@@ -11,7 +11,7 @@ until the tide or the wind changes then gets there sooner. Asked by Sunay,
 - On the boat's page, a switch "Use anchor", off at first, and "Deepest to
   anchor", 15 m at first. Both are kept for each boat.
 - On the route, a mark where to anchor, and how long.
-- In the result, "At anchor" with the whole time, and for each wait: from
+- In the result, "Anchor" with the whole time, and for each wait: from
   when to when, and to check the depth, the bottom and no-anchoring areas
   on the chart.
 

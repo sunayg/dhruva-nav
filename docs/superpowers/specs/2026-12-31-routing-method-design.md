@@ -270,3 +270,19 @@ Steps, each its own review:
   uses fewer headings, never fewer checks.
 - **The method finds a very good route, not a proven best one.** The same
   is true of the classic search.
+
+## Added on 1 January 2027: the downwind limit (#293)
+
+Asked for by the owner: each boat has a limit downwind, and where the route
+must go beyond it, that section is motored.
+
+- **Downwind limit** is on the boat's page, 120° to 180°, 160° at first.
+- Where the first search under sail finds no way, a motor boat's way is
+  looked for. None: "no way" at once. One: the boat sails, tacks or gybes
+  each part of it that it can and motors the rest. All of it is proved again.
+- With **Use motor** off the boat never motors, as not every boat has one. If
+  only the motor gets through, the result says so, where, and what to change.
+- Between two tacks or gybes a boat sails at least half as far as it would in
+  the time a turn takes, and never under 46 m.
+
+Numbers and reasons are in dhruva-routing, `docs/DECISIONS.md`.
