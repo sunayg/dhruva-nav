@@ -307,9 +307,14 @@ interface forecasts {
     /// as a `forecast-event.offers`, when every supplier has answered or
     /// after 2 seconds, and at once (empty) when there is none. Permission
     /// `fields-read`. It takes the place of the plugin's last ask: no more is
-    /// heard of that one (a job it started goes on). At most one a second
-    /// (`rate-limited`). A `want` that breaks a rule above is
-    /// `invalid-input`. Without the `forecast-guest` export: `unavailable`.
+    /// heard of that one (a job it started goes on). The suppliers are sent
+    /// at most one ask of a plugin a second: an ask that comes sooner is
+    /// taken at once and sent when that second is over, unless a later one
+    /// has taken its place. So `ask` is not refused for coming often (only
+    /// the limit of 100 host calls a second holds). The 2 seconds count from
+    /// the sending, and the suppliers are those there are then. A `want` that
+    /// breaks a rule above is `invalid-input`. Without the `forecast-guest`
+    /// export: `unavailable`.
     ask: func(w: want) -> result<u64, host-error>;
 
     /// A supplier's answer to `forecast-event.asked`, once per ask: at most 8

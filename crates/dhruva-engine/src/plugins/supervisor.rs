@@ -1388,6 +1388,7 @@ impl Sup {
         self.settle_drafts();
         // Runs that ended first: one that stopped has answered, with none.
         self.sync_forecasts();
+        self.send_forecasts(now);
         for id in self.forecasts.waiting() {
             if !self.may_supply(&id) {
                 self.forecasts.withdraw(&id);
@@ -4116,6 +4117,34 @@ impl Sup {
         });
     }
 
+    /// Sends the asks that may go now, to the suppliers there are now.
+    fn send_forecasts(&mut self, now: Duration) {
+        let askers = self.forecasts.due_to_send(now);
+        if askers.is_empty() {
+            return;
+        }
+        // One whose permission was taken away while it was held asks nobody.
+        for id in askers {
+            if !perms::allowed(&self.store, &id, Permission::FieldsRead) {
+                self.forecasts.drop_asker(&id);
+            }
+        }
+        let suppliers: Vec<Supplier> = self
+            .plugs
+            .iter()
+            .filter(|(id, p)| {
+                p.state == PluginState::Running
+                    && p.wants(EventKind::ForecastAsked)
+                    && self.may_supply(id)
+            })
+            .map(|(id, p)| Supplier {
+                id: id.clone(),
+                epoch: p.epoch.load(Ordering::SeqCst),
+            })
+            .collect();
+        self.forecasts.send(&suppliers, now);
+    }
+
     /// `forecasts`: one plugin asks, others supply, and `get` starts a
     /// supplier's job after the asker's press. Neither is told the other's
     /// id.
@@ -4132,20 +4161,9 @@ impl Sup {
         match request {
             Request::ForecastAsk(want) => {
                 self.may(id, Permission::FieldsRead)?;
-                let suppliers: Vec<Supplier> = self
-                    .plugs
-                    .iter()
-                    .filter(|(other, p)| {
-                        p.state == PluginState::Running
-                            && p.wants(EventKind::ForecastAsked)
-                            && self.may_supply(other)
-                    })
-                    .map(|(other, p)| Supplier {
-                        id: other.clone(),
-                        epoch: epoch(p),
-                    })
-                    .collect();
-                let ask = self.forecasts.ask(id, my_epoch, &want, &suppliers, now)?;
+                let ask = self.forecasts.ask(id, my_epoch, &want, now)?;
+                // At once, unless the plugin's last one went just now.
+                self.send_forecasts(now);
                 Ok(Reply::ForecastAsked { ask })
             }
             Request::ForecastAnswer { ask, offers } => {

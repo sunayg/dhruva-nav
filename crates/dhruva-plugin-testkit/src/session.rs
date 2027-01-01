@@ -439,7 +439,7 @@ impl Shared {
             Request::StartJob { name, args } => lock(&self.jobs).start(&name, &args),
             Request::ForecastAsk(want) => reply(
                 self.allowed(Permission::FieldsRead)
-                    .and_then(|()| lock(&self.forecasts).ask(want, self.clock.utc_ms())),
+                    .and_then(|()| lock(&self.forecasts).ask(want)),
             ),
             Request::ForecastAnswer { ask, offers } => {
                 let commands = lock(&self.jobs).commands.clone();

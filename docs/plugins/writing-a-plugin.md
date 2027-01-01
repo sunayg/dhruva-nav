@@ -291,7 +291,12 @@ forecasts::cancel(ask)?;
 
 Show the size before the button: the press is the person's yes. An empty
 list with `info.unanswered` above 0: a supplier is busy, ask again later;
-empty with 0: nobody can supply this. `offers` comes within 2 seconds.
+empty with 0: nobody can supply this. `offers` comes within 2 seconds of the
+ask being sent.
+
+Ask whenever what you want changes: you need no timer. Suppliers are sent at
+most one ask of yours a second; one that comes sooner gets its number at once
+and is sent when that second is over, unless a newer one replaced it.
 
 **Supplying** needs `routes-read` in your manifest: the area and times of an
 ask can show where a person is going. Without it your plugin loads and is
@@ -319,8 +324,7 @@ are not asked while you run a job.
 The limits, all kept by the engine:
 
 - A plugin has one live ask. A new one replaces it: you hear no more of the
-  old one, though a job it started goes on. At most one ask a second
-  (`rate-limited`).
+  old one, though a job it started goes on.
 - 1 to 8 quantities, `from_ms` before `to_ms`, south below north.
 - At most 8 offers an answer and 64 KiB in all; a title of 60 characters, an
   `about` of 120, one line each. At most 32 offers reach the asker, the

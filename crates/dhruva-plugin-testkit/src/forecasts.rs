@@ -29,7 +29,6 @@ pub(crate) struct ForecastRules {
     live: Option<u64>,
     offers: Option<Vec<String>>,
     running: bool,
-    last_ask_ms: Option<i64>,
 }
 
 fn invalid(why: &str) -> HostError {
@@ -37,15 +36,10 @@ fn invalid(why: &str) -> HostError {
 }
 
 impl ForecastRules {
-    pub fn ask(&mut self, want: ForecastWant, now_ms: i64) -> Result<Reply, HostError> {
+    /// The engine holds an ask that comes within a second of one it sent;
+    /// no plugin sees that, so the kit takes every ask at once.
+    pub fn ask(&mut self, want: ForecastWant) -> Result<Reply, HostError> {
         check_forecast_want(&want).map_err(HostError::InvalidInput)?;
-        if self
-            .last_ask_ms
-            .is_some_and(|t| (t..t + 1000).contains(&now_ms))
-        {
-            return Err(HostError::RateLimited);
-        }
-        self.last_ask_ms = Some(now_ms);
         let ask = self.asks.len() as u64 + 1;
         self.asks.push((ask, want));
         self.live = Some(ask);

@@ -55,9 +55,16 @@ fn s(id: &str) -> Supplier {
     }
 }
 
-fn ask(b: &mut Broker, suppliers: &[&str], now: u64) -> u64 {
+/// The suppliers there are at `now`, for the asks then to be sent.
+fn send(b: &mut Broker, suppliers: &[&str], now: u64) {
     let list: Vec<Supplier> = suppliers.iter().map(|i| s(i)).collect();
-    b.ask(A, 1, &want(), &list, ms(now)).unwrap()
+    b.send(&list, ms(now));
+}
+
+fn ask(b: &mut Broker, suppliers: &[&str], now: u64) -> u64 {
+    let id = b.ask(A, 1, &want(), ms(now)).unwrap();
+    send(b, suppliers, now);
+    id
 }
 
 fn answer(b: &mut Broker, who: &str, name: &str, n: u64, titles: &[&str]) -> Result<(), HostError> {
@@ -225,13 +232,9 @@ fn the_list_is_bounded_and_the_text_is_one_line() {
 }
 
 #[test]
-fn a_new_ask_takes_the_old_ones_place_and_once_a_second() {
+fn a_new_ask_takes_the_old_ones_place() {
     let mut b = Broker::default();
     let first = ask(&mut b, &[W], 0);
-    assert_eq!(
-        b.ask(A, 1, &want(), &[s(W)], ms(999)),
-        Err(HostError::RateLimited)
-    );
     let second = ask(&mut b, &[W], 1000);
     assert_ne!(first, second);
     // Only the new one waits for the supplier.
@@ -255,7 +258,7 @@ fn a_bad_want_is_invalid_input_and_keeps_the_old_ask() {
     let mut w = want();
     w.to_ms = w.from_ms;
     assert!(matches!(
-        b.ask(A, 1, &w, &[s(W)], ms(5000)),
+        b.ask(A, 1, &w, ms(5000)),
         Err(HostError::InvalidInput(_))
     ));
     assert!(b.pick(A, n, &list[0].0).is_ok());
@@ -498,4 +501,79 @@ fn a_supplier_that_may_no_longer_supply_has_answered_with_none() {
     ask(&mut b, &[W], 6000);
     b.withdraw(W);
     assert_eq!(unanswered(&mut b), (0, 0));
+}
+
+fn asked(ask: u64) -> ForecastEvent {
+    ForecastEvent::Asked { ask, want: want() }
+}
+
+#[test]
+fn an_ask_within_a_second_of_one_sent_is_held_and_sent_later() {
+    let (mut b, n, list) = offered();
+    let held = b.ask(A, 1, &want(), ms(500)).unwrap();
+    assert_ne!(held, n);
+    // It takes the old one's place at once.
+    assert!(b.pick(A, n, &list[0].0).is_err());
+    assert_eq!(b.next_due(), Some(ms(1000)));
+    assert!(b.due_to_send(ms(999)).is_empty());
+    send(&mut b, &[W], 999);
+    assert_eq!(events(&mut b, W), vec![]);
+    assert!(b.waiting().is_empty(), "nobody is asked yet");
+    b.due(ms(900_000));
+    assert_eq!(events(&mut b, A), vec![], "no offers before it is sent");
+    // Those there are then: one stopped, another started.
+    assert_eq!(b.due_to_send(ms(1000)), [A]);
+    send(&mut b, &[Z], 1000);
+    assert_eq!(events(&mut b, W), vec![]);
+    assert_eq!(events(&mut b, Z), vec![asked(held)]);
+    assert_eq!(b.next_due(), Some(ms(3000)), "two seconds from the sending");
+    // The second counts from the sending.
+    ask(&mut b, &[Z], 1999);
+    assert_eq!(b.next_due(), Some(ms(2000)));
+}
+
+#[test]
+fn fifty_asks_in_a_second_send_the_first_and_the_last() {
+    let mut b = Broker::default();
+    let mut ids = Vec::new();
+    let mut sent = Vec::new();
+    for i in 0..50 {
+        ids.push(ask(&mut b, &[W], i * 10));
+        sent.extend(events(&mut b, W));
+    }
+    send(&mut b, &[W], 1000);
+    sent.extend(events(&mut b, W));
+    assert_eq!(sent, [asked(ids[0]), asked(ids[49])]);
+}
+
+#[test]
+fn with_nobody_to_ask_the_empty_offers_come_when_it_is_sent() {
+    let mut b = Broker::default();
+    ask(&mut b, &[], 0);
+    assert_eq!(unanswered(&mut b), (0, 0), "at once");
+    ask(&mut b, &[], 10);
+    assert_eq!(events(&mut b, A), vec![]);
+    send(&mut b, &[], 1000);
+    assert_eq!(unanswered(&mut b), (0, 0));
+}
+
+#[test]
+fn a_held_ask_is_dropped_cleanly() {
+    let drops: [fn(&mut Broker, u64); 3] = [
+        |b, n| assert_eq!(b.cancel(A, n), Ok(None)),
+        |b, _| b.drop_asker(A),
+        |b, _| b.sync(|id| if id == A { None } else { alive(None) }),
+    ];
+    for drop in drops {
+        let mut b = Broker::default();
+        ask(&mut b, &[W], 0);
+        events(&mut b, W);
+        let n = ask(&mut b, &[W], 10);
+        drop(&mut b, n);
+        assert_eq!(b.next_due(), None);
+        assert!(b.due_to_send(ms(5000)).is_empty());
+        send(&mut b, &[W], 5000);
+        assert_eq!(events(&mut b, W), vec![]);
+        assert_eq!(events(&mut b, A), vec![]);
+    }
 }
