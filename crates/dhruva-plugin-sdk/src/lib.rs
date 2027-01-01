@@ -37,28 +37,126 @@
 //! being dropped past that); nothing is kept for a plugin that is not
 //! running. A plugin that wants those kinds but has no `time-guest`
 //! export is refused at load.
+//!
+//! # Fields from another plugin
+//!
+//! One plugin can ask for fields and another supply them, and neither
+//! knows the other. Both are told through a third export, `supply-guest`,
+//! one call: `on_supply_event`. Implement [`SupplyGuest`] and export with
+//! [`export_plugin_with_supply!`] (or
+//! [`export_plugin_with_time_and_supply!`] if you implement both).
+//!
+//! The one that asks needs the `fields-read` permission:
+//!
+//! ```ignore
+//! let ask = supply::ask(&supply::Want { area, from_ms, to_ms,
+//!     quantities: vec![fields::FieldQuantity::WindMps] })?;
+//!
+//! impl SupplyGuest for Asker {
+//!     fn on_supply_event(e: SupplyEvent) {
+//!         match e {
+//!             // Show them. After a press, in `on_ui`:
+//!             // `supply::get(info.ask, &offer.id)`.
+//!             SupplyEvent::Offers(info) => {}
+//!             SupplyEvent::Progress((fraction, text)) => {}
+//!             // The data is in the field store.
+//!             SupplyEvent::Done => {}
+//!             SupplyEvent::Stopped | SupplyEvent::Failed(_) => {}
+//!             SupplyEvent::Asked(_) => {}
+//!         }
+//!     }
+//! }
+//! ```
+//!
+//! The one that supplies lists `EventKind::SupplyAsked` in `wants` and
+//! offers jobs with `is_job`:
+//!
+//! ```ignore
+//! impl SupplyGuest for Supplier {
+//!     fn on_supply_event(e: SupplyEvent) {
+//!         if let SupplyEvent::Asked((ask, want)) = e {
+//!             // At most 8, the best first; an empty list for none.
+//!             let _ = supply::answer(ask, &[supply::Offer {
+//!                 title: "GFS 5 days".into(), about: "0.25°".into(),
+//!                 ends_ms, size_bytes,
+//!                 job: "fetch".into(),
+//!                 args: vec![("days".into(), Value::Int(5))],
+//!             }]);
+//!         }
+//!     }
+//! }
+//! // `run_job("fetch", args)` must return an `Err` with one line for the
+//! // person when it did not get the fields.
+//! ```
 
 wit_bindgen::generate!({
     world: "plugin-timed",
     path: "../dhruva-plugin-api/wit",
     pub_export_macro: true,
-    export_macro_name: "export_plugin_with_time",
+    export_macro_name: "export_all_guests",
     default_bindings_module: "dhruva_plugin_sdk",
 });
 
 pub use exports::dhruva::plugin::guest::Guest;
+pub use exports::dhruva::plugin::supply_guest::Guest as SupplyGuest;
 pub use exports::dhruva::plugin::time_guest::Guest as TimeGuest;
 
 /// Export your plugin (it implements [`Guest`]). It also exports `time-guest`
-/// with a handler that does nothing; use [`export_plugin_with_time!`] to act
-/// on chart-time and field events.
+/// and `supply-guest` with handlers that do nothing; use one of the other
+/// `export_plugin_with_...` macros to act on those events.
 #[macro_export]
 macro_rules! export_plugin {
+    ($ty:ident) => {
+        $crate::__no_time_events!($ty);
+        $crate::__no_supply_events!($ty);
+        $crate::export_all_guests!($ty);
+    };
+}
+
+/// [`export_plugin!`] for a plugin that implements [`TimeGuest`].
+#[macro_export]
+macro_rules! export_plugin_with_time {
+    ($ty:ident) => {
+        $crate::__no_supply_events!($ty);
+        $crate::export_all_guests!($ty);
+    };
+}
+
+/// [`export_plugin!`] for a plugin that implements [`SupplyGuest`].
+#[macro_export]
+macro_rules! export_plugin_with_supply {
+    ($ty:ident) => {
+        $crate::__no_time_events!($ty);
+        $crate::export_all_guests!($ty);
+    };
+}
+
+/// [`export_plugin!`] for a plugin that implements [`TimeGuest`] and
+/// [`SupplyGuest`].
+#[macro_export]
+macro_rules! export_plugin_with_time_and_supply {
+    ($ty:ident) => {
+        $crate::export_all_guests!($ty);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __no_time_events {
     ($ty:ident) => {
         impl $crate::TimeGuest for $ty {
             fn on_time_event(_e: $crate::dhruva::plugin::time_events::TimeEvent) {}
         }
-        $crate::export_plugin_with_time!($ty);
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __no_supply_events {
+    ($ty:ident) => {
+        impl $crate::SupplyGuest for $ty {
+            fn on_supply_event(_e: $crate::dhruva::plugin::supply_events::SupplyEvent) {}
+        }
     };
 }
 
@@ -68,12 +166,14 @@ pub mod storage;
 
 /// Everything a plugin usually needs.
 pub mod prelude {
+    pub use crate::SupplyGuest;
     pub use crate::TimeGuest;
+    pub use crate::dhruva::plugin::supply_events::{Offered, OffersInfo, SupplyEvent};
     pub use crate::dhruva::plugin::time_events::TimeEvent;
     pub use crate::dhruva::plugin::types::*;
     pub use crate::dhruva::plugin::{
         chart_query, drafts, fields, files, layers, log, nav, net, notices, route_drafts, routes,
-        settings, storage, timed_layers, ui,
+        settings, storage, supply, timed_layers, ui,
     };
     pub use crate::exports::dhruva::plugin::guest::Guest;
     pub use crate::jobs;

@@ -242,6 +242,8 @@ pub struct PluginShared {
     /// waits. Only running code can be stuck in host code.
     exec: Mutex<Option<Exec>>,
     job: Mutex<JobCtl>,
+    /// The component exports `supply-guest`, so it may ask for fields.
+    supply_guest: AtomicBool,
     /// When a refusal of this plugin's data was last logged.
     pub refusals: crate::caps::RefusalLog,
 }
@@ -271,8 +273,17 @@ impl PluginShared {
             dead_at: Mutex::new(None),
             exec: Mutex::new(None),
             job: Mutex::new(JobCtl::default()),
+            supply_guest: AtomicBool::new(false),
             refusals: crate::caps::RefusalLog::default(),
         }
+    }
+
+    pub fn set_supply_guest(&self, yes: bool) {
+        self.supply_guest.store(yes, Ordering::SeqCst);
+    }
+
+    pub fn has_supply_guest(&self) -> bool {
+        self.supply_guest.load(Ordering::SeqCst)
     }
 
     pub fn settings(&self) -> String {

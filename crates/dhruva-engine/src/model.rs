@@ -72,6 +72,17 @@ pub(crate) struct StoredElement {
     pub excluded: Vec<PathBuf>,
 }
 
+/// The order of a page of marks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum MarkOrder {
+    /// The newest first.
+    Newest,
+    /// By name (ASCII letters in either case), ties by id.
+    Name,
+    /// The nearest to this place first, ties by name then id.
+    Near(LatLon),
+}
+
 /// What the chart looks at: a box (`west > east` crosses 180°), the zoom,
 /// and the size of a cluster cell on the screen. The cell size comes from
 /// the app's theme, so the engine hard-codes no UI size.

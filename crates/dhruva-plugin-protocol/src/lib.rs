@@ -19,6 +19,7 @@ pub mod data_check;
 pub mod fields;
 pub mod frame;
 pub mod msg;
+pub mod supply;
 
 pub use bounds::*;
 pub use chart_query::*;
@@ -26,6 +27,7 @@ pub use data_check::*;
 pub use fields::*;
 pub use frame::*;
 pub use msg::*;
+pub use supply::*;
 
 /// Version both sides send in `Hello`. Bumped when the wire shape changes:
 /// 2 after the plugin tasks 25 (time-based layers) and 26 (route drafts with
@@ -46,8 +48,11 @@ pub use msg::*;
 /// `jobs.start`: `Request::StartJob` and `Reply::JobStarted`. 8 after the panel
 /// gaps before 1.0: `UiNode` has `off` and `hints`, `UiKind::Position` has a
 /// `name`, `UiAction::SetPosition` carries a [`PickedPlace`], and
-/// `TimeEvent::FieldsChanged` is new.
-pub const PROTOCOL_VERSION: u16 = 9;
+/// `TimeEvent::FieldsChanged` is new. 10 after `supply`:
+/// `EventKind::SupplyAsked`, `Request::SupplyAsk`, `SupplyAnswer`,
+/// `SupplyGet` and `SupplyCancel`, `Reply::SupplyAsked` and
+/// `Call::SupplyEvent`.
+pub const PROTOCOL_VERSION: u16 = 10;
 /// Largest frame body, checked before allocating.
 pub const MAX_FRAME_BYTES: u32 = 16 * 1024 * 1024;
 /// Largest body of any one message a host sends to the engine (a `Loaded`

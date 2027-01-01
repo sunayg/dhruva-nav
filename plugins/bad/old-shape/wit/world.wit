@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// `guest` with the right names and other types, as a plugin built before a
+// type of the API changed (which may happen before the 1.0 freeze).
+package dhruva:plugin@0.2.0;
+
+interface guest {
+    init: func() -> u32;
+    on-event: func();
+    on-ui: func();
+    run-command: func();
+    run-job: func();
+}
+
+world old-shape {
+    export guest;
+}

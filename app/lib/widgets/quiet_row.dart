@@ -38,6 +38,7 @@ class QuietRow extends StatelessWidget {
     this.mainFirst = true,
     required this.open,
     required this.onTap,
+    this.opens = true,
     this.body,
     this.actions = const [],
     this.more = const [],
@@ -66,6 +67,9 @@ class QuietRow extends StatelessWidget {
   final bool mainFirst;
   final bool open;
   final VoidCallback onTap;
+
+  /// False for a row a press picks: it is never said to be closed.
+  final bool opens;
   final Widget? body;
   final List<QuietAction> actions;
   final List<QuietAction> more;
@@ -100,7 +104,7 @@ class QuietRow extends StatelessWidget {
         MediaQuery.textScalerOf(context).scale(10) > 10 * largeTextScale;
     final header = Semantics(
       button: true,
-      expanded: open,
+      expanded: opens ? open : null,
       child: InkWell(
         onTap: onTap,
         child: ConstrainedBox(
@@ -134,12 +138,13 @@ class QuietRow extends StatelessWidget {
                           ],
                         ],
                       ),
-                      _detail(
-                        sizes
-                            .rowDetail(text)
-                            ?.copyWith(color: scheme.onSurfaceVariant),
-                        scheme,
-                      ),
+                      if (detail.isNotEmpty || detailLead != null)
+                        _detail(
+                          sizes
+                              .rowDetail(text)
+                              ?.copyWith(color: scheme.onSurfaceVariant),
+                          scheme,
+                        ),
                     ],
                   ),
                 ),

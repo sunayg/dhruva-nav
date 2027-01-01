@@ -373,6 +373,31 @@ impl Panels {
             })
     }
 
+    /// The times the root of this panel's tree says it is about (hints
+    /// `time-from` and `time-to`, UTC milliseconds). `None`: not both are
+    /// numbers from 1970 to 9999, the second after the first.
+    pub(super) fn time_span(&self, plugin: &str, panel: &str) -> Option<(i64, i64)> {
+        /// The last millisecond of the year 9999.
+        const LAST_MS: i64 = 253_402_300_799_999;
+        let ms = |name| {
+            let v = self.root_hint(plugin, panel, name)?.parse::<i64>().ok()?;
+            (0..=LAST_MS).contains(&v).then_some(v)
+        };
+        let (from, to) = (ms("time-from")?, ms("time-to")?);
+        (from < to).then_some((from, to))
+    }
+
+    /// The value of a hint on the root of this panel's tree.
+    pub(super) fn root_hint(&self, plugin: &str, panel: &str, name: &str) -> Option<String> {
+        lock(&self.m)
+            .get(&(plugin.to_string(), panel.to_string()))?
+            .tree
+            .hints
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.clone())
+    }
+
     /// Every list with a `chart` hint that can be picked from: not greyed
     /// out, and in nothing that is.
     pub(super) fn chart_lists(&self) -> Vec<ChartList> {

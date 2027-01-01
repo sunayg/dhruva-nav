@@ -12,8 +12,8 @@ use uuid::Uuid;
 use crate::data_slot::{MainOpenError, classify_main};
 use crate::error::EngineError;
 use crate::model::{
-    MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, StoredElement, Track,
-    TrackPoint, TrackSummary, Waypoint,
+    MAX_EXACT_MARKS, MarkItem, MarkOrder, MarkView, MarksInView, Route, RouteSummary,
+    StoredElement, Track, TrackPoint, TrackSummary, Waypoint,
 };
 use crate::safety_store::is_safety_key;
 use crate::track_writer::TrackOp;
@@ -1060,11 +1060,14 @@ impl Store {
         Ok(MarksInView { items, total })
     }
 
+    /// One page of marks in `order`, and how many match `query` (a name
+    /// search) in all. Imported rows still being written are left out.
     pub fn list_marks_page(
         &self,
         offset: usize,
         limit: usize,
         query: Option<&str>,
+        order: MarkOrder,
     ) -> Result<(Vec<Waypoint>, usize)> {
         let pattern = query.filter(|q| !q.is_empty()).map(|q| {
             format!(
@@ -1074,17 +1077,24 @@ impl Store {
                     .replace('_', "\\_")
             )
         });
+        let by = match order {
+            MarkOrder::Newest => "rowid DESC",
+            MarkOrder::Name => "name COLLATE NOCASE, id",
+            MarkOrder::Near(at) => {
+                return self.marks_page_near(offset, limit, pattern.as_deref(), at);
+            }
+        };
         let n: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM waypoints
              WHERE import_id IS NULL AND (?1 IS NULL OR name LIKE ?1 ESCAPE '\\')",
             params![pattern],
             |r| r.get(0),
         )?;
-        let mut stmt = self.conn.prepare(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT id, name, lat, lon, sym, note, created FROM waypoints
              WHERE import_id IS NULL AND (?1 IS NULL OR name LIKE ?1 ESCAPE '\\')
-             ORDER BY rowid DESC LIMIT ?2 OFFSET ?3",
-        )?;
+             ORDER BY {by} LIMIT ?2 OFFSET ?3"
+        ))?;
         let rows = stmt.query_map(params![pattern, limit as i64, offset as i64], |r| {
             waypoint_row(r)
         })?;
@@ -1093,6 +1103,56 @@ impl Store {
             out.push(row?.into_waypoint()?);
         }
         Ok((out, usize::try_from(n).unwrap_or(0)))
+    }
+
+    /// The nearest first. Only what the order needs is read for every mark;
+    /// whole rows only for the page, so a large set stays light.
+    fn marks_page_near(
+        &self,
+        offset: usize,
+        limit: usize,
+        pattern: Option<&str>,
+        from: LatLon,
+    ) -> Result<(Vec<Waypoint>, usize)> {
+        if !((-90.0..=90.0).contains(&from.lat) && (-180.0..=180.0).contains(&from.lon)) {
+            return Err(EngineError::InvalidInput(
+                "the place to measure from is not on the earth".into(),
+            ));
+        }
+        let mut stmt = self.conn.prepare(
+            "SELECT rowid, lat, lon, name, id FROM waypoints
+             WHERE import_id IS NULL AND (?1 IS NULL OR name LIKE ?1 ESCAPE '\\')",
+        )?;
+        let mut all = stmt
+            .query_map(params![pattern], |r| {
+                let pos = LatLon {
+                    lat: r.get(1)?,
+                    lon: r.get(2)?,
+                };
+                Ok((
+                    distance_nm(from, pos),
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(0)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        all.sort_unstable_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        let mut one = self.conn.prepare(
+            "SELECT id, name, lat, lon, sym, note, created FROM waypoints WHERE rowid = ?1",
+        )?;
+        let mut out = Vec::new();
+        for (_, _, _, rowid) in all.iter().skip(offset).take(limit) {
+            // Deleted since the first read: left out of this page.
+            if let Some(row) = one.query_row([rowid], waypoint_row).optional()? {
+                out.push(row.into_waypoint()?);
+            }
+        }
+        Ok((out, all.len()))
     }
 
     /// Deleting a waypoint that does not exist is not an error.

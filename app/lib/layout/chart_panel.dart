@@ -34,7 +34,11 @@ class ChartPanelEntry<T> {
     this.keepFree = 0,
     this.sideWidth = 0,
     this.onCovers,
+    this.onClose,
   });
+
+  /// Told when the header's Close is pressed, before the panel closes.
+  final VoidCallback? onClose;
 
   /// The body. `Navigator.of(context).pop` in it closes this page.
   final WidgetBuilder builder;
@@ -182,6 +186,15 @@ class ChartPanelController extends ChangeNotifier {
       _popped(_pages.last, null);
     }
     return true;
+  }
+
+  /// Takes away the page of [entry], and any over it; those under it stay.
+  void drop(ChartPanelEntry<Object?> entry) {
+    final i = _pages.indexWhere((p) => identical(p.entry, entry));
+    if (i < 0) return;
+    _held = false;
+    _drop(i);
+    _changed();
   }
 
   void close() {
@@ -804,7 +817,10 @@ class _ChartPanelState extends State<ChartPanel> {
                   tooltip: 'Close',
                   constraints: button,
                   padding: EdgeInsets.zero,
-                  onPressed: _panel.close,
+                  onPressed: () {
+                    top.entry.onClose?.call();
+                    _panel.close();
+                  },
                   icon: const Icon(Icons.close),
                 );
                 final buttons =

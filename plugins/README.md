@@ -44,6 +44,14 @@ publishes five fields that each break a rule; `small:<dataset>`, `list`,
 one log line, `script <name> <step> <result>`. Used by the engine's
 `plugin_fields` tests.
 
+## `supply-probe`: fields between plugins
+
+Both sides of `supply`: installed twice, one asks (panel buttons `ask`,
+`get-0` to `get-2`, `cancel`) and the other offers a job that works, one that
+fails and one that runs until it is cancelled. Each step is a log line
+starting `supply`. Used by the engine's `plugin_supply` tests and the
+test kit's `supply` tests.
+
 ## `bad/*`: plugins that misbehave on purpose
 
 For the host's tests. Each does one thing, and nothing else.
@@ -51,6 +59,7 @@ For the host's tests. Each does one thing, and nothing else.
 | Plugin | What it does | Where |
 |---|---|---|
 | `spin-quick` | loops forever | `on-event` |
+| `supply-no-export` | wants `supply-asked` without the `supply-guest` export; the host refuses it at load (with the setting `no-wants` it loads, and its command `ask` is refused) | load |
 | `big-offers` | offers 256 commands with 20,000-character titles | `init` |
 | `spin-job` | loops forever, ignores the cancel flag | `run-job` (job `spin`) |
 | `memory-hog` | grows memory 1 MiB at a time, to 2 GiB | `init` |
@@ -64,6 +73,7 @@ For the host's tests. Each does one thing, and nothing else.
 | `fs-open` | opens the file named by `path` with `std::fs`: the host has no folder, so it always fails | `run-command("go")` |
 | `storage-ops` | drives `storage` and `files`: write, read, set-size, size, list, remove, rename, fill, fill-files, read-all, pick, pick-read, pick-drop, picks | `run-command("go")`; jobs `script` (the fixed scripts, job `read-big` for the perf test) |
 | `host-block` | makes one host call (a log line) in `go` and in the job `work`; the tests block that call | `run-command("go")`, job `work` |
+| `old-shape` | exports `guest` with other types under the same API version; the host says to rebuild it | load |
 | `old-interface` | built for a made-up `dhruva:plugin@0.0.9`; the host refuses it at load with "Rebuild this plugin for this Dhruva" | load |
 | `drafts-later-stub` | proposes a stage 6 draft (`drafts-later`, still reserved and `@unstable`); only has to build, the host refuses it at load | load |
 

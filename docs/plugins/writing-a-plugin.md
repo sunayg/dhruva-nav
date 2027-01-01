@@ -166,6 +166,7 @@ in its own module so you can unit-test it on the host:
 | `run-command(name, args)` | the app or a panel runs a command you offered | short work |
 | `run-job(job, name, args)` | a long job | check `jobs::is_cancelled` now and then |
 | `on-time-event(e)` (optional export `time-guest`) | the chart time moved, a field you read was replaced or dropped, or the list of fields changed | `ChartTimeChanged(ms)`, `ChartTimeNow`, `FieldReplaced(id)`, `FieldDropped(id)`, `FieldsChanged` |
+| `on-supply-event(e)` (optional export `supply-guest`) | another plugin asks you for fields, or news of the ones you asked for | `Asked`, `Offers`, `Progress`, `Done`, `Stopped`, `Failed` |
 
 Calls to a plugin run one at a time. `init` and the other calls have
 deadlines (see Limits).
@@ -254,6 +255,94 @@ event, at most one a second, and your own changes send you none. Do not
 answer it by publishing a field at once: two plugins that do so would wake
 each other for ever.
 
+### Fields from another plugin
+
+One plugin can ask for fields over an area and a time, and another can
+supply them: a weather forecast, for example. Neither learns who the other
+is: the asker sees the supplier's name and offers, and the engine starts the
+supplier's own job after a person's press. The fields themselves come through
+the field store (`fields`), as always.
+
+Implement `SupplyGuest` and export with
+`dhruva_plugin_sdk::export_plugin_with_supply!` (or
+`export_plugin_with_time_and_supply!`).
+
+**Asking** needs `fields-read`:
+
+```rust
+let ask = supply::ask(&supply::Want {
+    area,                     // west above east: across 180°
+    from_ms, to_ms,
+    quantities: vec![fields::FieldQuantity::WindMps],
+})?;
+
+// in on_supply_event
+SupplyEvent::Offers(info) => { /* show them: title, about, ends_ms,
+    size_bytes, supplier; say "mobile data" if info.metered */ }
+SupplyEvent::Progress((fraction, text)) => { /* a bar, with Cancel */ }
+SupplyEvent::Done => { /* read the fields */ }
+SupplyEvent::Stopped => { /* cancelled */ }
+SupplyEvent::Failed(why) => { /* show `why` */ }
+
+// in on_ui, after the person pressed Download
+supply::get(ask, &offer_id)?;
+// and for a Cancel button
+supply::cancel(ask)?;
+```
+
+Show the size before the button: the press is the person's yes. An empty
+list with `info.unanswered` above 0: a supplier is busy, ask again later;
+empty with 0: nobody can supply this. `offers` comes within 2 seconds of the
+ask being sent.
+
+Ask whenever what you want changes: you need no timer. Suppliers are sent at
+most one ask of yours a second; one that comes sooner gets its number at once
+and is sent when that second is over, unless a newer one replaced it.
+
+**Supplying** needs `routes-read` in your manifest: the area and times of an
+ask can show where a person is going. Without it your plugin loads and is
+not asked. List `EventKind::SupplyAsked` in `wants` and answer each ask,
+with an empty list if you have nothing:
+
+```rust
+SupplyEvent::Asked((ask, want)) => {
+    supply::answer(ask, &[supply::Offer {
+        title: "GFS 5 days".into(),
+        about: "0.25°".into(),
+        ends_ms, size_bytes,
+        job: "fetch".into(),          // one of your commands with is_job
+        args: vec![("days".into(), Value::Int(5))],
+    }])?;
+}
+```
+
+Answer from what you already know: no network call, you have 2 seconds. If
+your job does not get the fields it must return an `Err` with one short
+line for the person, never an `Ok`. `get` starts it like a press of your own:
+the same chip and Cancel, your permissions and hosts, one job at a time. You
+are not asked while you run a job.
+
+The limits, all kept by the engine:
+
+- A plugin has one live ask. A new one replaces it: you hear no more of the
+  old one, though a job it started goes on.
+- 1 to 8 quantities, `from_ms` before `to_ms`, south below north.
+- At most 8 offers an answer and 64 KiB in all; a title of 60 characters, an
+  `about` of 120, one line each. At most 32 offers reach the asker, the
+  suppliers by name.
+- `get` outside `on-ui` is `not-allowed`; a supplier with a job is `busy`; one
+  that stopped is `unavailable`.
+- A supplier that crashes or is switched off during your job is
+  `Failed("Stopped")`.
+
+In the test kit you play the other side: `kit.supply_asks()`,
+`kit.supply_offers(metered, &offers)` (or `supply_offers_unanswered`),
+`kit.supply_event(e)`,
+`kit.supply_gets()` and `kit.supply_cancels()` for an asker, and
+`kit.ask_supply(want)`, which gives what a supplier answered (give the kit
+`Permission::RoutesRead`). The sample
+is `plugins/supply-probe`.
+
 **A place from the chart.** A `Position` control has a "Pick" button. The
 person taps the chart or one of their marks, and you get
 `UiAction::SetPosition(PickedPlace { at, name })`. `name` is the mark's name
@@ -284,6 +373,8 @@ sent. The app knows these:
 |------|----|-------------------|
 | `on-chart` = `while-open` | the root node of a panel | Your drawing shows only while your panel is open (see below) |
 | `fields` = `mine` | the root node of a panel | While your panel is open the chart draws only the fields you show, and no fields if you show none. Other plugins' lines and marks stay. Other plugins that show fields keep only their warning buttons on the chart |
+| `time-from` and `time-to` = UTC milliseconds | the root node of a panel | While the panel is open the time bar runs between them (see below) |
+| `time-at` = a timed layer's id | the root node of a panel | A tap near a point of that layer, or the way between two, moves the chart time to it (see below) |
 | `area` = `view` | an `Area` | The chart's view chooses the box. Your fields are not drawn and the time bar steps aside while the panel is open |
 | `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
 | `look` = `quiet` | a normal `Button` | A lesser action: an outlined button at its own width, at the left |
@@ -323,6 +414,29 @@ the chart" switch for your plugin, and an earlier switch-off does not apply.
 The engine goes by the last tree you sent for that panel, also after you stop.
 It does not keep this over a restart of the app, so send the panel when you
 load if you draw then.
+
+**The time your panel is about.** A panel about a stretch of time, such as a
+trip, says so on its root node: `time-from` and `time-to`, in UTC
+milliseconds. While it is open the time bar runs between them instead of over
+everything there is to show. Send both, from 1970 to 9999 and the second after
+the first, or neither is read. If the chart shows a time outside the range
+when it opens or changes, the chart moves to `time-from`. When the panel
+closes the chart goes back to now, unless the person moved the time. Where
+there is no room for the time bar, and during an alarm or man overboard, the
+app does not move the chart into your range. Each man overboard press brings
+the chart back to now.
+
+`time-at` = the id of one of your timed layers lets a tap on the chart move
+the time: near a point of that layer, the chart goes to the start of the time
+that point is shown. Where the next point's range follows on exactly (its
+`from_ms` is this one's `to_ms`, or 1 ms after it), the straight way between
+the two counts too, and a tap there takes the nearer point's time. Two points
+are not joined across a gap in time, nor where more than one point starts at
+that moment, as with several boats at the same times. Lines, areas and texts
+do not count, so put a point wherever a time should be found, and let the
+ranges follow on along a route. Where several are close together, as on a
+route out and back, the one closest to the time on the chart wins. A range
+says nothing about alarms or route following.
 
 **Times are the app's job.** A plugin cannot know the user's time zone, so it
 never works out "tomorrow", a day or a clock time itself. It sends a moment

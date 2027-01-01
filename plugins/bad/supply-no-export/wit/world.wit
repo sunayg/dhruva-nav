@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+// The plain plugin world: `guest` is exported, `supply-guest` is not.
+package dhruva:supply-no-export-test;
+
+world supply-no-export {
+    include dhruva:plugin/plugin@0.2.0;
+}

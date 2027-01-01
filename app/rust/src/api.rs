@@ -22,10 +22,10 @@ use dhruva_engine::{
     ChartObject, ChartProblem, Cm93AreaInfo, ColoursAsk, ColoursNow, DataStoreCause,
     DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
     FixSource, FollowStatus, GroupNotice, HandColour, ImportState, InstalledPack, JobPhase,
-    MarkItem, MarkView, MobCause, MobClearReport, MobClearTrack, MobMark, MobState, ModelInfo,
-    ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PlaceFrom,
-    PositionFix, Prim, Route, RouteSummary, SimConfig, SunEvent, Track, TrackPoint, TrackSummary,
-    Variation, VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
+    MarkItem, MarkOrder, MarkView, MobCause, MobClearReport, MobClearTrack, MobMark, MobState,
+    ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy,
+    PlaceFrom, PositionFix, Prim, Route, RouteSummary, SimConfig, SunEvent, Track, TrackPoint,
+    TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -3646,17 +3646,28 @@ impl DhruvaEngine {
         })
     }
 
-    /// One page of marks sorted by name, and how many marks match `query`
-    /// (a case-insensitive name search) in all. Async.
+    /// One page of marks, and how many marks match `query` (a
+    /// case-insensitive name search) in all. The newest first; with `near`
+    /// the nearest first, else with `by_name` by name. Async.
     pub fn list_marks_page(
         &self,
         offset: u32,
         limit: u32,
         query: Option<String>,
+        near: Option<LatLonDto>,
+        by_name: bool,
     ) -> Result<MarkListDto, BridgeError> {
-        let (marks, total) =
-            self.engine
-                .list_marks_page(offset as usize, limit as usize, query.as_deref())?;
+        let order = match near {
+            Some(p) => MarkOrder::Near(p.into()),
+            None if by_name => MarkOrder::Name,
+            None => MarkOrder::Newest,
+        };
+        let (marks, total) = self.engine.list_marks_page(
+            offset as usize,
+            limit as usize,
+            query.as_deref(),
+            order,
+        )?;
         Ok(MarkListDto::new(marks, total))
     }
 
@@ -5824,6 +5835,13 @@ pub struct PanelPickDto {
     pub row: String,
 }
 
+/// The times a plugin's panel is about, UTC milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeSpanDto {
+    pub from_ms: i64,
+    pub to_ms: i64,
+}
+
 /// A place of a plugin's panel that can be dragged on the chart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginPlaceDto {
@@ -6878,6 +6896,31 @@ impl DhruvaEngine {
                 node: p.node,
                 row: p.row,
             })
+    }
+
+    /// The times a panel is about, by which the time bar runs while it is
+    /// open. In memory, so it is sync.
+    #[frb(sync)]
+    pub fn plugin_time_span(&self, plugin: String, panel: String) -> Option<TimeSpanDto> {
+        self.engine
+            .plugin_time_span(&plugin, &panel)
+            .map(|(from_ms, to_ms)| TimeSpanDto { from_ms, to_ms })
+    }
+
+    /// The chart time that a tap at `at` means: when the point of the
+    /// panel's timed layer near it, within `radius_px` at `zoom`, is shown.
+    /// The way between two points whose ranges follow on counts as the
+    /// nearer one's.
+    pub fn plugin_time_near(
+        &self,
+        plugin: String,
+        panel: String,
+        at: LatLonDto,
+        zoom: f64,
+        radius_px: f64,
+    ) -> Option<i64> {
+        self.engine
+            .plugin_time_near(&plugin, &panel, at.into(), zoom, radius_px)
     }
 
     /// The places of plugin panels that can be dragged on the chart: those

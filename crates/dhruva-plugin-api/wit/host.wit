@@ -246,6 +246,101 @@ interface net {
     start-fetch: func(req: fetch-request) -> result<u64, host-error>;
 }
 
+/// Fields from one plugin to another (design of 2027-01-01, §3.3): one
+/// plugin asks for fields over an area and a time, another supplies them. A
+/// new interface for 1.0 (the package is 0.1.0 until the
+/// freeze, so it is marked as the others are).
+///
+/// The *asker* says what it wants with `ask`. Every running plugin that wants
+/// the `supply-asked` event kind (a *supplier*) is asked and answers with
+/// offers. The asker shows them and, after a person's press, calls `get`: the
+/// engine then starts the supplier's own job, with the supplier's own
+/// permissions and network hosts. Neither plugin ever learns the other's id,
+/// and the asker never learns the job or its arguments. The fields themselves
+/// come through the field store (`fields`), as always.
+///
+/// A plugin has one live ask. The asker and the supplier both export
+/// `supply-guest`.
+///
+/// **Privacy.** The area and times of a `want` can show where a person is
+/// going. So a plugin is a supplier only while it has the `routes-read`
+/// permission: without it, it is not asked (it still loads). Taken away
+/// after it was asked, it counts as having answered with none: it is not
+/// sent an `asked` that waits, its `answer` is `not-allowed` and an offer it
+/// made cannot be got (`unavailable`).
+@since(version = 0.1.0)
+interface supply {
+    use types.{host-error, arg};
+    use fields.{bbox, field-quantity};
+
+    /// What is wanted.
+    record want {
+        /// South below north. A `west-deg` above `east-deg` means the area
+        /// crosses 180°. (This differs from a field's grid, which never
+        /// wraps.) Finite, latitudes -90 to 90, longitudes -180 to 180.
+        area: bbox,
+        /// UTC milliseconds, 1970 to 9999, `from-ms` below `to-ms`.
+        from-ms: s64,
+        to-ms: s64,
+        /// 1 to 8, none twice.
+        quantities: list<field-quantity>,
+    }
+
+    /// One thing a supplier can get.
+    record offer {
+        /// At most 60 characters, one line, not empty.
+        title: string,
+        /// At most 120 characters, one line.
+        about: string,
+        /// When the fields end, UTC milliseconds, 1970 to 9999.
+        ends-ms: s64,
+        /// The size of the download, as well as the supplier knows it.
+        size-bytes: u64,
+        /// The job that gets it: one of the supplier's offered commands with
+        /// `is-job`, and its arguments (checked as for `jobs.start`). The job
+        /// must return an error, not a result, when it did not get the
+        /// fields.
+        job: string,
+        args: list<arg>,
+    }
+
+    /// Asks for fields. Returns the number of this ask; the offers come
+    /// as a `supply-event.offers`, when every supplier has answered or
+    /// after 2 seconds, and at once (empty) when there is none. Permission
+    /// `fields-read`. It takes the place of the plugin's last ask: no more is
+    /// heard of that one (a job it started goes on). The suppliers are sent
+    /// at most one ask of a plugin a second: an ask that comes sooner is
+    /// taken at once and sent when that second is over, unless a later one
+    /// has taken its place. So `ask` is not refused for coming often (only
+    /// the limit of 100 host calls a second holds). The 2 seconds count from
+    /// the sending, and the suppliers are those there are then. A `want` that
+    /// breaks a rule above is `invalid-input`. Without the `supply-guest`
+    /// export: `unavailable`.
+    ask: func(w: want) -> result<u64, host-error>;
+
+    /// A supplier's answer to `supply-event.asked`, once per ask: at most 8
+    /// offers, the best first, with at most 64 KiB in all; empty for none.
+    /// `invalid-input` if the plugin was not asked, has answered already or
+    /// an offer breaks a rule (the ask then still waits for a good answer).
+    /// An answer that comes too late is dropped without an error.
+    answer: func(ask: u64, offers: list<offer>) -> result<_, host-error>;
+
+    /// Gets one offer. Permission `fields-read`. Only after a person's press
+    /// (as `jobs.start`: inside `on-ui`, else `not-allowed`), for the
+    /// plugin's live ask and an offer it was sent (`invalid-input`). The
+    /// supplier not running any more: `unavailable`. The supplier has a job,
+    /// or this ask's job still runs: `busy`. Progress and the end come as
+    /// supply events: `progress`, then one of `done`, `stopped` or
+    /// `failed`.
+    get: func(ask: u64, offer: string) -> result<_, host-error>;
+
+    /// Cancels the job that this ask started (it then ends with `stopped`),
+    /// or drops an ask that waits for its offers. Never anything else of the
+    /// supplier's. No press is needed. `invalid-input` if `ask` is not the
+    /// plugin's live ask.
+    cancel: func(ask: u64) -> result<_, host-error>;
+}
+
 /// Long jobs (spec §6.3). No permission.
 @since(version = 0.1.0)
 interface jobs {
