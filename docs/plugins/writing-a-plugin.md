@@ -290,10 +290,13 @@ forecasts::cancel(ask)?;
 ```
 
 Show the size before the button: the press is the person's yes. An empty
-list means nobody can supply it. `offers` comes within 2 seconds.
+list with `info.unanswered` above 0: a supplier is busy, ask again later;
+empty with 0: nobody can supply this. `offers` comes within 2 seconds.
 
-**Supplying.** List `EventKind::ForecastAsked` in `wants` and answer each
-ask, with an empty list if you have nothing:
+**Supplying** needs `routes-read` in your manifest: the area and times of an
+ask can show where a person is going. Without it your plugin loads and is
+not asked. List `EventKind::ForecastAsked` in `wants` and answer each ask,
+with an empty list if you have nothing:
 
 ```rust
 ForecastEvent::Asked((ask, want)) => {
@@ -328,9 +331,11 @@ The limits, all kept by the engine:
   `Failed("Stopped")`.
 
 In the test kit you play the other side: `kit.forecast_asks()`,
-`kit.forecast_offers(metered, &offers)`, `kit.forecast_event(e)`,
+`kit.forecast_offers(metered, &offers)` (or `forecast_offers_unanswered`),
+`kit.forecast_event(e)`,
 `kit.forecast_gets()` and `kit.forecast_cancels()` for an asker, and
-`kit.ask_forecast(want)`, which gives what a supplier answered. The sample
+`kit.ask_forecast(want)`, which gives what a supplier answered (give the kit
+`Permission::RoutesRead`). The sample
 is `plugins/forecast-probe`.
 
 **A place from the chart.** A `Position` control has a "Pick" button. The

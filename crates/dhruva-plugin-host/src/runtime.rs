@@ -608,6 +608,7 @@ fn forecast_val(e: &p::ForecastEvent) -> Val {
         p::ForecastEvent::Offers {
             ask,
             metered,
+            unanswered,
             offers,
         } => {
             let offers = offers
@@ -626,6 +627,7 @@ fn forecast_val(e: &p::ForecastEvent) -> Val {
             let info = record(vec![
                 ("ask", Val::U64(*ask)),
                 ("metered", Val::Bool(*metered)),
+                ("unanswered", Val::U32(*unanswered)),
                 ("offers", Val::List(offers)),
             ]);
             case("offers", Some(info))

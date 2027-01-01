@@ -76,8 +76,12 @@ interface forecast-events {
         ask: u64,
         /// The network is metered now (mobile data). Say so beside the size.
         metered: bool,
+        /// How many suppliers that were asked and still run did not answer
+        /// in time, usually because they run a job. Empty `offers` with this
+        /// above 0: ask again later. Empty with 0: nobody can supply this.
+        unanswered: u32,
         /// At most 32: the suppliers by name, each one's own order kept.
-        /// Empty: nobody can supply this.
+        /// See `unanswered` for what an empty list means.
         offers: list<offered>,
     }
 

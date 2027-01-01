@@ -443,7 +443,10 @@ impl Shared {
             ),
             Request::ForecastAnswer { ask, offers } => {
                 let commands = lock(&self.jobs).commands.clone();
-                reply(lock(&self.forecasts).answer(ask, offers, &commands))
+                reply(
+                    self.allowed(Permission::RoutesRead)
+                        .and_then(|()| lock(&self.forecasts).answer(ask, offers, &commands)),
+                )
             }
             Request::ForecastGet { ask, offer } => {
                 let pressed = lock(&self.jobs).doing == Doing::Ui;
@@ -1062,10 +1065,22 @@ impl Kit {
         self.call(Call::ForecastEvent(e)).map(|_| ())
     }
 
-    /// The offers for the plugin's live ask, as the engine sends them.
+    /// The offers for the plugin's live ask, as the engine sends them when
+    /// every supplier answered.
     pub fn forecast_offers(
         &mut self,
         metered: bool,
+        offers: &[ForecastOffered],
+    ) -> Result<(), CallError> {
+        self.forecast_offers_unanswered(metered, 0, offers)
+    }
+
+    /// [`Kit::forecast_offers`] when `unanswered` suppliers did not answer
+    /// in time.
+    pub fn forecast_offers_unanswered(
+        &mut self,
+        metered: bool,
+        unanswered: u32,
         offers: &[ForecastOffered],
     ) -> Result<(), CallError> {
         let ask = lock(&self.shared.forecasts)
@@ -1074,17 +1089,24 @@ impl Kit {
         self.forecast_event(ForecastEvent::Offers {
             ask,
             metered,
+            unanswered,
             offers: offers.to_vec(),
         })
     }
 
     /// Asks the plugin, as a supplier, for a forecast, and gives what it
     /// answered while it handled that (`None`: nothing). The kit does not
-    /// check that it wants `forecast-asked`.
+    /// check that it wants `forecast-asked`. The app asks only a plugin with
+    /// `routes-read`, so without that permission this is an error.
     pub fn ask_forecast(
         &mut self,
         want: ForecastWant,
     ) -> Result<Option<Vec<ForecastOffer>>, CallError> {
+        if !self.shared.permissions.contains(&Permission::RoutesRead) {
+            return Err(CallError::Failed(
+                "the app would not ask this plugin: it has no routes-read permission".into(),
+            ));
+        }
         check_forecast_want(&want).map_err(CallError::Failed)?;
         let ask = lock(&self.shared.forecasts).put_to_it();
         self.call(Call::ForecastEvent(ForecastEvent::Asked { ask, want }))?;

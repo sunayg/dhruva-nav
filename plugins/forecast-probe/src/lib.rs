@@ -196,9 +196,10 @@ impl ForecastGuest for ForecastProbe {
                     })
                     .collect();
                 say(format!(
-                    "offers {} metered={} {}",
+                    "offers {} metered={} unanswered={} {}",
                     info.ask,
                     info.metered,
+                    info.unanswered,
                     list.concat()
                 ));
                 ASK.set(info.ask);

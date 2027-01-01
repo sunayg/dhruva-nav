@@ -11,7 +11,7 @@ use dhruva_plugin_testkit::{
 
 fn probe() -> Kit {
     plugin("forecast-probe")
-        .permissions(&[Permission::FieldsRead])
+        .permissions(&[Permission::FieldsRead, Permission::RoutesRead])
         .start()
         .unwrap()
 }
@@ -54,7 +54,7 @@ fn the_plugin_asks_shows_gets_and_hears_the_end() {
         .unwrap();
     assert_eq!(
         last(&kit),
-        "offers 1 metered=true [GFS|Weather|5|6][GFS|Weather|5|6]"
+        "offers 1 metered=true unanswered=0 [GFS|Weather|5|6][GFS|Weather|5|6]"
     );
     assert_eq!(press(&mut kit, "get-1"), "get-1 ok ()");
     assert_eq!(kit.forecast_gets(), [(1, "y".to_string())]);
@@ -197,4 +197,25 @@ fn a_plugin_built_with_other_types_is_told_to_rebuild() {
         }
         other => panic!("{other}"),
     }
+}
+
+#[test]
+fn the_kit_can_say_that_suppliers_did_not_answer() {
+    let mut kit = probe();
+    press(&mut kit, "ask");
+    kit.forecast_offers_unanswered(false, 2, &[]).unwrap();
+    assert_eq!(last(&kit), "offers 1 metered=false unanswered=2 ");
+}
+
+#[test]
+fn a_supplier_without_routes_read_is_not_asked_by_the_kit_either() {
+    let mut kit = plugin("forecast-probe").start().unwrap();
+    let e = kit
+        .ask_forecast(want(vec![FieldQuantity::WindMps]))
+        .unwrap_err();
+    assert!(
+        matches!(&e, CallError::Failed(t) if t.contains("routes-read")),
+        "{e}"
+    );
+    assert!(said(&kit).is_empty());
 }
