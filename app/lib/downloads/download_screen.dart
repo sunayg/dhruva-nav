@@ -22,7 +22,6 @@ import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
-import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart';
 import '../widgets/segments.dart';
 import 'download_widgets.dart';
@@ -454,7 +453,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
       final left = j.doneBytes >= j.totalBytes
           ? j.totalBytes
           : j.totalBytes - j.doneBytes;
-      final ok = await _ask(
+      final ok = await askYesNo(
+        context,
         'Wait for Wi-Fi?',
         '${formatBytes(left.toInt())} on mobile data.',
         ('waitForWifiButton', 'Wait'),
@@ -478,45 +478,8 @@ class _DownloadScreenState extends State<DownloadScreen> {
   /// Cancel or Discard of a job with data on disk: ask first. A job with
   /// nothing on disk goes at once.
   Future<void> _discard(DownloadJobDto j) async {
-    if (j.doneBytes > BigInt.zero) {
-      final ok = await _ask(
-        'Remove the download?',
-        '${formatBytes(j.doneBytes.toInt())} so far is deleted.',
-        ('keepButton', 'Keep'),
-        ('discardConfirmButton', 'Remove'),
-      );
-      if (!ok || !mounted) return;
-    }
+    if (!await confirmDiscard(context, j) || !mounted) return;
     await _run(() => widget.controller.cancel(j.id));
-  }
-
-  /// A question with a "no" and a "yes"; true only for yes.
-  Future<bool> _ask(
-    String title,
-    String body,
-    (String, String) no,
-    (String, String) yes,
-  ) async {
-    final answer = await showClearDialog<bool>(
-      context: context,
-      builder: (dialog) => AlertDialog(
-        scrollable: true,
-        title: Text(title),
-        content: Text(body),
-        actions: [
-          for (final (value, (key, label)) in [(false, no), (true, yes)])
-            TextButton(
-              key: Key(key),
-              style: TextButton.styleFrom(
-                minimumSize: DhruvaSizes.of(dialog).dialogButton,
-              ),
-              onPressed: () => Navigator.of(dialog).pop(value),
-              child: Text(label),
-            ),
-        ],
-      ),
-    );
-    return answer ?? false;
   }
 
   /// Asks first, then deletes the downloaded folder.

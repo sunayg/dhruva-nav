@@ -9,7 +9,7 @@ import 'package:dhruva/app.dart';
 import 'package:dhruva/downloads/downloads_controller.dart';
 import 'package:dhruva/downloads/get_charts_screen.dart';
 import 'package:dhruva/engine/engine_api.dart';
-import 'package:dhruva/map/chart_card.dart';
+import 'package:dhruva/map/first_charts_card.dart';
 import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/settings/chart_view.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
@@ -34,9 +34,19 @@ import 'helpers/menu_pages.dart';
 
 const _plugin = 'org.example.areas';
 
-final _card = find.byKey(const Key('noChartCard'));
-final _get = find.byKey(const Key('chartCardGet'));
-final _close = find.byKey(const Key('chartCardClose'));
+/// Either card: with no charts at all it is the first start's.
+Finder _either(String noChartHere, String firstStart, {bool offstage = true}) =>
+    find.byWidgetPredicate(
+      (w) => w.key == Key(noChartHere) || w.key == Key(firstStart),
+      description: '$noChartHere or $firstStart',
+      skipOffstage: offstage,
+    );
+
+final _card = _either('noChartCard', 'firstChartsCard');
+
+/// The card's way to Get charts.
+final _get = _either('chartCardGet', 'firstChartsAll');
+final _close = _either('chartCardClose', 'firstChartsClose');
 
 const _mobUp = MobStateDto(
   active: true,
@@ -107,6 +117,24 @@ void main() {
     await api.close();
   });
 
+  /// A first start with a position in an area of the list, so the card has
+  /// that area's charts to offer.
+  void noCharts() {
+    api
+      ..card = ChartCardKind.noCharts
+      ..fix = const PositionFixDto(
+        pos: LatLonDto(lat: 18.92, lon: 72.83),
+        timeMs: 1766000000000,
+        source: FixSourceDto.device,
+      )
+      ..sources = [
+        source('here', 'Here', SourceFormatDto.kap, [
+          pack('coast', 'West coast', size: 60, bbox: box(70, 15, 76, 22)),
+        ], planningOnly: false),
+        ...fixtureSources(),
+      ];
+  }
+
   Future<void> settle(WidgetTester tester) async {
     await tester.pump();
     for (var i = 0; i < 6; i++) {
@@ -149,15 +177,15 @@ void main() {
     return map;
   }
 
-  testWidgets('no_charts_yet_says_so_with_get_charts_and_close', (
+  testWidgets('no_charts_yet_offers_the_area_with_download_and_close', (
     tester,
   ) async {
-    api.card = ChartCardKind.noCharts;
+    noCharts();
     await pump(tester);
     expect(_card, findsOneWidget);
     expect(find.text('No charts yet'), findsOneWidget);
-    expect(find.text('You see only a rough world map.'), findsOneWidget);
-    expect(find.widgetWithText(FilledButton, 'Get charts'), findsOneWidget);
+    expect(find.text('West coast'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Download'), findsOneWidget);
     expect(_close, findsOneWidget);
     // At the top of the chart.
     final chart = tester.getRect(find.byType(FlutterMap));
@@ -173,7 +201,7 @@ void main() {
   });
 
   testWidgets('get_charts_opens_the_download_page', (tester) async {
-    api.card = ChartCardKind.noCharts;
+    noCharts();
     await pump(tester);
     await tester.tap(_get);
     await tester.pumpAndSettle();
@@ -210,14 +238,14 @@ void main() {
     // The engine answers nothing until the first scan is in.
     await pump(tester);
     expect(_card, findsNothing);
-    api.card = ChartCardKind.noCharts;
+    noCharts();
     api.emit(const EngineEventDto(kind: EngineEventKind.chartsChanged));
     await settle(tester);
     expect(_card, findsOneWidget);
   });
 
   testWidgets('it_goes_when_a_chart_loads', (tester) async {
-    api.card = ChartCardKind.noCharts;
+    noCharts();
     await pump(tester);
     expect(_card, findsOneWidget);
     api.card = null;
@@ -227,7 +255,7 @@ void main() {
   });
 
   testWidgets('closed_it_stays_away_until_the_next_start', (tester) async {
-    api.card = ChartCardKind.noCharts;
+    noCharts();
     final map = await pump(tester, app: const Key('first'));
     await tester.tap(_close);
     await settle(tester);
@@ -243,7 +271,7 @@ void main() {
   });
 
   testWidgets('closing_no_charts_yet_leaves_no_chart_here', (tester) async {
-    api.card = ChartCardKind.noCharts;
+    noCharts();
     await pump(tester);
     await tester.tap(_close);
     await settle(tester);
@@ -258,7 +286,7 @@ void main() {
 
   // On Get charts the card would only say what the page is there for.
   group('away while Get charts is open', () {
-    final anyCard = find.byKey(const Key('noChartCard'), skipOffstage: false);
+    final anyCard = _either('noChartCard', 'firstChartsCard', offstage: false);
     final back = find.byKey(const Key('backButton'));
     const phone = Size(412, 820);
     const wide = Size(1280, 800);
@@ -287,6 +315,7 @@ void main() {
               'from_the_card_${kind.name}_${size.width.toInt()}_$at',
               (tester) async {
                 platform();
+                if (kind == ChartCardKind.noCharts) noCharts();
                 api.card = kind;
                 await pump(tester, size: size, ui: ui);
                 await tester.tap(_get);
@@ -310,7 +339,7 @@ void main() {
 
         testWidgets('from_my_charts_$at', (tester) async {
           platform();
-          api.card = ChartCardKind.noCharts;
+          noCharts();
           await pump(tester, size: wide, ui: ui);
           await tapKey(tester, 'menuPlace_settings');
           await tapKey(tester, 'settingsRow_charts');
@@ -327,7 +356,7 @@ void main() {
         // The page moves between the sidebar and a full page.
         testWidgets('across_the_wide_narrow_cut_off_$at', (tester) async {
           platform();
-          api.card = ChartCardKind.noCharts;
+          noCharts();
           await pump(tester, size: wide, ui: ui);
           await tester.tap(_get);
           await tester.pumpAndSettle();
@@ -346,9 +375,11 @@ void main() {
     }
 
     testWidgets('opened_twice_it_waits_for_both', (tester) async {
-      api.card = ChartCardKind.noCharts;
+      noCharts();
       await pump(tester, size: wide);
-      final get = tester.widget<NoChartCard>(find.byType(NoChartCard)).onGet!;
+      final get = tester
+          .widget<FirstChartsCard>(find.byType(FirstChartsCard))
+          .onAllAreas;
       get();
       get();
       await tester.pumpAndSettle();
@@ -362,7 +393,7 @@ void main() {
     });
 
     testWidgets('the_app_taken_down_with_it_open', (tester) async {
-      api.card = ChartCardKind.noCharts;
+      noCharts();
       await pump(tester);
       await tester.tap(_get);
       await tester.pumpAndSettle();
@@ -373,7 +404,7 @@ void main() {
   });
 
   group('gives way', () {
-    setUp(() => api.card = ChartCardKind.noCharts);
+    setUp(noCharts);
 
     testWidgets('while_a_route_is_drawn', (tester) async {
       await pump(tester);
@@ -550,7 +581,7 @@ void main() {
 
     testWidgets('small_plugin_button_waits_for_the_card', (tester) async {
       await plugins(timeBar: true);
-      api.card = ChartCardKind.noCharts;
+      noCharts();
       await pump(
         tester,
         size: const Size(800, 360),
@@ -594,7 +625,7 @@ void main() {
                 };
                 addTearDown(() => FlutterError.onError = report);
               }
-              api.card = ChartCardKind.noCharts;
+              noCharts();
               final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
               await pump(
                 tester,
@@ -605,8 +636,12 @@ void main() {
               );
               expectClear(tester, ui);
               if (scale == 1) {
-                expect(_get.hitTestable(), findsOneWidget);
                 expect(_close.hitTestable(), findsOneWidget);
+                // The first start's card has more in it: in a low room it
+                // scrolls to its buttons.
+                await tester.ensureVisible(_get);
+                await tester.pumpAndSettle();
+                expect(_get.hitTestable(), findsOneWidget);
               }
               // The SIMULATOR banner too.
               api.setSimulator(
@@ -639,7 +674,7 @@ void main() {
 
   for (final ui in [UiSize.comfortable, UiSize.compact]) {
     testWidgets('night_has_no_white_${ui.name}', (tester) async {
-      api.card = ChartCardKind.noCharts;
+      noCharts();
       await pump(tester, ui: ui, mode: ColourModeDto.night);
       expect(
         DhruvaSizes.of(tester.element(_card)).isCompact,

@@ -308,6 +308,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sidebarShortBelow,
     required this.instrumentFloor,
     required this.followLineWidth,
+    required this.followColumnWidth,
     required this.panelWidth,
     required this.messageMaxWidth,
     required this.jobChipWidth,
@@ -451,6 +452,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sidebarShortBelow: 360,
     instrumentFloor: 80,
     followLineWidth: 360,
+    followColumnWidth: 358,
     panelWidth: 420,
     messageMaxWidth: 560,
     jobChipWidth: 340,
@@ -594,6 +596,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sidebarShortBelow: 300,
     instrumentFloor: 72,
     followLineWidth: 300,
+    followColumnWidth: 300,
     panelWidth: 360,
     messageMaxWidth: 480,
     jobChipWidth: 300,
@@ -893,6 +896,10 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The follow line's width, left of the numbers on a wide window.
   final double followLineWidth;
+
+  /// The column at the right of a phone on its side while a route is
+  /// followed: the time, the route and the figures.
+  final double followColumnWidth;
 
   /// Plugins: the width of a plugin panel beside the chart, the least
   /// height of the drafts strip and of a plugin notice.

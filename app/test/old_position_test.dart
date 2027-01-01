@@ -331,13 +331,20 @@ void main() {
             const EngineEventDto(kind: EngineEventKind.follow, follow: _follow),
           );
           await _settle(tester);
+          // A narrow window has the unit in the label, and only the side
+          // beside the number.
+          final side = wide ? 'nm R' : 'R';
           expect(find.text('1.50'), findsOneWidget);
           expect(find.text('090'), findsOneWidget);
-          expect(find.text('nm R'), findsOneWidget);
+          expect(find.text(side), findsOneWidget);
 
           api.emitPositionOld();
           await _settle(tester);
-          for (final label in ['DTW', 'BTW °T', 'XTE']) {
+          for (final label in [
+            wide ? 'DTW' : 'DTW nm',
+            'BTW °T',
+            wide ? 'XTE' : 'XTE nm',
+          ]) {
             expect(find.text(label), findsOneWidget, reason: label);
           }
           expect(find.text('1.50'), findsNothing);
@@ -345,12 +352,14 @@ void main() {
           expect(find.text('0.10'), findsNothing);
           expect(find.text('--.-'), findsNWidgets(3)); // SOG, DTW, XTE
           expect(find.text('---'), findsNWidgets(2)); // COG, BTW
-          expect(find.text('nm'), findsNWidgets(2)); // DTW, XTE: no side
+          // DTW, XTE: no side.
+          expect(find.text('nm'), findsNWidgets(wide ? 2 : 0));
+          expect(find.text(side), findsNothing);
 
           api.emitFix(_fix());
           await _settle(tester);
           expect(find.text('1.50'), findsOneWidget);
-          expect(find.text('nm R'), findsOneWidget);
+          expect(find.text(side), findsOneWidget);
         });
 
         run('position_panel', (tester) async {

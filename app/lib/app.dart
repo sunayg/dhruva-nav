@@ -379,12 +379,12 @@ class _DhruvaAppState extends State<DhruvaApp> with WidgetsBindingObserver {
       _mobStrip(beside: true, linesMax: 1.5 * DhruvaSizes.of(context).tapFloor),
   ];
 
-  /// A panel is open at the side of the chart, so the strips go over what is
-  /// left of it. Not under a page, nor may a dialog dim the MOB strip: it is
-  /// in its own column then.
+  /// A panel is open at the side of the chart, or the followed route's
+  /// figures are, so the strips go over what is left of it. Not under a
+  /// page, nor may a dialog dim the MOB strip: it is in its own column then.
   bool _stripsOverChart(BuildContext context) =>
-      _chartPanel.isOpen &&
-      panelTakesSide(context) &&
+      (_chartPanel.isOpen && panelTakesSide(context) ||
+          (_chartStrips.figuresAtSide?.call(context) ?? false)) &&
       _routes.pageOverChart.value == null &&
       !(_routes.coversChart && _mobStrips(context).isNotEmpty) &&
       !(_mob.active && _mob.showFullScreen) &&

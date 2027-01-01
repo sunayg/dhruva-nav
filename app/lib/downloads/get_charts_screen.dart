@@ -21,7 +21,6 @@ import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../layout/sidebar.dart';
 import '../layout/wide.dart';
-import '../mob/mob_scope.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
@@ -31,6 +30,7 @@ import 'downloads_controller.dart';
 import 'downloads_list.dart';
 import 'network_state.dart';
 import 'pack_map.dart';
+import 'place_search.dart';
 
 /// More small areas in view than this are listed nearest first.
 const _manyAreas = 12;
@@ -135,6 +135,7 @@ Future<void> openGetCharts(
   required NetworkState network,
   ValueListenable<ColourModeDto>? mode,
   LatLng? centre,
+  bool allAreas = false,
   void Function(PackBoxDto area, String? folder)? onShowOnChart,
   ChartLink? chart,
 }) => openPlace<void>(
@@ -147,6 +148,7 @@ Future<void> openGetCharts(
       network: network,
       mode: mode,
       centre: centre,
+      allAreas: allAreas,
       onShowOnChart: onShowOnChart,
       view: chart?.view,
       onOutlines: chart?.onOutlines,
@@ -196,6 +198,7 @@ class GetChartsScreen extends StatefulWidget {
     required this.network,
     this.mode,
     this.centre,
+    this.allAreas = false,
     this.onShowOnChart,
     this.view,
     this.onOutlines,
@@ -212,6 +215,9 @@ class GetChartsScreen extends StatefulWidget {
   /// The chart's centre, where the map opens when there is no usable
   /// [view]; the Atlantic when null.
   final LatLng? centre;
+
+  /// Open at "All areas".
+  final bool allAreas;
 
   /// Move the chart to a pack's area ("Show on chart" of a finished
   /// download). The chart screen closes the pages above it.
@@ -258,14 +264,9 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   /// same element, so its text, cursor and keyboard stay.
   final _searchKey = GlobalKey();
 
-  /// The text the places were last asked for.
-  String _asked = '';
+  late final _places = PlaceSearch(widget.api);
 
-  /// The places of [_answered]: kept until the answer for a newer text.
-  List<PlaceDto> _places = const [];
-  String? _answered;
-
-  /// The place shown, by its index in [_places].
+  /// The place shown, by its index in the places found.
   int _chosen = 0;
 
   /// The chart's view when the page opened.
@@ -275,7 +276,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   LatLngBounds? _mapView;
 
   /// "All areas" instead of the area in view.
-  bool _all = false;
+  late bool _all = widget.allAreas;
   bool _offline = false;
   bool _refreshing = false;
   String? _refreshNote;
@@ -439,31 +440,10 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     if (mounted) await _loadLocal();
   }
 
-  /// Ask the engine for the places of the search text. The newest text
-  /// wins; an engine error means no places.
   Future<void> _askPlaces() async {
-    final query = _search.text.trim();
-    if (query == _asked) return;
-    _asked = query;
-    if (query.isEmpty) {
-      _places = const [];
-      _answered = null;
-      _chosen = 0;
-      return;
+    if (await _places.ask(_search.text) && mounted) {
+      setState(() => _chosen = 0);
     }
-    var places = const <PlaceDto>[];
-    try {
-      places = await widget.api.searchPlaces(query);
-    } catch (e) {
-      // The packs by name still show.
-      debugPrint('Could not search the places: $e');
-    }
-    if (!mounted || query != _asked) return;
-    setState(() {
-      _places = places;
-      _answered = query;
-      _chosen = 0;
-    });
   }
 
   /// Another place is the one shown: the list goes back to its top, where
@@ -471,12 +451,12 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   void _choose(int i) {
     setState(() => _chosen = i);
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    if (_side) widget.onFit?.call(_fitBox(_places[i].area));
+    if (_side) widget.onFit?.call(_fitBox(_places.places[i].area));
   }
 
   _Found _find(String query) {
     final byName = searchRegions(_regions, query);
-    final place = _places.elementAtOrNull(_chosen);
+    final place = _places.places.elementAtOrNull(_chosen);
     final covering = place == null
         ? const <ChartRegion>[]
         : regionsFor(_regions, place.area);
@@ -689,26 +669,21 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
             ),
           ]);
         }
-        if (_places.length > 1) {
+        if (_places.places.length > 1) {
           listed.addAll([
             heading('Other places'),
-            for (var i = 0; i < _places.length; i++)
+            for (var i = 0; i < _places.places.length; i++)
               if (i != _chosen)
-                _PlaceRow(
+                PlaceRow(
                   key: Key('place_$i'),
-                  place: _places[i],
+                  place: _places.places[i],
                   onTap: () => _choose(i),
                 ),
           ]);
         }
-      } else if (byName.isEmpty && _answered == query) {
+      } else if (byName.isEmpty && _places.answered == query) {
         // Never before the answer for this text is in.
-        listed.add(
-          words(
-            const Key('nothingFound'),
-            'Nothing found. Try a town, a sea or a country.',
-          ),
-        );
+        listed.add(words(const Key('nothingFound'), nothingFoundLine));
       }
     } else if (_all) {
       rows = _regions;
@@ -825,35 +800,27 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
 
     final field = KeyedSubtree(
       key: _searchKey,
-      child: TextField(
+      child: PlaceField(
         key: const Key('searchPlace'),
         focusNode: _searchFocus,
         controller: _search,
+        hint: 'Search a place',
+        dense: lowRoom != null,
         onChanged: (_) {
           unawaited(_askPlaces());
           setState(() {});
         },
-        textInputAction: TextInputAction.search,
-        decoration: InputDecoration(
-          hintText: 'Search a place',
-          prefixIcon: const Icon(Icons.search),
-          // Every bit of height counts over a keyboard.
-          isDense: lowRoom != null,
-          contentPadding: lowRoom == null
-              ? null
-              : EdgeInsets.all(sizes.gapSmall),
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(sizes.noticeRadius),
-          ),
-          constraints: BoxConstraints(minHeight: sizes.button),
-        ),
       ),
     );
     if (lowRoom != null) {
-      return _lowBody(context, lowRoom, field, [
-        for (final r in rows) row(r, tight: true),
-        if (rows.isEmpty) ...listed,
-      ]);
+      return LowSearchBody(
+        room: lowRoom,
+        field: field,
+        results: [
+          for (final r in rows) row(r, tight: true),
+          if (rows.isEmpty) ...listed,
+        ],
+      );
     }
 
     final top = Column(
@@ -897,56 +864,6 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     );
   }
 
-  /// Back, the search field and MOB in one row, the [results] under it; or
-  /// beside the field where not one row of them fits below.
-  Widget _lowBody(
-    BuildContext context,
-    double room,
-    Widget field,
-    List<Widget> results,
-  ) {
-    final sizes = DhruvaSizes.of(context);
-    final text = MediaQuery.textScalerOf(context);
-    // A tight row and the dense field, at this text size.
-    final line = math.max(sizes.tapFloor, text.scale(16) * 1.5);
-    final header = [
-      sizes.mobButton,
-      sizes.button,
-      text.scale(16) * 1.5 + 2 * sizes.gapSmall,
-    ].reduce(math.max);
-    final beside = room - header < line;
-    final list = ListView(
-      key: const Key('lowResults'),
-      padding: EdgeInsets.zero,
-      children: results,
-    );
-    final top = Row(
-      crossAxisAlignment: beside
-          ? CrossAxisAlignment.stretch
-          : CrossAxisAlignment.center,
-      children: [
-        const Center(widthFactor: 1, heightFactor: 1, child: PageBackButton()),
-        Expanded(child: Center(heightFactor: 1, child: field)),
-        if (beside) Expanded(child: list) else SizedBox(width: sizes.gapSmall),
-        const Align(
-          alignment: Alignment.topCenter,
-          widthFactor: 1,
-          heightFactor: 1,
-          child: MobHeaderButton(),
-        ),
-        SizedBox(width: sizes.pageHeaderPad),
-      ],
-    );
-    if (beside) return top;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        top,
-        Expanded(child: list),
-      ],
-    );
-  }
-
   /// The list's date and "Refresh".
   Widget _foot(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
@@ -977,52 +894,6 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
             child: const Text('Refresh'),
           ),
         ],
-      ),
-    );
-  }
-}
-
-/// One other place a search found: a tap shows it.
-class _PlaceRow extends StatelessWidget {
-  const _PlaceRow({super.key, required this.place, required this.onTap});
-
-  final PlaceDto place;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    final theme = Theme.of(context);
-    return InkWell(
-      onTap: onTap,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: sizes.tile),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: sizes.pagePad,
-            vertical: sizes.rowPadV,
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(place.name, style: sizes.rowTitle(theme.textTheme)),
-                    if (place.within.isNotEmpty)
-                      Text(
-                        place.within,
-                        style: sizes.rowDetail(theme.textTheme),
-                      ),
-                  ],
-                ),
-              ),
-              SizedBox(width: sizes.gap),
-              Icon(Icons.chevron_right, size: sizes.icon),
-            ],
-          ),
-        ),
       ),
     );
   }
