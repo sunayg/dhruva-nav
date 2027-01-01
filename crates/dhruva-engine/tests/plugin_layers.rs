@@ -2974,3 +2974,57 @@ fn a_way_out_and_back_gives_the_leg_shown() {
         assert_eq!(near_close(&r, 50.0011, 5.0), Some(want), "{chart}");
     }
 }
+
+/// A route list on the panel, as Routing's: two lines 12 px apart at zoom 10
+/// (`low` at 10° N, `high` north of it) and the boat's places along `low`.
+fn two_routes(high: &[(f64, f64)], listed: bool) -> (Rig, FakeHost) {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    // Lines are on the chart whatever its time, as Routing's.
+    let always = |f: Feature| (f, 0, 4_102_444_800_000);
+    let mut all = vec![
+        always(track("low", &[(10.0, 20.0), (10.0, 20.2)])),
+        always(track("high", high)),
+    ];
+    let along: Vec<(f64, f64)> = (0..=20)
+        .map(|i| (10.0, 20.0 + f64::from(i) * 0.01))
+        .collect();
+    all.extend(places(&along, 1000));
+    r.set_timed_layer(&h, A, LINES, all).unwrap();
+    let mut tree = UiNode::new("root", UiKind::Column, vec![]);
+    if listed {
+        tree.children = vec![list_of(&["low", "high"], Some(LINES))];
+    }
+    tree.hints = owned(&[("time-at", LINES)]);
+    set_tree(&r, &h, tree);
+    (r, h)
+}
+
+/// 12 px north of `low`.
+const HIGH: f64 = 10.0162;
+
+#[test]
+fn a_tap_on_another_route_gives_no_time() {
+    let (r, _h) = two_routes(&[(HIGH, 20.0), (HIGH, 20.2)], true);
+    assert_eq!(near(&r, HIGH, 20.1), None);
+    // The tap goes on, and picks it.
+    assert_eq!(pick(&r, HIGH, 20.1), Some("high".into()));
+    assert_eq!(near(&r, 10.0, 20.1), Some(11_000));
+    // About 5 px from the one and 7 px from the other: too close to call.
+    assert!(near(&r, 10.007, 20.1).is_some());
+}
+
+#[test]
+fn where_routes_cross_or_run_together_the_tap_still_gives_the_time() {
+    // Crosses `low` at 20.1 E.
+    let (r, _h) = two_routes(&[(10.05, 20.05), (9.95, 20.15)], true);
+    assert_eq!(near(&r, 10.0, 20.1), Some(11_000));
+    let (r, _h) = two_routes(&[(10.0, 20.0), (10.0, 20.2)], true);
+    assert_eq!(near(&r, 10.0, 20.1), Some(11_000));
+}
+
+#[test]
+fn with_no_chart_list_a_nearer_line_takes_nothing() {
+    let (r, _h) = two_routes(&[(HIGH, 20.0), (HIGH, 20.2)], false);
+    assert!(near(&r, HIGH, 20.1).is_some());
+}

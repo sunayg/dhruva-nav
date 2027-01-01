@@ -101,6 +101,8 @@ pub const LABEL_CHARS: usize = 100;
 /// and Dusk, 35% at Night (as a draw-list alpha).
 pub const FILL_ALPHA_CAP: u8 = 128;
 pub const FILL_ALPHA_CAP_NIGHT: u8 = 89;
+/// A tap cannot tell apart what is this close to being as near, px.
+pub(super) const SAME_PX: f64 = 4.0;
 /// The size of a plugin symbol, in millimetres.
 const SYMBOL_MM: f64 = 6.0;
 /// The flag stands on its place (0,0), unlike the other symbols, which are
@@ -782,7 +784,8 @@ impl Layers {
     /// the straight way gives the nearer one's time, unless more than one
     /// point starts then. Of all at most 4 px farther than the nearest one
     /// within `radius_px`, the one whose time is closest to `at_ms`. Lines,
-    /// areas, texts and plain layers have none.
+    /// areas, texts and plain layers have none. With it, how far the nearest
+    /// of all is, px.
     pub(crate) fn time_near(
         &self,
         plugin: &str,
@@ -791,9 +794,7 @@ impl Layers {
         zoom: f64,
         radius_px: f64,
         at_ms: i64,
-    ) -> Option<i64> {
-        /// Points this much farther than the nearest are as good.
-        const SAME_PX: f64 = 4.0;
+    ) -> Option<(f64, i64)> {
         let stored = lock(&self.inner)
             .slots
             .get(&(plugin.to_string(), layer.to_string()))?
@@ -840,7 +841,7 @@ impl Layers {
                 let off = |h: &(f64, i64)| h.1.abs_diff(at_ms);
                 off(a).cmp(&off(b)).then(a.0.total_cmp(&b.0))
             })
-            .map(|h| h.1)
+            .map(|h| (nearest, h.1))
     }
 
     /// Make the index and the crossing counts on a worker, now, so a tile
