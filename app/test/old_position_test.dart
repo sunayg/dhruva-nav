@@ -54,6 +54,7 @@ final _readout = find.byKey(const Key('pointerReadout'));
 final _position = find.byKey(const Key('positionCell'));
 final _lastPos = find.text('LAST POS 14:32');
 final _noPosition = find.text('NO GPS POSITION — last one at 14:32');
+final _never = find.text('NO GPS POSITION');
 
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
@@ -360,6 +361,96 @@ void main() {
           await _settle(tester);
           expect(find.text('1.50'), findsOneWidget);
           expect(find.text(side), findsOneWidget);
+        });
+
+        // Issue 393: a route is followed again after a restart and the GPS
+        // sends nothing at all.
+        run('no_position_at_all_at_start', (tester) async {
+          api.missing = true;
+          await pump(tester);
+          expect(_never, findsOneWidget);
+          expect(_strip, findsOneWidget);
+          expect(_lastPos, findsNothing);
+          expect(_boat, findsNothing);
+          expect(_oldBoat, findsNothing);
+
+          api.emitFix(_fix());
+          await _settle(tester);
+          expectLive(tester);
+          expect(_never, findsNothing);
+        });
+
+        run('no_position_at_all_comes_and_goes', (tester) async {
+          await pump(tester);
+          expect(_never, findsNothing);
+          api.emitPositionMissing();
+          await _settle(tester);
+          expect(_never, findsOneWidget);
+
+          // Over a full page too, once.
+          unawaited(
+            openPlace<void>(
+              tester.element(find.byType(Scaffold).first),
+              (c) => DhruvaPage(
+                api: api,
+                title: 'A page',
+                child: const SizedBox(key: Key('body_A page')),
+              ),
+            ),
+          );
+          await _settle(tester);
+          expect(_never.hitTestable(), findsOneWidget);
+          await tester.tap(find.byKey(const Key('backButton')).last);
+          await _settle(tester);
+          expect(_never, findsOneWidget);
+
+          // Following ends: gone at once.
+          api.missing = false;
+          api.emit(const EngineEventDto(kind: EngineEventKind.follow));
+          await _settle(tester);
+          expect(_never, findsNothing);
+          expect(_strip, findsNothing);
+        });
+
+        run('no_position_at_all_and_gps_off', (tester) async {
+          await pump(tester);
+          api.emitPositionMissing();
+          gpsOff.value = GpsOff.locationOff;
+          await _settle(tester);
+          expect(_never, findsNothing);
+          expect(_strip, findsOneWidget);
+          expect(
+            find.text(linux ? 'No GPS found' : 'GPS is off'),
+            findsOneWidget,
+          );
+          gpsOff.value = null;
+          await _settle(tester);
+          expect(_never, findsOneWidget);
+        });
+
+        // Back in the app a fix is usually a moment away, so the strip waits
+        // a little, as the "last one at" one does. Never on Linux.
+        run('no_position_at_all_back_in_the_app', (tester) async {
+          await pump(tester);
+          for (final s in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(s);
+          }
+          api.emitPositionMissing();
+          await tester.pump();
+          for (final s in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(s);
+          }
+          await tester.pump();
+          expect(_never, linux ? findsOneWidget : findsNothing);
+          await tester.pump(const Duration(seconds: 5));
+          await tester.pump();
+          expect(_never, findsOneWidget);
         });
 
         run('position_panel', (tester) async {

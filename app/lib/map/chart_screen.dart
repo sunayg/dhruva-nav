@@ -414,6 +414,17 @@ class _ChartScreenState extends State<ChartScreen> {
   /// also knows of a device GPS that is off.
   bool _positionOld = false;
 
+  /// The engine's word that there is no position at all though a route is
+  /// followed or a MOB is on.
+  bool _positionMissing = false;
+
+  void _readMissing() {
+    final missing = widget.api.positionMissing();
+    if (missing != _positionMissing && mounted) {
+      setState(() => _positionMissing = missing);
+    }
+  }
+
   /// [_fix] is the last known place, not where the boat is now.
   bool get _old =>
       _fix != null &&
@@ -446,10 +457,14 @@ class _ChartScreenState extends State<ChartScreen> {
   /// The "last one at" strip shows. Never held while a MOB is active.
   bool get _lastAtShown => _old && (widget.mob.active || !_waiting);
 
+  /// The "NO GPS POSITION" strip shows, held as the one above.
+  bool get _missingShown =>
+      _positionMissing && (widget.mob.active || !_waiting);
+
   void _leftApp() {
     if (!_away) {
       _away = true;
-      _mayWait = _waiting || !_old;
+      _mayWait = _waiting || !(_old || _positionMissing);
     }
     widget.api.setForeground(false);
   }
@@ -490,6 +505,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void _onGpsChanged() {
     if (!mounted) return;
     _syncFirstStart();
+    _readMissing();
     setState(() {});
     _readRecordingState();
   }
@@ -687,6 +703,8 @@ class _ChartScreenState extends State<ChartScreen> {
   /// Placing started, moved to another mark or ended; or the MOB changed
   /// under the Undo.
   void _onMobChanged() {
+    // A MOB started or ended: a position may be needed, or not.
+    _readMissing();
     // A route being drawn is laid out for the MOB (see [_editAtSide]).
     if (widget.mob.active != _mobSeen) {
       _mobSeen = widget.mob.active;
@@ -1153,6 +1171,7 @@ class _ChartScreenState extends State<ChartScreen> {
     // The chart opens on it: nothing to go to later.
     if (_fix != null) _first.hadFix = _first.boatSeen = true;
     _positionOld = widget.api.positionIsOld();
+    _positionMissing = widget.api.positionMissing();
     _shown = _motionOrNull(widget.api.lastMotion());
     _follow = widget.api.followStatus();
     _readMagnetic();
@@ -2652,6 +2671,14 @@ class _ChartScreenState extends State<ChartScreen> {
       case EngineEventKind.dataChanged:
       case EngineEventKind.dataStore:
         _menuTick.value++;
+      default:
+        break;
+    }
+    switch (e.kind) {
+      case EngineEventKind.fix:
+      case EngineEventKind.positionOld:
+      case EngineEventKind.follow:
+        _readMissing();
       default:
         break;
     }
@@ -5463,6 +5490,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// meant to leave. If the engine cannot be read, keep the line rather
   /// than hide a route.
   void _showFollowed() {
+    _readMissing();
     final String? id;
     try {
       id = widget.api.activeRouteId();
@@ -6691,6 +6719,9 @@ class _ChartScreenState extends State<ChartScreen> {
       )
     else if (_lastAtShown)
       GpsOffBanner.lastAt(formatFixTime(_fix!.timeMs))
+    // On a route or a MOB with no position at all.
+    else if (_missingShown)
+      const GpsOffBanner.missing()
     // Only before there ever was a position: never instead of the above.
     else if (_first.looking)
       const LookingForGpsStrip(),
@@ -6738,7 +6769,8 @@ class _ChartScreenState extends State<ChartScreen> {
   ];
 
   /// The chart-only strips' state the app was last told of.
-  (String?, double?, DataStoreErrorDto?, int?, bool, bool, bool)? _toldStrips;
+  (String?, double?, DataStoreErrorDto?, int?, bool, bool, bool, bool)?
+  _toldStrips;
 
   /// Tells the app when a strip only the chart knows of came or went, so
   /// the copy above a page follows.
@@ -6756,6 +6788,7 @@ class _ChartScreenState extends State<ChartScreen> {
           _viewArea == null,
       _gpsAsks,
       _first.looking,
+      _missingShown,
     );
     if (_toldStrips == now) return;
     _toldStrips = now;
@@ -8417,6 +8450,13 @@ class GpsOffBanner extends StatelessWidget {
       onNotNow = null,
       _lastAt = time;
 
+  /// No position has come at all, though one is needed.
+  const GpsOffBanner.missing({super.key})
+    : why = null,
+      onPressed = null,
+      onNotNow = null,
+      _lastAt = null;
+
   final GpsOff? why;
   final VoidCallback? onPressed;
 
@@ -8463,7 +8503,10 @@ class GpsOffBanner extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  words?.title ?? 'NO GPS POSITION — last one at $_lastAt',
+                  words?.title ??
+                      (_lastAt == null
+                          ? 'NO GPS POSITION'
+                          : 'NO GPS POSITION — last one at $_lastAt'),
                   style: style?.copyWith(fontWeight: FontWeight.w800),
                 ),
                 if (onNotNow != null)

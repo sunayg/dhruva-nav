@@ -388,6 +388,10 @@ abstract class EngineApi {
   /// Whether [lastFix] is too old to be where the boat is now.
   bool positionIsOld();
 
+  /// There is no [lastFix] at all though a route is followed or a MOB is on,
+  /// for as long as makes a position old.
+  bool positionMissing();
+
   /// Which colours to show now. The engine keeps no state for this: keep the
   /// `hand` choice and `savePlace` of the answer, and ask again after
   /// `checkInMs`.
@@ -1375,6 +1379,9 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   bool positionIsOld() => _engine.positionIsOld();
+
+  @override
+  bool positionMissing() => _engine.positionMissing();
 
   @override
   ColoursNowDto coloursNow(ColoursAskDto ask) => _engine.coloursNow(ask: ask);
