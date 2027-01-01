@@ -266,7 +266,12 @@ impl Runtime {
             .instance_pre()
             .instantiate(&mut store)
             .map_err(|e| finish(&store, e))?;
-        let guest = bindings::Plugin::new(&mut store, &instance).map_err(|e| finish(&store, e))?;
+        // This only looks the exports up and checks their types: no code of
+        // the plugin runs. An error means it was built when a type of the
+        // API was another (possible under one version before the freeze), so
+        // it is not a crash.
+        let guest = bindings::Plugin::new(&mut store, &instance)
+            .map_err(|_| LoadError::Plain(REBUILD_TEXT.to_string()))?;
         let time = instance
             .get_export_index(&mut store, None, &time_guest_name())
             .and_then(|i| instance.get_export_index(&mut store, Some(&i), "on-time-event"))

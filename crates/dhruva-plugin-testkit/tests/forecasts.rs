@@ -183,3 +183,18 @@ fn a_plugin_without_the_export_cannot_ask_and_is_told_so() {
         "{e}"
     );
 }
+
+/// Before the freeze a type of the API may grow (as `event-kind` did for
+/// `forecast-asked`): a plugin built before is told to be rebuilt, and that
+/// is not a crash.
+#[test]
+fn a_plugin_built_with_other_types_is_told_to_rebuild() {
+    let e = plugin("old-shape").start().err().expect("refused");
+    match e {
+        dhruva_plugin_testkit::KitError::LoadFailed { text, fault } => {
+            assert_eq!(text, "Rebuild this plugin for this Dhruva");
+            assert_eq!(fault, None);
+        }
+        other => panic!("{other}"),
+    }
+}

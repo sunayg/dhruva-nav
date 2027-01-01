@@ -73,6 +73,7 @@ For the host's tests. Each does one thing, and nothing else.
 | `fs-open` | opens the file named by `path` with `std::fs`: the host has no folder, so it always fails | `run-command("go")` |
 | `storage-ops` | drives `storage` and `files`: write, read, set-size, size, list, remove, rename, fill, fill-files, read-all, pick, pick-read, pick-drop, picks | `run-command("go")`; jobs `script` (the fixed scripts, job `read-big` for the perf test) |
 | `host-block` | makes one host call (a log line) in `go` and in the job `work`; the tests block that call | `run-command("go")`, job `work` |
+| `old-shape` | exports `guest` with other types under the same API version; the host says to rebuild it | load |
 | `old-interface` | built for a made-up `dhruva:plugin@0.0.9`; the host refuses it at load with "Rebuild this plugin for this Dhruva" | load |
 | `drafts-later-stub` | proposes a stage 6 draft (`drafts-later`, still reserved and `@unstable`); only has to build, the host refuses it at load | load |
 

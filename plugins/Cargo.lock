@@ -203,6 +203,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "old-shape"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen",
+]
+
+[[package]]
 name = "place-button"
 version = "0.1.0"
 dependencies = [
