@@ -7,6 +7,7 @@ use crate::chart::ChartSet;
 use crate::checks;
 use crate::clock::FakeClock;
 use crate::folder::{KitFolder, PickedFiles};
+use crate::forecasts::ForecastRules;
 use crate::jobs::{Doing, JobRules};
 use crate::replies::RecordedReplies;
 use crate::services::Services;
@@ -14,10 +15,11 @@ use crate::world::World;
 use dhruva_plugin_host::testkit::Unstable;
 use dhruva_plugin_host::{HostConfig, run};
 use dhruva_plugin_protocol::{
-    Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData, FromHost,
-    HostError, LatLon, Limits, MAX_LABEL_CHARS, Notice, Offers, PLACE_PANEL, PanelPress,
-    Permission, PickedPlace, PluginId, Reply, Request, ToHost, UiAction, UiNode, Value,
-    check_position, read_frame, write_frame,
+    Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData, ForecastEvent,
+    ForecastOffer, ForecastOffered, ForecastWant, FromHost, HostError, LatLon, Limits,
+    MAX_LABEL_CHARS, Notice, Offers, PLACE_PANEL, PanelPress, Permission, PickedPlace, PluginId,
+    Reply, Request, ToHost, UiAction, UiNode, Value, check_forecast_want, check_position,
+    read_frame, write_frame,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -148,6 +150,8 @@ struct Shared {
     picked: Mutex<PickedFiles>,
     /// `jobs.start`: what the plugin is doing, and the job it started.
     jobs: Mutex<JobRules>,
+    /// `forecasts`: asks, answers and the press rule.
+    forecasts: Mutex<ForecastRules>,
     /// The jobs a panel press started, run after their `on-ui` call.
     started: Mutex<Vec<StartedJob>>,
     /// Presses waiting for `jobs.wait`.
@@ -433,6 +437,22 @@ impl Shared {
                 done(Ok(()))
             }
             Request::StartJob { name, args } => lock(&self.jobs).start(&name, &args),
+            Request::ForecastAsk(want) => reply(
+                self.allowed(Permission::FieldsRead)
+                    .and_then(|()| lock(&self.forecasts).ask(want, self.clock.utc_ms())),
+            ),
+            Request::ForecastAnswer { ask, offers } => {
+                let commands = lock(&self.jobs).commands.clone();
+                reply(lock(&self.forecasts).answer(ask, offers, &commands))
+            }
+            Request::ForecastGet { ask, offer } => {
+                let pressed = lock(&self.jobs).doing == Doing::Ui;
+                reply(
+                    self.allowed(Permission::FieldsRead)
+                        .and_then(|()| lock(&self.forecasts).get(ask, offer, pressed)),
+                )
+            }
+            Request::ForecastCancel { ask } => reply(lock(&self.forecasts).cancel(ask)),
             Request::NextPress { .. } => {
                 let press = lock(&self.during_job).pop_front();
                 lock(&self.jobs).doing = match press {
@@ -744,6 +764,7 @@ impl KitBuilder {
             folder,
             picked: Mutex::new(self.picked),
             jobs: Mutex::new(JobRules::default()),
+            forecasts: Mutex::new(ForecastRules::default()),
             started: Mutex::new(Vec::new()),
             during_job: Mutex::new(VecDeque::new()),
             cancel_after: Mutex::new(None),
@@ -1028,6 +1049,61 @@ impl Kit {
     /// whose text names `time-guest`; nothing panics.
     pub fn time_event(&mut self, e: dhruva_plugin_protocol::TimeEvent) -> Result<(), CallError> {
         self.call(Call::TimeEvent(e)).map(|_| ())
+    }
+
+    // ---------------------------------------------------- forecasts
+
+    /// Delivers a forecast event to the guest's `forecast-guest` export, as
+    /// the engine does. Offers sent for the plugin's live ask can then be
+    /// got from a press ([`Kit::ui`]); `done`, `stopped` and `failed` end
+    /// the job of that `get`.
+    pub fn forecast_event(&mut self, e: ForecastEvent) -> Result<(), CallError> {
+        lock(&self.shared.forecasts).told(&e);
+        self.call(Call::ForecastEvent(e)).map(|_| ())
+    }
+
+    /// The offers for the plugin's live ask, as the engine sends them.
+    pub fn forecast_offers(
+        &mut self,
+        metered: bool,
+        offers: &[ForecastOffered],
+    ) -> Result<(), CallError> {
+        let ask = lock(&self.shared.forecasts)
+            .live()
+            .ok_or_else(|| CallError::Failed("the plugin has not asked".into()))?;
+        self.forecast_event(ForecastEvent::Offers {
+            ask,
+            metered,
+            offers: offers.to_vec(),
+        })
+    }
+
+    /// Asks the plugin, as a supplier, for a forecast, and gives what it
+    /// answered while it handled that (`None`: nothing). The kit does not
+    /// check that it wants `forecast-asked`.
+    pub fn ask_forecast(
+        &mut self,
+        want: ForecastWant,
+    ) -> Result<Option<Vec<ForecastOffer>>, CallError> {
+        check_forecast_want(&want).map_err(CallError::Failed)?;
+        let ask = lock(&self.shared.forecasts).put_to_it();
+        self.call(Call::ForecastEvent(ForecastEvent::Asked { ask, want }))?;
+        Ok(lock(&self.shared.forecasts).answers.get(&ask).cloned())
+    }
+
+    /// The forecasts the plugin asked for: each ask's number and want.
+    pub fn forecast_asks(&self) -> Vec<(u64, ForecastWant)> {
+        lock(&self.shared.forecasts).asks.clone()
+    }
+
+    /// The offers the plugin got with `forecasts.get`: ask and offer id.
+    pub fn forecast_gets(&self) -> Vec<(u64, String)> {
+        lock(&self.shared.forecasts).gets.clone()
+    }
+
+    /// The asks the plugin cancelled.
+    pub fn forecast_cancels(&self) -> Vec<u64> {
+        lock(&self.shared.forecasts).cancels.clone()
     }
 
     /// The person moved the time bar to `utc_ms`.
