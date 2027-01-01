@@ -2123,6 +2123,128 @@ fn a_flag_by_a_tile_edge_is_drawn_in_both_tiles_and_named_once() {
     }
 }
 
+fn mark(symbol: PluginSymbol, (lat, lon): (f64, f64), rotation_deg: f32) -> Feature {
+    Feature {
+        geometry: Geometry::Point {
+            at: pt(lat, lon),
+            symbol: Symbol::Plugin(symbol),
+            rotation_deg,
+            label: None,
+        },
+        ..dot(lat, lon)
+    }
+}
+
+/// The boat of a timed layer, a few px inside a tile with its stern over the
+/// edge: each tile cuts what it draws at its edge, so both must draw it.
+#[test]
+fn a_moving_boat_by_a_tile_edge_is_drawn_in_both_tiles() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let z = 5;
+    let (tx, ty) = (17u32, 11u32);
+    let (left, top) = (f64::from(tx) * 256.0, f64::from(ty) * 256.0);
+    let now = r.now_ms();
+    // Heading east, then north: first over the left edge, then the bottom.
+    let places = [
+        (at_px(left + 3.0, top + 100.0, z), 90.0, (tx - 1, ty)),
+        (at_px(left + 100.0, top + 253.0, z), 0.0, (tx, ty + 1)),
+    ];
+    let boats = places.iter().zip(0..).map(|(&(at, turn, _), i)| {
+        let from = now + i * HOUR_MS;
+        let boat = mark(PluginSymbol::Boat, at, turn);
+        (boat, from, from + HOUR_MS - 1)
+    });
+    r.set_timed_layer(&h, A, RING, boats.collect()).unwrap();
+    for (i, (_, _, (ox, oy))) in (0..).zip(places) {
+        r.engine.set_chart_time(Some(now + i * HOUR_MS));
+        for (x, y) in [(tx, ty), (ox, oy)] {
+            let l = r.tile(A, RING, z, x, y);
+            assert!(l.is_some_and(|l| !lines(&l).is_empty()), "{i}: {x} {y}");
+        }
+    }
+}
+
+#[test]
+fn every_plugin_symbol_by_a_tile_edge_is_drawn_in_both_tiles() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let z = 5;
+    let (tx, ty) = (17u32, 11u32);
+    let (left, top) = (f64::from(tx) * 256.0, f64::from(ty) * 256.0);
+    for symbol in [
+        PluginSymbol::Dot,
+        PluginSymbol::Cross,
+        PluginSymbol::Arrow,
+        PluginSymbol::Barb,
+        PluginSymbol::Boat,
+    ] {
+        let at = at_px(left + 2.0, top + 100.0, z);
+        // The barb's feathers are on its east side: turned about for them.
+        r.set_layer(&h, A, RING, vec![mark(symbol, at, 270.0)])
+            .unwrap();
+        r.advance_ms(1100);
+        for x in [tx - 1, tx] {
+            assert!(r.tile(A, RING, z, x, ty).is_some(), "{symbol:?} {x}");
+        }
+        // Well inside a tile, it is drawn there only.
+        let at = at_px(left + 100.0, top + 100.0, z);
+        r.set_layer(&h, A, RING, vec![mark(symbol, at, 270.0)])
+            .unwrap();
+        r.advance_ms(1100);
+        assert!(r.tile(A, RING, z, tx, ty).is_some(), "{symbol:?}");
+        assert!(r.tile(A, RING, z, tx - 1, ty).is_none(), "{symbol:?}");
+    }
+}
+
+/// Over a route in its own colour the boat still stands out: a light hull,
+/// as the flag's outline, with an edge in its own colour.
+#[test]
+fn the_boat_is_a_light_hull_with_a_coloured_edge() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let (x, y, ..) = tile_at(20.0, 20.0, 5);
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![mark(PluginSymbol::Boat, (20.0, 20.0), 0.0)],
+    )
+    .unwrap();
+    let l = r.tile(A, RING, 5, x, y).expect("its tile");
+    // The outline under the edge, then the hull filled with it.
+    let [
+        DrawItem::Line {
+            colour: under,
+            width_px: wide,
+            points: around,
+            ..
+        },
+        DrawItem::Triangles {
+            colour: fill,
+            alpha: 255,
+            vertices,
+        },
+        DrawItem::Line {
+            colour: edge,
+            width_px: thin,
+            points: hull,
+            ..
+        },
+    ] = l.items.as_slice()
+    else {
+        panic!("{:?}", l.items)
+    };
+    assert_eq!((*under, *fill), (OUTLINE, OUTLINE));
+    assert_ne!(*edge, OUTLINE);
+    assert!(wide > thin, "{wide} {thin}");
+    assert_eq!(around, hull);
+    // The five corners, closed, and all of the inside filled.
+    assert_eq!(hull.len(), 6);
+    assert_eq!(vertices.len(), 9);
+    assert!(vertices.iter().all(|v| hull.contains(v)));
+}
+
 // ------------------------------------------------------- places to drag
 
 fn position(id: &str, at: Option<(f64, f64)>, hint: Option<&str>) -> UiNode {
@@ -2850,5 +2972,102 @@ fn a_way_out_and_back_gives_the_leg_shown() {
     for (chart, want) in [(0, 1000), (40 * HOUR_MS, back + 1000)] {
         r.engine.set_chart_time(Some(chart));
         assert_eq!(near_close(&r, 50.0011, 5.0), Some(want), "{chart}");
+    }
+}
+
+/// A route list on the panel, as Routing's: two lines 12 px apart at zoom 10
+/// (`low` at 10° N, `high` north of it) and the boat's places along `low`.
+fn two_routes(high: &[(f64, f64)], listed: bool) -> (Rig, FakeHost) {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    // Lines are on the chart whatever its time, as Routing's.
+    let always = |f: Feature| (f, 0, 4_102_444_800_000);
+    let mut all = vec![
+        always(track("low", &[(10.0, 20.0), (10.0, 20.2)])),
+        always(track("high", high)),
+    ];
+    let along: Vec<(f64, f64)> = (0..=20)
+        .map(|i| (10.0, 20.0 + f64::from(i) * 0.01))
+        .collect();
+    all.extend(places(&along, 1000));
+    r.set_timed_layer(&h, A, LINES, all).unwrap();
+    let mut tree = UiNode::new("root", UiKind::Column, vec![]);
+    if listed {
+        tree.children = vec![list_of(&["low", "high"], Some(LINES))];
+    }
+    tree.hints = owned(&[("time-at", LINES)]);
+    set_tree(&r, &h, tree);
+    (r, h)
+}
+
+/// 12 px north of `low`.
+const HIGH: f64 = 10.0162;
+
+#[test]
+fn a_tap_on_another_route_gives_no_time() {
+    let (r, _h) = two_routes(&[(HIGH, 20.0), (HIGH, 20.2)], true);
+    assert_eq!(near(&r, HIGH, 20.1), None);
+    // The tap goes on, and picks it.
+    assert_eq!(pick(&r, HIGH, 20.1), Some("high".into()));
+    assert_eq!(near(&r, 10.0, 20.1), Some(11_000));
+    // About 5 px from the one and 7 px from the other: too close to call.
+    assert!(near(&r, 10.007, 20.1).is_some());
+}
+
+#[test]
+fn where_routes_cross_or_run_together_the_tap_still_gives_the_time() {
+    // Crosses `low` at 20.1 E.
+    let (r, _h) = two_routes(&[(10.05, 20.05), (9.95, 20.15)], true);
+    assert_eq!(near(&r, 10.0, 20.1), Some(11_000));
+    let (r, _h) = two_routes(&[(10.0, 20.0), (10.0, 20.2)], true);
+    assert_eq!(near(&r, 10.0, 20.1), Some(11_000));
+}
+
+#[test]
+fn with_no_chart_list_a_nearer_line_takes_nothing() {
+    let (r, _h) = two_routes(&[(HIGH, 20.0), (HIGH, 20.2)], false);
+    assert!(near(&r, HIGH, 20.1).is_some());
+}
+
+/// A tack: `low` runs east, turns 90° at (10° N, 20.1° E) and runs north,
+/// with a timed place at each end only, so the way between them cuts the
+/// corner. `high` is the same shape 12 px south and east. Gives, for `zoom`,
+/// the rig and the place so many px east and north of the corner.
+fn tack(zoom: f64) -> (Rig, FakeHost, impl Fn(f64, f64) -> (f64, f64)) {
+    let px = 360.0 / (256.0 * zoom.exp2());
+    let at = move |east: f64, north: f64| (10.0 + north * px * 0.985, 20.1 + east * px);
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    let always = |f: Feature| (f, 0, 4_102_444_800_000);
+    let (from, corner, to) = (at(-20.0, 0.0), at(0.0, 0.0), at(0.0, 20.0));
+    let mut all = vec![
+        always(track("low", &[from, corner, to])),
+        always(track(
+            "high",
+            &[at(-20.0, -12.0), at(12.0, -12.0), at(12.0, 20.0)],
+        )),
+    ];
+    all.extend(places(&[from, to], 1000));
+    r.set_timed_layer(&h, A, LINES, all).unwrap();
+    let mut tree = UiNode::new("root", UiKind::Column, vec![]);
+    tree.children = vec![list_of(&["low", "high"], Some(LINES))];
+    tree.hints = owned(&[("time-at", LINES)]);
+    set_tree(&r, &h, tree);
+    (r, h, at)
+}
+
+#[test]
+fn a_tap_on_a_tack_gives_the_time() {
+    for zoom in [15.0, 16.0] {
+        let (r, _h, at) = tack(zoom);
+        let near = |(lat, lon): (f64, f64)| {
+            let tap = GeoLatLon { lat, lon };
+            r.engine.plugin_time_near(A, "main", tap, zoom, RADIUS)
+        };
+        // The corner is 14 px from the way that cuts it.
+        assert!(near(at(0.0, 0.0)).is_some(), "corner at {zoom}");
+        assert!(near(at(-10.0, 0.0)).is_some(), "leg at {zoom}");
+        // The other route's line is still its own.
+        assert_eq!(near(at(-10.0, -12.0)), None, "other at {zoom}");
     }
 }
