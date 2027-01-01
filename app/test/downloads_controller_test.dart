@@ -219,5 +219,7 @@ void main() {
       (-124.0, 33.0, -117.0, 41.0),
     );
     expect(chartsBox(charts, '/c/Elsewhere'), isNull);
+    // A chart file added on its own is its own folder.
+    expect(chartsBox(charts, charts.first.path), isNotNull);
   });
 }

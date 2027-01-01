@@ -446,3 +446,38 @@ fn a_problem_found_drawing_outlives_a_rescan() {
     assert!(errs.is_empty(), "{errs:?}");
     assert!(listed(&e).is_empty(), "{:?}", e.chart_errors());
 }
+
+#[test]
+fn a_chart_file_in_the_list_opens_stays_and_can_be_removed() {
+    // A path to one file, typed under "Add files".
+    let dir = TempDir::new().unwrap();
+    let a = dir.path().join("a.kap");
+    solid_kap(&a, AREA, 50_000);
+    solid_kap(&dir.path().join("b.kap"), AREA, 12_000);
+    let clock = clock();
+    let charts = |e: &Engine| -> Vec<PathBuf> {
+        e.charts()
+            .into_iter()
+            .filter(|c| c.kind != ChartKind::Basemap)
+            .map(|c| c.path)
+            .collect()
+    };
+    let e = Engine::open(config(&dir.path().join("data"), &clock)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    let errs = e.set_chart_dirs(vec![a.clone()]);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(charts(&e), std::slice::from_ref(&a));
+    assert_eq!(e.chart_dirs(), std::slice::from_ref(&a));
+    drop(e);
+
+    let e = Engine::open(config(&dir.path().join("data"), &clock)).unwrap();
+    assert!(e.wait_for_first_chart_scan(Duration::from_secs(10)));
+    assert!(e.chart_errors().is_empty(), "{:?}", e.chart_errors());
+    assert_eq!(charts(&e), std::slice::from_ref(&a));
+    assert_eq!(e.chart_dirs(), [a]);
+
+    let errs = e.set_chart_dirs(vec![]);
+    assert!(errs.is_empty(), "{errs:?}");
+    assert!(charts(&e).is_empty());
+    assert!(e.chart_dirs().is_empty());
+}
