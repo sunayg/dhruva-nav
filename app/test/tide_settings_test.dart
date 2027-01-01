@@ -113,6 +113,18 @@ void expectTargetsAtLeast(WidgetTester tester, double min, String where) {
   }
 }
 
+/// A file picker that stays open until [hold] completes.
+class _HeldPicker extends FakeSettingsPlatform {
+  Completer<void>? hold;
+
+  @override
+  Future<List<String>?> pickFiles() async {
+    final picked = await super.pickFiles();
+    await hold?.future;
+    return picked;
+  }
+}
+
 void main() {
   late FakeEngineApi api;
   late FakeSettingsPlatform platform;
@@ -155,12 +167,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
   }
 
-  /// Press "Add files", then the choice ("tideChooseFiles" or
-  /// "tideTypePath").
-  Future<void> addVia(WidgetTester tester, String how) async {
+  /// Press "Add files": the picker opens, or the path box where there is no
+  /// picker.
+  Future<void> addFiles(WidgetTester tester) async {
     await tapKey(tester, 'tideAddFiles');
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(Key(how)));
     await tester.pumpAndSettle();
   }
 
@@ -272,7 +282,7 @@ void main() {
     testWidgets('picker_paths_go_to_add_tide_files', (tester) async {
       platform.pickedFiles = ['/x/HARMONICS_NO_US', '/x/HARMONICS_NO_US.IDX'];
       await pumpScreen(tester);
-      await addVia(tester, 'tideChooseFiles');
+      await addFiles(tester);
       expect(platform.calls, ['pickFiles']);
       expect(api.addedTideFiles, [
         ['/x/HARMONICS_NO_US', '/x/HARMONICS_NO_US.IDX'],
@@ -282,7 +292,7 @@ void main() {
     testWidgets('cancelled_picker_adds_nothing', (tester) async {
       platform.pickedFiles = null;
       await pumpScreen(tester);
-      await addVia(tester, 'tideChooseFiles');
+      await addFiles(tester);
       expect(api.addedTideFiles, isEmpty);
     });
 
@@ -290,7 +300,7 @@ void main() {
       platform.pickerMissing = true;
       await pumpScreen(tester);
       expect(find.byKey(const Key('tidePathField')), findsNothing);
-      await addVia(tester, 'tideChooseFiles');
+      await addFiles(tester);
       expect(find.byKey(const Key('tidePathField')), findsOneWidget);
       expect(find.widgetWithText(TextButton, 'Add'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, 'Add files'), findsOneWidget);
@@ -301,43 +311,54 @@ void main() {
         ' /home/me/tides/x.tcd ',
       );
       await tapKey(tester, 'tidePathAdd');
+      await tester.pumpAndSettle();
       expect(api.addedTideFiles, [
         ['/home/me/tides/x.tcd'],
-      ]);
-    });
-
-    testWidgets('type_path_inside_add_step', (tester) async {
-      await pumpScreen(tester);
-      expect(find.byKey(const Key('tideTypePath')), findsNothing);
-      expect(find.text('Type a path instead'), findsNothing);
-      await tapKey(tester, 'tideAddFiles');
-      expect(find.byKey(const Key('tideChooseFiles')), findsOneWidget);
-      expect(find.text('Choose files'), findsOneWidget);
-      expect(find.byKey(const Key('tideTypePath')), findsOneWidget);
-      expect(find.text('Type a path'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('tideTypePath')));
-      await tester.pumpAndSettle();
-      expect(platform.calls, isEmpty, reason: 'no picker');
-      expect(find.textContaining('picker here'), findsNothing);
-      await tester.enterText(
-        find.byKey(const Key('tidePathField')),
-        '/home/me/a.tcd',
-      );
-      await tapKey(tester, 'tidePathAdd');
-      await tester.pumpAndSettle();
-      expect(api.addedTideFiles, [
-        ['/home/me/a.tcd'],
       ]);
       expect(find.byKey(const Key('tidePathField')), findsNothing);
     });
 
-    testWidgets('closing_the_add_step_adds_nothing', (tester) async {
-      await pumpScreen(tester);
+    for (final density in UiDensity.values) {
+      testWidgets('add_files_opens_the_picker_at_once_${density.name}', (
+        tester,
+      ) async {
+        platform.pickedFiles = ['/x/a.tcd'];
+        await pumpScreen(tester, density: density);
+        await tapKey(tester, 'tideAddFiles');
+        expect(platform.calls, ['pickFiles']);
+        expect(find.byType(SimpleDialog), findsNothing);
+        expect(find.text('Choose files'), findsNothing);
+        expect(find.text('Type a path'), findsNothing);
+        expect(find.byKey(const Key('tidePathField')), findsNothing);
+        expect(api.addedTideFiles, [
+          ['/x/a.tcd'],
+        ]);
+      });
+    }
+
+    testWidgets('a_second_tap_opens_no_second_picker', (tester) async {
+      final slow = _HeldPicker()..hold = Completer<void>();
+      await pumpScreen(
+        tester,
+        home: TideSettingsScreen(api: api, prefs: prefs, platform: slow),
+      );
       await tapKey(tester, 'tideAddFiles');
-      await tester.tapAt(const Offset(5, 5));
+      await tapKey(tester, 'tideAddFiles');
+      expect(slow.calls, ['pickFiles']);
+      slow.hold!.complete();
+      await tester.pump(const Duration(milliseconds: 100));
+      await tapKey(tester, 'tideAddFiles');
+      expect(slow.calls, ['pickFiles', 'pickFiles']);
+    });
+
+    testWidgets('closing_the_path_box_adds_nothing', (tester) async {
+      platform.pickerMissing = true;
+      await pumpScreen(tester);
+      await addFiles(tester);
+      await tester.tap(find.byKey(const Key('tidePathCancel')));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('tidePathField')), findsNothing);
       expect(api.addedTideFiles, isEmpty);
-      expect(platform.calls, isEmpty);
     });
 
     testWidgets('add_error_is_shown', (tester) async {
@@ -347,7 +368,7 @@ void main() {
       );
       platform.pickedFiles = ['/x/a.tcd'];
       await pumpScreen(tester);
-      await addVia(tester, 'tideChooseFiles');
+      await addFiles(tester);
       expect(find.text('Cannot write to /data/user-tides'), findsOneWidget);
     });
   });
@@ -591,11 +612,8 @@ void main() {
               );
               expect(tester.takeException(), isNull, reason: '$view');
               if (!credits) {
-                // Show the add step and the path box too.
+                // Show the path box too.
                 await tapKey(tester, 'tideAddFiles');
-                expect(find.byKey(const Key('tideTypePath')), findsOneWidget);
-                expectTargetsAtLeast(tester, floor, '$page $view add step');
-                await tester.tap(find.byKey(const Key('tideTypePath')));
                 await tester.pumpAndSettle();
                 expect(find.byKey(const Key('tidePathField')), findsOneWidget);
                 expectTargetsAtLeast(tester, floor, '$page $view path box');
@@ -667,7 +685,7 @@ void main() {
       );
       platform.pickedFiles = ['/x/a.tcd'];
       await pumpScreen(tester);
-      await addVia(tester, 'tideChooseFiles');
+      await addFiles(tester);
       expect(find.text('Cannot write to /data/user-tides'), findsOneWidget);
       api.addTideError = null;
       api.emit(const EngineEventDto(kind: EngineEventKind.tidesChanged));
@@ -688,7 +706,7 @@ void main() {
         find.byKey(const Key('tideBuiltinSwitch_builtin:xtide')),
       );
       expect(sw().onChanged, isNotNull);
-      await addVia(tester, 'tideChooseFiles');
+      await addFiles(tester);
       expect(slow.adds, hasLength(1));
       expect(sw().onChanged, isNull, reason: 'busy');
       slow.adds.single.complete();
