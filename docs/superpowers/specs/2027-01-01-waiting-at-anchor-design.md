@@ -1,6 +1,6 @@
 # Waiting at anchor in Routing: design
 
-Status: waits for Sunay's yes. Nothing is built.
+Status: approved by Sunay, 2027-01-01 12:57 UTC.
 
 ## Why
 In light wind a foul tide can carry a sailing boat back. Stopping at anchor
