@@ -63,6 +63,56 @@ List<(int, String)> dayTicks(int fromMs, int toMs, PanelUnits units) {
   return out;
 }
 
+/// Each whole multiple of [step] (a day or less) on a clock in the user's
+/// zone, from [fromMs] to [toMs], as UTC milliseconds. A time the clocks
+/// show twice is there twice.
+List<int> clockTimes(int fromMs, int toMs, int step, PanelUnits units) {
+  if (!PanelUnits.canShow(fromMs) || !PanelUnits.canShow(toMs)) return const [];
+  int offsetAt(int ms) => units
+      .offsetAt(DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true))
+      .inMilliseconds;
+  // The zone's offsets in the span: looked up by the day, or more rarely in
+  // a span of years.
+  final stride = math.max(86400000, (toMs - fromMs) ~/ 400);
+  final offsets = {
+    for (var t = fromMs; t < toMs; t += stride) offsetAt(t),
+    offsetAt(toMs),
+  };
+  final out = <int>{};
+  for (final o in offsets) {
+    var t = ((fromMs + o) / step).ceil() * step - o;
+    for (; t <= toMs; t += step) {
+      if (offsetAt(t) == o) out.add(t);
+    }
+  }
+  return out.toList()..sort();
+}
+
+/// The ticks of a time bar that runs along a range: the moment, its name, and
+/// its rank (0 midnight, named by its weekday; 1 noon; 2 another hour). The
+/// smallest step that makes at most 12; a span too long for that has
+/// [dayTicks].
+List<(int, String, int)> rangeTicks(int fromMs, int toMs, PanelUnits units) {
+  const minute = 60000;
+  for (final m in const [15, 60, 180, 360, 1440]) {
+    final step = m * minute;
+    // Far too many: not worth listing them.
+    if ((toMs - fromMs) / step > 14) continue;
+    final times = clockTimes(fromMs, toMs, step, units);
+    if (times.length > 12) continue;
+    return [for (final ms in times) _tick(ms, units.wallTime(ms))];
+  }
+  return [for (final (ms, day) in dayTicks(fromMs, toMs, units)) (ms, day, 0)];
+}
+
+(int, String, int) _tick(int ms, DateTime s) => s.hour == 0 && s.minute == 0
+    ? (ms, _days[s.weekday - 1], 0)
+    : (
+        ms,
+        '${_two(s.hour)}:${_two(s.minute)}',
+        s.hour == 12 && s.minute == 0 ? 1 : 2,
+      );
+
 /// "+12 h" or "-3 h": whole hours from now.
 String hoursFromNow(int chartMs, int nowMs) {
   final h = ((chartMs - nowMs) / 3600000).round();

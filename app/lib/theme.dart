@@ -335,6 +335,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     required this.sliderNowWidth,
     required this.sliderTickWidth,
     required this.sliderLabelInset,
+    required this.sliderDotGap,
     required this.depthPictureWidth,
     required this.depthFieldWidth,
     required this.packStillMapHeight,
@@ -479,6 +480,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    sliderDotGap: 9,
     depthPictureWidth: 480,
     depthFieldWidth: 80,
     packStillMapHeight: 160,
@@ -623,6 +625,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sliderNowWidth: 2,
     sliderTickWidth: 1,
     sliderLabelInset: 1,
+    sliderDotGap: 8,
     depthPictureWidth: 420,
     depthFieldWidth: 64,
     packStillMapHeight: 130,
@@ -956,11 +959,13 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
   final double markSpacing;
 
   /// The time bar's slider: the widths of its track, of the "now" mark and
-  /// of the day ticks, and how far the day names sit above its foot.
+  /// of the ticks, how far the names sit above its foot, and from one dot to
+  /// the next where the forecast has ended.
   final double sliderTrackWidth;
   final double sliderNowWidth;
   final double sliderTickWidth;
   final double sliderLabelInset;
+  final double sliderDotGap;
 
   /// Depths: the widest the picture of the shore grows, and the width of a
   /// depth's box.
