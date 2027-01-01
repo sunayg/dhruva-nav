@@ -620,6 +620,56 @@ void main() {
       expect(c.chosen.value, trip.from + w.hourMs);
     });
 
+    test('off the page the app\'s move is taken back, and owed', () async {
+      final c = await ready();
+      c.setSpan(trip);
+      c.setBarOnPage(false);
+      expect(c.time.isNow, isTrue);
+      await c.refresh();
+      expect(c.time.isNow, isTrue);
+      c.setBarOnPage(true);
+      expect(c.chosen.value, trip.from);
+      // And it is still the app's.
+      c.setSpan(null);
+      expect(c.time.isNow, isTrue);
+    });
+
+    test('a range given while the bar is away waits for it', () async {
+      final c = await ready();
+      c.setBarOnPage(false);
+      c.setSpan(trip);
+      await c.refresh();
+      expect(api.chartTimeSets, isEmpty);
+      c.setBarOnPage(true);
+      expect(c.chosen.value, trip.from);
+    });
+
+    test('a time moved by hand stays when the bar goes', () async {
+      final c = await ready();
+      c.setSpan(trip);
+      c.seek(trip.from + w.hourMs);
+      c.setBarOnPage(false);
+      c.setBarOnPage(true);
+      expect(c.chosen.value, trip.from + w.hourMs);
+    });
+
+    test('after an alarm the bar coming and going moves nothing', () async {
+      final c = await ready();
+      c.setSpan(trip);
+      c.setSpan(trip, mayMove: false);
+      // The alarm's strip takes the bar: now is the safe one.
+      c.setBarOnPage(false);
+      expect(c.time.isNow, isTrue);
+      c.setSpan(trip);
+      c.setBarOnPage(true);
+      expect(c.time.isNow, isTrue);
+      // Nor a range that came while it could not move.
+      c.setBarOnPage(false);
+      c.setSpan((from: at(31), to: at(31, 12)), mayMove: false);
+      c.setBarOnPage(true);
+      expect(c.time.isNow, isTrue);
+    });
+
     test('nothing on yet: it moves when the drawing arrives, once', () async {
       api.fieldLayerList = [w.windLayer(on: false)];
       final c = await ready();
@@ -1813,7 +1863,12 @@ void main() {
       }
     }
 
-    Future<void> start(WidgetTester tester, Variant v, Size size) async {
+    Future<void> start(
+      WidgetTester tester,
+      Variant v,
+      Size size, {
+      ValueNotifier<GpsOff?>? gps,
+    }) async {
       // The bar's own controller is not used here.
       controller.dispose();
       tester.view.physicalSize = size;
@@ -1822,6 +1877,7 @@ void main() {
       await tester.pumpWidget(
         DhruvaApp(
           api: api,
+          gpsOff: gps,
           alarmService: FakeAlarmService(),
           alarmPlayer: FakeAlarmPlayer(),
           initialSize: v.density == UiDensity.compact
@@ -2279,6 +2335,158 @@ void main() {
           expect(api.chartTimeMs, isNull);
         });
       }
+
+      for (final side in const [Size(640, 360), Size(914, 411)]) {
+        final on = '[${v.name}_${side.width.toInt()}]';
+        void onItsSide(
+          String name,
+          Future<void> Function(WidgetTester, ValueNotifier<GpsOff?>) body,
+        ) {
+          testWidgets('$name $on', (tester) async {
+            if (v.linux) {
+              debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            }
+            final gps = ValueNotifier<GpsOff?>(null);
+            addTearDown(gps.dispose);
+            try {
+              await start(tester, v, side, gps: gps);
+              await body(tester, gps);
+              expect(tester.takeException(), isNull);
+            } finally {
+              debugDefaultTargetPlatformOverride = null;
+            }
+          });
+        }
+
+        /// The bar says the chart is not at now, or the chart is at now.
+        void neverUnsaid(WidgetTester tester) {
+          final text = find.byKey(const Key('timeBarText'));
+          if (text.evaluate().isEmpty) {
+            expect(api.chartTimeMs, isNull);
+          } else if (api.chartTimeMs != null) {
+            expect(barText(tester), endsWith(', not now'));
+          }
+        }
+
+        Future<void> strip(
+          WidgetTester tester,
+          ValueNotifier<GpsOff?> gps,
+          GpsOff? off,
+        ) async {
+          gps.value = off;
+          await settle(tester);
+        }
+
+        for (final first in [true, false]) {
+          onItsSide('the time moves only with a bar, strip first: $first', (
+            tester,
+            gps,
+          ) async {
+            if (first) await strip(tester, gps, GpsOff.locationOff);
+            await open(tester);
+            if (!first) await strip(tester, gps, GpsOff.locationOff);
+            expect(find.byKey(const Key('gpsOffBanner')), findsOneWidget);
+            neverUnsaid(tester);
+            // Where there is no bar, the next look must not bring it back.
+            api.emitFieldsChanged();
+            await settle(tester);
+            neverUnsaid(tester);
+            await strip(tester, gps, null);
+            expect(api.chartTimeMs, trip.from);
+            expect(barText(tester), endsWith(', not now'));
+          });
+        }
+
+        onItsSide('a strip that leaves the bar leaves the time', (
+          tester,
+          gps,
+        ) async {
+          await open(tester);
+          api.chartTimeSets.clear();
+          await strip(tester, gps, GpsOff.locationOff);
+          // Only where the bar stayed; where it went, the tests above.
+          if (find.byKey(const Key('timeBarText')).evaluate().isNotEmpty) {
+            expect(api.chartTimeSets, isEmpty);
+          }
+          Future<void> fix() async {
+            api.emitFix(
+              const PositionFixDto(
+                pos: LatLonDto(lat: 18.92, lon: 72.83),
+                timeMs: 0,
+                source: FixSourceDto.simulator,
+              ),
+            );
+            await settle(tester);
+          }
+
+          // The layout may settle at its next build; the time goes with it
+          // and then stays: no going to and fro.
+          await fix();
+          neverUnsaid(tester);
+          api.chartTimeSets.clear();
+          for (var i = 0; i < 3; i++) {
+            await fix();
+            neverUnsaid(tester);
+          }
+          expect(api.chartTimeSets, isEmpty);
+        });
+
+        onItsSide('turned upright it goes to the route', (tester, gps) async {
+          await strip(tester, gps, GpsOff.locationOff);
+          await open(tester);
+          tester.view.physicalSize = Size(side.height, side.width);
+          await settle(tester);
+          expect(api.chartTimeMs, trip.from);
+          expect(barText(tester), endsWith(', not now'));
+        });
+
+        onItsSide('a time chosen by hand stays', (tester, gps) async {
+          await open(tester);
+          await press(tester, 'timeBarNext');
+          final chosen = api.chartTimeMs!;
+          await strip(tester, gps, GpsOff.locationOff);
+          expect(api.chartTimeMs, chosen);
+          await strip(tester, gps, null);
+          expect(api.chartTimeMs, chosen);
+        });
+
+        onItsSide('man overboard leaves no move to come', (tester, gps) async {
+          await strip(tester, gps, GpsOff.locationOff);
+          await open(tester);
+          api.markMob();
+          await settle(tester);
+          await strip(tester, gps, null);
+          tester.view.physicalSize = Size(side.height, side.width);
+          await settle(tester);
+          expect(api.chartTimeMs, isNull);
+        });
+      }
+
+      testWidgets('a tap with no bar is the chart\'s tap [${v.name}]', (
+        tester,
+      ) async {
+        if (v.linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        final gps = ValueNotifier<GpsOff?>(GpsOff.locationOff);
+        addTearDown(gps.dispose);
+        try {
+          await start(tester, v, const Size(640, 360), gps: gps);
+          await open(tester);
+          expect(find.byKey(const Key('timeBarText')), findsNothing);
+          api.timeNear = onTrip;
+          api.panelPick = hit;
+          await tapUnder(tester);
+          expect(api.timeNearAsks, isEmpty);
+          expect(api.uiActions.single.action.kind, UiActionKind.pickRow);
+          // The wait after the pick neither.
+          layer();
+          panel(trip);
+          await settle(tester);
+          expect(api.timeNearAsks, isEmpty);
+          expect(api.chartTimeMs, isNull);
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
 
       testWidgets('a window turned narrow or wide keeps the time '
           '[${v.name}]', (tester) async {

@@ -78,8 +78,15 @@ class ChartTimeController extends ChangeNotifier {
   /// The app moved the chart off now for a range, and nobody moved it since.
   bool _byApp = false;
 
-  /// The range has not had its move: nothing moving with time was on yet.
+  /// The range has not had its move: nothing moving with time was on yet,
+  /// or the bar is not on the page.
   bool _owed = false;
+
+  /// This range may not move the time: an alarm or a MOB.
+  bool _barred = false;
+
+  /// The bar is on the page, as far as it was told.
+  bool _onPage = true;
 
   /// The range's clock steps, for the zone they were made in.
   (PanelUnits, List<int>)? _spanSteps;
@@ -160,7 +167,10 @@ class ChartTimeController extends ChangeNotifier {
   /// nothing.
   void setSpan(({int from, int to})? span, {bool mayMove = true}) {
     if (span == _span) {
-      if (!mayMove) _owed = false;
+      if (!mayMove) {
+        _owed = false;
+        _barred = true;
+      }
       return;
     }
     stopPlay();
@@ -168,6 +178,7 @@ class ChartTimeController extends ChangeNotifier {
     _span = span;
     _spanSteps = null;
     _owed = false;
+    _barred = !mayMove;
     if (span == null) {
       if (_byApp) {
         _byApp = false;
@@ -185,6 +196,7 @@ class ChartTimeController extends ChangeNotifier {
   /// The one move a new range gets.
   void _moveIntoSpan() {
     final span = _span;
+    if (!_onPage) return;
     _owed = false;
     if (span == null) return;
     final t = api.chartTime();
@@ -193,6 +205,23 @@ class ChartTimeController extends ChangeNotifier {
     final byApp = t.isNow || _byApp;
     if (_set(span.from)) _byApp = byApp;
     _reread();
+  }
+
+  /// Whether the bar is on the page. The app's own move stands only while it
+  /// is, so that a time nobody chose is never left unsaid: without the bar
+  /// the chart goes back to now, and the range waits for its move.
+  void setBarOnPage(bool on) {
+    if (on == _onPage) return;
+    _onPage = on;
+    if (on) {
+      if (_owed && visible) _moveIntoSpan();
+    } else if (_byApp) {
+      _dropDrag();
+      _byApp = false;
+      _owed = _span != null && !_barred;
+      _set(null);
+      _reread();
+    }
   }
 
   /// Goes up each time the person moves the time.

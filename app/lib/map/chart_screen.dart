@@ -2087,10 +2087,38 @@ class _ChartScreenState extends State<ChartScreen> {
       return;
     }
     _spanOf = open;
+    // A bar that went is told first and one that came last, so that the
+    // range never moves the time just to have it moved back.
+    if (_barOnPage == false) _chartTime.setBarOnPage(false);
     _chartTime.setSpan(
       span == null ? null : (from: span.fromMs, to: span.toMs),
       mayMove: !_viewAreaBlocked,
     );
+    _tellBar();
+  }
+
+  /// [_timeBarShown], or null while the page is laid out and it is not
+  /// known.
+  bool? get _barOnPage =>
+      _pageHeight == null && _panel.isOpen && panelTakesSide(context)
+      ? null
+      : _timeBarShown;
+
+  void _tellBar() {
+    if (!mounted) return;
+    if (_barOnPage case final on?) _chartTime.setBarOnPage(on);
+  }
+
+  bool _barCheckDue = false;
+
+  /// Tells the chart time, after this frame, whether its bar is on the page.
+  void _tellBarSoon() {
+    if (_barCheckDue) return;
+    _barCheckDue = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _barCheckDue = false;
+      _tellBar();
+    });
   }
 
   /// A tap picked a row: the time there, once it is drawn.
@@ -2215,6 +2243,8 @@ class _ChartScreenState extends State<ChartScreen> {
   String? _timeBarRoute;
 
   Widget? _timeBar({Key? key, TimeBarPart part = TimeBarPart.all}) {
+    // Also when only the bar's own builder runs.
+    _tellBarSoon();
     if (!_timeBarShown) return null;
     // On a phone a followed route folds the bar to one line.
     final folds = _activeRoute != null && !isWide(context);
@@ -4967,10 +4997,14 @@ class _ChartScreenState extends State<ChartScreen> {
     final zoom = _map.camera.zoom;
     final radius = DhruvaSizes.of(context).pickRadius;
     final moves = _chartTime.handMoves;
-    if (_openPanel case final open?) {
+    // With no time bar a tap never moves the time: nothing would say so.
+    if (_openPanel case final open? when _timeBarShown) {
       final time = await _askTime(open, at, zoom, radius);
       if (dropped()) return;
-      if (time != null && open == _openPanel && !_viewAreaBlocked) {
+      if (time != null &&
+          open == _openPanel &&
+          !_viewAreaBlocked &&
+          _timeBarShown) {
         _chartTime.seek(time);
         return;
       }
@@ -4990,6 +5024,7 @@ class _ChartScreenState extends State<ChartScreen> {
             wanted() &&
             !dropped() &&
             !_viewAreaBlocked &&
+            _timeBarShown &&
             panel == _openPanel &&
             moves == _chartTime.handMoves;
         if (!still()) return false;
@@ -6944,6 +6979,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _tellStrips();
     _checkOpenPluginSoon();
     _readSpanSoon();
+    _tellBarSoon();
     // Drawing a route or an area, or placing a mark, takes the panel away.
     final mode =
         _edit != null || _areaEdit != null || widget.mob.placingId != null;
