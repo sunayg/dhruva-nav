@@ -960,7 +960,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
 
   /// The time bar's slider: the widths of its track, of the "now" mark and
   /// of the ticks, how far the names sit above its foot, and from one dot to
-  /// the next where the forecast has ended.
+  /// the next where the data has ended.
   final double sliderTrackWidth;
   final double sliderNowWidth;
   final double sliderTickWidth;

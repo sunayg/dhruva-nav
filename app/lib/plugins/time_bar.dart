@@ -103,7 +103,7 @@ class ChartTimeController extends ChangeNotifier {
     return made.$2;
   }
 
-  /// Where the shown forecasts end; null with none shown.
+  /// Where the data shown ends; null with none shown.
   int? get dataEnd {
     int? end;
     for (final f in fields) {
@@ -159,7 +159,7 @@ class ChartTimeController extends ChangeNotifier {
     return null;
   }
 
-  /// Run the bar along [span] (null: the whole forecast again). A new range
+  /// Run the bar along [span] (null: everything there is again). A new range
   /// moves the chart to its start if the time shown is outside it. With
   /// [mayMove] false (an alarm, a MOB) the time stays, also later for this
   /// range. Closing goes back to now if only the app had moved the time, even
@@ -775,7 +775,7 @@ class _TimeBarBody extends StatelessWidget {
 
 /// The slider: the data's span or the range, a thumb at the chart time if it
 /// is in it, a thin mark at now and ticks with their names. The line is dotted
-/// where the shown forecasts have ended.
+/// where the data shown has ended.
 class _TimeSlider extends StatefulWidget {
   const _TimeSlider({
     required this.controller,
@@ -961,7 +961,7 @@ class _SliderPainter extends CustomPainter {
       ..color = track
       ..strokeWidth = trackWidth
       ..strokeCap = StrokeCap.round;
-    // Where the forecasts end along the line: the whole of it with none.
+    // Where the data ends along the line: the whole of it with none.
     final end = dataEnd;
     final solid = end == null ? w : math.min(w, _x(end, w));
     if (solid >= 0) {
