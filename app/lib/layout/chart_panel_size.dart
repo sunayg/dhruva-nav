@@ -32,6 +32,7 @@ class ChartPanelSize {
     required this.page,
     required this.safe,
     this.rider = 0,
+    this.chrome = 0,
   });
 
   /// [page]: the chart page without the strips. [safe]: system bars and
@@ -107,6 +108,7 @@ class ChartPanelSize {
       page: page,
       safe: safe,
       rider: rider,
+      chrome: chrome,
     );
   }
 
@@ -148,6 +150,9 @@ class ChartPanelSize {
   /// The height of what rides on the panel's top edge from half up: the
   /// time bar.
   final double rider;
+
+  /// The header, handle and pinned button: what a low panel shows.
+  final double chrome;
 
   double heightOf(PanelHeight h) => switch (h) {
     PanelHeight.low => low,
@@ -204,9 +209,10 @@ class ChartPanelSize {
       other.full == full &&
       other.page == page &&
       other.safe == safe &&
-      other.rider == rider;
+      other.rider == rider &&
+      other.chrome == chrome;
 
   @override
   int get hashCode =>
-      Object.hash(side, width, low, half, full, page, safe, rider);
+      Object.hash(side, width, low, half, full, page, safe, rider, chrome);
 }
