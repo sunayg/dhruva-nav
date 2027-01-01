@@ -849,6 +849,55 @@ void main() {
     expect(find.byKey(const Key('menuExtra_$_id/$_list')), findsNothing);
   });
 
+  // Two panels of one plugin, titled, with its Menu open.
+  Future<void> menuOfTwo(
+    WidgetTester tester,
+    Variant v, {
+    required bool listInMenu,
+  }) async {
+    await start(tester, v, panel: false);
+    addPanel(_list, 'The list');
+    addPanel(other, 'The other one');
+    api.pluginPanelList = [
+      PluginPanelInfoDto(
+        menu: listInMenu,
+        plugin: _id,
+        panel: _list,
+        title: 'List',
+      ),
+      const PluginPanelInfoDto(
+        menu: true,
+        plugin: _id,
+        panel: other,
+        title: 'Other',
+      ),
+    ];
+    await emit(tester, ask(PluginEventKind.stateChanged));
+    await openMenu(tester);
+  }
+
+  Finder menuRow(String panel, String label) => find.descendant(
+    of: find.byKey(Key('menuExtra_$_id/$panel')),
+    matching: find.text(label),
+  );
+
+  eachVariant('a hidden panel adds no title to the menu row', (
+    tester,
+    v,
+  ) async {
+    await menuOfTwo(tester, v, listInMenu: false);
+    expect(menuRow(other, 'Harbours'), findsOneWidget);
+  });
+
+  eachVariant('two menu rows of one plugin are told apart by title', (
+    tester,
+    v,
+  ) async {
+    await menuOfTwo(tester, v, listInMenu: true);
+    expect(menuRow(_list, 'Harbours: List'), findsOneWidget);
+    expect(menuRow(other, 'Harbours: Other'), findsOneWidget);
+  });
+
   eachVariant('close-panel closes the sheet, and beside the chart too', (
     tester,
     v,
