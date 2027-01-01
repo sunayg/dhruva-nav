@@ -81,7 +81,7 @@ interface forecast-events {
         /// above 0: ask again later. Empty with 0: nobody can supply this.
         unanswered: u32,
         /// At most 32: the suppliers by name, each one's own order kept.
-        /// Empty: nobody can supply this.
+        /// See `unanswered` for what an empty list means.
         offers: list<offered>,
     }
 
