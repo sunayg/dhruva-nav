@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# A library for plugins. Its own workspace: the app and the engine never link
+# it. Plugins take it by git rev, as they take the SDK.
+[package]
+name = "dhruva-grib"
+description = "GRIB1 and GRIB2 reader for Dhruva plugins"
+version = "0.2.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "grib"
+
+[dependencies]
+fieldglass-aec = "0.6.2"
+hayro-jpeg2000 = { version = "0.6.0", default-features = false, features = ["std"] }
+# Pure Rust on purpose: plugins build for wasm32-wasip2 with no C compiler.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# bzip2 0.6 uses the pure-Rust libbz2-rs-sys by default.
+bzip2 = "0.6"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+proptest = "1"
+
+[workspace]
+exclude = ["fuzz"]
