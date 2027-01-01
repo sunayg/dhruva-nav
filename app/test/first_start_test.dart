@@ -444,6 +444,32 @@ void main() {
       expect(_looking, findsNothing);
     });
 
+    testWidgets('following with no position: never only looking '
+        '(${ui.name})', (tester) async {
+      api.missing = true;
+      await pump(tester, ui: ui, on: true);
+      expect(find.text('NO GPS POSITION'), findsOneWidget);
+      expect(_looking, findsNothing);
+      await emitFix(tester);
+      expect(find.textContaining('NO GPS POSITION'), findsNothing);
+      expect(_looking, findsNothing);
+    });
+
+    testWidgets('looking gives way when the position is missed '
+        '(${ui.name})', (tester) async {
+      await pump(tester, ui: ui, on: true);
+      expect(_looking, findsOneWidget);
+      api.emitPositionMissing();
+      await settle(tester);
+      expect(find.text('NO GPS POSITION'), findsOneWidget);
+      expect(_looking, findsNothing);
+      // The route is stopped: looking again.
+      api.missing = false;
+      api.emit(const EngineEventDto(kind: EngineEventKind.follow));
+      await settle(tester);
+      expect(_looking, findsOneWidget);
+    });
+
     testWidgets('GPS off after a position: the strip as ever (${ui.name})', (
       tester,
     ) async {

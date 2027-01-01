@@ -1576,7 +1576,8 @@ impl From<MobClearReport> for MobClearReportDto {
 pub enum EngineEventKind {
     Fix,
     Anchor,
-    /// The displayed position is old; read `last_fix` again.
+    /// The position is old, or missing; read `last_fix`, `position_is_old`
+    /// and `position_missing` again.
     PositionOld,
     /// `follow` is `None` when no route is followed (or no usable fix yet).
     Follow,
@@ -3430,6 +3431,13 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn position_is_old(&self) -> bool {
         self.engine.position_is_old()
+    }
+
+    /// There is no `last_fix` at all though a route is followed or a MOB is
+    /// on, for as long as makes a position old.
+    #[frb(sync)]
+    pub fn position_missing(&self) -> bool {
+        self.engine.position_missing()
     }
 
     /// Which colours to show now. Keeps no state: the app keeps the hand
@@ -7820,6 +7828,7 @@ mod tests {
         call!("set_simulator", e.set_simulator(None));
         call!("last_fix", e.last_fix());
         call!("position_is_old", e.position_is_old());
+        call!("position_missing", e.position_missing());
         call!("boat_gps", e.boat_gps());
         call!("set_boat_gps", e.set_boat_gps(true));
         call!("variation_at", e.variation_at(10.0, 20.0));

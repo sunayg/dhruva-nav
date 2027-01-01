@@ -764,6 +764,10 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
   /// Whether `last_fix` is too old to be where the boat is now.
   bool positionIsOld();
 
+  /// There is no `last_fix` at all though a route is followed or a MOB is
+  /// on, for as long as makes a position old.
+  bool positionMissing();
+
   /// A fix from the device GPS (the source is always Device). Accepted
   /// also while the simulator runs; it always reaches the anchor watch.
   void pushFix({required PositionFixDto fix});
@@ -2318,7 +2322,8 @@ enum EngineEventKind {
   fix,
   anchor,
 
-  /// The displayed position is old; read `last_fix` again.
+  /// The position is old, or missing; read `last_fix`, `position_is_old`
+  /// and `position_missing` again.
   positionOld,
 
   /// `follow` is `None` when no route is followed (or no usable fix yet).
