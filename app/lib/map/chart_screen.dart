@@ -4992,9 +4992,11 @@ class _ChartScreenState extends State<ChartScreen> {
             !_viewAreaBlocked &&
             panel == _openPanel &&
             moves == _chartTime.handMoves;
-        if (!still()) return;
+        if (!still()) return false;
         final time = await _askTime(panel, at, zoom, radius);
-        if (time != null && still()) _chartTime.seek(time);
+        if (time == null || !still()) return false;
+        _chartTime.seek(time);
+        return true;
       },
     );
   }
@@ -5014,10 +5016,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  Future<void> _sendPick(
-    PanelPickDto pick, {
-    required void Function(bool Function() wanted) then,
-  }) async {
+  Future<void> _sendPick(PanelPickDto pick, {required AskTime then}) async {
     _pressed(pick.plugin);
     // Before it is sent: the redraw may come before the answer.
     _panelTime.wait(pick.plugin, pick.panel, then);
@@ -5033,7 +5032,12 @@ class _ChartScreenState extends State<ChartScreen> {
       if (mounted) _say(errorText(e));
       return;
     }
-    if (mounted && !_viewAreaBlocked) _showPickedPanel(pick);
+    if (mounted && !_viewAreaBlocked) {
+      _showPickedPanel(pick);
+      // It may have been drawn before it was open: its range, then the ask.
+      _readSpan();
+      _panelTime.retry();
+    }
   }
 
   /// Open the panel a pick was made in, unless it is on the screen already.

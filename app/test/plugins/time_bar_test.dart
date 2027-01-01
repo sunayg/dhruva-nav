@@ -609,11 +609,15 @@ void main() {
       c.setSpan(trip);
       await c.refresh();
       expect(api.chartTimeSets, isEmpty);
-      // Closing during an alarm leaves a time the app had chosen.
-      final next = (from: at(31), to: at(31, 12));
-      c.setSpan(next);
+      // Closing during an alarm still gives the app's own move back.
+      c.setSpan((from: at(31), to: at(31, 12)));
       c.setSpan(null, mayMove: false);
-      expect(c.chosen.value, next.from);
+      expect(c.time.isNow, isTrue);
+      // But not a time the person chose.
+      c.setSpan(trip);
+      c.seek(trip.from + w.hourMs);
+      c.setSpan(null, mayMove: false);
+      expect(c.chosen.value, trip.from + w.hourMs);
     });
 
     test('nothing on yet: it moves when the drawing arrives, once', () async {
@@ -1924,6 +1928,10 @@ void main() {
     ]) {
       for (final size in [phoneSize, laptopSize]) {
         final where = size == phoneSize ? 'phone' : 'laptop';
+        // What an alarm leaves: a phone's panel closes, which gives back the
+        // app's own move; a laptop's stays open, and the time with it.
+        int? closedAt() => size == phoneSize ? null : trip.from;
+
         void both(String name, Future<void> Function(WidgetTester) body) {
           testWidgets('$name [${v.name}_$where]', (tester) async {
             if (v.linux) {
@@ -2033,21 +2041,43 @@ void main() {
           panel(later);
           await settle(tester);
           expect(api.chartTimeMs, later.from);
-          // The layer is held back: nothing to ask yet.
-          await wait(tester, 700);
+          // The layer is held back: nothing to ask yet. (All within 3 s.)
+          await wait(tester, 100);
           expect(api.timeNearAsks, hasLength(1));
+          // Another layer of the plugin first: not there yet.
+          layer();
+          await tester.pump();
+          expect(api.timeNearAsks, hasLength(2));
+          expect(api.chartTimeMs, later.from);
+          await wait(tester, 1000);
           api.timeNear = onLater;
           layer();
-          await wait(tester);
-          expect(api.timeNearAsks, hasLength(2));
+          await tester.pump();
+          expect(api.timeNearAsks, hasLength(3));
           // The same place, at the zoom it was tapped at.
           expect(api.timeNearAsks.last.$3, first.$3);
           expect(api.timeNearAsks.last.$4, first.$4);
           expect(api.chartTimeMs, onLater);
-          // Only once.
+          // Nothing after the answer.
           layer();
           await wait(tester);
-          expect(api.timeNearAsks, hasLength(2));
+          expect(api.timeNearAsks, hasLength(3));
+        });
+
+        both('a redraw before the panel is open is not lost', (tester) async {
+          await start(tester, v, size);
+          final sent = Completer<void>();
+          api.pluginUiGate = sent.future;
+          api.panelPick = hit;
+          await tap(tester);
+          api.timeNear = onTrip;
+          layer();
+          panel(trip);
+          await settle(tester);
+          sent.complete();
+          await settle(tester);
+          expect(find.text('Trips'), findsOneWidget);
+          expect(api.chartTimeMs, onTrip);
         });
 
         both('a pick that redraws nothing is given up', (tester) async {
@@ -2128,8 +2158,33 @@ void main() {
           await settle(tester);
           await tapUnder(tester);
           expect(api.timeNearAsks, isEmpty);
-          expect(api.chartTimeMs, trip.from);
+          expect(api.chartTimeMs, closedAt());
         });
+
+        for (final alarm in ['man overboard', 'an anchor alarm']) {
+          both('a time chosen by hand stays through $alarm', (tester) async {
+            api.boat = true;
+            api.config = const AnchorConfigDto(
+              anchor: LatLonDto(lat: 15.4, lon: 73.8),
+              radiusM: 40,
+            );
+            await start(tester, v, size);
+            await open(tester);
+            await press(tester, 'timeBarNext');
+            final chosen = api.chartTimeMs!;
+            alarm == 'man overboard'
+                ? api.markMob()
+                : api.emitAnchor(
+                    const AnchorStateDto(
+                      kind: AnchorStateKind.dragging,
+                      isAlarm: true,
+                      distanceM: 87,
+                    ),
+                  );
+            await settle(tester);
+            expect(api.chartTimeMs, chosen);
+          });
+        }
 
         both('during an anchor alarm nothing moves the time', (tester) async {
           api.boat = true;
@@ -2152,7 +2207,7 @@ void main() {
           panel(later);
           await settle(tester);
           expect(api.timeNearAsks, isEmpty);
-          expect(api.chartTimeMs, trip.from);
+          expect(api.chartTimeMs, closedAt());
         });
 
         both('a failed question leaves the tap to the rest', (tester) async {
@@ -2171,11 +2226,12 @@ void main() {
           await open(tester);
           api.markMob();
           await settle(tester);
-          // The phone's panel has closed; the laptop's stays.
-          expect(api.chartTimeMs, trip.from);
+          // The phone's panel has closed, which gives the app's move back;
+          // the laptop's stays, and so does the time.
+          expect(api.chartTimeMs, closedAt());
           panel(later);
           await settle(tester);
-          expect(api.chartTimeMs, trip.from);
+          expect(api.chartTimeMs, closedAt());
         });
 
         both('man overboard drops a move that was still to come', (
@@ -2207,7 +2263,7 @@ void main() {
           panel(trip);
           await wait(tester);
           expect(api.timeNearAsks, hasLength(1));
-          expect(api.chartTimeMs, trip.from);
+          expect(api.chartTimeMs, closedAt());
         });
 
         both('a box drawn for the panel keeps the time', (tester) async {

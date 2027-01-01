@@ -2746,7 +2746,11 @@ class FakeEngineApi extends EngineApi {
       throw _plugErr(BridgeErrorKind.invalidInput, 'plugin is not running');
     }
     uiActions.add((plugin: id, panel: panel, node: node, action: a));
+    await pluginUiGate;
   }
+
+  /// While set, [pluginUi] answers only once it completes (a slow plugin).
+  Future<void>? pluginUiGate;
 
   @override
   Future<void> pluginPressSave(

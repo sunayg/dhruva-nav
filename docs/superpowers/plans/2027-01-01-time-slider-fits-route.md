@@ -45,7 +45,7 @@ Ignored unless both times are numbers from 1970 to 9999 and `time-from` < `time-
 
 - No plugin named in app code. Logic that reads hints or finds a place is in Rust; Dart shows and asks.
 - No existing WIT type, record, enum or protocol message changes.
-- During an alarm or a MOB the app never moves the chart time by itself, and a tap never does (as picks today).
+- During an alarm or a MOB the app never moves the chart time by itself, except back to now when the panel closes, and a tap never does (as picks today).
 - Every new widget test in Compact and Comfortable; size tests also as Linux. No hard-coded sizes. No white at Night.
 - Tests first. While working run only affected tests; `flutter test -j 1`.
 - Tap targets as today. Text: exactly as above.

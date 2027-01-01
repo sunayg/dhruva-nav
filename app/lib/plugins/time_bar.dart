@@ -153,10 +153,11 @@ class ChartTimeController extends ChangeNotifier {
   }
 
   /// Run the bar along [span] (null: the whole forecast again). A new range
-  /// moves the chart to its start if the time shown is outside it; closing
-  /// goes back to now if only the app had moved the time. With [mayMove]
-  /// false (an alarm, a MOB) the time stays, also later for this range. The
-  /// same range again does nothing.
+  /// moves the chart to its start if the time shown is outside it. With
+  /// [mayMove] false (an alarm, a MOB) the time stays, also later for this
+  /// range. Closing goes back to now if only the app had moved the time, even
+  /// then: a chart that shows now is the safe one. The same range again does
+  /// nothing.
   void setSpan(({int from, int to})? span, {bool mayMove = true}) {
     if (span == _span) {
       if (!mayMove) _owed = false;
@@ -167,16 +168,16 @@ class ChartTimeController extends ChangeNotifier {
     _span = span;
     _spanSteps = null;
     _owed = false;
-    if (mayMove) {
-      if (span != null) {
-        _owed = true;
-        if (visible) _moveIntoSpan();
-      } else if (_byApp) {
+    if (span == null) {
+      if (_byApp) {
         _byApp = false;
         _set(null);
         _reread();
         return;
       }
+    } else if (mayMove) {
+      _owed = true;
+      if (visible) _moveIntoSpan();
     }
     notifyListeners();
   }
