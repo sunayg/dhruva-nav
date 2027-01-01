@@ -726,6 +726,8 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   /// The chart time that a tap at `at` means: when the point of the
   /// panel's timed layer near it, within `radius_px` at `zoom`, is shown.
+  /// The way between two points whose ranges follow on counts as the
+  /// nearer one's.
   Future<PlatformInt64?> pluginTimeNear({
     required String plugin,
     required String panel,

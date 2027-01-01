@@ -554,10 +554,10 @@ impl Engine {
     }
 
     /// The chart time that a tap at `at` means, if any: the root of the
-    /// panel names a timed layer (hint `time-at`), and one of its points is
-    /// within `radius_px` at `zoom`, at whatever time it is shown. Kept
-    /// inside the panel's time span if it has one. A layer that is not
-    /// drawn never takes a tap.
+    /// panel names a timed layer (hint `time-at`), and one of its points, or
+    /// the way between two whose ranges follow on, is within `radius_px` at
+    /// `zoom`, at whatever time it is shown. Kept inside the panel's time
+    /// span if it has one. A layer that is not drawn never takes a tap.
     pub fn plugin_time_near(
         &self,
         plugin: &str,

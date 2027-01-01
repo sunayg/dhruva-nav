@@ -6897,6 +6897,8 @@ impl DhruvaEngine {
 
     /// The chart time that a tap at `at` means: when the point of the
     /// panel's timed layer near it, within `radius_px` at `zoom`, is shown.
+    /// The way between two points whose ranges follow on counts as the
+    /// nearer one's.
     pub fn plugin_time_near(
         &self,
         plugin: String,

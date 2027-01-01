@@ -284,7 +284,7 @@ sent. The app knows these:
 |------|----|-------------------|
 | `on-chart` = `while-open` | the root node of a panel | Your drawing shows only while your panel is open (see below) |
 | `time-from` and `time-to` = UTC milliseconds | the root node of a panel | While the panel is open the time bar runs between them (see below) |
-| `time-at` = a timed layer's id | the root node of a panel | A tap near a point of that layer moves the chart time to it (see below) |
+| `time-at` = a timed layer's id | the root node of a panel | A tap near a point of that layer, or the way between two, moves the chart time to it (see below) |
 | `area` = `view` | an `Area` | The chart's view chooses the box. Your fields are not drawn and the time bar steps aside while the panel is open |
 | `pin` = `bottom` | any node | Keeps it under the scrolling list, for the panel's main button. The first one wins; with large text or a keyboard it goes back into the list |
 | `look` = `quiet` | a normal `Button` | A lesser action: an outlined button at its own width, at the left |
@@ -329,12 +329,23 @@ load if you draw then.
 trip, says so on its root node: `time-from` and `time-to`, in UTC
 milliseconds. While it is open the time bar runs between them instead of over
 everything there is to show. Send both, from 1970 to 9999 and the second after
-the first, or neither is read. `time-at` = the id of one of your timed layers
-lets a tap on the chart move the time: near a point of that layer, the chart
-goes to the start of the time that point is shown. Lines, areas and texts do
-not count, so put a point wherever a time should be found. Where several are
-close together, as on a route out and back, the one closest to the time on the
-chart wins. A range says nothing about alarms or route following.
+the first, or neither is read. If the chart shows a time outside the range
+when it opens or changes, the chart moves to `time-from`. When the panel
+closes the chart goes back to now, unless the person moved the time. Where
+there is no room for the time bar, and during an alarm or man overboard, the
+app does not move the chart into your range.
+
+`time-at` = the id of one of your timed layers lets a tap on the chart move
+the time: near a point of that layer, the chart goes to the start of the time
+that point is shown. Where the next point's range follows on exactly (its
+`from_ms` is this one's `to_ms`, or 1 ms after it), the straight way between
+the two counts too, and a tap there takes the nearer point's time. Two points
+are not joined across a gap in time, nor where more than one point starts at
+that moment, as with several boats at the same times. Lines, areas and texts
+do not count, so put a point wherever a time should be found, and let the
+ranges follow on along a route. Where several are close together, as on a
+route out and back, the one closest to the time on the chart wins. A range
+says nothing about alarms or route following.
 
 **Times are the app's job.** A plugin cannot know the user's time zone, so it
 never works out "tomorrow", a day or a clock time itself. It sends a moment

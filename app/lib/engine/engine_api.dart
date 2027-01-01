@@ -835,7 +835,9 @@ abstract class EngineApi {
   TimeSpanDto? pluginTimeSpan(String plugin, String panel);
 
   /// The chart time that a tap at [at] means: when the point of the panel's
-  /// timed layer (hint `time-at`) within [radiusPx] at [zoom] is shown.
+  /// timed layer (hint `time-at`) within [radiusPx] at [zoom] is shown. The
+  /// way between two points whose ranges follow on counts as the nearer
+  /// one's.
   Future<int?> pluginTimeNear(
     String plugin,
     String panel,

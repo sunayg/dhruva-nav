@@ -777,9 +777,12 @@ impl Layers {
     }
 
     /// When the point of a time-based layer near `at` is shown: the start
-    /// of its range. Every time counts. Of the points at most 4 px farther
-    /// than the nearest one within `radius_px`, the one whose time is
-    /// closest to `at_ms`. Lines, areas, texts and plain layers have none.
+    /// of its range. Every time counts. A point whose range the next one's
+    /// follows on from (no moment between them) is a way to it: a tap near
+    /// the straight way gives the nearer one's time, unless more than one
+    /// point starts then. Of all at most 4 px farther than the nearest one
+    /// within `radius_px`, the one whose time is closest to `at_ms`. Lines,
+    /// areas, texts and plain layers have none.
     pub(crate) fn time_near(
         &self,
         plugin: &str,
@@ -797,13 +800,39 @@ impl Layers {
             .live
             .clone()?;
         let tap = Tap::new(at, zoom, radius_px);
-        let hits: Vec<(f64, i64)> = stored
-            .features
-            .iter()
-            .zip(&stored.times)
-            .filter(|(f, _)| matches!(f.geometry, Geometry::Point { .. }))
-            .filter_map(|(f, t)| Some((tap.distance(&f.geometry)?, t.from_ms)))
-            .collect();
+        let points = || {
+            let timed = stored.features.iter().zip(&stored.times);
+            timed.filter_map(|(f, t)| match &f.geometry {
+                Geometry::Point { at, .. } => Some((*at, t)),
+                _ => None,
+            })
+        };
+        // The point that starts at each moment; None where several do.
+        let mut starts: BTreeMap<i64, Option<(usize, LatLon)>> = BTreeMap::new();
+        for (i, (p, t)) in points().enumerate() {
+            starts
+                .entry(t.from_ms)
+                .and_modify(|one| *one = None)
+                .or_insert(Some((i, p)));
+        }
+        let mut hits: Vec<(f64, i64)> = Vec::new();
+        for (i, (p, t)) in points().enumerate() {
+            if let Some(d) = tap.place(p) {
+                hits.push((d, t.from_ms));
+            }
+            let next = [t.to_ms, t.to_ms.saturating_add(1)]
+                .into_iter()
+                // Not itself, where its range is one moment.
+                .find_map(|m| {
+                    let one = starts.get(&m)?;
+                    (one.map(|o| o.0) != Some(i)).then_some((m, *one))
+                });
+            if let Some((from_ms, Some((_, q)))) = next
+                && let Some((d, nearer_q)) = tap.way(p, q)
+            {
+                hits.push((d, if nearer_q { from_ms } else { t.from_ms }));
+            }
+        }
         let nearest = hits.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
         hits.into_iter()
             .filter(|h| h.0 <= nearest + SAME_PX)
@@ -1691,29 +1720,54 @@ impl Tap {
     /// tapped inside, away from its edge, is as far as the radius.
     fn distance(&self, g: &Geometry) -> Option<f64> {
         let points = match anchor_of(g) {
-            Some(a) => project(std::slice::from_ref(a), 0),
-            None => project(&points_of(g).copied().collect::<Vec<_>>(), 0),
+            Some(a) => self.pixels(std::slice::from_ref(a)),
+            None => self.pixels(&points_of(g).copied().collect::<Vec<_>>()),
         };
-        let points: Vec<[f64; 2]> = points
+        let area = matches!(g, Geometry::Polygon { .. });
+        self.reach(&points, area).map(|r| r.0)
+    }
+
+    /// How far a place is from the tap, if within its radius.
+    fn place(&self, at: LatLon) -> Option<f64> {
+        self.reach(&self.pixels(&[at]), false).map(|r| r.0)
+    }
+
+    /// As [`Tap::distance`] of a line from `a` to `b`, and whether `b` is
+    /// the nearer end.
+    fn way(&self, a: LatLon, b: LatLon) -> Option<(f64, bool)> {
+        let points = self.pixels(&[a, b]);
+        let (d, tap) = self.reach(&points, false)?;
+        let off = |p: [f64; 2]| (p[0] - tap[0]).hypot(p[1] - tap[1]);
+        Some((d, off(points[1]) < off(points[0])))
+    }
+
+    /// `points` on the tap's pixels, a line's the short way round.
+    fn pixels(&self, points: &[LatLon]) -> Vec<[f64; 2]> {
+        let world = project(points, 0);
+        world
             .iter()
             .map(|p| [p[0] * self.scale, p[1] * self.scale])
-            .collect();
-        let area = matches!(g, Geometry::Polygon { .. });
+            .collect()
+    }
+
+    /// The distance of a shape within the radius, and the copy of the tap
+    /// it is from.
+    fn reach(&self, points: &[[f64; 2]], area: bool) -> Option<(f64, [f64; 2])> {
         // The tap in each copy of the world the shape reaches.
         let (west, east) = points
             .iter()
             .fold((f64::MAX, f64::MIN), |(w, e), p| (w.min(p[0]), e.max(p[0])));
         let first = ((west - self.radius - self.x) / self.world).ceil() as i64;
         let last = ((east + self.radius - self.x) / self.world).floor() as i64;
-        let mut best: Option<f64> = None;
+        let mut best: Option<(f64, [f64; 2])> = None;
         for k in first..=last {
             let tap = [self.x + k as f64 * self.world, self.y];
-            let mut d = distance_to(&points, area, tap);
-            if area && d > self.radius && inside(&points, tap) {
+            let mut d = distance_to(points, area, tap);
+            if area && d > self.radius && inside(points, tap) {
                 d = self.radius;
             }
-            if d <= self.radius && best.is_none_or(|b| d < b) {
-                best = Some(d);
+            if d <= self.radius && best.is_none_or(|b| d < b.0) {
+                best = Some((d, tap));
             }
         }
         best

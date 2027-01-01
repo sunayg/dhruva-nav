@@ -12,9 +12,10 @@
 1. **Range.** While a panel with a route is open, the bar runs from leaving to arriving of the picked route. With no panel, or another plugin's, it is the whole forecast as today. The chart has one time: wind, tides, currents and the boat always follow it together.
 2. **Opening a route.** If the chart shows a time outside the route, it goes to its start, and the bar says "Showing Thu 7 Jan 06:00, not now" with Now beside it. A time inside the route stays. The same when another route is picked. This happens when the range changes, never again by itself: after a press on Now the chart stays at now, and the slider has no knob if now is outside.
 3. **Closing it.** If only the app had moved the time (2), the chart goes back to now. A time the person chose stays.
+   The app's own move also stands only while the time bar is on the page: with no room for the bar (a phone on its side under a strip) the chart shows now, moves to the range again when the bar is back, and a tap does not move the time.
 4. **Steps.** With a range, Previous and Next go to whole clock steps: the smallest of 5, 10, 15, 30 min, 1, 2, 3, 6, 12, 24 h that makes at most 60 steps; the two ends are steps too. Play goes one step every 0.3 s. Without a range both are as today.
 5. **Dragging.** The chart follows the knob, in every range. Today it changes on lift.
-6. **A click on the route** moves the time to when the boat is there. A click on another route picks it, as today, and then moves the time. Laptop and phone.
+6. **A click on the route** (on the boat's places or on the way between two that follow on) moves the time to when the boat is there. A click on another route picks it, as today, and then moves the time. Laptop and phone.
 7. **Names on the bar.** A time that is not now has its date ("Thu 7 Jan 14:00"): in 15 days each weekday comes twice. A short range has ticks and names by the hour.
 8. **Past the forecast.** The line is dotted after the last shown forecast step. The warning above the bar stays as it is, with the date.
 
@@ -37,7 +38,7 @@ On a panel's root only, all plain text:
 | Hint | Value | What the app does |
 |---|---|---|
 | `time-from`, `time-to` | UTC milliseconds | While this panel is open the time bar runs between them. Both, or neither |
-| `time-at` | a timed layer's id | A tap near a **point** of that layer moves the chart time to the start of that point's range |
+| `time-at` | a timed layer's id | A tap near a **point** of that layer moves the chart time to the start of that point's range. The straight way between two points counts too where the second's range follows on the first's (no moment between them) and only one point starts then; it gives the nearer point's time |
 
 Ignored unless both times are numbers from 1970 to 9999 and `time-from` < `time-to`. A range says nothing about alarms or following.
 
@@ -57,7 +58,7 @@ Ignored unless both times are numbers from 1970 to 9999 and `time-from` < `time-
 **Files:** `crates/dhruva-engine/src/plugins/{panels,layers,engine_api}.rs`, `crates/dhruva-engine/tests/plugin_layers.rs`, `app/rust/src/api.rs`, generated Dart, `app/lib/engine/engine_api.dart`, `app/packages/dhruva_fakes/lib/fake_engine_api.dart`.
 
 - `Engine::plugin_time_span(&self, plugin: &str, panel: &str) -> Option<(i64, i64)>`: from the root's hints, by the rules above. None if the plugin does not run.
-- `Engine::plugin_time_near(&self, plugin: &str, panel: &str, at: LatLon, zoom: f64, radius_px: f64) -> Option<i64>`: the `from` time of the point of the `time-at` layer nearest to `at` within the radius, whatever the chart time is. Points of a layer that is not timed, is off or is not drawn do not count, nor do lines, areas and texts. Distances as in `nearest` (world copies, 180°). Of the points at most 4 px further than the nearest, the one whose time is closest to the chart time: a route out and back along one line stays on the leg shown. Kept inside the span if there is one. Bad numbers give None.
+- `Engine::plugin_time_near(&self, plugin: &str, panel: &str, at: LatLon, zoom: f64, radius_px: f64) -> Option<i64>`: the `from` time of the point of the `time-at` layer nearest to `at` within the radius, whatever the chart time is. Points of a layer that is not timed, is off or is not drawn do not count, nor do lines, areas and texts. The way between two points that follow on counts (see the hints). Distances as in `nearest` (world copies, 180°). Of the points at most 4 px further than the nearest, the one whose time is closest to the chart time: a route out and back along one line stays on the leg shown. Kept inside the span if there is one. Bad numbers give None.
 - Bridge: `plugin_time_span` (sync, `TimeSpanDto { from_ms, to_ms }`) and `plugin_time_near` (async), then `EngineApi` and the fake.
 
 - [ ] Failing tests: span read, one hint missing, not a number, reversed, hint below the root, plugin stopped; near: found at another chart time, outside the radius, letters and lines ignored, layer off, over 180°, out-and-back, NaN.

@@ -2772,3 +2772,83 @@ fn a_tap_with_numbers_that_are_none_gives_no_time() {
         assert_eq!(r.engine.plugin_time_near(A, "main", at, zoom, radius), None);
     }
 }
+
+/// As Routing times its boat's places: each up to the moment before the next.
+fn places(at: &[(f64, f64)], from: i64) -> Vec<(Feature, i64, i64)> {
+    let n = at.len();
+    let mut out = Vec::new();
+    for (i, &(lat, lon)) in at.iter().enumerate() {
+        let start = from + i as i64 * 1000;
+        let end = start + 999 + i64::from(i + 1 == n);
+        out.push((dot(lat, lon), start, end));
+    }
+    out
+}
+
+fn near_close(r: &Rig, lat: f64, lon: f64) -> Option<i64> {
+    let at = GeoLatLon { lat, lon };
+    r.engine.plugin_time_near(A, "main", at, 16.0, RADIUS)
+}
+
+#[test]
+fn between_places_that_follow_on_a_tap_gives_the_nearer_ones_time() {
+    // 0.15 nm apart at 50° N: 180 px at zoom 16, and a radius is far less.
+    let (a, b) = ((50.0, 5.0), (50.0025, 5.0));
+    // The next one starts as this one ends, or 1 ms after, as Routing's do.
+    for end in [1999, 2000] {
+        let (r, _h) = timing(vec![
+            (dot(a.0, a.1), 1000, end),
+            (dot(b.0, b.1), 2000, 3000),
+        ]);
+        assert_eq!(near_close(&r, 50.0011, 5.0), Some(1000), "{end}");
+        assert_eq!(near_close(&r, 50.0014, 5.0), Some(2000), "{end}");
+        // Far off the way.
+        assert_eq!(near_close(&r, 50.00125, 5.002), None);
+        // Past its end is not the way.
+        assert_eq!(near_close(&r, 50.005, 5.0), None);
+    }
+}
+
+#[test]
+fn the_way_between_places_crosses_180_degrees() {
+    let (r, _h) = timing(places(&[(0.0, 179.9985), (0.0, -179.9985)], 1000));
+    assert_eq!(near_close(&r, 0.0, 179.9999), Some(1000));
+    assert_eq!(near_close(&r, 0.0, -179.9999), Some(2000));
+    // Not the long way round.
+    assert_eq!(near_close(&r, 0.0, 0.0), None);
+}
+
+#[test]
+fn a_gap_in_time_is_not_bridged() {
+    let (r, _h) = timing(vec![
+        (dot(50.0, 5.0), 1000, 1998),
+        (dot(50.0025, 5.0), 2000, 3000),
+    ]);
+    assert_eq!(near_close(&r, 50.0011, 5.0), None);
+    // Each still takes a tap of its own.
+    assert_eq!(near_close(&r, 50.0, 5.0), Some(1000));
+    assert_eq!(near_close(&r, 50.0025, 5.0), Some(2000));
+}
+
+#[test]
+fn boats_with_the_same_times_are_not_joined() {
+    let mut all = places(&[(50.0, 5.0), (50.0025, 5.0)], 1000);
+    all.extend(places(&[(50.0, 5.01), (50.0025, 5.01)], 1000));
+    let (r, _h) = timing(all);
+    for lon in [5.0, 5.005, 5.01] {
+        assert_eq!(near_close(&r, 50.00125, lon), None, "{lon}");
+    }
+}
+
+#[test]
+fn a_way_out_and_back_gives_the_leg_shown() {
+    let line = [(50.0, 5.0), (50.0025, 5.0)];
+    let back = 30 * HOUR_MS;
+    let mut all = places(&line, 1000);
+    all.extend(places(&[line[1], line[0]], back));
+    let (r, _h) = timing(all);
+    for (chart, want) in [(0, 1000), (40 * HOUR_MS, back + 1000)] {
+        r.engine.set_chart_time(Some(chart));
+        assert_eq!(near_close(&r, 50.0011, 5.0), Some(want), "{chart}");
+    }
+}
