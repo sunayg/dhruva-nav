@@ -315,7 +315,9 @@ fn a_page_of_100k_marks_is_quick() {
     let e = real_clock_engine(&dir);
     insert_many_marks(&db_in(&dir), 100_000);
     let t = Instant::now();
-    let (p, total) = e.list_marks_page(50_000, 100, None).unwrap();
+    let (p, total) = e
+        .list_marks_page(50_000, 100, None, dhruva_engine::MarkOrder::Newest)
+        .unwrap();
     let took = t.elapsed();
     assert_eq!((p.len(), total), (100, 100_000));
     assert!(took < Duration::from_millis(1500), "{took:?}");

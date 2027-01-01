@@ -1406,6 +1406,9 @@ class FakeEngineApi extends EngineApi {
   /// Every `listMarksPage` request, as (offset, limit, query).
   final listMarksPageCalls = <(int, int, String?)>[];
 
+  /// The `near` and `byName` of each of those requests.
+  final listMarksPageOrders = <(LatLonDto?, bool)>[];
+
   /// When set, [listMarksPage] waits for it.
   Completer<void>? listMarksPageGate;
 
@@ -1518,8 +1521,11 @@ class FakeEngineApi extends EngineApi {
     int offset,
     int limit, {
     String? query,
+    LatLonDto? near,
+    bool byName = false,
   }) async {
     listMarksPageCalls.add((offset, limit, query));
+    listMarksPageOrders.add((near, byName));
     if (listMarksPageGate != null) await listMarksPageGate!.future;
     if (failListWaypoints != null) throw failListWaypoints!;
     final q = (query ?? '').toLowerCase();
@@ -1527,9 +1533,35 @@ class FakeEngineApi extends EngineApi {
       for (final w in waypoints)
         if (q.isEmpty || w.name.toLowerCase().contains(q)) w,
     ].reversed.toList(); // newest first, as the engine lists them
+    int byNameThenId(WaypointDto a, WaypointDto b) {
+      final n = a.name.compareTo(b.name);
+      return n != 0 ? n : a.id.compareTo(b.id);
+    }
+
+    if (near != null) {
+      all.sort((a, b) {
+        final d = _away(near, a.pos).compareTo(_away(near, b.pos));
+        return d != 0 ? d : byNameThenId(a, b);
+      });
+    } else if (byName) {
+      all.sort((a, b) {
+        final n = a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        return n != 0 ? n : a.id.compareTo(b.id);
+      });
+    }
     return MarkListDto(
       marks: all.skip(offset).take(limit).toList(),
       total: all.length,
+    );
+  }
+
+  /// The angle between two places on a sphere: enough to order by.
+  static double _away(LatLonDto a, LatLonDto b) {
+    const r = math.pi / 180;
+    final s = math.sin((b.lat - a.lat) * r / 2);
+    final t = math.sin((b.lon - a.lon) * r / 2);
+    return math.asin(
+      math.sqrt(s * s + math.cos(a.lat * r) * math.cos(b.lat * r) * t * t),
     );
   }
 

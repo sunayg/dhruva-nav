@@ -507,6 +507,8 @@ abstract class RustLibApi extends BaseApi {
     required int offset,
     required int limit,
     String? query,
+    LatLonDto? near,
+    required bool byName,
   });
 
   Future<RouteListDto> crateApiDhruvaEngineListRoutesPage({
@@ -4478,6 +4480,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     required int offset,
     required int limit,
     String? query,
+    LatLonDto? near,
+    required bool byName,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -4490,6 +4494,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_32(offset, serializer);
           sse_encode_u_32(limit, serializer);
           sse_encode_opt_String(query, serializer);
+          sse_encode_opt_box_autoadd_lat_lon_dto(near, serializer);
+          sse_encode_bool(byName, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -4502,7 +4508,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiDhruvaEngineListMarksPageConstMeta,
-        argValues: [that, offset, limit, query],
+        argValues: [that, offset, limit, query, near, byName],
         apiImpl: this,
       ),
     );
@@ -4511,7 +4517,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiDhruvaEngineListMarksPageConstMeta =>
       const TaskConstMeta(
         debugName: "DhruvaEngine_list_marks_page",
-        argNames: ["that", "offset", "limit", "query"],
+        argNames: ["that", "offset", "limit", "query", "near", "byName"],
       );
 
   @override
@@ -22567,17 +22573,22 @@ class DhruvaEngineImpl extends RustOpaque implements DhruvaEngine {
   Future<List<ChartGroupDto>> listChartGroups() =>
       RustLib.instance.api.crateApiDhruvaEngineListChartGroups(that: this);
 
-  /// One page of marks sorted by name, and how many marks match `query`
-  /// (a case-insensitive name search) in all. Async.
+  /// One page of marks, and how many marks match `query` (a
+  /// case-insensitive name search) in all. The newest first; with `near`
+  /// the nearest first, else with `by_name` by name. Async.
   Future<MarkListDto> listMarksPage({
     required int offset,
     required int limit,
     String? query,
+    LatLonDto? near,
+    required bool byName,
   }) => RustLib.instance.api.crateApiDhruvaEngineListMarksPage(
     that: this,
     offset: offset,
     limit: limit,
     query: query,
+    near: near,
+    byName: byName,
   );
 
   /// One page of route summaries (no points) and the number of routes.
