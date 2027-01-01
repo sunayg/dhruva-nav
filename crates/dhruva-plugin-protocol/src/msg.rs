@@ -165,6 +165,8 @@ pub enum Call {
     },
     /// A chart time or field event, for a plugin that exports `time-guest`.
     TimeEvent(TimeEvent),
+    /// A supply event, for a plugin that exports `supply-guest`.
+    SupplyEvent(crate::supply::SupplyEvent),
 }
 
 // ---------------------------------------------------------------- host -> engine
@@ -404,6 +406,27 @@ pub enum Request {
     /// answer (`Reply::Fetched` or the error) comes whenever it is ready.
     /// Only in a job; one not answered when the job ends never is.
     StartFetch(FetchRequest),
+    /// `supply.ask`. Needs `Permission::FieldsRead`. Answer:
+    /// `Reply::SupplyAsked`.
+    SupplyAsk(crate::supply::SupplyWant),
+    /// `supply.answer`. Answer: `Reply::Done`.
+    SupplyAnswer {
+        ask: u64,
+        // The decoder lets a few more through, so the engine says so itself.
+        #[serde(deserialize_with = "capped_vec::<_, _, MAX_OFFER_ITEMS>")]
+        offers: Vec<crate::supply::SupplyOffer>,
+    },
+    /// `supply.get`, only inside `on-ui`. Needs `Permission::FieldsRead`.
+    /// Answer: `Reply::Done`.
+    SupplyGet {
+        ask: u64,
+        #[serde(deserialize_with = "bytes_str::<_, 256>")]
+        offer: String,
+    },
+    /// `supply.cancel`. Answer: `Reply::Done`.
+    SupplyCancel {
+        ask: u64,
+    },
 }
 
 /// A press in a panel or a chart button, taken by `jobs.wait`.
@@ -562,6 +585,10 @@ pub enum Reply {
     },
     /// The answer to `Request::NextPress`.
     Press(Option<PanelPress>),
+    /// The answer to `SupplyAsk`: the number of the ask.
+    SupplyAsked {
+        ask: u64,
+    },
 }
 
 /// The values one field gives in a sample, as `f32` little-endian bytes.
@@ -638,6 +665,10 @@ pub enum EventKind {
     /// Wanted by a plugin: it is sent `field-dropped`, `field-replaced` and,
     /// with `fields-read`, `fields-changed` ([`TimeEvent`]). The plugin must export `time-guest`.
     FieldsChanged,
+    /// Wanted by a plugin that can supply fields: it is sent `asked`
+    /// ([`crate::supply::SupplyEvent`]). The plugin must export
+    /// `supply-guest`.
+    SupplyAsked,
 }
 
 /// Events of the interface `time-events`, delivered through the optional

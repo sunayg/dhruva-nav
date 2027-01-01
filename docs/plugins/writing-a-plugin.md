@@ -166,6 +166,7 @@ in its own module so you can unit-test it on the host:
 | `run-command(name, args)` | the app or a panel runs a command you offered | short work |
 | `run-job(job, name, args)` | a long job | check `jobs::is_cancelled` now and then |
 | `on-time-event(e)` (optional export `time-guest`) | the chart time moved, a field you read was replaced or dropped, or the list of fields changed | `ChartTimeChanged(ms)`, `ChartTimeNow`, `FieldReplaced(id)`, `FieldDropped(id)`, `FieldsChanged` |
+| `on-supply-event(e)` (optional export `supply-guest`) | another plugin asks you for fields, or news of the ones you asked for | `Asked`, `Offers`, `Progress`, `Done`, `Stopped`, `Failed` |
 
 Calls to a plugin run one at a time. `init` and the other calls have
 deadlines (see Limits).
@@ -253,6 +254,94 @@ the `fields-read` permission and `fields-changed` among your `wants`. Many chang
 event, at most one a second, and your own changes send you none. Do not
 answer it by publishing a field at once: two plugins that do so would wake
 each other for ever.
+
+### Fields from another plugin
+
+One plugin can ask for fields over an area and a time, and another can
+supply them: a weather forecast, for example. Neither learns who the other
+is: the asker sees the supplier's name and offers, and the engine starts the
+supplier's own job after a person's press. The fields themselves come through
+the field store (`fields`), as always.
+
+Implement `SupplyGuest` and export with
+`dhruva_plugin_sdk::export_plugin_with_supply!` (or
+`export_plugin_with_time_and_supply!`).
+
+**Asking** needs `fields-read`:
+
+```rust
+let ask = supply::ask(&supply::Want {
+    area,                     // west above east: across 180°
+    from_ms, to_ms,
+    quantities: vec![fields::FieldQuantity::WindMps],
+})?;
+
+// in on_supply_event
+SupplyEvent::Offers(info) => { /* show them: title, about, ends_ms,
+    size_bytes, supplier; say "mobile data" if info.metered */ }
+SupplyEvent::Progress((fraction, text)) => { /* a bar, with Cancel */ }
+SupplyEvent::Done => { /* read the fields */ }
+SupplyEvent::Stopped => { /* cancelled */ }
+SupplyEvent::Failed(why) => { /* show `why` */ }
+
+// in on_ui, after the person pressed Download
+supply::get(ask, &offer_id)?;
+// and for a Cancel button
+supply::cancel(ask)?;
+```
+
+Show the size before the button: the press is the person's yes. An empty
+list with `info.unanswered` above 0: a supplier is busy, ask again later;
+empty with 0: nobody can supply this. `offers` comes within 2 seconds of the
+ask being sent.
+
+Ask whenever what you want changes: you need no timer. Suppliers are sent at
+most one ask of yours a second; one that comes sooner gets its number at once
+and is sent when that second is over, unless a newer one replaced it.
+
+**Supplying** needs `routes-read` in your manifest: the area and times of an
+ask can show where a person is going. Without it your plugin loads and is
+not asked. List `EventKind::SupplyAsked` in `wants` and answer each ask,
+with an empty list if you have nothing:
+
+```rust
+SupplyEvent::Asked((ask, want)) => {
+    supply::answer(ask, &[supply::Offer {
+        title: "GFS 5 days".into(),
+        about: "0.25°".into(),
+        ends_ms, size_bytes,
+        job: "fetch".into(),          // one of your commands with is_job
+        args: vec![("days".into(), Value::Int(5))],
+    }])?;
+}
+```
+
+Answer from what you already know: no network call, you have 2 seconds. If
+your job does not get the fields it must return an `Err` with one short
+line for the person, never an `Ok`. `get` starts it like a press of your own:
+the same chip and Cancel, your permissions and hosts, one job at a time. You
+are not asked while you run a job.
+
+The limits, all kept by the engine:
+
+- A plugin has one live ask. A new one replaces it: you hear no more of the
+  old one, though a job it started goes on.
+- 1 to 8 quantities, `from_ms` before `to_ms`, south below north.
+- At most 8 offers an answer and 64 KiB in all; a title of 60 characters, an
+  `about` of 120, one line each. At most 32 offers reach the asker, the
+  suppliers by name.
+- `get` outside `on-ui` is `not-allowed`; a supplier with a job is `busy`; one
+  that stopped is `unavailable`.
+- A supplier that crashes or is switched off during your job is
+  `Failed("Stopped")`.
+
+In the test kit you play the other side: `kit.supply_asks()`,
+`kit.supply_offers(metered, &offers)` (or `supply_offers_unanswered`),
+`kit.supply_event(e)`,
+`kit.supply_gets()` and `kit.supply_cancels()` for an asker, and
+`kit.ask_supply(want)`, which gives what a supplier answered (give the kit
+`Permission::RoutesRead`). The sample
+is `plugins/supply-probe`.
 
 **A place from the chart.** A `Position` control has a "Pick" button. The
 person taps the chart or one of their marks, and you get
