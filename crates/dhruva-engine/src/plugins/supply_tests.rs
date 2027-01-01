@@ -442,6 +442,109 @@ fn an_event_that_could_not_be_sent_goes_first_again() {
     assert_eq!(events(&mut b, A), vec![e]);
 }
 
+/// The offers event the asker was sent first, with `ask`'s one supplier.
+fn first_offers(b: &mut Broker) -> (u64, SupplyEvent) {
+    let n = ask(b, &[W, Z], 0);
+    events(b, W);
+    answer(b, W, "Supplier", n, &["one", "two"]).unwrap();
+    b.due(ms(2000));
+    (n, b.next_event(A).unwrap())
+}
+
+#[test]
+fn delivered_offers_come_again_the_same() {
+    let mut b = Broker::default();
+    let (_, first) = first_offers(&mut b);
+    b.offers_again();
+    assert_eq!(events(&mut b, A), vec![first.clone()]);
+    // And each time after.
+    b.offers_again();
+    assert_eq!(events(&mut b, A), vec![first]);
+}
+
+#[test]
+fn offers_that_were_not_delivered_do_not_come_twice() {
+    let mut b = Broker::default();
+    // Still collecting.
+    let n = ask(&mut b, &[W], 0);
+    b.offers_again();
+    assert_eq!(events(&mut b, A), vec![]);
+    // Made and waiting.
+    answer(&mut b, W, "Supplier", n, &["one"]).unwrap();
+    b.offers_again();
+    assert_eq!(events(&mut b, A).len(), 1);
+    // Put back before they ever reached it.
+    ask(&mut b, &[], 5000);
+    let e = b.next_event(A).unwrap();
+    b.put_back(A, e);
+    b.offers_again();
+    assert_eq!(events(&mut b, A).len(), 1);
+    // A held ask.
+    ask(&mut b, &[W], 5001);
+    b.offers_again();
+    assert_eq!(events(&mut b, A), vec![]);
+}
+
+#[test]
+fn only_one_repeat_waits() {
+    let mut b = Broker::default();
+    let (_, first) = first_offers(&mut b);
+    b.offers_again();
+    b.offers_again();
+    assert_eq!(events(&mut b, A), vec![first]);
+}
+
+#[test]
+fn a_repeat_put_back_leaves_the_offers_to_pick() {
+    let mut b = Broker::default();
+    let (n, first) = first_offers(&mut b);
+    let SupplyEvent::Offers { offers, .. } = &first else {
+        panic!("not offers")
+    };
+    b.offers_again();
+    assert!(b.pick(A, n, &offers[0].id).is_ok(), "while it waits");
+    let e = b.next_event(A).unwrap();
+    b.put_back(A, e);
+    assert!(b.pick(A, n, &offers[0].id).is_ok(), "after it came back");
+    b.offers_again();
+    assert_eq!(events(&mut b, A), vec![first]);
+}
+
+#[test]
+fn a_repeat_during_a_job_pushes_out_no_end() {
+    let (mut b, n, list) = offered();
+    // As many ends wait as may, and progress of one more job.
+    for job in 0..ASKER_QUEUE_MAX as u64 {
+        let p = b.pick(A, n, &list[0].0).unwrap();
+        b.started(A, &p, job);
+        b.ended(W, job, Err(&job.to_string()));
+    }
+    b.offers_again();
+    let got = events(&mut b, A);
+    assert!(matches!(got[0], SupplyEvent::Offers { .. }), "{got:?}");
+    let ends: Vec<SupplyEvent> = (0..ASKER_QUEUE_MAX)
+        .map(|j| SupplyEvent::Failed(j.to_string()))
+        .collect();
+    assert_eq!(got[1..], ends[..]);
+    // A waiting repeat makes no room smaller either.
+    b.offers_again();
+    for job in 0..ASKER_QUEUE_MAX as u64 {
+        let p = b.pick(A, n, &list[0].0).unwrap();
+        b.started(A, &p, job);
+        b.ended(W, job, Err(&job.to_string()));
+    }
+    assert_eq!(events(&mut b, A)[1..], ends[..]);
+}
+
+#[test]
+fn a_repeat_goes_with_its_ask() {
+    let mut b = Broker::default();
+    first_offers(&mut b);
+    b.offers_again();
+    b.drop_asker(A);
+    assert_eq!(events(&mut b, A), vec![]);
+}
+
 #[test]
 fn the_events_that_wait_are_bounded() {
     let (mut b, n, list) = offered();

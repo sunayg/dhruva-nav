@@ -601,6 +601,11 @@ impl PluginManager {
         lock(&self.shared.status).clone()
     }
 
+    /// `Shared::metered` changed: the supervisor looks at it now.
+    pub(crate) fn metered_changed(&self) {
+        self.shared.inbox.wake();
+    }
+
     pub fn set_foreground(&self, fg: bool) {
         self.shared.foreground.store(fg, Ordering::SeqCst);
         self.shared.inbox.wake();
