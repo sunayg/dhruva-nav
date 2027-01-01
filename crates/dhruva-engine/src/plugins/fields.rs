@@ -296,6 +296,9 @@ struct Inner {
     /// its panel (hint `on-chart` = `while-open`), by plugin. A plugin in
     /// here is drawn while its panel is open, whatever `hidden` says.
     with_panel: BTreeMap<String, BTreeSet<String>>,
+    /// The panels whose last tree said that only their plugin's fields are
+    /// drawn while it is open (hint `fields` = `mine`), by plugin.
+    mine_panels: BTreeMap<String, BTreeSet<String>>,
     /// The plugin whose panel the person has open.
     open_panel: Option<String>,
     /// The ticket of the list that is in force.
@@ -303,6 +306,9 @@ struct Inner {
     notices: VecDeque<FieldNotice>,
     /// The plugins that changed the list of fields since `take_changes`.
     changed_by: BTreeSet<String>,
+    /// The chart buttons that are kept back changed since
+    /// `take_buttons_changed`.
+    buttons_changed: bool,
     next_id: u64,
     next_file: u64,
     tick: u64,
@@ -329,7 +335,7 @@ impl Inner {
     ) -> Vec<String> {
         let before: BTreeMap<&str, bool> =
             plugins.into_iter().map(|p| (p, self.draws(p))).collect();
-        change(self);
+        self.watched(change);
         let changed: Vec<String> = before
             .into_iter()
             .filter(|(p, was)| self.draws(p) != *was)
@@ -339,32 +345,84 @@ impl Inner {
         changed
     }
 
+    /// The plugin that is alone on the chart: its panel is open, and said
+    /// `fields` = `mine`.
+    fn alone(&self) -> Option<&str> {
+        self.open_panel
+            .as_deref()
+            .filter(|p| self.mine_panels.contains_key(*p))
+    }
+
+    /// The plugins whose chart buttons of a level under warning are kept
+    /// back: while one is alone, every other that shows fields.
+    fn kept_back(&self) -> BTreeSet<String> {
+        let Some(alone) = self.alone() else {
+            return BTreeSet::new();
+        };
+        self.shown.keys().filter(|p| *p != alone).cloned().collect()
+    }
+
+    /// Make a change, and note what it does to the chart besides the
+    /// plugins that come or go as a whole.
+    fn watched(&mut self, change: impl FnOnce(&mut Inner)) {
+        let alone = self.alone().map(str::to_string);
+        let fields = self.on_chart_by();
+        let kept_back = self.kept_back();
+        change(self);
+        if self.kept_back() != kept_back {
+            self.buttons_changed = true;
+        }
+        let now = self.alone().map(str::to_string);
+        if now != alone && self.on_chart_by() != fields {
+            self.changed_by.extend(alone.into_iter().chain(now));
+        }
+    }
+
+    /// Every field on the chart, by whom it is shown, and how.
+    fn on_chart_by(&self) -> Vec<(u64, String, FieldLook)> {
+        self.fields
+            .iter()
+            .filter_map(|(k, f)| {
+                let (by, look) = self.look_of(f)?;
+                Some((*k, by.to_string(), look))
+            })
+            .collect()
+    }
+
     /// On the chart now.
     fn drawn(&self, f: &Field) -> bool {
         self.look_of(f).is_some()
     }
 
-    fn look_of(&self, f: &Field) -> Option<FieldLook> {
-        if !self.draws(&f.publisher) {
-            return None;
+    /// The plugin that has the field on the chart, and with what look. While
+    /// one is alone only its list counts; else the publisher's own first,
+    /// then another's, by id.
+    fn look_of<'a>(&'a self, f: &Field) -> Option<(&'a str, FieldLook)> {
+        let of = |plugin: &str| {
+            let (plugin, list) = self.shown.get_key_value(plugin)?;
+            if !self.draws(plugin) {
+                return None;
+            }
+            let (_, look) = list.iter().find(|(id, _)| *id == f.id)?;
+            Some((plugin.as_str(), *look))
+        };
+        match self.alone() {
+            Some(alone) => of(alone),
+            None => of(&f.publisher).or_else(|| self.shown.keys().find_map(|p| of(p))),
         }
-        let list = self.shown.get(&f.publisher)?;
-        list.iter()
-            .find(|(id, _)| *id == f.id)
-            .map(|(_, look)| *look)
     }
 
     /// The datasets the room rules never drop: those pinned, and those with
     /// a field a plugin asked to have drawn (also while it is switched off).
     fn kept(&self) -> BTreeSet<(String, String)> {
         let mut kept = self.pinned.clone();
-        for (plugin, list) in &self.shown {
-            kept.extend(
-                list.iter()
-                    .filter_map(|(id, _)| self.find(id))
-                    .map(|f| (plugin.clone(), f.meta.dataset.clone())),
-            );
-        }
+        kept.extend(
+            self.shown
+                .values()
+                .flatten()
+                .filter_map(|(id, _)| self.find(id))
+                .map(|f| (f.publisher.clone(), f.meta.dataset.clone())),
+        );
         kept
     }
 
@@ -504,7 +562,8 @@ impl Inner {
 
 /// One field on the chart: whose, what, where and from when to when.
 pub(crate) struct Coverage {
-    pub publisher: String,
+    /// The plugin that shows it, which need not be the one that published.
+    pub shown_by: String,
     pub quantity: FieldQuantity,
     pub area: Bbox,
     pub first_ms: i64,
@@ -617,6 +676,12 @@ impl FieldStore {
         std::mem::take(&mut lock(&self.inner).changed_by)
     }
 
+    /// Whether the chart buttons that are kept back changed since the last
+    /// call.
+    pub fn take_buttons_changed(&self) -> bool {
+        std::mem::take(&mut lock(&self.inner).buttons_changed)
+    }
+
     /// Take what is waiting to be told to plugins (oldest first).
     pub fn take_notices(&self) -> Vec<FieldNotice> {
         lock(&self.inner).notices.drain(..).collect()
@@ -650,7 +715,7 @@ impl FieldStore {
     /// Notices are waiting to be taken.
     pub fn has_notices(&self) -> bool {
         let g = lock(&self.inner);
-        !g.notices.is_empty() || !g.changed_by.is_empty()
+        !g.notices.is_empty() || !g.changed_by.is_empty() || g.buttons_changed
     }
 
     pub fn field_count(&self) -> usize {
@@ -1134,7 +1199,10 @@ impl FieldStore {
             for k in keys {
                 g.drop_told(k, FieldNoticeKind::Removed);
             }
-            g.shown.remove(plugin);
+            g.watched(|g| {
+                g.shown.remove(plugin);
+                g.mine_panels.remove(plugin);
+            });
             let ups: Vec<(String, u32)> = g
                 .uploads
                 .keys()
@@ -1193,15 +1261,24 @@ impl FieldStore {
 
     // ------------------------------------------------------ what is drawn
 
-    /// Replace the list of `plugin`'s fields to draw. Every one must be a
-    /// field of its own, with a look its quantity has.
-    pub fn show(&self, plugin: &str, list: &[(FieldId, FieldLook)]) -> Result<(), HostError> {
+    /// Replace the list of fields `plugin` has drawn. Every one must be a
+    /// field of its own, or with `may_read_others` anyone's, with a look its
+    /// quantity has.
+    pub fn show(
+        &self,
+        plugin: &str,
+        list: &[(FieldId, FieldLook)],
+        may_read_others: bool,
+    ) -> Result<(), HostError> {
         if list.len() > MAX_SHOWN_FIELDS {
             return Err(HostError::TooLarge);
         }
         let mut g = lock(&self.inner);
         for (id, look) in list {
-            let Some(f) = g.find(id).filter(|f| f.publisher == plugin) else {
+            let Some(f) = g
+                .find(id)
+                .filter(|f| f.publisher == plugin || may_read_others)
+            else {
                 return Err(invalid("no such field of yours"));
             };
             if !looks_of(f.meta.quantity).contains(look) {
@@ -1210,11 +1287,13 @@ impl FieldStore {
         }
         let old = g.shown.get(plugin).map_or(&[][..], Vec::as_slice);
         if old != list {
-            if list.is_empty() {
-                g.shown.remove(plugin);
-            } else {
-                g.shown.insert(plugin.to_string(), list.to_vec());
-            }
+            g.watched(|g| {
+                if list.is_empty() {
+                    g.shown.remove(plugin);
+                } else {
+                    g.shown.insert(plugin.to_string(), list.to_vec());
+                }
+            });
             g.changed_by.insert(plugin.to_string());
         }
         Ok(())
@@ -1247,21 +1326,26 @@ impl FieldStore {
         lock(&self.inner).with_panel.contains_key(plugin)
     }
 
-    /// What the newest tree of a panel said about it. True: the plugin came
-    /// onto the chart or left it.
-    pub fn set_panel_goes(&self, plugin: &str, panel: &str, goes: bool) -> bool {
-        let changed = lock(&self.inner).redraw([plugin], |g| {
-            if goes {
-                g.with_panel
-                    .entry(plugin.to_string())
+    /// What the newest tree of a panel said about it: that the plugin's
+    /// drawing goes with it (`goes`), and that only the plugin's fields are
+    /// drawn while it is open (`mine`). True: the plugin came onto the chart
+    /// or left it.
+    pub fn set_panel_hints(&self, plugin: &str, panel: &str, goes: bool, mine: bool) -> bool {
+        fn set(of: &mut BTreeMap<String, BTreeSet<String>>, plugin: &str, panel: &str, on: bool) {
+            if on {
+                of.entry(plugin.to_string())
                     .or_default()
                     .insert(panel.to_string());
-            } else if let Some(panels) = g.with_panel.get_mut(plugin) {
+            } else if let Some(panels) = of.get_mut(plugin) {
                 panels.remove(panel);
                 if panels.is_empty() {
-                    g.with_panel.remove(plugin);
+                    of.remove(plugin);
                 }
             }
+        }
+        let changed = lock(&self.inner).redraw([plugin], |g| {
+            set(&mut g.with_panel, plugin, panel, goes);
+            set(&mut g.mine_panels, plugin, panel, mine);
         });
         !changed.is_empty()
     }
@@ -1271,7 +1355,14 @@ impl FieldStore {
     pub fn forget_panels(&self, plugin: &str) {
         lock(&self.inner).redraw([plugin], |g| {
             g.with_panel.remove(plugin);
+            g.mine_panels.remove(plugin);
         });
+    }
+
+    /// The plugins whose chart buttons under the level warning are kept back
+    /// now, for a panel that is alone.
+    pub fn buttons_kept_back(&self) -> BTreeSet<String> {
+        lock(&self.inner).kept_back()
     }
 
     /// The plugin whose panel is open. Gives back the plugins that came
@@ -1301,8 +1392,14 @@ impl FieldStore {
         let g = lock(&self.inner);
         g.fields
             .values()
-            .filter_map(|f| Some((f.id.clone(), g.look_of(f)?)))
+            .filter_map(|f| Some((f.id.clone(), g.look_of(f)?.1)))
             .collect()
+    }
+
+    /// The plugin that has the field on the chart, if one has.
+    pub fn shown_by(&self, id: &str) -> Option<String> {
+        let g = lock(&self.inner);
+        g.look_of(g.find(id)?).map(|(by, _)| by.to_string())
     }
 
     /// Where and when each field on the chart has data.
@@ -1310,10 +1407,9 @@ impl FieldStore {
         let g = lock(&self.inner);
         g.fields
             .values()
-            .filter(|f| g.look_of(f).is_some())
             .filter_map(|f| {
                 Some(Coverage {
-                    publisher: f.publisher.clone(),
+                    shown_by: g.look_of(f)?.0.to_string(),
                     quantity: f.meta.quantity,
                     area: f.area,
                     first_ms: *f.meta.valid_times_ms.first()?,
@@ -1323,11 +1419,11 @@ impl FieldStore {
             .collect()
     }
 
-    /// The areas of the fields `plugin` has on the chart that have data at
+    /// The areas of the fields `plugin` shows on the chart that have data at
     /// `at_ms`; with none, of all it has on the chart.
     pub fn shown_areas(&self, plugin: &str, at_ms: i64) -> Vec<Bbox> {
         let mut all = self.coverage();
-        all.retain(|c| c.publisher == plugin);
+        all.retain(|c| c.shown_by == plugin);
         if all.iter().any(|c| c.has_data(at_ms)) {
             all.retain(|c| c.has_data(at_ms));
         }

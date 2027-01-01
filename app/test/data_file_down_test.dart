@@ -63,9 +63,17 @@ class _Api extends FakeEngineApi {
     int offset,
     int limit, {
     String? query,
+    LatLonDto? near,
+    bool byName = false,
   }) async {
     _check();
-    return super.listMarksPage(offset, limit, query: query);
+    return super.listMarksPage(
+      offset,
+      limit,
+      query: query,
+      near: near,
+      byName: byName,
+    );
   }
 
   @override

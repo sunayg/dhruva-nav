@@ -67,6 +67,7 @@ pub mod services;
 pub mod storage;
 mod store;
 mod supervisor;
+pub mod supply;
 pub mod validate;
 mod view_box;
 
@@ -365,6 +366,9 @@ pub struct StartArgs {
     /// The device's charts for `chart-query`. `None`: the service answers
     /// "unavailable".
     pub charts: Option<Arc<dyn chart_query::ChartData>>,
+    /// The network is metered now (set by downloads, read for supply
+    /// offers).
+    pub metered: Arc<AtomicBool>,
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -412,6 +416,7 @@ pub(crate) type LogSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// State the API reads without waiting for the supervisor.
 pub(crate) struct Shared {
+    pub metered: Arc<AtomicBool>,
     pub inbox: supervisor::Inbox,
     pub states: Mutex<BTreeMap<String, PluginState>>,
     pub status: Mutex<PluginsStatus>,
@@ -594,6 +599,11 @@ impl PluginManager {
 
     pub fn status(&self) -> PluginsStatus {
         lock(&self.shared.status).clone()
+    }
+
+    /// `Shared::metered` changed: the supervisor looks at it now.
+    pub(crate) fn metered_changed(&self) {
+        self.shared.inbox.wake();
     }
 
     pub fn set_foreground(&self, fg: bool) {

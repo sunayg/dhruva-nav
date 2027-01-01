@@ -159,9 +159,9 @@ pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
 ///   `now` = `yes` or `no` and `until` = UTC milliseconds; with `now`,
 ///   `first` = `HH:MM`;
 /// - on a choice: `look` = `chips`;
-/// - on a panel's root only: `on-chart` = `while-open`, `time-at` = a
-///   layer's id, and `time-from` with `time-to` = UTC milliseconds from 1970
-///   to 9999, the second after the first.
+/// - on a panel's root only: `on-chart` = `while-open`, `fields` = `mine`,
+///   `time-at` = a layer's id, and `time-from` with `time-to` = UTC
+///   milliseconds from 1970 to 9999, the second after the first.
 pub fn unknown_hints(panel: &str, root: &UiNode) -> Vec<String> {
     unknown_hints_in(panel, root, true)
 }
@@ -189,7 +189,7 @@ pub(crate) fn unknown_hints_in(panel: &str, root: &UiNode, is_root: bool) -> Vec
 /// The hints that say something about the whole panel or plugin.
 fn known_root_hint(n: &UiNode, name: &str, value: &str) -> bool {
     match (name, value) {
-        ("on-chart", "while-open") => true,
+        ("on-chart", "while-open") | ("fields", "mine") => true,
         ("time-at", layer) => !layer.is_empty(),
         // One is nothing without the other.
         ("time-from" | "time-to", _) => is_time_span(n),
@@ -375,6 +375,18 @@ pub fn check_draft(d: &DraftProposal) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_my_fields_is_known_on_the_root_only() {
+        let mut child = UiNode::new("b", UiKind::Column, vec![]);
+        child.hints = vec![("fields".into(), "mine".into())];
+        let mut root = UiNode::new("a", UiKind::Column, vec![child]);
+        root.hints = vec![("fields".into(), "mine".into())];
+        let warned = unknown_hints("main", &root);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(warned[0].contains("\"b\""), "{warned:?}");
+        assert_eq!(unknown_hints_in("main", &root, false).len(), 2);
+    }
 
     #[test]
     fn a_way_back_a_done_button_and_facts_are_known() {

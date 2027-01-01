@@ -22,10 +22,10 @@ use dhruva_engine::{
     ChartObject, ChartProblem, Cm93AreaInfo, ColoursAsk, ColoursNow, DataStoreCause,
     DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
     FixSource, FollowStatus, GroupNotice, HandColour, ImportState, InstalledPack, JobPhase,
-    MarkItem, MarkView, MobCause, MobClearReport, MobClearTrack, MobMark, MobState, ModelInfo,
-    ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PlaceFrom,
-    PositionFix, Prim, Route, RouteSummary, SimConfig, SunEvent, Track, TrackPoint, TrackSummary,
-    Variation, VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
+    MarkItem, MarkOrder, MarkView, MobCause, MobClearReport, MobClearTrack, MobMark, MobState,
+    ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy,
+    PlaceFrom, PositionFix, Prim, Route, RouteSummary, SimConfig, SunEvent, Track, TrackPoint,
+    TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -3646,17 +3646,28 @@ impl DhruvaEngine {
         })
     }
 
-    /// One page of marks sorted by name, and how many marks match `query`
-    /// (a case-insensitive name search) in all. Async.
+    /// One page of marks, and how many marks match `query` (a
+    /// case-insensitive name search) in all. The newest first; with `near`
+    /// the nearest first, else with `by_name` by name. Async.
     pub fn list_marks_page(
         &self,
         offset: u32,
         limit: u32,
         query: Option<String>,
+        near: Option<LatLonDto>,
+        by_name: bool,
     ) -> Result<MarkListDto, BridgeError> {
-        let (marks, total) =
-            self.engine
-                .list_marks_page(offset as usize, limit as usize, query.as_deref())?;
+        let order = match near {
+            Some(p) => MarkOrder::Near(p.into()),
+            None if by_name => MarkOrder::Name,
+            None => MarkOrder::Newest,
+        };
+        let (marks, total) = self.engine.list_marks_page(
+            offset as usize,
+            limit as usize,
+            query.as_deref(),
+            order,
+        )?;
         Ok(MarkListDto::new(marks, total))
     }
 
@@ -5653,7 +5664,8 @@ impl From<proto::FieldQuantity> for FieldQuantityDto {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FieldLayerDto {
     pub id: String,
-    /// The id of the plugin that publishes it.
+    /// The id of the plugin that shows it, or, when it is not on the chart,
+    /// of the one that publishes it.
     pub plugin: String,
     pub quantity: FieldQuantityDto,
     /// The source text the plugin gave ("GFS 0.25° · NOAA").
@@ -5685,7 +5697,7 @@ impl From<dhruva_engine::plugins::field_render::FieldLayerInfo> for FieldLayerDt
     fn from(l: dhruva_engine::plugins::field_render::FieldLayerInfo) -> Self {
         FieldLayerDto {
             id: l.id,
-            plugin: l.publisher,
+            plugin: l.shown_by.unwrap_or(l.publisher),
             quantity: l.quantity.into(),
             source: l.source,
             run_ms: l.run_ms,

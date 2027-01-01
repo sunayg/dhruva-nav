@@ -6,8 +6,8 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use dhruva_plugin_protocol::{
-    Bbox, ColourModeKind, HostError, MAX_LABEL_CHARS, MAX_SETTINGS_BYTES, Permission, PickedPlace,
-    UiAction, UiNode,
+    Bbox, ColourModeKind, HostError, Level, MAX_LABEL_CHARS, MAX_SETTINGS_BYTES, Permission,
+    PickedPlace, UiAction, UiNode,
 };
 
 use super::StoppedPanel;
@@ -272,6 +272,12 @@ impl Engine {
                 .inbox
                 .push_ctl(super::supervisor::Cmd::ShownChanged(id));
         }
+        // A panel that is alone changes what others draw.
+        if m.fields().has_notices() {
+            m.shared
+                .inbox
+                .push_ctl(super::supervisor::Cmd::FieldNotices);
+        }
     }
 
     /// Turn a plugin's fields, layers and buttons on or off. Kept over
@@ -338,11 +344,17 @@ impl Engine {
 
     /// The buttons running plugins put on the chart, by plugin, each in the
     /// order its plugin gave them. The app asks when it gets
-    /// `PluginEvent::ChartButtonsChanged`.
+    /// `PluginEvent::ChartButtonsChanged`. While a panel with the hint
+    /// `fields` = `mine` is open, other plugins that show fields keep only
+    /// their warnings.
     pub fn plugin_chart_buttons(&self) -> Vec<super::ChartButton> {
         self.plugin_manager().map_or_else(Vec::new, |m| {
             let mut buttons = m.shared.buttons.list();
-            buttons.retain(|b| m.fields().draws(&b.plugin));
+            let kept_back = m.fields().buttons_kept_back();
+            buttons.retain(|b| {
+                m.fields().draws(&b.plugin)
+                    && (b.level == Level::Warning || !kept_back.contains(&b.plugin))
+            });
             buttons
         })
     }

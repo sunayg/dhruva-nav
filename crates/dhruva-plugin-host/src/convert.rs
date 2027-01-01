@@ -5,7 +5,7 @@
 //! mismatch.
 
 use crate::linker::bindings::dhruva::plugin::{
-    chart_query as wc, fields as wf, route_drafts, types as w,
+    chart_query as wc, fields as wf, route_drafts, supply as wsu, types as w,
 };
 use dhruva_plugin_protocol as p;
 
@@ -51,7 +51,8 @@ unit_enum!(
         Resumed,
         DraftResult,
         ChartTime,
-        FieldsChanged
+        FieldsChanged,
+        SupplyAsked
     ]
 );
 unit_enum!(w::FollowState, p::FollowState, [Off, Following, Arrived]);
@@ -661,6 +662,32 @@ impl From<w::Offers> for p::Offers {
                 .collect(),
             settings_schema: x.settings_schema,
             wants: x.wants.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+// ---------------------------------------------------------------- supply
+
+impl From<wsu::Want> for p::SupplyWant {
+    fn from(x: wsu::Want) -> Self {
+        p::SupplyWant {
+            area: x.area.into(),
+            from_ms: x.from_ms,
+            to_ms: x.to_ms,
+            quantities: x.quantities.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<wsu::Offer> for p::SupplyOffer {
+    fn from(x: wsu::Offer) -> Self {
+        p::SupplyOffer {
+            title: x.title,
+            about: x.about,
+            ends_ms: x.ends_ms,
+            size_bytes: x.size_bytes,
+            job: x.job,
+            args: x.args.into_iter().map(|(n, v)| (n, v.into())).collect(),
         }
     }
 }

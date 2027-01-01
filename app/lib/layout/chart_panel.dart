@@ -34,7 +34,16 @@ class ChartPanelEntry<T> {
     this.keepFree = 0,
     this.sideWidth = 0,
     this.onCovers,
+    this.onClose,
+    this.wholeTitle = false,
   });
+
+  /// The title is never cut: two lines even where one is the rule, and under
+  /// the buttons where a word of it would not fit beside them.
+  final bool wholeTitle;
+
+  /// Told when the header's Close is pressed, before the panel closes.
+  final VoidCallback? onClose;
 
   /// The body. `Navigator.of(context).pop` in it closes this page.
   final WidgetBuilder builder;
@@ -182,6 +191,15 @@ class ChartPanelController extends ChangeNotifier {
       _popped(_pages.last, null);
     }
     return true;
+  }
+
+  /// Takes away the page of [entry], and any over it; those under it stay.
+  void drop(ChartPanelEntry<Object?> entry) {
+    final i = _pages.indexWhere((p) => identical(p.entry, entry));
+    if (i < 0) return;
+    _held = false;
+    _drop(i);
+    _changed();
   }
 
   void close() {
@@ -529,9 +547,14 @@ class _ChartPanelState extends State<ChartPanel> {
         ? ((height - size.low) / span).clamp(0.0, 1.0)
         : (low ? 0.0 : 1.0);
     // Never so far up that the header and button do not fit.
+    // Beside the chart the card may reach the system's bar at the top,
+    // which takes room inside it.
+    final intruding = size.side
+        ? math.max(0.0, size.safe.top - (size.page.height - height))
+        : 0.0;
     final lift = math.min(
       (size.safe.bottom + widget.bars) * (1 - up),
-      math.max(0.0, height - chrome),
+      math.max(0.0, height - chrome - intruding),
     );
     final left = size.side
         ? size.page.width - size.safe.right - size.width
@@ -596,9 +619,13 @@ class _ChartPanelState extends State<ChartPanel> {
     final safe = size.safe;
     final lift = size.page.height - rect.bottom;
     // Before the header is measured, lay out with all the room there is.
+    // Never more than the panel can ever show: past that the body scrolls.
+    final most = size.side
+        ? size.page.height - safe.top - safe.bottom
+        : size.page.height;
     final need = top.header == null
         ? size.page.height
-        : math.min(chrome, size.page.height);
+        : math.max(0.0, math.min(chrome, most));
 
     Widget content(double height) => Flex(
       direction: size.side ? Axis.horizontal : Axis.vertical,
@@ -792,8 +819,9 @@ class _ChartPanelState extends State<ChartPanel> {
                     child: SheetTitle(
                       top.entry.title ?? '',
                       lines:
-                          MediaQuery.textScalerOf(context).scale(1) >
-                              largeTextScale
+                          !top.entry.wholeTitle &&
+                              MediaQuery.textScalerOf(context).scale(1) >
+                                  largeTextScale
                           ? null
                           : 2,
                     ),
@@ -804,7 +832,10 @@ class _ChartPanelState extends State<ChartPanel> {
                   tooltip: 'Close',
                   constraints: button,
                   padding: EdgeInsets.zero,
-                  onPressed: _panel.close,
+                  onPressed: () {
+                    top.entry.onClose?.call();
+                    _panel.close();
+                  },
                   icon: const Icon(Icons.close),
                 );
                 final buttons =
@@ -815,9 +846,23 @@ class _ChartPanelState extends State<ChartPanel> {
                 final least = MediaQuery.textScalerOf(context)
                     .clamp(maxScaleFactor: 1.5)
                     .scale(sizes.tapFloor);
+                // Nor is a word of a title that must be whole.
+                final words = TextPainter(
+                  text: TextSpan(
+                    text: top.entry.title ?? '',
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                  textDirection: Directionality.of(context),
+                  textScaler: MediaQuery.textScalerOf(context)
+                      .clamp(maxScaleFactor: 1.5),
+                )..layout();
+                final longest = top.entry.wholeTitle
+                    ? words.minIntrinsicWidth
+                    : 0.0;
+                words.dispose();
                 // Too narrow for both: the title goes under the buttons,
                 // so that MOB is never what is pushed out.
-                final under = box.maxWidth - buttons < least;
+                final under = box.maxWidth - buttons < math.max(least, longest);
                 final row = Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [

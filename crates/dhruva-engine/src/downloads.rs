@@ -495,7 +495,7 @@ pub(crate) struct Downloads {
     /// Test hook: `OpenHooks::download_commit_step`.
     commit_step: Option<CommitHook>,
     /// The app says the network is metered (mobile data).
-    metered: AtomicBool,
+    metered: Arc<AtomicBool>,
     /// Work folders recovery at open left for the first scan thread to
     /// delete: each group in order, stopping at a folder that stays.
     later: Mutex<Vec<Vec<PathBuf>>>,
@@ -513,6 +513,11 @@ pub(crate) struct Downloads {
 }
 
 impl Downloads {
+    /// Whether the network is metered now, to read without this service.
+    pub(crate) fn metered_flag(&self) -> Arc<AtomicBool> {
+        self.metered.clone()
+    }
+
     /// Read the paused jobs in the library folders. Runs in `open`, before
     /// the first scan: one `read_dir` per folder, one small file per job,
     /// and renames only. A staging folder that must stay is taken out of
@@ -552,7 +557,7 @@ impl Downloads {
             panic_next: AtomicBool::new(false),
             before_commit: hooks.before_download_commit.clone(),
             commit_step: hooks.download_commit_step.clone(),
-            metered: AtomicBool::new(false),
+            metered: Arc::default(),
             later: Mutex::new(later),
             before_discard: hooks.before_download_discard.clone(),
             import_wait: hooks.download_import_wait.unwrap_or(IMPORT_WAIT),
@@ -1773,7 +1778,12 @@ impl Engine {
     /// resumes by itself when it ends.
     pub fn set_metered(&self, metered: bool) {
         let d = &self.inner.downloads;
-        d.metered.store(metered, Ordering::SeqCst);
+        // Before `d.state` is locked: nothing is held while waking.
+        if d.metered.swap(metered, Ordering::SeqCst) != metered
+            && let Some(p) = self.plugin_manager()
+        {
+            p.metered_changed();
+        }
         if !metered {
             return;
         }

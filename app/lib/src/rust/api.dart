@@ -420,12 +420,15 @@ abstract class DhruvaEngine implements RustOpaqueInterface {
 
   Future<List<ChartGroupDto>> listChartGroups();
 
-  /// One page of marks sorted by name, and how many marks match `query`
-  /// (a case-insensitive name search) in all. Async.
+  /// One page of marks, and how many marks match `query` (a
+  /// case-insensitive name search) in all. The newest first; with `near`
+  /// the nearest first, else with `by_name` by name. Async.
   Future<MarkListDto> listMarksPage({
     required int offset,
     required int limit,
     String? query,
+    LatLonDto? near,
+    required bool byName,
   });
 
   /// One page of route summaries (no points) and the number of routes.
@@ -2502,7 +2505,8 @@ class FieldHereDto {
 class FieldLayerDto {
   final String id;
 
-  /// The id of the plugin that publishes it.
+  /// The id of the plugin that shows it, or, when it is not on the chart,
+  /// of the one that publishes it.
   final String plugin;
   final FieldQuantityDto quantity;
 

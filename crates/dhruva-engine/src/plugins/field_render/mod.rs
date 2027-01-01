@@ -315,6 +315,9 @@ fn table_looks(q: FieldQuantity) -> Vec<FieldLook> {
 pub struct FieldLayerInfo {
     pub id: String,
     pub publisher: String,
+    /// The plugin that has it on the chart, which need not be the one that
+    /// published it. `None`: it is not on the chart.
+    pub shown_by: Option<String>,
     pub dataset: String,
     pub quantity: FieldQuantity,
     pub level: FieldLevel,
@@ -810,6 +813,7 @@ fn layers_of(fields: &FieldStore, on_chart: &HashMap<String, FieldLook>) -> Vec<
 struct Entry {
     layer: Layer,
     on: bool,
+    shown_by: Option<String>,
     look: FieldLook,
 }
 
@@ -883,12 +887,14 @@ impl Engine {
             .into_iter()
             .map(|layer| {
                 // The newest run on the chart says how the layer is drawn.
-                let look = layer
+                let first = layer
                     .runs
                     .iter()
                     .flat_map(|g| &g.ids)
-                    .find_map(|(_, id)| on_chart.get(id).copied());
+                    .find_map(|(_, id)| Some((id, *on_chart.get(id)?)));
+                let look = first.map(|(_, look)| look);
                 Entry {
+                    shown_by: first.and_then(|(id, _)| m.fields().shown_by(id)),
                     on: look.is_some(),
                     look: look.unwrap_or_else(|| looks_of(layer.quantity)[0]),
                     layer,
@@ -940,6 +946,7 @@ impl Engine {
                     valid_times: e.layer.steps(),
                     id: e.layer.id,
                     publisher: e.layer.publisher,
+                    shown_by: e.shown_by,
                     quantity: e.layer.quantity,
                     level: e.layer.level,
                     on: e.on,
@@ -981,7 +988,7 @@ impl Engine {
             list.extend(mine.into_iter().map(|f| (f, look)));
         }
         m.fields()
-            .show(&publisher, &list)
+            .show(&publisher, &list, false)
             .map_err(|e| EngineError::InvalidInput(format!("{e:?}")))?;
         m.shared
             .inbox
