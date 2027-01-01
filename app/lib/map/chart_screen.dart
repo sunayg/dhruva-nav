@@ -6422,6 +6422,7 @@ class _ChartScreenState extends State<ChartScreen> {
                               // With no position, a route's numbers are old ones too.
                               old: _old || _fix == null,
                               followLine: _followLine(),
+                              columns: !isWide(context),
                             ),
                           ),
                         ),
