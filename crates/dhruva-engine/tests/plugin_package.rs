@@ -1234,6 +1234,41 @@ fn trust_downgrade_refused() {
 }
 
 #[test]
+fn a_higher_build_number_is_an_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = PluginStore::open(dir.path()).unwrap();
+    // The installed version, the file's version and whether it goes on.
+    for (have, file, newer) in [
+        ("0.2.11", "0.2.11+7", true),
+        ("0.2.11+7", "0.2.11+8", true),
+        // Numbers, not text: 10 is above 9.
+        ("0.2.11+9", "0.2.11+10", true),
+        ("0.2.11+7", "0.2.12", true),
+        ("0.2.11+7", "0.2.11+7", false),
+        ("0.2.11+8", "0.2.11+7", false),
+        ("0.2.11+7", "0.2.11", false),
+        ("0.2.11+7", "0.2.10+99", false),
+    ] {
+        s.upsert(&installed("org.example.a", have, None)).unwrap();
+        let want = if newer {
+            Trust::UnsignedUpdate
+        } else {
+            Trust::Downgrade
+        };
+        assert_eq!(
+            trust(
+                &s,
+                &manifest_of("org.example.a", file),
+                &Signature::Unsigned
+            )
+            .unwrap(),
+            want,
+            "{file} over {have}"
+        );
+    }
+}
+
+#[test]
 fn wildcard_on_public_suffix_refused() {
     for bad in [
         "*.com",

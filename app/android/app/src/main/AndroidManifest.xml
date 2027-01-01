@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Chart downloads (Get charts) are the only use of the network, and
-         only after a tap. Alarms, the chart and routes never need it.
+    <!-- Used by chart downloads (Get charts), only after a tap, and by
+         plugins the person installs (the engine fetches for them, from the
+         servers in their manifest). Alarms, the chart and routes never need
+         it.
          ACCESS_NETWORK_STATE tells Wi-Fi from mobile data, so updates wait
          for Wi-Fi. FOREGROUND_SERVICE_DATA_SYNC is for the download
          service below. -->

@@ -4,7 +4,7 @@
 
 Thank you for testing Dhruva, an open-source chart plotter for sailors. This is
 the Android closed test on Google Play. You need an Android phone or
-tablet (Android 8 or newer).
+tablet (Android 10 or newer).
 
 > **Not for primary navigation.** Dhruva has no certification and can be
 > wrong. Test it alongside your normal navigation: official charts, a

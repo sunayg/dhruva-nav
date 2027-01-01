@@ -71,7 +71,7 @@ everything with the built-in simulator.
 On a computer the alarm only sounds while Dhruva stays open. Do not close
 it or let the computer sleep while the anchor watch is on.
 
-### Android (8 or later, 64-bit only)
+### Android (10 or later, 64-bit only)
 
 1. Download `dhruva-0.1.0-android-arm64.apk` on the phone or tablet.
 2. Open it and allow the install when Android asks.

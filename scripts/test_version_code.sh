@@ -42,6 +42,12 @@ expect v0.1.0 10099
 expect v1.2.3 1020399
 expect v0.2.0-beta.1 20001
 expect v0.2.0-rc.2 20052
+# Alpha and beta builds share one count, so a name change never gives a lower
+# code: 1.0.0-alpha.7 came after 1.0.0-beta.6.
+expect v1.0.0-alpha.7 1000007
+below v1.0.0-beta.6 v1.0.0-alpha.7
+below v1.0.0-alpha.7 v1.0.0-beta.8
+below v1.0.0-alpha.48 v1.0.0-rc.1
 
 # v0.1.0 was published with version code 1; every tag must be above it.
 below v0.0.1-beta.1 v0.0.1
@@ -64,7 +70,10 @@ refused v0.1.0-beta
 refused v0.1.0-beta.0
 refused v0.1.0-beta.49
 refused v0.1.0-rc.49
-refused v0.1.0-alpha.1
+refused v0.1.0-alpha
+refused v0.1.0-alpha.0
+refused v0.1.0-alpha.49
+refused v0.1.0-gamma.1
 refused v0.1.0-beta.1x
 refused v01.1.0
 refused v2100.0.0

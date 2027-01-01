@@ -2,11 +2,12 @@
 
 # Dhruva privacy policy
 
-Effective date: 2026-12-24
+Effective date: 2026-12-30
 
-Dhruva is a free, open-source chart plotter. This page says what the
-Dhruva app does with your information. The short answer: nothing leaves
-your device, except the chart downloads you start yourself.
+Dhruva is an open-source chart plotter. This page says what the Dhruva
+app does with your information. The short answer: nothing about you is
+collected. The app uses the internet only for the chart downloads you
+start, and for plugins you choose to install, such as Weather.
 
 ## What Dhruva collects
 
@@ -24,8 +25,10 @@ The developers receive no data from the app.
 
 Dhruva uses your device's location only on the device. It uses it to
 draw the boat on the chart, to record tracks, to follow a route, and to
-run the man overboard (MOB) alarm and other alarms. Your location is
-never sent anywhere.
+run the man overboard (MOB) alarm and other alarms. The app
+never sends your location anywhere. A plugin you install could send it
+only if it asks for both your position and the internet; the install
+screen then says so and names the servers. See [Plugins](#plugins).
 
 ## What stays on your device
 
@@ -43,14 +46,14 @@ file, so an old watch never comes back on the new phone. On Android 11
 and older, Android can't tell a transfer from a cloud backup, so the
 transfer carries no Dhruva data; copy the files yourself there.
 
-## The one network use: the chart downloader
+## The chart downloader
 
-Dhruva can download charts. This is the only time the app uses the
-internet. It happens only when you tap for it: Refresh, opening a chart
-pack's page (to check its size), Download, Resume, Check updates, or
-Update.
-Dhruva does not use the internet at start-up, on a timer or in the
-background on its own. Alarms, the anchor watch, MOB, route following and
+Dhruva can download charts. Apart from plugins (below), this is the only
+time the app uses the internet. It happens only when you tap for it:
+Refresh, opening a chart pack's page (to check its size), Download,
+Resume, Check updates, or Update.
+Apart from plugins, Dhruva does not use the internet at start-up, on a
+timer or in the background on its own. Alarms, the anchor watch, MOB, route following and
 the chart work with no internet at all.
 
 When you use it, Dhruva contacts these servers:
@@ -73,6 +76,32 @@ file you asked for, and the app name and version (the `User-Agent`
 line). Dhruva sends no account, no position and no other data about you.
 What these servers do with their logs is up to them; see their own
 policies.
+
+## Plugins
+
+Plugins are optional, and none is installed until you install one. The
+install screen lists what a plugin may do and every server it may contact.
+Dhruva lets it contact only those. To stop all plugins using the
+internet, turn off **Plugins may use the internet** in **Settings →
+Plugins**.
+
+**Weather**, the project's forecast plugin, contacts these servers to get
+a forecast:
+
+- `nomads.ncep.noaa.gov`: NOAA forecasts.
+- `grib.bosun.io`: a community server with other forecasts. The Dhruva
+  project does not run it.
+
+They can see the area, days and model of the forecast, your device's IP
+address, and that the request comes from a Dhruva plugin. The area is what
+the chart shows or the water around your route, so it can include the
+place where you are. Weather cannot read your position, and never sends
+it. Opening a forecast file you already have sends nothing.
+
+**Routing**, the project's route plugin, cannot use the internet. It works
+on your device.
+
+Plugins by other people follow their authors' own policies.
 
 ## Android permissions
 
@@ -98,8 +127,8 @@ These are all the permissions Dhruva declares on Android.
   watch. Granted at install; never asked.
 - **Change audio settings** (`MODIFY_AUDIO_SETTINGS`): raises the alarm
   volume to full while the alarm sounds. Granted at install; never asked.
-- **Internet** (`INTERNET`): the chart downloader only, as above. Granted
-  at install; never asked.
+- **Internet** (`INTERNET`): chart downloads, and plugins you install, as
+  above. Granted at install; never asked.
 - **Network state** (`ACCESS_NETWORK_STATE`): tells Wi-Fi from mobile
   data, so updates wait for Wi-Fi. Granted at install; never asked.
 - **Data sync foreground service** (`FOREGROUND_SERVICE_DATA_SYNC`): lets

@@ -17,7 +17,7 @@ fake_aab() { # name abi...
   mkdir -p "$dir"
   for abi in "$@"; do
     mkdir -p "$dir/base/lib/$abi"
-    for lib in libdhruva_bridge.so libflutter.so libapp.so; do
+    for lib in libdhruva_bridge.so libdhruva_plugin_host.so libflutter.so libapp.so; do
       echo fake > "$dir/base/lib/$abi/$lib"
     done
   done
@@ -43,6 +43,11 @@ fake_aab good arm64-v8a x86_64
 rm "$work/good/base/lib/x86_64/libdhruva_bridge.so"
 (cd "$work/good" && rm "$work/good.aab" && zip -qr "$work/good.aab" base)
 refused_with good "no base/lib/x86_64/libdhruva_bridge.so"
+# A bundle without the plugin host would run without plugins and say nothing.
+fake_aab no_host arm64-v8a x86_64
+rm "$work/no_host/base/lib/arm64-v8a/libdhruva_plugin_host.so"
+(cd "$work/no_host" && rm "$work/no_host.aab" && zip -qr "$work/no_host.aab" base)
+refused_with no_host "no base/lib/arm64-v8a/libdhruva_plugin_host.so"
 fake_aab abis_ok arm64-v8a x86_64
 # Past the CPU types, the fake libraries are not ELF files.
 refused_with abis_ok "libapp.so is not a library"
