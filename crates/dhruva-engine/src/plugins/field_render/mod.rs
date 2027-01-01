@@ -981,7 +981,7 @@ impl Engine {
             list.extend(mine.into_iter().map(|f| (f, look)));
         }
         m.fields()
-            .show(&publisher, &list)
+            .show(&publisher, &list, false)
             .map_err(|e| EngineError::InvalidInput(format!("{e:?}")))?;
         m.shared
             .inbox

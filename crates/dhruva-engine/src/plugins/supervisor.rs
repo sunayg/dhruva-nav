@@ -3056,6 +3056,9 @@ impl Sup {
                 }
             }
         }
+        if self.shared.fields.take_buttons_changed() {
+            self.buttons_changed(self.shared.buttons.touch(self.now()));
+        }
         for n in self.shared.fields.take_notices() {
             let Some(p) = self.plugs.get_mut(&n.plugin) else {
                 continue;
@@ -4681,6 +4684,8 @@ impl Sup {
     /// A plugin's fields, layers and buttons came or went: the app reads
     /// them all again.
     fn shown_changed(&mut self, id: &str) {
+        // The buttons are told once, below.
+        self.shared.fields.take_buttons_changed();
         self.deliver_field_notices();
         self.fields_gate.mark();
         self.buttons_changed(self.shared.buttons.touch(self.now()));
@@ -4702,7 +4707,8 @@ impl Sup {
             .iter()
             .map(|s| (s.field.clone(), s.look.into()))
             .collect();
-        self.shared.fields.show(id, &list)?;
+        let may_read_others = self.may(id, Permission::FieldsRead).is_ok();
+        self.shared.fields.show(id, &list, may_read_others)?;
         self.deliver_field_notices();
         let job = self.plugs.get(id).and_then(|p| p.job);
         if let Some(job) = job {
@@ -4809,12 +4815,13 @@ impl Sup {
     ) -> Result<Reply, HostError> {
         match r {
             Ok(tell_now) => {
-                // The newest tree says whether the plugin's drawing goes
-                // with this panel.
-                if let Some(goes) = self.shared.panels.goes_with_panel(id, &panel)
-                    && self.shared.fields.set_panel_goes(id, &panel, goes)
-                {
-                    self.shown_changed(id);
+                // The newest tree says what this panel does to the chart.
+                if let Some((goes, mine)) = self.shared.panels.root_hints(id, &panel) {
+                    if self.shared.fields.set_panel_hints(id, &panel, goes, mine) {
+                        self.shown_changed(id);
+                    } else {
+                        self.deliver_field_notices();
+                    }
                 }
                 if tell_now {
                     self.emit(PluginEvent::PanelChanged {

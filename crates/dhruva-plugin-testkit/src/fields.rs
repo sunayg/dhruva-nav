@@ -396,7 +396,8 @@ impl FakeFields {
         Ok(())
     }
 
-    /// `fields.show`: the plugin's own fields, each with a look that fits.
+    /// `fields.show`: the plugin's own fields, or with `fields-read` any,
+    /// each with a look that fits.
     pub fn show(&self, list: Vec<FieldShow>) -> Result<(), WireError> {
         if list.len() > MAX_SHOWN_FIELDS {
             return Err(WireError::TooLarge);
@@ -404,10 +405,7 @@ impl FakeFields {
         let invalid = |t: &str| WireError::InvalidInput(t.into());
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         for s in &list {
-            let found = g
-                .fields
-                .iter()
-                .find(|f| f.id == s.field && f.publisher == self.me);
+            let found = g.fields.iter().find(|f| f.id == s.field && self.visible(f));
             let Some(f) = found else {
                 return Err(invalid("no such field of yours"));
             };
@@ -628,5 +626,27 @@ mod tests {
         assert_eq!(p[0].value_count, 16);
         assert_eq!(p[0].valid_times_ms, [0, 1000]);
         assert!(p[1].removed && !p[1].replaced);
+    }
+
+    #[test]
+    fn anothers_field_is_shown_only_with_the_permission_to_read_it() {
+        for can in [false, true] {
+            let f = FakeFields::new("me", can);
+            let id = f.add_foreign("other", meta("c", 1), grids(1)).unwrap();
+            let got = f.show(vec![FieldShow {
+                field: id.clone(),
+                look: LookName::Numbers,
+            }]);
+            if can {
+                assert_eq!(got, Ok(()));
+                assert_eq!(f.shown(), [(id, LookName::Numbers)]);
+            } else {
+                assert_eq!(
+                    got,
+                    Err(WireError::InvalidInput("no such field of yours".into()))
+                );
+                assert!(f.shown().is_empty());
+            }
+        }
     }
 }

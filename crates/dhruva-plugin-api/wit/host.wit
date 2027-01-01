@@ -501,13 +501,14 @@ interface fields {
         look: field-look,
     }
 
-    /// Which of the plugin's own fields the app draws, and how. Replaces the
-    /// last list (at most 16; an empty list draws none). A field nobody asked
-    /// to show is not drawn. Shown fields with the same source, quantity and
-    /// level draw as one: at each place the newest run that has data there.
-    /// A field that is not the plugin's own, or a look that does not fit its
-    /// quantity, is `invalid-input`. In a job the person started, a call also
-    /// turns the plugin's switch back on.
+    /// Which fields the app draws for this plugin, and how: its own, or with
+    /// `fields-read` another plugin's. Replaces the last list (at most 16; an
+    /// empty list draws none). A field nobody asked to show is not drawn.
+    /// Shown fields with the same source, quantity and level draw as one: at
+    /// each place the newest run that has data there. Another plugin's field
+    /// without `fields-read`, or a look that does not fit its quantity, is
+    /// `invalid-input`. In a job the person started, a call also turns the
+    /// plugin's switch back on.
     show: func(fields: list<field-show>) -> result<_, host-error>;
 
     /// Samples in batches at one chart time: bilinear in space, linear in

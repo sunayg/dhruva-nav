@@ -159,7 +159,7 @@ pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
 ///   `now` = `yes` or `no` and `until` = UTC milliseconds; with `now`,
 ///   `first` = `HH:MM`;
 /// - on a choice: `look` = `chips`;
-/// - on a panel's root only: `on-chart` = `while-open`.
+/// - on a panel's root only: `on-chart` = `while-open` and `fields` = `mine`.
 pub fn unknown_hints(panel: &str, root: &UiNode) -> Vec<String> {
     unknown_hints_in(panel, root, true)
 }
@@ -172,9 +172,12 @@ pub(crate) fn unknown_hints_in(panel: &str, root: &UiNode, is_root: bool) -> Vec
     while let Some(n) = todo.pop() {
         for (name, value) in &n.hints {
             // Says something about the whole plugin, on a root only.
-            let goes = name == "on-chart" && value == "while-open";
+            let whole = matches!(
+                (name.as_str(), value.as_str()),
+                ("on-chart", "while-open") | ("fields", "mine")
+            );
             let at_root = is_root && std::ptr::eq(n, root);
-            if !(known_hint(n, name, value) || goes && at_root) {
+            if !(known_hint(n, name, value) || whole && at_root) {
                 out.push(format!(
                     "panel {panel:?}: hint {name:?} on node {:?} is not known",
                     n.id
@@ -350,6 +353,18 @@ pub fn check_draft(d: &DraftProposal) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_my_fields_is_known_on_the_root_only() {
+        let mut child = UiNode::new("b", UiKind::Column, vec![]);
+        child.hints = vec![("fields".into(), "mine".into())];
+        let mut root = UiNode::new("a", UiKind::Column, vec![child]);
+        root.hints = vec![("fields".into(), "mine".into())];
+        let warned = unknown_hints("main", &root);
+        assert_eq!(warned.len(), 1, "{warned:?}");
+        assert!(warned[0].contains("\"b\""), "{warned:?}");
+        assert_eq!(unknown_hints_in("main", &root, false).len(), 2);
+    }
 
     #[test]
     fn a_way_back_a_done_button_and_facts_are_known() {
