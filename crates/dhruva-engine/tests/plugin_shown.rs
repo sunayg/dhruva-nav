@@ -1198,8 +1198,16 @@ fn a_panel_alone_draws_only_what_its_plugin_shows() {
     r.show(&h, B, &[(&old, NUMBERS)]).unwrap();
     r.set_hints(&h, B, MINE);
     assert_eq!(r.drawn(), ["12"]);
+    let shown_by = |r: &Rig| {
+        let on = r.engine.field_layers().into_iter().find(|l| l.on);
+        on.and_then(|l| l.shown_by)
+    };
+    assert_eq!(shown_by(&r).as_deref(), Some(A));
     r.open_panel(Some(B));
     assert_eq!(r.drawn(), ["10"]);
+    // The line round the data asks for the areas of the one that shows it.
+    assert_eq!(shown_by(&r).as_deref(), Some(B));
+    assert_eq!(r.engine.shown_areas(B).len(), 1);
     r.open_panel(Some(A));
     assert_eq!(r.drawn(), ["12"]);
     r.open_panel(Some(B));

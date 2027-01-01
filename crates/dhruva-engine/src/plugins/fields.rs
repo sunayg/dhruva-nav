@@ -1396,6 +1396,12 @@ impl FieldStore {
             .collect()
     }
 
+    /// The plugin that has the field on the chart, if one has.
+    pub fn shown_by(&self, id: &str) -> Option<String> {
+        let g = lock(&self.inner);
+        g.look_of(g.find(id)?).map(|(by, _)| by.to_string())
+    }
+
     /// Where and when each field on the chart has data.
     pub(crate) fn coverage(&self) -> Vec<Coverage> {
         let g = lock(&self.inner);
