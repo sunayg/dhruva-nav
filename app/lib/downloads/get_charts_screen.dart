@@ -135,6 +135,7 @@ Future<void> openGetCharts(
   required NetworkState network,
   ValueListenable<ColourModeDto>? mode,
   LatLng? centre,
+  bool allAreas = false,
   void Function(PackBoxDto area, String? folder)? onShowOnChart,
   ChartLink? chart,
 }) => openPlace<void>(
@@ -147,6 +148,7 @@ Future<void> openGetCharts(
       network: network,
       mode: mode,
       centre: centre,
+      allAreas: allAreas,
       onShowOnChart: onShowOnChart,
       view: chart?.view,
       onOutlines: chart?.onOutlines,
@@ -196,6 +198,7 @@ class GetChartsScreen extends StatefulWidget {
     required this.network,
     this.mode,
     this.centre,
+    this.allAreas = false,
     this.onShowOnChart,
     this.view,
     this.onOutlines,
@@ -212,6 +215,9 @@ class GetChartsScreen extends StatefulWidget {
   /// The chart's centre, where the map opens when there is no usable
   /// [view]; the Atlantic when null.
   final LatLng? centre;
+
+  /// Open at "All areas".
+  final bool allAreas;
 
   /// Move the chart to a pack's area ("Show on chart" of a finished
   /// download). The chart screen closes the pages above it.
@@ -270,7 +276,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   LatLngBounds? _mapView;
 
   /// "All areas" instead of the area in view.
-  bool _all = false;
+  late bool _all = widget.allAreas;
   bool _offline = false;
   bool _refreshing = false;
   String? _refreshNote;

@@ -14,7 +14,10 @@ import 'package:material_ui/material_ui.dart';
 import '../anchor/alarm_service.dart' show alarmLimitation;
 import '../anchor/anchor_sheet.dart';
 import '../anchor/anchor_watch.dart';
+import '../downloads/area_offer.dart';
+import '../downloads/download_screen.dart';
 import '../downloads/downloads_controller.dart';
+import '../downloads/find_place_screen.dart';
 import '../downloads/get_charts_screen.dart';
 import '../downloads/network_state.dart';
 import '../downloads/pack_credit.dart';
@@ -33,6 +36,7 @@ import '../routes/routes_screen.dart';
 import '../routes/shown_route_bar.dart';
 import '../routes/leg_text.dart';
 import '../settings/gps_settings_page.dart';
+import '../settings/my_charts_page.dart';
 import '../settings/chart_import_controller.dart';
 import '../settings/chart_view.dart';
 import '../settings/colours.dart';
@@ -93,6 +97,8 @@ import 'chart_look_panel.dart';
 import 'chart_objects_sheet.dart';
 import 'chart_sheet.dart';
 import 'chart_card.dart';
+import 'first_charts_card.dart';
+import 'first_start.dart';
 import 'cm93_offset_sheet.dart';
 import 'engine_tile_provider.dart';
 import 'map_buttons.dart';
@@ -185,7 +191,7 @@ class ChartScreen extends StatefulWidget {
   final ValueListenable<GpsOff?>? gpsOff;
 
   /// The GPS strip's "Turn on" and "Settings" (DeviceGps.turnOn).
-  final VoidCallback? onTurnOnGps;
+  final FutureOr<void> Function()? onTurnOnGps;
 
   /// The app-wide anchor watch (owned by DhruvaApp).
   final AnchorWatch watch;
@@ -483,6 +489,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// maybe with no engine event: what is drawn from [_old] is built again.
   void _onGpsChanged() {
     if (!mounted) return;
+    _syncFirstStart();
     setState(() {});
     _readRecordingState();
   }
@@ -602,6 +609,25 @@ class _ChartScreenState extends State<ChartScreen> {
   final _closedCards = <ChartCardKind>{};
   int _cardRead = 0;
   Timer? _cardTimer;
+
+  /// First start: no charts yet, and that card not closed.
+  late final _first = FirstStart(
+    onLookedLong: () {
+      if (mounted) setState(() {});
+    },
+  );
+
+  /// The area for the place, on the first start's card; none without
+  /// downloads.
+  late final AreaOfferController? _offer = widget.downloads == null
+      ? null
+      : AreaOfferController(
+          api: widget.api,
+          downloads: widget.downloads!,
+          network: widget.network ?? const DefaultNetworkState(),
+          onDownloadPage: _openDownload,
+          onDone: (job) => unawaited(_showNewCharts(job)),
+        );
 
   /// The height of the plugins' buttons and the credit at the chart's bottom
   /// left: the card leaves it to them.
@@ -1124,6 +1150,8 @@ class _ChartScreenState extends State<ChartScreen> {
     _readJobs();
     _syncRecording();
     _fix = widget.api.lastFix();
+    // The chart opens on it: nothing to go to later.
+    if (_fix != null) _first.hadFix = _first.boatSeen = true;
     _positionOld = widget.api.positionIsOld();
     _shown = _motionOrNull(widget.api.lastMotion());
     _follow = widget.api.followStatus();
@@ -1321,6 +1349,261 @@ class _ChartScreenState extends State<ChartScreen> {
       _card = card;
       _allHidden = hidden;
     });
+    _syncFirstStart();
+    _firstPosition();
+  }
+
+  // First start.
+
+  bool get _firstStart =>
+      _offer != null &&
+      _card == ChartCardKind.noCharts &&
+      !_closedCards.contains(ChartCardKind.noCharts);
+
+  /// Follow what the first start depends on: call it when the card, the
+  /// position, the GPS or the simulator changes.
+  void _syncFirstStart() {
+    final fix = _fix;
+    if (fix != null) _first.hadFix = true;
+    final gps = widget.gpsOff;
+    _first.looking =
+        _firstStart &&
+        gps != null &&
+        gps.value == null &&
+        !_first.hadFix &&
+        !widget.api.simulating.value;
+    final offer = _offer;
+    if (offer == null || !_firstStart) return;
+    if (!_first.listAsked) {
+      _first.listAsked = true;
+      unawaited(offer.load());
+    }
+    // Set once: the card does not move with every fix.
+    if (offer.place == null && fix != null) offer.setPlace(toLatLng(fix.pos));
+  }
+
+  /// At the first position of a first start the chart goes to the boat, once,
+  /// unless the person has put it somewhere.
+  void _firstPosition() {
+    final fix = _fix;
+    if (_first.boatSeen || fix == null || !_mapReady) return;
+    // No card may also mean the engine has not looked at the charts yet.
+    if (_card == null &&
+        !widget.api.charts().any((c) => c.kind != ChartKindDto.basemap)) {
+      return;
+    }
+    _first.boatSeen = true;
+    if (!_firstStart ||
+        !_following ||
+        _first.movedByHand ||
+        _edit != null ||
+        _areaEdit != null ||
+        _viewArea != null ||
+        _placePick != null ||
+        _placing) {
+      return;
+    }
+    _map.move(toLatLng(fix.pos), ChartScreen.fixZoom);
+  }
+
+  /// The GPS strip asks, and on a first start nothing else does until it is
+  /// answered.
+  bool get _gpsAsks {
+    final why = widget.gpsOff?.value;
+    if (why == null || !_firstStart) return false;
+    if (_first.gpsAnswered || _first.hadFix || widget.api.simulating.value) {
+      return false;
+    }
+    final linux = defaultTargetPlatform == TargetPlatform.linux;
+    return gpsOffWords(why, linux: linux).button != null &&
+        (linux || widget.onTurnOnGps != null);
+  }
+
+  void _answerGps() {
+    if (mounted) setState(() => _first.gpsAnswered = true);
+  }
+
+  /// "Turn on" and "Settings": any way back from the question is an answer.
+  VoidCallback? get _turnOnGps => widget.onTurnOnGps == null ? null : _askGps;
+
+  Future<void> _askGps() async {
+    await widget.onTurnOnGps?.call();
+    _answerGps();
+  }
+
+  /// The strip's "Set up" (Linux).
+  void _setUpGps() {
+    _openGpsSettings();
+    _answerGps();
+  }
+
+  /// The first start's card, once there is something to ask or offer.
+  Widget _firstCard(AreaOfferController offer, double maxHeight) {
+    final state = offer.state;
+    final waits =
+        offer.place == null &&
+        (_gpsAsks || (_first.looking && !_first.lookedLong));
+    if (state == null || waits) {
+      _first.cardUp = false;
+      return const SizedBox.shrink();
+    }
+    // Back after giving way: the boat may be somewhere else by now.
+    if (!_first.cardUp) {
+      _first.cardUp = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) => _placeAtBoat());
+    }
+    return Padding(
+      padding: EdgeInsets.only(bottom: DhruvaSizes.of(context).gapSmall),
+      child: FirstChartsCard(
+        state: state,
+        maxHeight: maxHeight,
+        onClose: () {
+          setState(() => _closedCards.add(ChartCardKind.noCharts));
+          _syncFirstStart();
+        },
+        onFindPlace: () => unawaited(_findFirstPlace()),
+        onDownload: () {
+          _first.movedSinceDownload = false;
+          unawaited(offer.download());
+        },
+        onCancel: () => unawaited(offer.cancel()),
+        onAllAreas: () => _openGetCharts(
+          offer.place ?? _cameraNote.value.center,
+          allAreas: true,
+        ),
+        onAddFiles: _addChartFiles,
+      ),
+    );
+  }
+
+  /// A place that came from the boat follows it when the card comes back. A
+  /// place the person picked stays, and so does a download's.
+  void _placeAtBoat() {
+    final offer = _offer;
+    final fix = _fix;
+    if (!mounted || offer == null || fix == null || _first.placePicked) return;
+    final state = offer.state;
+    if (state is OfferArea && (state.job != null || state.busy)) return;
+    offer.setPlace(toLatLng(fix.pos));
+  }
+
+  Future<void> _findFirstPlace() async {
+    final place = await findPlace(context, widget.api);
+    final offer = _offer;
+    if (!mounted || place == null || offer == null) return;
+    final area = place.area;
+    final centre = placeCentre(area);
+    _first.placePicked = true;
+    offer.setPlace(centre);
+    // Never back to the boat from a place the person chose.
+    setState(() => _following = false);
+    if (!_mapReady) return;
+    // A town is a point.
+    if (area.southDeg == area.northDeg && area.westDeg == area.eastDeg) {
+      _map.move(centre, ChartScreen.fixZoom);
+    } else {
+      _fitPackArea(area);
+    }
+  }
+
+  /// The card's download is done: go to where the new charts draw, at the
+  /// place.
+  Future<void> _showNewCharts(DownloadJobDto job) async {
+    final offer = _offer;
+    final state = offer?.state;
+    final place = offer?.place;
+    bool away() =>
+        !mounted ||
+        !_mapReady ||
+        _closedCards.contains(ChartCardKind.noCharts) ||
+        _first.movedSinceDownload ||
+        _edit != null ||
+        _areaEdit != null ||
+        _viewArea != null ||
+        _placePick != null ||
+        _placing ||
+        widget.mob.state.active ||
+        widget.watch.showAlarmScreen;
+    if (place == null || state is! OfferArea || away()) return;
+    final box = state.region.forms.first.pack.bbox;
+    if (box == null) return;
+    final String folder;
+    try {
+      final packs = await widget.api.installedPacks();
+      final pack = packs
+          .where((p) => p.sourceId == job.sourceId && p.packId == job.packId)
+          .firstOrNull;
+      if (pack == null) return;
+      folder = pack.folder;
+    } on BridgeError catch (e) {
+      debugPrint('Could not find the new charts: $e');
+      return;
+    }
+    if (away()) return;
+    // Following, the place is the boat.
+    final fix = _fix;
+    final at = _following && fix != null ? toLatLng(fix.pos) : place;
+    final zoom = math.max(_map.camera.zoom, ChartScreen.fixZoom);
+    _map.move(at, zoom);
+    // The pack's size, about the place: the engine then looks there, not at
+    // the middle of the whole pack.
+    var width = box.eastDeg - box.westDeg;
+    if (width < 0) width += 360;
+    final height = box.northDeg - box.southDeg;
+    double lon(double d) => (d + 540) % 360 - 180;
+    final PackViewDto? view;
+    try {
+      view = await widget.api.packView(
+        folder,
+        PackBoxDto(
+          westDeg: lon(at.longitude - width / 2),
+          southDeg: math.max(-90, at.latitude - height / 2),
+          eastDeg: lon(at.longitude + width / 2),
+          northDeg: math.min(90, at.latitude + height / 2),
+        ),
+        zoom.round(),
+      );
+    } on BridgeError catch (e) {
+      debugPrint('Could not find the new charts: $e');
+      return;
+    }
+    if (view == null || away()) return;
+    final to = LatLng(view.lat, view.lon);
+    // Elsewhere than the boat: the next fix must not take the chart back.
+    if (_following &&
+        ((to.latitude - at.latitude).abs() > 1e-4 ||
+            (to.longitude - at.longitude).abs() > 1e-4)) {
+      setState(() => _following = false);
+    }
+    _map.move(to, view.zoom.toDouble());
+  }
+
+  void _openDownload(ChartRegion region) {
+    final downloads = widget.downloads;
+    if (!mounted || downloads == null) return;
+    unawaited(
+      openDownloadPage(
+        context,
+        api: widget.api,
+        downloads: downloads,
+        network: widget.network ?? const DefaultNetworkState(),
+        region: region,
+        mode: widget.modeListenable,
+        onShowOnChart: _showPackArea,
+      ),
+    );
+  }
+
+  /// "Add files": the Charts page, with its "Add files" open.
+  void _addChartFiles() {
+    var ask = true;
+    unawaited(
+      openPlace<void>(context, (_) {
+        final now = ask;
+        ask = false;
+        return MyChartsPage(deps: _settingsDeps(), addFiles: now);
+      }),
+    );
   }
 
   /// The card to show now. It is no safety strip: it gives way while a route
@@ -1373,6 +1656,7 @@ class _ChartScreenState extends State<ChartScreen> {
       _bottomLeftHeight,
       _onGetCharts,
       _panels,
+      _offer,
     ]),
     builder: (context, _) {
       if (_hiddenCardShown) {
@@ -1386,8 +1670,19 @@ class _ChartScreenState extends State<ChartScreen> {
         );
       }
       final card = _cardShown;
-      if (card == null) return const SizedBox.shrink();
+      if (card == null) {
+        _first.cardUp = false;
+        return const SizedBox.shrink();
+      }
       final sizes = DhruvaSizes.of(context);
+      if (card == ChartCardKind.noCharts) {
+        if (_offer case final offer?) {
+          return _firstCard(
+            offer,
+            height - 2 * sizes.gap - _bottomLeftHeight.value,
+          );
+        }
+      }
       return Padding(
         padding: EdgeInsets.only(bottom: sizes.gapSmall),
         child: NoChartCard(
@@ -2267,6 +2562,8 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     _cm93Outline.dispose();
     _cardTimer?.cancel();
+    _first.dispose();
+    _offer?.dispose();
     _bottomLeftHeight.dispose();
     _notice.dispose();
     _notices.dispose();
@@ -2349,6 +2646,8 @@ class _ChartScreenState extends State<ChartScreen> {
           _cogMag = e.cogMagDeg;
         });
         _liveTrack.onFix(f);
+        _syncFirstStart();
+        _firstPosition();
         if (_following) _centreOn(f);
       case EngineEventKind.positionOld:
         setState(() {
@@ -3563,6 +3862,7 @@ class _ChartScreenState extends State<ChartScreen> {
       unawaited(_readCard());
     });
     if (hasGesture) {
+      _first.movedByHand = _first.movedSinceDownload = true;
       _fit.handMoved();
       _userMoved.add(null);
       for (final spot in _tapped) {
@@ -5816,7 +6116,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  void _openGetCharts(LatLng centre) {
+  void _openGetCharts(LatLng centre, {bool allAreas = false}) {
     final downloads = widget.downloads;
     if (downloads == null) return;
     unawaited(
@@ -5827,6 +6127,7 @@ class _ChartScreenState extends State<ChartScreen> {
         network: widget.network ?? const DefaultNetworkState(),
         mode: widget.modeListenable,
         centre: centre,
+        allAreas: allAreas,
         onShowOnChart: _showPackArea,
         chart: _chartLink(),
       ),
@@ -5921,7 +6222,7 @@ class _ChartScreenState extends State<ChartScreen> {
     onShowFolder: _showFolder,
     chart: _chartLink,
     gpsOff: widget.gpsOff,
-    onTurnOnGps: widget.onTurnOnGps,
+    onTurnOnGps: _turnOnGps,
   );
 
   /// The strip's "Set up" (Linux): straight to Settings › GPS.
@@ -5959,7 +6260,7 @@ class _ChartScreenState extends State<ChartScreen> {
           onShowFolder: _showFolder,
           chart: _chartLink,
           gpsOff: widget.gpsOff,
-          onTurnOnGps: widget.onTurnOnGps,
+          onTurnOnGps: _turnOnGps,
           onChartSettings: _openChartLook,
         ),
       ),
@@ -6357,11 +6658,15 @@ class _ChartScreenState extends State<ChartScreen> {
       GpsOffBanner(
         why: why,
         onPressed: defaultTargetPlatform == TargetPlatform.linux
-            ? _openGpsSettings
-            : widget.onTurnOnGps,
+            ? _setUpGps
+            : _turnOnGps,
+        onNotNow: _gpsAsks ? _answerGps : null,
       )
     else if (_lastAtShown)
-      GpsOffBanner.lastAt(formatFixTime(_fix!.timeMs)),
+      GpsOffBanner.lastAt(formatFixTime(_fix!.timeMs))
+    // Only before there ever was a position: never instead of the above.
+    else if (_first.looking)
+      const LookingForGpsStrip(),
     if (widget.watch.restoreError != null)
       RestoreErrorBanner(watch: widget.watch, onOpen: _openAnchor),
     if (_s52RestoreError != null)
@@ -6406,7 +6711,7 @@ class _ChartScreenState extends State<ChartScreen> {
   ];
 
   /// The chart-only strips' state the app was last told of.
-  (String?, double?, DataStoreErrorDto?, int?, bool)? _toldStrips;
+  (String?, double?, DataStoreErrorDto?, int?, bool, bool, bool)? _toldStrips;
 
   /// Tells the app when a strip only the chart knows of came or went, so
   /// the copy above a page follows.
@@ -6422,6 +6727,8 @@ class _ChartScreenState extends State<ChartScreen> {
           _areaEdit == null &&
           _placePick == null &&
           _viewArea == null,
+      _gpsAsks,
+      _first.looking,
     );
     if (_toldStrips == now) return;
     _toldStrips = now;
@@ -7298,6 +7605,10 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 }
 
+/// The least share of the window's height the chart keeps while a route is
+/// followed on an upright phone; the figures scroll past that.
+const _followChartShare = 0.5;
+
 /// The SIMULATOR banner and the safety strips, with the chart page.
 /// Across the top of the page, clear of the status bar; on a short, wide
 /// screen (see [stripsBeside]) in a column at its left instead, so they do
@@ -7307,10 +7618,6 @@ class _ChartScreenState extends State<ChartScreen> {
 /// messages never cover them; modal sheets leave the column clear too (see
 /// [SideStripsInset]). Nothing at all when there are none, so the chart
 /// then reaches the top.
-/// The least share of the window's height the chart keeps while a route is
-/// followed on an upright phone; the figures scroll past that.
-const _followChartShare = 0.5;
-
 class _SafetyStrips extends StatefulWidget {
   const _SafetyStrips({
     required this.simulating,
@@ -8069,17 +8376,25 @@ class S52RestoreStrip extends StatelessWidget {
 /// nothing from this device), with the one button that can put it right, or
 /// positions just stopped coming.
 class GpsOffBanner extends StatelessWidget {
-  const GpsOffBanner({super.key, required GpsOff this.why, this.onPressed})
-    : _lastAt = null;
+  const GpsOffBanner({
+    super.key,
+    required GpsOff this.why,
+    this.onPressed,
+    this.onNotNow,
+  }) : _lastAt = null;
 
   /// The last position came at [time].
   const GpsOffBanner.lastAt(String time, {super.key})
     : why = null,
       onPressed = null,
+      onNotNow = null,
       _lastAt = time;
 
   final GpsOff? why;
   final VoidCallback? onPressed;
+
+  /// The first start's question: why GPS is asked for, and "Not now".
+  final VoidCallback? onNotNow;
   final String? _lastAt;
 
   @override
@@ -8095,6 +8410,12 @@ class GpsOffBanner extends StatelessWidget {
           );
     final button = onPressed == null ? null : words?.button;
     final style = theme.textTheme.titleMedium?.copyWith(color: scheme.primary);
+    // With two buttons the words take the width and the buttons go under
+    // them sooner: MOB needs the height.
+    final asks = onNotNow != null;
+    final buttonStyle = asks
+        ? EdgeInsets.symmetric(horizontal: sizes.gapSmall)
+        : null;
     final says = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -8104,7 +8425,11 @@ class GpsOffBanner extends StatelessWidget {
           child: ConstrainedBox(
             // Beside a button, long words wrap rather than push it down.
             constraints: BoxConstraints(
-              maxWidth: button == null ? double.infinity : sizes.stripTextMax,
+              maxWidth: button == null
+                  ? double.infinity
+                  : asks
+                  ? 2 * sizes.stripTextMax
+                  : sizes.stripTextMax,
             ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -8114,6 +8439,13 @@ class GpsOffBanner extends StatelessWidget {
                   words?.title ?? 'NO GPS POSITION — last one at $_lastAt',
                   style: style?.copyWith(fontWeight: FontWeight.w800),
                 ),
+                if (onNotNow != null)
+                  Text(
+                    'It shows where you are.',
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: scheme.primary,
+                    ),
+                  ),
                 if (words?.detail case final detail?)
                   Text(detail, style: style),
               ],
@@ -8146,13 +8478,31 @@ class GpsOffBanner extends StatelessWidget {
                 spacing: sizes.gapSmall,
                 children: [
                   says,
-                  OutlinedButton(
-                    key: const Key('gpsFixButton'),
-                    onPressed: onPressed,
-                    style: OutlinedButton.styleFrom(
-                      minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
-                    ),
-                    child: Text(button),
+                  // Two buttons go under the words together.
+                  Wrap(
+                    spacing: sizes.gapSmall,
+                    runSpacing: sizes.gapSmall,
+                    children: [
+                      if (onNotNow != null)
+                        TextButton(
+                          key: const Key('gpsNotNow'),
+                          onPressed: onNotNow,
+                          style: TextButton.styleFrom(
+                            padding: buttonStyle,
+                            minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
+                          ),
+                          child: const Text('Not now'),
+                        ),
+                      OutlinedButton(
+                        key: const Key('gpsFixButton'),
+                        onPressed: onPressed,
+                        style: OutlinedButton.styleFrom(
+                          padding: buttonStyle,
+                          minimumSize: Size(sizes.tapFloor, sizes.tapFloor),
+                        ),
+                        child: Text(button),
+                      ),
+                    ],
                   ),
                 ],
               ),

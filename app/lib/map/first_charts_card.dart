@@ -12,6 +12,7 @@ import '../downloads/downloads_list.dart';
 import '../engine/engine_api.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
+import '../widgets/side_strips.dart' show ScrollWithCue;
 import '../widgets/quiet_row.dart' show MainButton;
 
 /// The first start's card: where do you sail, the area's charts, and their
@@ -113,51 +114,58 @@ class FirstChartsCard extends StatelessWidget {
           width: sizes.chartCardBorder,
         ),
       ),
-      child: SingleChildScrollView(
-        padding: EdgeInsets.fromLTRB(
-          sizes.gap,
-          sizes.gap,
-          sizes.gapSmall,
-          sizes.gap,
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Text(
-                    title,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
+      // In a low room the buttons are below: the edge fades while there is
+      // more.
+      child: ScrollWithCue(
+        shrinkWrap: true,
+        fade: true,
+        background: theme.colorScheme.surface,
+        child: Padding(
+          padding: EdgeInsets.fromLTRB(
+            sizes.gap,
+            sizes.gap,
+            sizes.gapSmall,
+            sizes.gap,
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
                     ),
                   ),
-                ),
-                close,
-              ],
-            ),
-            // The close button's side has less padding.
-            Padding(
-              padding: EdgeInsets.only(right: sizes.gapSmall),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  ...body,
-                  if (buttons.isNotEmpty) ...[
-                    SizedBox(height: sizes.gapSmall),
-                    Wrap(
-                      spacing: sizes.gapSmall,
-                      runSpacing: sizes.gapSmall,
-                      children: buttons,
-                    ),
-                  ],
+                  close,
                 ],
               ),
-            ),
-          ],
+              // The close button's side has less padding.
+              Padding(
+                padding: EdgeInsets.only(right: sizes.gapSmall),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    ...body,
+                    if (buttons.isNotEmpty) ...[
+                      SizedBox(height: sizes.gapSmall),
+                      Wrap(
+                        spacing: sizes.gapSmall,
+                        runSpacing: sizes.gapSmall,
+                        children: buttons,
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

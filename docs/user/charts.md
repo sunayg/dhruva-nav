@@ -28,6 +28,8 @@ CM93 sets are not official charts; Dhruva says so wherever it names them.
 **Get charts** downloads charts into Dhruva's own **Charts** folder.
 Open it from **Menu → Settings → My charts → Get charts**, or from the
 **Get charts** button in **Charts on screen** when there is no chart here.
+With no charts at all, the card on the chart offers the charts for where
+you are (see [First start](first-start.md)).
 
 Dhruva uses the internet for charts only when you tap: **Refresh** (at
 the foot of the list), opening a pack's page (to check its size),
