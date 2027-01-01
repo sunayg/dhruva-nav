@@ -44,6 +44,14 @@ publishes five fields that each break a rule; `small:<dataset>`, `list`,
 one log line, `script <name> <step> <result>`. Used by the engine's
 `plugin_fields` tests.
 
+## `forecast-probe`: forecasts between plugins
+
+Both sides of `forecasts`: installed twice, one asks (panel buttons `ask`,
+`get-0` to `get-2`, `cancel`) and the other offers a job that works, one that
+fails and one that runs until it is cancelled. Each step is a log line
+starting `forecast`. Used by the engine's `plugin_forecasts` tests and the
+test kit's `forecasts` tests.
+
 ## `bad/*`: plugins that misbehave on purpose
 
 For the host's tests. Each does one thing, and nothing else.
@@ -51,6 +59,7 @@ For the host's tests. Each does one thing, and nothing else.
 | Plugin | What it does | Where |
 |---|---|---|
 | `spin-quick` | loops forever | `on-event` |
+| `forecast-no-export` | wants `forecast-asked` without the `forecast-guest` export; the host refuses it at load (with the setting `no-wants` it loads, and its command `ask` is refused) | load |
 | `big-offers` | offers 256 commands with 20,000-character titles | `init` |
 | `spin-job` | loops forever, ignores the cancel flag | `run-job` (job `spin`) |
 | `memory-hog` | grows memory 1 MiB at a time, to 2 GiB | `init` |
