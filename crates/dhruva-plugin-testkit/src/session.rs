@@ -10,14 +10,16 @@ use crate::folder::{KitFolder, PickedFiles};
 use crate::jobs::{Doing, JobRules};
 use crate::replies::RecordedReplies;
 use crate::services::Services;
+use crate::supply::SupplyRules;
 use crate::world::World;
 use dhruva_plugin_host::testkit::Unstable;
 use dhruva_plugin_host::{HostConfig, run};
 use dhruva_plugin_protocol::{
     Call, CallId, CallOutput, DraftProposal, Event, EventKind, FaultKind, FixData, FromHost,
     HostError, LatLon, Limits, MAX_LABEL_CHARS, Notice, Offers, PLACE_PANEL, PanelPress,
-    Permission, PickedPlace, PluginId, Reply, Request, ToHost, UiAction, UiNode, Value,
-    check_position, read_frame, write_frame,
+    Permission, PickedPlace, PluginId, Reply, Request, SupplyEvent, SupplyOffer, SupplyOffered,
+    SupplyWant, ToHost, UiAction, UiNode, Value, check_position, check_supply_want, read_frame,
+    write_frame,
 };
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
@@ -148,6 +150,8 @@ struct Shared {
     picked: Mutex<PickedFiles>,
     /// `jobs.start`: what the plugin is doing, and the job it started.
     jobs: Mutex<JobRules>,
+    /// `supply`: asks, answers and the press rule.
+    supply: Mutex<SupplyRules>,
     /// The jobs a panel press started, run after their `on-ui` call.
     started: Mutex<Vec<StartedJob>>,
     /// Presses waiting for `jobs.wait`.
@@ -433,6 +437,25 @@ impl Shared {
                 done(Ok(()))
             }
             Request::StartJob { name, args } => lock(&self.jobs).start(&name, &args),
+            Request::SupplyAsk(want) => reply(
+                self.allowed(Permission::FieldsRead)
+                    .and_then(|()| lock(&self.supply).ask(want)),
+            ),
+            Request::SupplyAnswer { ask, offers } => {
+                let commands = lock(&self.jobs).commands.clone();
+                reply(
+                    self.allowed(Permission::RoutesRead)
+                        .and_then(|()| lock(&self.supply).answer(ask, offers, &commands)),
+                )
+            }
+            Request::SupplyGet { ask, offer } => {
+                let pressed = lock(&self.jobs).doing == Doing::Ui;
+                reply(
+                    self.allowed(Permission::FieldsRead)
+                        .and_then(|()| lock(&self.supply).get(ask, offer, pressed)),
+                )
+            }
+            Request::SupplyCancel { ask } => reply(lock(&self.supply).cancel(ask)),
             Request::NextPress { .. } => {
                 let press = lock(&self.during_job).pop_front();
                 lock(&self.jobs).doing = match press {
@@ -744,6 +767,7 @@ impl KitBuilder {
             folder,
             picked: Mutex::new(self.picked),
             jobs: Mutex::new(JobRules::default()),
+            supply: Mutex::new(SupplyRules::default()),
             started: Mutex::new(Vec::new()),
             during_job: Mutex::new(VecDeque::new()),
             cancel_after: Mutex::new(None),
@@ -1028,6 +1052,77 @@ impl Kit {
     /// whose text names `time-guest`; nothing panics.
     pub fn time_event(&mut self, e: dhruva_plugin_protocol::TimeEvent) -> Result<(), CallError> {
         self.call(Call::TimeEvent(e)).map(|_| ())
+    }
+
+    // ---------------------------------------------------- supply
+
+    /// Delivers a supply event to the guest's `supply-guest` export, as
+    /// the engine does. Offers sent for the plugin's live ask can then be
+    /// got from a press ([`Kit::ui`]); `done`, `stopped` and `failed` end
+    /// the job of that `get`.
+    pub fn supply_event(&mut self, e: SupplyEvent) -> Result<(), CallError> {
+        lock(&self.shared.supply).told(&e);
+        self.call(Call::SupplyEvent(e)).map(|_| ())
+    }
+
+    /// The offers for the plugin's live ask, as the engine sends them when
+    /// every supplier answered.
+    pub fn supply_offers(
+        &mut self,
+        metered: bool,
+        offers: &[SupplyOffered],
+    ) -> Result<(), CallError> {
+        self.supply_offers_unanswered(metered, 0, offers)
+    }
+
+    /// [`Kit::supply_offers`] when `unanswered` suppliers did not answer
+    /// in time.
+    pub fn supply_offers_unanswered(
+        &mut self,
+        metered: bool,
+        unanswered: u32,
+        offers: &[SupplyOffered],
+    ) -> Result<(), CallError> {
+        let ask = lock(&self.shared.supply)
+            .live()
+            .ok_or_else(|| CallError::Failed("the plugin has not asked".into()))?;
+        self.supply_event(SupplyEvent::Offers {
+            ask,
+            metered,
+            unanswered,
+            offers: offers.to_vec(),
+        })
+    }
+
+    /// Asks the plugin, as a supplier, for fields, and gives what it
+    /// answered while it handled that (`None`: nothing). The kit does not
+    /// check that it wants `supply-asked`. The app asks only a plugin with
+    /// `routes-read`, so without that permission this is an error.
+    pub fn ask_supply(&mut self, want: SupplyWant) -> Result<Option<Vec<SupplyOffer>>, CallError> {
+        if !self.shared.permissions.contains(&Permission::RoutesRead) {
+            return Err(CallError::Failed(
+                "the app would not ask this plugin: it has no routes-read permission".into(),
+            ));
+        }
+        check_supply_want(&want).map_err(CallError::Failed)?;
+        let ask = lock(&self.shared.supply).put_to_it();
+        self.call(Call::SupplyEvent(SupplyEvent::Asked { ask, want }))?;
+        Ok(lock(&self.shared.supply).answers.get(&ask).cloned())
+    }
+
+    /// What the plugin asked for: each ask's number and want.
+    pub fn supply_asks(&self) -> Vec<(u64, SupplyWant)> {
+        lock(&self.shared.supply).asks.clone()
+    }
+
+    /// The offers the plugin got with `supply.get`: ask and offer id.
+    pub fn supply_gets(&self) -> Vec<(u64, String)> {
+        lock(&self.shared.supply).gets.clone()
+    }
+
+    /// The asks the plugin cancelled.
+    pub fn supply_cancels(&self) -> Vec<u64> {
+        lock(&self.shared.supply).cancels.clone()
     }
 
     /// The person moved the time bar to `utc_ms`.

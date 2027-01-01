@@ -9,7 +9,8 @@ use common::timing::*;
 use common::{FakeClock, config, drain, fix_at, open};
 use dhruva_core::LatLon;
 use dhruva_engine::{
-    Engine, EngineError, EngineEvent, ExportSelection, GpxSelection, MobState, Route, Waypoint,
+    Engine, EngineError, EngineEvent, ExportSelection, GpxSelection, MarkOrder, MobState, Route,
+    Waypoint,
 };
 use dhruva_gpx::{Collect, GpxPoint, GpxWriter, Limits, read_file};
 use std::io::Write;
@@ -1355,7 +1356,7 @@ fn marks_in_box_leaves_out_hidden_import_rows() {
     let (got, total) = e.marks_in_box(18.0, 72.0, 19.0, 73.0, 10).unwrap();
     assert_eq!(names(&got), ["shown"]);
     assert_eq!(total, 1);
-    let (page, total) = e.list_marks_page(0, 10, None).unwrap();
+    let (page, total) = e.list_marks_page(0, 10, None, MarkOrder::Newest).unwrap();
     assert_eq!(names(&page), ["shown"]);
     assert_eq!(total, 1);
 }
@@ -1369,26 +1370,34 @@ fn marks_page_lists_newest_first() {
     ] {
         e.save_waypoint(&plain_mark(n, 10.0, 10.0)).unwrap();
     }
-    let (p, total) = e.list_marks_page(0, 3, None).unwrap();
+    let (p, total) = e.list_marks_page(0, 3, None, MarkOrder::Newest).unwrap();
     assert_eq!(total, 7);
     assert_eq!(names(&p), ["Apricot", "axb", "a_b"]);
     // Paging stays stable: the next page carries on where this one ended.
-    let (p, _) = e.list_marks_page(3, 3, None).unwrap();
+    let (p, _) = e.list_marks_page(3, 3, None, MarkOrder::Newest).unwrap();
     assert_eq!(names(&p), ["50% off", "cherry", "Apple"]);
-    let (p, _) = e.list_marks_page(6, 3, None).unwrap();
+    let (p, _) = e.list_marks_page(6, 3, None, MarkOrder::Newest).unwrap();
     assert_eq!(names(&p), ["banana"]);
     // The query filters, and the matches are newest first too.
-    let (p, total) = e.list_marks_page(0, 10, Some("AP")).unwrap();
+    let (p, total) = e
+        .list_marks_page(0, 10, Some("AP"), MarkOrder::Newest)
+        .unwrap();
     assert_eq!(names(&p), ["Apricot", "Apple"]);
     assert_eq!(total, 2);
     // LIKE wildcards in the query are plain characters.
-    let (p, total) = e.list_marks_page(0, 10, Some("a_b")).unwrap();
+    let (p, total) = e
+        .list_marks_page(0, 10, Some("a_b"), MarkOrder::Newest)
+        .unwrap();
     assert_eq!(names(&p), ["a_b"]);
     assert_eq!(total, 1);
-    let (p, total) = e.list_marks_page(0, 10, Some("%")).unwrap();
+    let (p, total) = e
+        .list_marks_page(0, 10, Some("%"), MarkOrder::Newest)
+        .unwrap();
     assert_eq!(names(&p), ["50% off"]);
     assert_eq!(total, 1);
-    let (p, total) = e.list_marks_page(0, 10, Some("zzz")).unwrap();
+    let (p, total) = e
+        .list_marks_page(0, 10, Some("zzz"), MarkOrder::Newest)
+        .unwrap();
     assert!(p.is_empty());
     assert_eq!(total, 0);
 }
@@ -1450,11 +1459,127 @@ fn a_page_of_100k_marks_and_a_search() {
     let dir = TempDir::new().unwrap();
     let e = real_clock_engine(&dir);
     insert_many_marks(&db_in(&dir), 100_000);
-    let ((p, total), core) = core_takes(|| e.list_marks_page(50_000, 100, None).unwrap());
+    let ((p, total), core) = core_takes(|| {
+        e.list_marks_page(50_000, 100, None, MarkOrder::Newest)
+            .unwrap()
+    });
     assert_eq!(core, 0, "a page took `core`");
     assert_eq!((p.len(), total), (100, 100_000));
-    let (p, total) = e.list_marks_page(0, 100, Some("mark 99999")).unwrap();
+    let (p, total) = e
+        .list_marks_page(0, 100, Some("mark 99999"), MarkOrder::Newest)
+        .unwrap();
     assert_eq!((names(&p), total), (vec!["mark 99999"], 1));
+}
+
+fn near(lat: f64, lon: f64) -> MarkOrder {
+    MarkOrder::Near(LatLon { lat, lon })
+}
+
+#[test]
+fn marks_near_a_point_are_nearest_first_across_180() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    e.save_waypoint(&plain_mark("far west", 0.0, 178.0))
+        .unwrap();
+    e.save_waypoint(&plain_mark("over the line", 0.0, -179.8))
+        .unwrap();
+    e.save_waypoint(&plain_mark("this side", 0.0, 179.5))
+        .unwrap();
+    let (p, total) = e.list_marks_page(0, 10, None, near(0.0, 179.9)).unwrap();
+    assert_eq!(names(&p), ["over the line", "this side", "far west"]);
+    assert_eq!(total, 3);
+    // True great-circle distance, not degrees: at 80° N a degree of
+    // longitude is short.
+    e.save_waypoint(&plain_mark("two east", 80.0, 12.0))
+        .unwrap();
+    e.save_waypoint(&plain_mark("one north", 81.0, 10.0))
+        .unwrap();
+    let (p, _) = e.list_marks_page(0, 2, None, near(80.0, 10.0)).unwrap();
+    assert_eq!(names(&p), ["two east", "one north"]);
+}
+
+#[test]
+fn marks_near_page_steadily_with_ties_by_name_then_id() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    // All at one place but one: only names and ids tell them apart.
+    let mut same = Vec::new();
+    for n in ["c", "a", "b", "a"] {
+        let m = plain_mark(n, 10.0, 10.0);
+        same.push((n.to_string(), m.id));
+        e.save_waypoint(&m).unwrap();
+    }
+    e.save_waypoint(&plain_mark("near", 0.0, 0.0)).unwrap();
+    same.sort();
+    let mut got = Vec::new();
+    for offset in [0, 2, 4] {
+        let (p, total) = e.list_marks_page(offset, 2, None, near(0.0, 0.0)).unwrap();
+        assert_eq!(total, 5);
+        got.extend(p.into_iter().map(|w| (w.name, w.id)));
+    }
+    assert_eq!(got[0].0, "near");
+    assert_eq!(got[1..], same[..]);
+    let (p, total) = e.list_marks_page(9, 2, None, near(0.0, 0.0)).unwrap();
+    assert!(p.is_empty());
+    assert_eq!(total, 5);
+}
+
+#[test]
+fn marks_near_and_by_name_search_and_leave_out_imports() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    e.save_waypoint(&plain_mark("beta dock", 2.0, 0.0)).unwrap();
+    e.save_waypoint(&plain_mark("Alpha dock", 3.0, 0.0))
+        .unwrap();
+    e.save_waypoint(&plain_mark("reef", 1.0, 0.0)).unwrap();
+    {
+        let c = rusqlite::Connection::open(db_in(&dir)).unwrap();
+        c.execute(
+            "INSERT INTO waypoints (id, name, lat, lon, import_id) VALUES (?1, 'hidden dock', 0, 0, 'imp1')",
+            [Uuid::new_v4().to_string()],
+        )
+        .unwrap();
+    }
+    let (p, total) = e
+        .list_marks_page(0, 10, Some("DOCK"), near(0.0, 0.0))
+        .unwrap();
+    assert_eq!((names(&p), total), (vec!["beta dock", "Alpha dock"], 2));
+    let (p, total) = e.list_marks_page(0, 10, None, MarkOrder::Name).unwrap();
+    assert_eq!(
+        (names(&p), total),
+        (vec!["Alpha dock", "beta dock", "reef"], 3)
+    );
+}
+
+#[test]
+fn marks_near_a_bad_point_is_an_error() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    for (lat, lon) in [
+        (f64::NAN, 0.0),
+        (0.0, f64::INFINITY),
+        (91.0, 0.0),
+        (0.0, 181.0),
+    ] {
+        let r = e.list_marks_page(0, 10, None, near(lat, lon));
+        assert!(
+            matches!(r, Err(EngineError::InvalidInput(_))),
+            "{lat} {lon}"
+        );
+    }
+}
+
+#[test]
+fn marks_near_of_100k_marks_leave_the_watches_free() {
+    let dir = TempDir::new().unwrap();
+    let e = real_clock_engine(&dir);
+    insert_many_marks(&db_in(&dir), 100_000);
+    let ((p, total), core) = core_takes(|| {
+        e.list_marks_page(50_000, 100, None, near(15.0, 73.0))
+            .unwrap()
+    });
+    assert_eq!(core, 0, "a page took `core`");
+    assert_eq!((p.len(), total), (100, 100_000));
 }
 
 // ---- Clusters ----

@@ -3269,6 +3269,7 @@ impl Engine {
                 nav_pub: inner.nav_pub.clone(),
                 drafts: inner.drafts.clone(),
                 charts: Some(Arc::new(EngineCharts::new(Arc::downgrade(&inner)))),
+                metered: inner.downloads.metered_flag(),
             });
             let _ = inner.plugins.set(manager);
         }
@@ -5907,15 +5908,19 @@ impl Engine {
         self.inner.aux.get()?.marks_in_view(view)
     }
 
-    /// One page of marks by name, with a name search. Reads on the second
+    /// One page of marks in `order`, with a name search. Reads on the second
     /// connection.
     pub fn list_marks_page(
         &self,
         offset: usize,
         limit: usize,
         query: Option<&str>,
+        order: crate::model::MarkOrder,
     ) -> Result<(Vec<Waypoint>, usize)> {
-        self.inner.aux.get()?.list_marks_page(offset, limit, query)
+        self.inner
+            .aux
+            .get()?
+            .list_marks_page(offset, limit, query, order)
     }
 
     /// One page of route summaries. Reads on the second connection.
