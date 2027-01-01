@@ -1,6 +1,6 @@
 # Routing: a new way to find routes
 
-Status: draft, waits for Sunay's yes. For 1.0. No code before the yes.
+Status: approved by Sunay, 2027-01-01. For 1.0.
 Builds on `2026-12-22-routing-plugin-design.md` (called "routing design")
 and `2026-12-29-simpler-routing-design.md`. Replaces the search in routing
 design §5; the port of the classic isochrone search stays in the
