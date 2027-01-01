@@ -76,6 +76,7 @@ import '../plugins/view_area.dart';
 import '../plugins/panel_widgets.dart' show canPickPlace, panelLabel;
 import '../plugins/place_drag.dart';
 import '../plugins/place_fields.dart';
+import '../plugins/mark_pick.dart';
 import '../plugins/place_pick.dart';
 import '../plugins/plugin_file_pick.dart';
 import '../plugins/plugin_layer.dart';
@@ -1803,7 +1804,8 @@ class _ChartScreenState extends State<ChartScreen> {
       _closePlaceMenu();
     } else if (_placePick != null &&
         ModalRoute.of(context)?.isCurrent != false) {
-      _finishPlace(null);
+      // The list of marks goes back to the chart first.
+      _placePick?.list == null ? _finishPlace(null) : _closeMarkList();
     } else if (_panel.isOpen &&
         ModalRoute.of(context)?.isCurrent != false &&
         FocusManager.instance.primaryFocus?.context
@@ -1845,6 +1847,7 @@ class _ChartScreenState extends State<ChartScreen> {
   void _reloadMarks() {
     setState(() => _marksVersion++);
     unawaited(_checkPanelMark());
+    unawaited(_lookForMarks());
   }
 
   /// The chart's own read of the marks failed. While the data file is down
@@ -5361,6 +5364,8 @@ class _ChartScreenState extends State<ChartScreen> {
       _closePlaceMenu();
     } else if (_cm93Sheet case final sheet?) {
       sheet.close();
+    } else if (_placePick?.list != null) {
+      _closeMarkList();
     } else if (_panelBackNow case final back?) {
       back();
     } else if (_viewArea != null) {
@@ -6103,7 +6108,130 @@ class _ChartScreenState extends State<ChartScreen> {
     final pick = _PlacePick(plugin, panel, node, label, reopen);
     setState(() => _placePick = pick);
     _pluginPageTick.value++;
+    unawaited(_lookForMarks());
     return pick.done.future;
+  }
+
+  /// Whether a pick has marks to offer. Marks that cannot be read offer
+  /// none.
+  Future<void> _lookForMarks() async {
+    final pick = _placePick;
+    if (pick == null) return;
+    var total = 0;
+    try {
+      total = (await widget.api.listMarksPage(0, 1)).total;
+    } catch (e) {
+      debugPrint('Could not read the marks for a pick: $e');
+    }
+    if (!mounted || _placePick != pick) return;
+    setState(() => pick.hasMarks = total > 0);
+  }
+
+  /// The button that opens the list, while there is a list to open and a
+  /// panel for it.
+  VoidCallback? _marksButton(_PlacePick pick) {
+    final of = (plugin: pick.plugin, panel: pick.panel);
+    final hosted = isWide(context)
+        ? _sideShown.value && _pluginSide == of
+        : _panelPlugin == of;
+    return pick.hasMarks &&
+            pick.list == null &&
+            _dataStoreError == null &&
+            hosted
+        ? () => _openMarkList(pick)
+        : null;
+  }
+
+  /// The saved marks, over the plugin's page: the pick goes on.
+  void _openMarkList(_PlacePick pick) {
+    if (_placePick != pick || pick.list != null) return;
+    // An old position is never measured from.
+    final boat = _noPosition ? null : widget.api.lastFix()?.pos;
+    if (isWide(context)) {
+      setState(() => pick.list = (boat: boat, entry: null));
+      return;
+    }
+    final entry = ChartPanelEntry<void>(
+      title: pick.listTitle,
+      bodyScrolls: true,
+      onClose: () => _personClosed(pick.plugin),
+      builder: (_) => _markList(pick, boat),
+    );
+    setState(() => pick.list = (boat: boat, entry: entry));
+    unawaited(
+      _panel.open<void>(entry, over: true).whenComplete(() {
+        // Its Back: the pick goes on, on the chart.
+        if (!mounted || _placePick != pick || !_panel.isOpen) return;
+        setState(() => pick.list = null);
+        _panel.holdLow();
+      }),
+    );
+  }
+
+  Widget _markList(_PlacePick pick, LatLonDto? boat) => _withBearings(
+    (mode) => MarkPickList(
+      api: widget.api,
+      boat: boat,
+      bearings: mode,
+      onPick: (place) => _pickMark(pick, place),
+      // Room for the names above the keyboard.
+      onSearchFocus: () {
+        if (pick.list?.entry != null) _panel.height = PanelHeight.full;
+      },
+    ),
+  );
+
+  /// Back from the list to picking on the chart.
+  void _closeMarkList() {
+    final pick = _placePick;
+    final list = pick?.list;
+    if (pick == null || list == null) return;
+    setState(() => pick.list = null);
+    if (list.entry case final entry?) {
+      _panel.drop(entry);
+      _panel.holdLow();
+    }
+  }
+
+  /// A mark of the list answers the pick as a tap on it does.
+  void _pickMark(_PlacePick pick, PickedPlaceResult place) {
+    if (_placePick != pick) return;
+    _finishPlace(place);
+    // It may be far from the chart, unlike a place that was tapped.
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _bringIntoView(place.at),
+    );
+  }
+
+  /// Moves the chart, at the zoom it has, so that [place] is in what a half
+  /// panel leaves of it. Following pauses, as for a tapped place.
+  void _bringIntoView(LatLonDto place) {
+    if (!mounted || !_mapReady) return;
+    final camera = _map.camera;
+    final narrow = !isWide(context);
+    var free = Offset.zero & camera.nonRotatedSize;
+    if (narrow) {
+      final size = _panelSize;
+      if (!_panel.isOpen || size == null) return;
+      free = free.intersect(size.free(PanelHeight.half));
+    }
+    final sizes = DhruvaSizes.of(context);
+    final room = free.deflate(TapMarker.sizeOf(sizes) / 2 + sizes.gap);
+    if (room.width <= 0 || room.height <= 0) return;
+    final at = LatLng(place.lat, lonNear(place.lon, camera.center.longitude));
+    final on = camera.latLngToScreenOffset(at);
+    if (room.contains(on)) return;
+    if (narrow) {
+      _pauseFollowingForPanel(at);
+    } else if (_following) {
+      setState(() => _following = false);
+    }
+    _map.move(
+      camera.screenOffsetToLatLng(
+        camera.nonRotatedSize.center(on - room.center),
+      ),
+      camera.zoom,
+    );
   }
 
   /// The field of this panel a place is being picked for.
@@ -6133,6 +6261,7 @@ class _ChartScreenState extends State<ChartScreen> {
     final pick = _placePick;
     if (pick == null) return;
     setState(() => _placePick = null);
+    if (pick.list?.entry case final entry?) _panel.drop(entry);
     _panel.release();
     _pluginPageTick.value++;
     pick.end(place, reopen: reopen);
@@ -6667,7 +6796,16 @@ class _ChartScreenState extends State<ChartScreen> {
     for (final p in _pluginPanels) {
       if (p.plugin == side.plugin && p.panel == side.panel) info = p;
     }
-    return _withBearings(
+    // The list of marks takes its place, and it keeps what it holds.
+    final pick = _placePick;
+    final list =
+        pick != null &&
+            pick.plugin == side.plugin &&
+            pick.panel == side.panel &&
+            pick.list?.entry == null
+        ? pick.list
+        : null;
+    final panel = _withBearings(
       (mode) => ValueListenableBuilder<TidePrefs>(
         valueListenable: _tidePrefs,
         builder: (context, prefs, _) => PluginSidePanel(
@@ -6691,15 +6829,41 @@ class _ChartScreenState extends State<ChartScreen> {
               ? _viewArea?.controller
               : null,
           units: PanelUnits.fromPrefs(prefs),
-          onClose: () {
-            _personClosed(side.plugin);
-            if (_viewArea != null) return _closeViewArea();
-            _finishPlace(null, reopen: false);
-            setState(() => _pluginSide = null);
-          },
+          onClose: _closeSide,
         ),
       ),
     );
+    return Stack(
+      fit: StackFit.passthrough,
+      children: [
+        Visibility(
+          visible: list == null,
+          maintainState: true,
+          maintainAnimation: true,
+          maintainSize: true,
+          child: panel,
+        ),
+        if (list != null)
+          Positioned.fill(
+            child: MarkPickSide(
+              title: pick!.listTitle,
+              onBack: _closeMarkList,
+              onClose: _closeSide,
+              child: _markList(pick, list.boat),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// The Close of the panel beside the chart.
+  void _closeSide() {
+    final side = _pluginSide;
+    if (side == null) return;
+    _personClosed(side.plugin);
+    if (_viewArea != null) return _closeViewArea();
+    _finishPlace(null, reopen: false);
+    setState(() => _pluginSide = null);
   }
 
   /// The safety strips, in their order (the SIMULATOR banner goes above
@@ -7439,6 +7603,7 @@ class _ChartScreenState extends State<ChartScreen> {
                               child: PlacePickBar(
                                 label: pick.label,
                                 click: true,
+                                onMarks: _marksButton(pick),
                                 onCancel: () => _finishPlace(null),
                               ),
                             ),
@@ -7503,6 +7668,7 @@ class _ChartScreenState extends State<ChartScreen> {
                                 if (_placePick case final pick? when !wide)
                                   PlacePickBar(
                                     label: pick.label,
+                                    onMarks: _marksButton(pick),
                                     onCancel: () => _finishPlace(null),
                                   ),
                                 // The shown route's name, Close and Follow.
@@ -8779,6 +8945,15 @@ class _ViewArea {
 
 class _PlacePick {
   _PlacePick(this.plugin, this.panel, this.node, this.label, this.reopen);
+
+  /// There are saved marks to pick from.
+  bool hasMarks = false;
+
+  /// The list of marks, while it is open: where the boat was when it opened,
+  /// and its page in the panel over the chart (none beside the chart).
+  ({LatLonDto? boat, ChartPanelEntry<void>? entry})? list;
+
+  String get listTitle => label.isEmpty ? 'Marks' : '$label: marks';
 
   /// The field's label, named by the bar.
   final String label;

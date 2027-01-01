@@ -221,3 +221,74 @@ class _MarkPickListState extends State<MarkPickList> {
     );
   }
 }
+
+/// The list beside the chart, in the place of the plugin's panel, with a
+/// header of its own.
+class MarkPickSide extends StatelessWidget {
+  const MarkPickSide({
+    super.key,
+    required this.title,
+    required this.onBack,
+    required this.onClose,
+    required this.child,
+  });
+
+  final String title;
+
+  /// Back to picking on the chart.
+  final VoidCallback onBack;
+
+  /// As the panel's own Close.
+  final VoidCallback onClose;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final sizes = DhruvaSizes.of(context);
+    final theme = Theme.of(context);
+    final button = BoxConstraints(
+      minWidth: sizes.tapFloor,
+      minHeight: sizes.tapFloor,
+    );
+    return Material(
+      key: const Key('markPickSide'),
+      color: theme.extension<DhruvaColors>()!.panel,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              sizes.gapSmall,
+              sizes.gapSmall,
+              sizes.gapSmall,
+              0,
+            ),
+            child: Row(
+              children: [
+                IconButton(
+                  key: const Key('markPickBack'),
+                  tooltip: 'Back',
+                  constraints: button,
+                  onPressed: onBack,
+                  icon: const Icon(Icons.arrow_back),
+                ),
+                SizedBox(width: sizes.pageHeaderPad),
+                Expanded(
+                  child: Text(title, style: sizes.pageTitle(theme.textTheme)),
+                ),
+                IconButton(
+                  key: const Key('markPickClose'),
+                  tooltip: 'Close',
+                  constraints: button,
+                  onPressed: onClose,
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
+          ),
+          Expanded(child: child),
+        ],
+      ),
+    );
+  }
+}

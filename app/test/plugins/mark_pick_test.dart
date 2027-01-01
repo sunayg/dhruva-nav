@@ -69,9 +69,7 @@ void main() {
     final leg = api.rangeBearing(_boat, api.waypoints.first.pos);
     expect(leg.bearingDeg.round(), 0);
     expect(
-      find.text(
-        '${leg.distanceNm.toStringAsFixed(2)} nm, 000°T from the boat',
-      ),
+      find.text('${leg.distanceNm.toStringAsFixed(2)} nm, 000°T from the boat'),
       findsOneWidget,
     );
   });
@@ -113,6 +111,26 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Could not read the marks: broken'), findsOneWidget);
     expect(find.text('No marks found'), findsNothing);
+  });
+
+  testWidgets('with the data file down it says so, and comes back', (
+    tester,
+  ) async {
+    await pumpPage(tester, day, list());
+    await tester.pumpAndSettle();
+    api.setDataStoreError(
+      const DataStoreErrorDto(
+        message: 'in use',
+        canStartNew: false,
+        cause: DataStoreCauseDto.inUse,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Not available'), findsOneWidget);
+    expect(find.text('Zulu reef'), findsNothing);
+    api.setDataStoreError(null);
+    await tester.pumpAndSettle();
+    expect(find.text('Zulu reef'), findsOneWidget);
   });
 
   testWidgets('a slow old reply is dropped', (tester) async {
