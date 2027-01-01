@@ -33,6 +33,10 @@ class ChartStripsLink extends ChangeNotifier {
   /// chart (set by the app, which leaves out its own column then).
   bool Function(BuildContext context)? overChart;
 
+  /// Whether the chart page now has the figures in a column at its right,
+  /// with the strips across the chart beside it (set by the chart).
+  bool Function(BuildContext context)? figuresAtSide;
+
   /// The full page on top of the chart now (set by the app), if any.
   Route<dynamic>? top;
 

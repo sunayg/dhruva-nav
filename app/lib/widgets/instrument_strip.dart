@@ -31,11 +31,16 @@ class InstrumentStrip extends StatelessWidget {
     this.old = false,
     this.followLine,
     this.columns = false,
+    this.lineAbove = false,
   });
 
   /// A narrow window: the cells stand in equal columns, three where they
   /// fit, with the units in the labels.
   final bool columns;
+
+  /// The follow line stays over the numbers, on a short screen too: in
+  /// the column beside the chart.
+  final bool lineAbove;
 
   /// The followed route's line: above the numbers on a phone, left of them
   /// on a wide window, after them on a short screen. It stays when they are
@@ -228,25 +233,26 @@ class InstrumentStrip extends StatelessWidget {
       final rule = BorderSide(color: Theme.of(context).dividerColor);
       final short = MediaQuery.sizeOf(context).height < sizes.shortScreen;
       final beside = !short && isWide(context);
+      final after = FollowLinePlace.lastOf(context) || (short && !lineAbove);
       final boxed = Container(
         width: beside ? sizes.followLineWidth : null,
+        // On a phone in columns the line's own height is room enough.
         padding: EdgeInsets.symmetric(
           horizontal: sizes.gap,
-          vertical: sizes.instrumentPadV,
+          vertical: columns ? 0 : sizes.instrumentPadV,
         ),
         decoration: BoxDecoration(
           border: beside
               ? Border(right: rule)
-              : short || FollowLinePlace.lastOf(context)
+              : after
               ? Border(top: rule)
               : Border(bottom: rule),
         ),
         child: line,
       );
-      final after = short || FollowLinePlace.lastOf(context);
       final folded = sizes.isCompact && this.folded;
       final marked = _FollowLineBox(
-        stacked: !beside && (folded || !short),
+        stacked: !beside && (folded || lineAbove || !short),
         counted: !beside && (folded || !after),
         child: boxed,
       );

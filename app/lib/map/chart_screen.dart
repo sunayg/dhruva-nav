@@ -1071,6 +1071,7 @@ class _ChartScreenState extends State<ChartScreen> {
     );
     _openedSub = widget.openedGpx?.listen(_importOpened);
     widget.strips?.attach(_safetyStrips);
+    widget.strips?.figuresAtSide = _figuresAtSide;
     _readState();
     _applySystemUi();
     // The one-off notices need a Scaffold, so they wait for the first frame.
@@ -1811,14 +1812,133 @@ class _ChartScreenState extends State<ChartScreen> {
   /// lie on it.
   bool get _timeBarRides => _panel.isOpen && !isWide(context);
 
-  Widget? _timeBar({Key? key}) => !_timeBarShown
-      ? null
-      : TimeBar(
-          key: key,
-          controller: _chartTime,
-          units: PanelUnits.fromPrefs(_tidePrefs.value),
-          onGap: _openPanelOf,
-        );
+  /// The slider is open under the time's line while a route is followed;
+  /// closed again for each route.
+  bool _timeBarOpen = false;
+  String? _timeBarRoute;
+
+  Widget? _timeBar({Key? key, TimeBarPart part = TimeBarPart.all}) {
+    if (!_timeBarShown) return null;
+    // On a phone a followed route folds the bar to one line.
+    final folds = _activeRoute != null && !isWide(context);
+    return TimeBar(
+      key: key,
+      controller: _chartTime,
+      units: PanelUnits.fromPrefs(_tidePrefs.value),
+      onGap: _openPanelOf,
+      folded: folds && (!_timeBarOpen || (!_timeBarRides && !_sliderFits)),
+      onFold: folds ? (folded) => setState(() => _timeBarOpen = !folded) : null,
+      part: part,
+    );
+  }
+
+  /// Whether the time, the route and the figures stand in a column at the
+  /// right: a phone on its side that follows a route, with nothing else
+  /// taking the chart or its side. Not in a MOB: the MOB strip needs more
+  /// than the column leaves, so the layout is the one the strip has whole.
+  bool _figuresAtSide(BuildContext context) {
+    if (_activeRoute == null ||
+        _panel.isOpen ||
+        widget.mob.active ||
+        widget.mob.placingId != null ||
+        _edit != null ||
+        _areaEdit != null ||
+        _placePick != null ||
+        _viewArea != null ||
+        !panelTakesSide(context)) {
+      return false;
+    }
+    final sizes = DhruvaSizes.of(context);
+    final pad = MediaQuery.paddingOf(context);
+    return MediaQuery.sizeOf(context).width -
+            pad.horizontal -
+            sizes.followColumnWidth >=
+        sizes.sideStripWidth;
+  }
+
+  /// [_figuresAtSide] as the page was last built.
+  bool _atSide = false;
+
+  /// The folded time bar's height under the chart, as last seen.
+  double _timeBarLine = 0;
+
+  /// The slider is under the chart only while that leaves the MOB button
+  /// its room: the strips and the first figures come first.
+  bool get _sliderFits {
+    final page = _pageHeight;
+    if (page == null) return !_overChart;
+    final sizes = DhruvaSizes.of(context);
+    return page -
+            _barsHeight -
+            (_atSide ? 0 : _timeBarLine) -
+            sizes.timeBarButton >=
+        sizes.mobButton + 2 * sizes.mapButtonGap;
+  }
+
+  /// The height the page keeps over the figures while a route is followed
+  /// on an upright phone, or in a MOB either way round (the MOB button
+  /// needs it); null where the layout is as ever.
+  double? _followKeep(BuildContext context) {
+    if (_activeRoute == null ||
+        _atSide ||
+        isWide(context) ||
+        _panel.isOpen ||
+        _edit != null ||
+        (MediaQuery.orientationOf(context) != Orientation.portrait &&
+            !widget.mob.active)) {
+      return null;
+    }
+    final sizes = DhruvaSizes.of(context);
+    return math.max(
+          MediaQuery.sizeOf(context).height * _followChartShare,
+          sizes.mobButton + 2 * sizes.mapButtonGap,
+        ) +
+        _timeBarHeight;
+  }
+
+  /// The column at the right of a phone on its side: the time, the route
+  /// and the figures, in one scroll, clear of the system's bar.
+  Widget _followColumn() {
+    final theme = Theme.of(context);
+    return Material(
+      key: const Key('followColumn'),
+      color: theme.extension<DhruvaColors>()!.panel,
+      child: SafeArea(
+        left: false,
+        child: _FollowColumn(
+          time: ListenableBuilder(
+            listenable: Listenable.merge([_tidePrefs, _chartTime]),
+            builder: (context, _) =>
+                _timeBar(part: TimeBarPart.line) ?? const SizedBox.shrink(),
+          ),
+          figures: _instruments(lineAbove: true),
+        ),
+      ),
+    );
+  }
+
+  Widget _instruments({bool lineAbove = false}) => ValueListenableBuilder<bool>(
+    valueListenable: widget.foldedListenable,
+    builder: (context, folded, _) => _withBearings(
+      (mode) => InstrumentStrip(
+        fix: _fix,
+        shown: _shown,
+        follow: _follow,
+        folded: folded,
+        onFoldChanged: widget.onSetFolded,
+        bearings: mode,
+        cogMagDeg: _cogMag,
+        variation: _var,
+        model: _model,
+        onPositionTap: _openPositionPanel,
+        // With no position, a route's numbers are old ones too.
+        old: _old || _fix == null,
+        followLine: _followLine(),
+        columns: !isWide(context),
+        lineAbove: lineAbove,
+      ),
+    ),
+  );
 
   double get _timeBarPlace {
     if (!_chartTime.visible || !_timeBarShown) return 0;
@@ -2126,6 +2246,9 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     _lift.dispose();
     widget.strips?.detach(_safetyStrips);
+    if (widget.strips?.figuresAtSide == _figuresAtSide) {
+      widget.strips?.figuresAtSide = null;
+    }
     HardwareKeyboard.instance.removeHandler(_onKey);
     _viewTimer?.cancel();
     _sub?.cancel();
@@ -6283,7 +6406,7 @@ class _ChartScreenState extends State<ChartScreen> {
   ];
 
   /// The chart-only strips' state the app was last told of.
-  (String?, double?, DataStoreErrorDto?, int?)? _toldStrips;
+  (String?, double?, DataStoreErrorDto?, int?, bool)? _toldStrips;
 
   /// Tells the app when a strip only the chart knows of came or went, so
   /// the copy above a page follows.
@@ -6293,6 +6416,12 @@ class _ChartScreenState extends State<ChartScreen> {
       _s52SafetyM,
       _dataStoreError,
       _lastAtShown ? _fix!.timeMs : null,
+      // What else [_figuresAtSide] reads, the app hears of by itself.
+      _activeRoute != null &&
+          _edit == null &&
+          _areaEdit == null &&
+          _placePick == null &&
+          _viewArea == null,
     );
     if (_toldStrips == now) return;
     _toldStrips = now;
@@ -6314,6 +6443,11 @@ class _ChartScreenState extends State<ChartScreen> {
     final theme = Theme.of(context);
     final wide = isWide(context);
     final initial = _startCentre;
+    // Each route followed starts with the time bar folded.
+    if (_activeRoute?.id != _timeBarRoute) {
+      _timeBarRoute = _activeRoute?.id;
+      _timeBarOpen = false;
+    }
     _tellStrips();
     _checkOpenPluginSoon();
     // Drawing a route or an area, or placing a mark, takes the panel away.
@@ -6352,9 +6486,11 @@ class _ChartScreenState extends State<ChartScreen> {
           builder: (context, page) {
             final children = _pageStrips();
             final simulating = widget.api.simulating.value;
+            final atSide = _figuresAtSide(context);
+            _atSide = atSide;
             final beside =
                 widget.strips?.overChart?.call(context) ??
-                (_panel.isOpen && panelTakesSide(context));
+                (atSide || (_panel.isOpen && panelTakesSide(context)));
             final mob = beside
                 ? widget.strips?.mobStrips?.call(context) ?? const <Widget>[]
                 : const <Widget>[];
@@ -6373,8 +6509,13 @@ class _ChartScreenState extends State<ChartScreen> {
             return _SafetyStrips(
               simulating: simulating,
               first: mob,
-              besidePanel: _overChart ? _panel.sideWidth : null,
+              besidePanel: _overChart && !atSide ? _panel.sideWidth : null,
+              column: atSide
+                  ? DhruvaSizes.of(context).followColumnWidth +
+                        MediaQuery.paddingOf(context).right
+                  : null,
               covered: widget.strips?.top != null,
+              keep: _followKeep(context),
               page: page!,
               panel: _panelLayer(),
               placing: _placing,
@@ -6383,7 +6524,8 @@ class _ChartScreenState extends State<ChartScreen> {
                 if (_placing) {
                   _panelHeight = height;
                 } else {
-                  _instrumentsHeight = height;
+                  // The column is beside the page, not under it.
+                  _instrumentsHeight = atSide ? 0 : height;
                 }
                 _noteHeights();
                 _noteBars();
@@ -6402,30 +6544,12 @@ class _ChartScreenState extends State<ChartScreen> {
                         height: MediaQuery.paddingOf(context).bottom,
                       ),
                     )
+                  : atSide
+                  ? _followColumn()
                   : _besidePanel(
                       Material(
                         color: theme.scaffoldBackgroundColor,
-                        child: ValueListenableBuilder<bool>(
-                          valueListenable: widget.foldedListenable,
-                          builder: (context, folded, _) => _withBearings(
-                            (mode) => InstrumentStrip(
-                              fix: _fix,
-                              shown: _shown,
-                              follow: _follow,
-                              folded: folded,
-                              onFoldChanged: widget.onSetFolded,
-                              bearings: mode,
-                              cogMagDeg: _cogMag,
-                              variation: _var,
-                              model: _model,
-                              onPositionTap: _openPositionPanel,
-                              // With no position, a route's numbers are old ones too.
-                              old: _old || _fix == null,
-                              followLine: _followLine(),
-                              columns: !isWide(context),
-                            ),
-                          ),
-                        ),
+                        child: _instruments(),
                       ),
                     ),
               children: children,
@@ -6442,8 +6566,12 @@ class _ChartScreenState extends State<ChartScreen> {
                   _pageSeen = h;
                   if (!mounted || _pageHeight == h) return;
                   final noRoom = _timeBarNoRoom;
+                  final fits = _sliderFits;
                   _pageHeight = h;
-                  if (noRoom != _timeBarNoRoom) setState(() {});
+                  if (noRoom != _timeBarNoRoom ||
+                      (_atSide && fits != _sliderFits)) {
+                    setState(() {});
+                  }
                 },
                 child: Column(
                   key: _bodyKey,
@@ -6956,15 +7084,33 @@ class _ChartScreenState extends State<ChartScreen> {
                     MeasureProbe(
                       measure: (box) => box.size.height,
                       onMeasured: (h) {
+                        final changed = h != _timeBarHeight;
                         _timeBarHeight = h;
-                        if (!_timeBarRides) _timeBarSlot = h;
+                        if (!_timeBarOpen && !_timeBarRides && !_atSide) {
+                          _timeBarLine = h;
+                        }
+                        // The figures make room for it.
+                        if (changed &&
+                            mounted &&
+                            _followKeep(context) != null) {
+                          setState(() {});
+                        }
+                        // Beside the column it is the slider alone.
+                        if (!_timeBarRides && !_atSide) _timeBarSlot = h;
                         _noteBars();
                       },
                       child: ListenableBuilder(
                         listenable: Listenable.merge([_tidePrefs, _chartTime]),
                         builder: (context, _) => _timeBarRides
                             ? SizedBox(height: _timeBarPlace)
-                            : _timeBar(key: _timeBarKey) ??
+                            : (_atSide
+                                      ? _sliderFits
+                                            ? _timeBar(
+                                                key: _timeBarKey,
+                                                part: TimeBarPart.slider,
+                                              )
+                                            : null
+                                      : _timeBar(key: _timeBarKey)) ??
                                   const SizedBox.shrink(),
                       ),
                     ),
@@ -7161,13 +7307,19 @@ class _ChartScreenState extends State<ChartScreen> {
 /// messages never cover them; modal sheets leave the column clear too (see
 /// [SideStripsInset]). Nothing at all when there are none, so the chart
 /// then reaches the top.
+/// The least share of the window's height the chart keeps while a route is
+/// followed on an upright phone; the figures scroll past that.
+const _followChartShare = 0.5;
+
 class _SafetyStrips extends StatefulWidget {
   const _SafetyStrips({
     required this.simulating,
     required this.children,
     this.first = const [],
     this.besidePanel,
+    this.column,
     this.covered = false,
+    this.keep,
     required this.page,
     required this.panel,
     required this.bottom,
@@ -7187,9 +7339,17 @@ class _SafetyStrips extends StatefulWidget {
   /// panel is as high as the window.
   final double? besidePanel;
 
+  /// Not null: [bottom] is a column of this width at the right of the
+  /// window, as high as it, and the strips are across what it leaves.
+  final double? column;
+
   /// A full page is over the chart, with the strips in the app's own column:
   /// this one is not laid out, and its last width says nothing.
   final bool covered;
+
+  /// Not null: the height the page keeps over [bottom], which scrolls past
+  /// it but for its first row.
+  final double? keep;
 
   /// The page with the chart: takes the room the strips leave.
   final Widget page;
@@ -7256,8 +7416,12 @@ class _SafetyStripsState extends State<_SafetyStrips> {
     // What the strips' own SafeArea takes inside their room.
     final pad = MediaQuery.paddingOf(context);
     final atPanel = widget.besidePanel;
-    // What a panel at the right leaves of the window, for the strips.
-    final left = atPanel == null
+    final column = widget.column;
+    // What a panel or the column at the right leaves of the window, for
+    // the strips.
+    final left = column != null
+        ? pageWidth - column
+        : atPanel == null
         ? null
         : pageWidth -
               pad.right -
@@ -7271,6 +7435,9 @@ class _SafetyStripsState extends State<_SafetyStrips> {
     final beside = left == null && stripsBeside(context);
     // The column says its own width when it is laid out: until then the last.
     inset?.value = widget.covered
+        ? 0
+        // With no strips, sheets have the whole width beside the column.
+        : column != null && strips.isEmpty
         ? 0
         : left ?? (beside && strips.isNotEmpty ? pad.left + _columnWidth : 0);
     // The banner keeps clear of the status bar itself.
@@ -7365,7 +7532,9 @@ class _SafetyStripsState extends State<_SafetyStrips> {
     final layout = CustomMultiChildLayout(
       delegate: _SafetyLayout(
         beside: beside,
+        bottomPad: pad.bottom,
         // Measured from the real layout; the theme's number until then.
+        column: column,
         floor: widget.figures
             ? (left == null ? _floor : _firstRow) ?? sizes.instrumentFloor
             : MediaQuery.paddingOf(context).bottom,
@@ -7373,7 +7542,12 @@ class _SafetyStripsState extends State<_SafetyStrips> {
             (widget.figures ? sizes.gapSmall : 0) +
             MediaQuery.paddingOf(context).bottom,
         // Beside a panel MOB is in its header.
-        pageMin: left == null ? _mobRoom(sizes) : sizes.chartLeastHeight,
+        // Beside the column MOB is on the page.
+        pageMin:
+            widget.keep ??
+            (left == null || column != null
+                ? _mobRoom(sizes)
+                : sizes.chartLeastHeight),
         stripsWidth: left,
         // On a wide window the sidebar, with its MOB, is in the page.
         pageMinBelow: isWide(context) ? sidebarFloor(sizes) : 0,
@@ -7390,6 +7564,8 @@ class _SafetyStripsState extends State<_SafetyStrips> {
             context: context,
             removeTop: strips.isNotEmpty && !beside,
             removeLeft: strips.isNotEmpty && beside,
+            // The column is past the system's bar there.
+            removeRight: column != null,
             // The instrument strip under the page takes the phone's bar:
             // nothing above it keeps clear of the bar a second time.
             removeBottom: true,
@@ -7407,7 +7583,7 @@ class _SafetyStripsState extends State<_SafetyStrips> {
             },
             // The panel is laid out as it is: its words give way by
             // themselves, its buttons never.
-            child: widget.placing || !widget.figures
+            child: widget.placing || !widget.figures || column != null
                 ? widget.bottom
                 : LayoutBuilder(
                     builder: (context, room) => FollowLinePlace(
@@ -7521,6 +7697,8 @@ enum _SafetyPart { top, page, bottom, panel }
 class _SafetyLayout extends MultiChildLayoutDelegate {
   _SafetyLayout({
     required this.beside,
+    this.column,
+    required this.bottomPad,
     required this.floor,
     required this.minInstruments,
     required this.pageMin,
@@ -7533,6 +7711,13 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
   });
 
   final bool beside;
+
+  /// Not null: the bottom is a column of this width at the right.
+  final double? column;
+
+  /// The system's bar at the foot, which the page beside the column keeps
+  /// clear of.
+  final double bottomPad;
   final double floor;
   final double minInstruments;
 
@@ -7561,6 +7746,10 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
     final h = size.height;
     if (placing) {
       _layoutPlacing(w, h);
+      return;
+    }
+    if (column case final column?) {
+      _layoutColumn(w, h, column);
       return;
     }
     // The strips win, but leave a sliver (and the bottom inset) for the
@@ -7615,6 +7804,29 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
     _layoutPanel(w, h, t);
   }
 
+  /// The column first, at the right. The strips are across the rest, and
+  /// the page under them keeps [pageMin] for the MOB button: they scroll
+  /// in what is left.
+  void _layoutColumn(double w, double h, double column) {
+    layoutChild(_SafetyPart.bottom, BoxConstraints.tight(Size(column, h)));
+    positionChild(_SafetyPart.bottom, Offset(w - column, 0));
+    final rest = math.max(0.0, w - column);
+    final t = layoutChild(
+      _SafetyPart.top,
+      BoxConstraints(
+        maxWidth: rest,
+        maxHeight: hasStrips ? math.max(0, h - bottomPad - pageMin) : 0,
+      ),
+    );
+    positionChild(_SafetyPart.top, Offset.zero);
+    layoutChild(
+      _SafetyPart.page,
+      BoxConstraints.tight(Size(rest, math.max(0, h - bottomPad - t.height))),
+    );
+    positionChild(_SafetyPart.page, Offset(0, t.height));
+    _layoutPanel(w, h, t);
+  }
+
   /// All of the page's side of the strips, down to the screen's foot.
   void _layoutPanel(double w, double h, Size t) {
     final at = stripsWidth != null
@@ -7665,6 +7877,8 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
   @override
   bool shouldRelayout(_SafetyLayout old) =>
       beside != old.beside ||
+      column != old.column ||
+      bottomPad != old.bottomPad ||
       placing != old.placing ||
       mobHeight != old.mobHeight ||
       floor != old.floor ||
@@ -7674,6 +7888,73 @@ class _SafetyLayout extends MultiChildLayoutDelegate {
       pageMinBelow != old.pageMinBelow ||
       tallest != old.tallest ||
       hasStrips != old.hasStrips;
+}
+
+/// The column beside the chart: the time, the route and the figures in one
+/// scroll. Where the first figures would not be in view under the route's
+/// line, the line goes after them.
+class _FollowColumn extends StatefulWidget {
+  const _FollowColumn({required this.time, required this.figures});
+
+  final Widget time;
+  final Widget figures;
+
+  @override
+  State<_FollowColumn> createState() => _FollowColumnState();
+}
+
+class _FollowColumnState extends State<_FollowColumn> {
+  double _time = 0;
+  double _line = 0;
+  double _first = 0;
+
+  void _measure(RenderBox strip) {
+    final line = findFollowLineBox(strip);
+    final h = line?.size.height ?? 0;
+    final rows = wrapRowsHeight(
+      strip,
+      InstrumentStrip.firstRowCells - 1,
+      DhruvaSizes.of(context).instrumentPadV,
+    );
+    final first = line != null && line.counted ? rows - h : rows;
+    if (mounted && (h != _line || first != _first)) {
+      setState(() {
+        _line = h;
+        _first = first;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, room) => FollowLinePlace(
+      last: room.maxHeight < _time + _line + _first - 0.5,
+      child: ScrollWithCue(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            MeasureProbe(
+              measure: (box) => box.size.height,
+              onMeasured: (h) {
+                if (mounted && h != _time) setState(() => _time = h);
+              },
+              child: widget.time,
+            ),
+            MeasureProbe(
+              // Its height, so that any change is looked at again.
+              measure: (box) {
+                _measure(box);
+                return box.size.height;
+              },
+              onMeasured: (_) {},
+              child: widget.figures,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// The engine's events ended: the watch is no longer being monitored.
