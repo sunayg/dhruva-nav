@@ -2401,8 +2401,8 @@ fn symbol_items(
             vertices: v,
         }
     };
-    // The dot and the flag mark a place: an outline under them, as under
-    // the wind barbs, so that they stand out on any chart.
+    // The dot, the flag and the boat mark a place: an outline under them, as
+    // under the wind barbs, so that they stand out on any chart.
     let edge = f64::from(glyphs::OUTLINE_PX) / (SYMBOL_MM * c.ppm);
     let under = |pts: &[[f64; 2]]| DrawItem::Line {
         colour: glyphs::OUTLINE,
@@ -2442,15 +2442,29 @@ fn symbol_items(
             out.push(fill(&pennant));
             out.push(disc(FLAG_DOT, colour));
         }
+        // A light hull with an edge in its colour: it lies on a route
+        // drawn in that same colour.
         PluginSymbol::Boat => {
-            out.push(line(&[
+            let [bow, right, aft_right, aft_left, left] = [
                 [0.0, -0.5],
                 [0.2, -0.1],
                 [0.2, 0.4],
                 [-0.2, 0.4],
                 [-0.2, -0.1],
-                [0.0, -0.5],
-            ]));
+            ];
+            let around = [bow, right, aft_right, aft_left, left, bow];
+            out.push(under(&around));
+            let hull = [
+                [bow, right, aft_right],
+                [bow, aft_right, aft_left],
+                [bow, aft_left, left],
+            ];
+            out.push(DrawItem::Triangles {
+                colour: glyphs::OUTLINE,
+                alpha: 255,
+                vertices: hull.as_flattened().iter().map(|p| at_(*p)).collect(),
+            });
+            out.push(line(&around));
         }
     }
 }

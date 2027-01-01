@@ -2197,6 +2197,54 @@ fn every_plugin_symbol_by_a_tile_edge_is_drawn_in_both_tiles() {
     }
 }
 
+/// Over a route in its own colour the boat still stands out: a light hull,
+/// as the flag's outline, with an edge in its own colour.
+#[test]
+fn the_boat_is_a_light_hull_with_a_coloured_edge() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let (x, y, ..) = tile_at(20.0, 20.0, 5);
+    r.set_layer(
+        &h,
+        A,
+        RING,
+        vec![mark(PluginSymbol::Boat, (20.0, 20.0), 0.0)],
+    )
+    .unwrap();
+    let l = r.tile(A, RING, 5, x, y).expect("its tile");
+    // The outline under the edge, then the hull filled with it.
+    let [
+        DrawItem::Line {
+            colour: under,
+            width_px: wide,
+            points: around,
+            ..
+        },
+        DrawItem::Triangles {
+            colour: fill,
+            alpha: 255,
+            vertices,
+        },
+        DrawItem::Line {
+            colour: edge,
+            width_px: thin,
+            points: hull,
+            ..
+        },
+    ] = l.items.as_slice()
+    else {
+        panic!("{:?}", l.items)
+    };
+    assert_eq!((*under, *fill), (OUTLINE, OUTLINE));
+    assert_ne!(*edge, OUTLINE);
+    assert!(wide > thin, "{wide} {thin}");
+    assert_eq!(around, hull);
+    // The five corners, closed, and all of the inside filled.
+    assert_eq!(hull.len(), 6);
+    assert_eq!(vertices.len(), 9);
+    assert!(vertices.iter().all(|v| hull.contains(v)));
+}
+
 // ------------------------------------------------------- places to drag
 
 fn position(id: &str, at: Option<(f64, f64)>, hint: Option<&str>) -> UiNode {
