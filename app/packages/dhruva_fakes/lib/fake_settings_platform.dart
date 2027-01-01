@@ -7,8 +7,8 @@ import 'package:dhruva/settings/settings_platform.dart';
 
 /// Scripted [SettingsPlatform]; records the order of calls in [calls].
 class FakeSettingsPlatform implements SettingsPlatform {
-  /// What the picker returns (null = cancelled).
-  String? picked;
+  /// What the folder picker returns (null = cancelled).
+  List<String>? pickedFolders;
 
   /// When true the picker throws [PickerUnavailable].
   bool pickerMissing = false;
@@ -21,10 +21,10 @@ class FakeSettingsPlatform implements SettingsPlatform {
   final calls = <String>[];
 
   @override
-  Future<String?> pickDirectory() async {
-    calls.add('pick');
+  Future<List<String>?> pickChartFolders() async {
+    calls.add('pickChartFolders');
     if (pickerMissing) throw const PickerUnavailable('no portal');
-    return picked;
+    return pickedFolders;
   }
 
   /// What the file picker returns (null = cancelled).

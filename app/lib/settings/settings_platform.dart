@@ -12,6 +12,8 @@ import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import 'chart_folder_picker.dart';
+
 /// The folder picker is not available here (on Linux it needs a running
 /// xdg-desktop-portal). The screen then offers a text field for the path.
 class PickerUnavailable implements Exception {
@@ -46,9 +48,10 @@ class PickedPluginFile {
 }
 
 abstract class SettingsPlatform {
-  /// Ask the user for a folder. Null if cancelled. Throws
-  /// [PickerUnavailable] if no picker can be shown.
-  Future<String?> pickDirectory();
+  /// Ask the user for one or more chart folders (Linux; Android imports
+  /// through its own channel). Null if cancelled. Throws [PickerUnavailable]
+  /// if no picker can be shown.
+  Future<List<String>?> pickChartFolders();
 
   /// Ask the user for a file (a magnetic model, `WMM.COF`). Null if
   /// cancelled. Throws [PickerUnavailable] if no picker can be shown.
@@ -89,7 +92,7 @@ abstract class SettingsPlatform {
 class DefaultSettingsPlatform implements SettingsPlatform {
   DefaultSettingsPlatform({
     bool? isAndroid,
-    this._picker,
+    this._foldersPicker,
     this._filesPicker,
     this._pluginPicker,
     Future<String?> Function(String title, List<String>? allowed)?
@@ -98,7 +101,9 @@ class DefaultSettingsPlatform implements SettingsPlatform {
        _dataFilePicker = dataFilePicker ?? _dataFilePick;
 
   final bool _android;
-  final Future<String?> Function()? _picker;
+
+  /// For tests.
+  final Future<List<String>?> Function()? _foldersPicker;
   final Future<PickedPluginFile?> Function()? _pluginPicker;
 
   /// Picks one file by path, limited to [allowed] extensions or any type
@@ -110,11 +115,11 @@ class DefaultSettingsPlatform implements SettingsPlatform {
   final Future<List<String?>> Function(String title)? _filesPicker;
 
   @override
-  Future<String?> pickDirectory() async {
+  Future<List<String>?> pickChartFolders() async {
     // Any failure (on Linux a missing xdg-desktop-portal arrives as a D-Bus
     // error that is not always an Exception) means "no picker here".
     try {
-      return await (_picker ?? _filePick)();
+      return await (_foldersPicker ?? pickPortalFolders)();
     } catch (e) {
       throw PickerUnavailable('$e');
     }
@@ -138,7 +143,7 @@ class DefaultSettingsPlatform implements SettingsPlatform {
   Future<List<String>?> pickChartFiles() => _pickPaths('Chart files');
 
   Future<List<String>?> _pickPaths(String title) async {
-    // Any failure means "no picker here", as for pickDirectory.
+    // Any failure means "no picker here", as for pickChartFolders.
     try {
       final paths = await (_filesPicker ?? _filesPick)(title);
       if (paths.isEmpty) return null; // cancelled
@@ -167,21 +172,9 @@ class DefaultSettingsPlatform implements SettingsPlatform {
     return [for (final f in picked) f.path];
   }
 
-  Future<String?> _filePick() async {
-    if (_android) {
-      // Rust reads charts by path, so a content:// URI is no use. This
-      // call turns the chosen tree into a path (null if it has none,
-      // for example on an SD card, or if the picker failed).
-      // ignore: deprecated_member_use
-      return FilePicker.getDirectoryPath(dialogTitle: 'Chart folder');
-    }
-    final uri = await FilePicker.pickDirectory(dialogTitle: 'Chart folder');
-    return uri != null && uri.scheme == 'file' ? uri.toFilePath() : null;
-  }
-
   @override
   Future<PickedPluginFile?> pickPluginFile() async {
-    // Any failure means "no picker here", as for pickDirectory. Android
+    // Any failure means "no picker here", as for pickChartFolders. Android
     // hands over a copy in the app's cache (the system picker, no storage
     // permission); Linux the file itself.
     try {

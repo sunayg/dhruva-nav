@@ -299,20 +299,14 @@ class _MyChartsPageState extends State<MyChartsPage> {
       return;
     }
     List<String>? picked;
-    if (what == AddFiles.typePath) {
-      picked = await _typedPath(pickerMissing: false);
-    } else {
-      try {
-        if (what == AddFiles.files) {
-          picked = await _platform.pickChartFiles();
-        } else {
-          final folder = await _platform.pickDirectory();
-          if (folder != null) picked = [folder];
-        }
-      } on PickerUnavailable {
-        if (!mounted) return;
-        picked = await _typedPath(pickerMissing: true);
-      }
+    try {
+      picked = what == AddFiles.files
+          ? await _platform.pickChartFiles()
+          : await _platform.pickChartFolders();
+    } on PickerUnavailable {
+      if (!mounted) return;
+      final typed = await askFolderPath(context);
+      if (typed != null) picked = [typed];
     }
     if (!mounted || picked == null) return;
     final paths = picked;
@@ -322,11 +316,6 @@ class _MyChartsPageState extends State<MyChartsPage> {
     }
     // One scan for them all.
     await _changeDirs((dirs) => {...dirs, ...paths}.toList());
-  }
-
-  Future<List<String>?> _typedPath({required bool pickerMissing}) async {
-    final path = await askFolderPath(context, pickerMissing: pickerMissing);
-    return path == null ? null : [path];
   }
 
   Future<void> _startImport(ChartImportRequest request) => _open(
