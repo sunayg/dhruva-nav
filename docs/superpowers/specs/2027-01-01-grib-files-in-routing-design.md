@@ -1,7 +1,8 @@
 # GRIB files in Routing: design
 
-Status: **waiting for Sunay's yes.** Nothing is built.
+Status: **approved by Sunay 2027-01-01** ("Yes, but one file at a time").
 Prototype: https://claude.ai/artifact/LDV2Jcq1qoL3pTSNwkJr5F
+(it lets you pick several files at once; the build takes one a press)
 
 ## 1. What and why
 
@@ -9,8 +10,8 @@ Sunay, 2027-01-01, for 1.0: "The idea behind it being independent was that
 it can load a [GRIB] file directly from a file picker even when there is no
 weather plugin and then run its computations."
 
-A sailor picks one or more GRIB files inside Routing, and Routing finds
-routes with them, with or without a weather plugin. They see which forecast
+A sailor picks a GRIB file inside Routing, one for each press, and Routing
+finds routes with it, with or without a weather plugin. They see which forecast
 a route uses and can remove the files. This replaces §4.2 of the routing
 design of 2026-12-22 ("no GRIB reader of its own").
 
@@ -28,7 +29,8 @@ screens; typing a path; opening a file from another app.
   Open file comes under it.
 - **On the Wind page**, always.
 
-It opens the system's own file window. One or many files can be picked.
+It opens the system's own file window. One file is picked for each press;
+press again for another. All opened files are kept side by side.
 
 After that:
 
@@ -47,8 +49,7 @@ Routing does not start the search by itself.
 
 ### Which forecast is used
 
-- Just opened: that file, because the person chose it. Of several, the one
-  that does most of the trip; a tie goes to the newest run.
+- Just opened: that file, if it has wind, because the person chose it.
 - Otherwise the rule of today: the person's pick, else the newest run that
   covers the start at the leaving time. Files count like any forecast.
 - Waves and currents come from the wind's own file if it has them, else from
@@ -68,8 +69,7 @@ Routing does not start the search by itself.
 | Too big | Not opened | "world.grb2 is too big. 48 MB is the most." |
 | No room left | Not opened | "No room for gfs.grb2. Remove a file first." |
 
-With several files, each that failed gets its line and the others open. The
-same file picked twice is opened once. Opening runs as a job with progress;
+The same file picked twice is kept once. Opening runs as a job with progress;
 while a route is being found, Open file is off with the reason.
 
 ### Keeping and removing
@@ -112,25 +112,8 @@ drawn.
 
 ## 4. Plugin API
 
-One addition, before the freeze, to `interface files`:
-
-```wit
-/// Asks the user to pick one or more files, at most `most` (1 to 8).
-/// Empty if the user cancels.
-pick-files: func(title: string, extensions: list<string>, most: u32)
-    -> result<list<picked-file>, host-error>;
-```
-
-- Same permission (`files`), same rules as `pick-file`: only after a press or
-  through the strip, one picker at a time, none while an alarm sounds.
-- A plugin may hold 8 picked files open instead of 4.
-- More picked than `most`: nothing is opened, and the app says "Pick at most
-  8 files." A file with another ending is named and left out; the rest go on.
-- `pick-file` stays.
-
-Plugins built before it still load. It should go into the same alpha as the
-`supply` addition (nav PR 404), so plugins are rebuilt once. Without it
-everything here still works, one file for each press.
+No change: `pick-file` is there. A call for several files at once was
+offered and Sunay chose one at a time (2027-01-01).
 
 Manifest of Routing: `fields_publish` ("Draws the files you open"),
 `files = "Your boat's polar file and GRIB files"`, `storage_mib` 64 to 256.
