@@ -758,11 +758,7 @@ impl Layers {
             .get(&(plugin.to_string(), layer.to_string()))?
             .live
             .clone()?;
-        // The world at zoom 0 is 256 px wide.
-        let scale = zoom.exp2();
-        let world = 256.0 * scale;
-        let (tx, ty) = lonlat_to_world_px(at, 0);
-        let (tx, ty) = (tx * scale, ty * scale);
+        let tap = Tap::new(at, zoom, radius_px);
         let mut best: Option<(f64, &str)> = None;
         for (i, f) in stored.features.iter().enumerate() {
             let Some(id) = f.id.as_deref().filter(|id| ids.contains(id)) else {
@@ -771,33 +767,51 @@ impl Layers {
             if !stored.shows(i, at_ms) {
                 continue;
             }
-            let points = match anchor_of(&f.geometry) {
-                Some(a) => project(std::slice::from_ref(a), 0),
-                None => project(&points_of(&f.geometry).copied().collect::<Vec<_>>(), 0),
-            };
-            let points: Vec<[f64; 2]> = points
-                .iter()
-                .map(|p| [p[0] * scale, p[1] * scale])
-                .collect();
-            let area = matches!(f.geometry, Geometry::Polygon { .. });
-            // The tap in each copy of the world the shape reaches.
-            let (west, east) = points
-                .iter()
-                .fold((f64::MAX, f64::MIN), |(w, e), p| (w.min(p[0]), e.max(p[0])));
-            let first = ((west - radius_px - tx) / world).ceil() as i64;
-            let last = ((east + radius_px - tx) / world).floor() as i64;
-            for k in first..=last {
-                let tap = [tx + k as f64 * world, ty];
-                let mut d = distance_to(&points, area, tap);
-                if area && d > radius_px && inside(&points, tap) {
-                    d = radius_px;
-                }
-                if d <= radius_px && best.is_none_or(|(b, _)| d < b) {
-                    best = Some((d, id));
-                }
+            if let Some(d) = tap.distance(&f.geometry)
+                && best.is_none_or(|(b, _)| d < b)
+            {
+                best = Some((d, id));
             }
         }
         best.map(|(d, id)| (d, id.to_string()))
+    }
+
+    /// When the point of a time-based layer near `at` is shown: the start
+    /// of its range. Every time counts. Of the points at most 4 px farther
+    /// than the nearest one within `radius_px`, the one whose time is
+    /// closest to `at_ms`. Lines, areas, texts and plain layers have none.
+    pub(crate) fn time_near(
+        &self,
+        plugin: &str,
+        layer: &str,
+        at: Geo,
+        zoom: f64,
+        radius_px: f64,
+        at_ms: i64,
+    ) -> Option<i64> {
+        /// Points this much farther than the nearest are as good.
+        const SAME_PX: f64 = 4.0;
+        let stored = lock(&self.inner)
+            .slots
+            .get(&(plugin.to_string(), layer.to_string()))?
+            .live
+            .clone()?;
+        let tap = Tap::new(at, zoom, radius_px);
+        let hits: Vec<(f64, i64)> = stored
+            .features
+            .iter()
+            .zip(&stored.times)
+            .filter(|(f, _)| matches!(f.geometry, Geometry::Point { .. }))
+            .filter_map(|(f, t)| Some((tap.distance(&f.geometry)?, t.from_ms)))
+            .collect();
+        let nearest = hits.iter().map(|h| h.0).fold(f64::INFINITY, f64::min);
+        hits.into_iter()
+            .filter(|h| h.0 <= nearest + SAME_PX)
+            .min_by(|a, b| {
+                let off = |h: &(f64, i64)| h.1.abs_diff(at_ms);
+                off(a).cmp(&off(b)).then(a.0.total_cmp(&b.0))
+            })
+            .map(|h| h.1)
     }
 
     /// Make the index and the crossing counts on a worker, now, so a tile
@@ -1646,6 +1660,63 @@ fn anchor_of(g: &Geometry) -> Option<&LatLon> {
     match g {
         Geometry::Point { at, .. } | Geometry::Text { at, .. } => Some(at),
         _ => None,
+    }
+}
+
+/// A tap on the chart, in pixels at its zoom.
+struct Tap {
+    x: f64,
+    y: f64,
+    radius: f64,
+    scale: f64,
+    /// The width of the world.
+    world: f64,
+}
+
+impl Tap {
+    fn new(at: Geo, zoom: f64, radius: f64) -> Tap {
+        // The world at zoom 0 is 256 px wide.
+        let scale = zoom.exp2();
+        let (x, y) = lonlat_to_world_px(at, 0);
+        Tap {
+            x: x * scale,
+            y: y * scale,
+            radius,
+            scale,
+            world: 256.0 * scale,
+        }
+    }
+
+    /// How far a shape is from the tap, if within its radius. An area
+    /// tapped inside, away from its edge, is as far as the radius.
+    fn distance(&self, g: &Geometry) -> Option<f64> {
+        let points = match anchor_of(g) {
+            Some(a) => project(std::slice::from_ref(a), 0),
+            None => project(&points_of(g).copied().collect::<Vec<_>>(), 0),
+        };
+        let points: Vec<[f64; 2]> = points
+            .iter()
+            .map(|p| [p[0] * self.scale, p[1] * self.scale])
+            .collect();
+        let area = matches!(g, Geometry::Polygon { .. });
+        // The tap in each copy of the world the shape reaches.
+        let (west, east) = points
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(w, e), p| (w.min(p[0]), e.max(p[0])));
+        let first = ((west - self.radius - self.x) / self.world).ceil() as i64;
+        let last = ((east + self.radius - self.x) / self.world).floor() as i64;
+        let mut best: Option<f64> = None;
+        for k in first..=last {
+            let tap = [self.x + k as f64 * self.world, self.y];
+            let mut d = distance_to(&points, area, tap);
+            if area && d > self.radius && inside(&points, tap) {
+                d = self.radius;
+            }
+            if d <= self.radius && best.is_none_or(|b| d < b) {
+                best = Some(d);
+            }
+        }
+        best
     }
 }
 
