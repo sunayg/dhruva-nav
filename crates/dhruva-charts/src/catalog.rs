@@ -144,8 +144,9 @@ pub struct ScanReport {
 }
 
 impl Catalog {
-    /// Scan `dirs` recursively. A file that fails to open is reported in
-    /// `errors` and scanning goes on.
+    /// Scan `dirs` recursively; one that is a file is that one chart. A
+    /// file that fails to open is reported in `errors` and scanning goes
+    /// on.
     ///
     /// ENC cells are prepared in a new temporary folder (unique to this
     /// call, under the system temp folder), kept by the cells' shared
@@ -483,7 +484,15 @@ impl Catalog {
         let mut complete = true;
         let mut unreadable = Vec::new();
         let (mut read, mut skipped) = (0, 0);
+        // Listed paths that are files, not folders.
+        let mut files = Vec::new();
         for d in dirs {
+            // A trailing slash would make a file "not a directory".
+            let p = d.components().collect::<PathBuf>();
+            if fs::metadata(&p).is_ok_and(|m| !m.is_dir()) {
+                files.push(p);
+                continue;
+            }
             let mut w = Walk {
                 top: d,
                 open,
@@ -496,6 +505,13 @@ impl Catalog {
                 skipped: &mut skipped,
             };
             walk(d, 0, &mut cat, &mut w);
+        }
+        // After the folders, so that a chart one of them holds comes once.
+        for p in files {
+            if !already_scanned(&p, &cat, &errors) && !open_into(&p, open, &mut cat, &mut errors) {
+                let e = ChartError::Unsupported("not a chart file".into());
+                errors.push((p, e));
+            }
         }
         // Stable order whatever the file system returned.
         cat.entries
@@ -710,6 +726,9 @@ fn saved_by_folder(
     for r in records {
         let folder = match r.opener {
             Opener::File if r.kind == ChartKind::Cm93 => continue,
+            // A listed file the walk passes by is not its folder's: it
+            // must go when it is no longer listed.
+            Opener::File if r.path.file_name().is_some_and(is_resource_fork) => continue,
             Opener::File => r.path.parent(),
             Opener::ShapeBasemap | Opener::GshhsBasemap => Some(r.path.as_path()),
         };
@@ -727,6 +746,11 @@ enum Kind {
     File(fs::Metadata),
     /// Could not be looked at (a dangling link).
     Other,
+}
+
+/// A macOS resource-fork companion (`._name`).
+fn is_resource_fork(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(b"._")
 }
 
 /// One entry of a folder.
@@ -763,8 +787,7 @@ impl Item {
     /// An entry the walk looks at (by name): `None` to pass it by.
     fn walked_name(&self) -> Option<&str> {
         let name = self.name.to_str()?;
-        // macOS resource-fork companions.
-        if name.starts_with("._") {
+        if is_resource_fork(&self.name) {
             return None;
         }
         // An import in progress (never shown until it is moved into place)
@@ -954,24 +977,7 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
         if !matches!(item.kind, Kind::File(_)) || item.walked_name().is_none() {
             continue;
         }
-        let p = &item.path;
-        // A reader bug in one file must not stop the scan (or every launch).
-        let opened = match catch_panic(|| Ok((w.open)(p))) {
-            Ok(None) => continue,
-            Ok(Some(r)) => r,
-            Err(e) => Err(e),
-        };
-        match opened {
-            Ok(source) => {
-                update_issues(p, source.as_ref(), w.errors);
-                cat.entries.push(Entry {
-                    source,
-                    shapefile_basemap: false,
-                    builtin: false,
-                });
-            }
-            Err(e) => w.errors.push((p.clone(), e.at(p))),
-        }
+        open_into(&item.path, w.open, cat, w.errors);
     }
     if let (Some(f), Some(print)) = (w.folders.as_deref_mut(), print) {
         // Only lasting errors may stand for the files at the next start;
@@ -985,6 +991,46 @@ fn walk(dir: &Path, depth: usize, cat: &mut Catalog, w: &mut Walk) {
         }
     }
     walk_sub_folders(&items, depth, cat, w);
+}
+
+/// Open the file at `p` into `cat`, or say in `errors` why it failed.
+/// `false` when it is not a chart file.
+fn open_into(
+    p: &Path,
+    open: &FileOpener,
+    cat: &mut Catalog,
+    errors: &mut Vec<(PathBuf, ChartError)>,
+) -> bool {
+    // A reader bug in one file must not stop the scan (or every launch).
+    let opened = match catch_panic(|| Ok(open(p))) {
+        Ok(None) => return false,
+        Ok(Some(r)) => r,
+        Err(e) => Err(e),
+    };
+    match opened {
+        Ok(source) => {
+            update_issues(p, source.as_ref(), errors);
+            cat.entries.push(Entry {
+                source,
+                shapefile_basemap: false,
+                builtin: false,
+            });
+        }
+        Err(e) => errors.push((p.to_path_buf(), e.at(p))),
+    }
+    true
+}
+
+/// The file at `p` is already a chart of `cat` or named in `errors`,
+/// however its folder is spelled (`..`, a link). Only entries of the same
+/// file name are looked at on disk.
+fn already_scanned(p: &Path, cat: &Catalog, errors: &[(PathBuf, ChartError)]) -> bool {
+    let id = dir_id(p).ok();
+    cat.entries
+        .iter()
+        .map(|e| e.source.info().path.as_path())
+        .chain(errors.iter().map(|(q, _)| q.as_path()))
+        .any(|q| q == p || (q.file_name() == p.file_name() && id.is_some() && dir_id(q).ok() == id))
 }
 
 /// Walk the sub-folders among `items`.

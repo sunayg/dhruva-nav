@@ -82,7 +82,10 @@ impl ChartError {
             _ => None,
         };
         match kind {
-            Some(ErrorKind::NotFound) => ChartError::Missing(path.display().to_string()),
+            // A path below a file does not exist either.
+            Some(ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                ChartError::Missing(path.display().to_string())
+            }
             Some(ErrorKind::PermissionDenied) => ChartError::NoAccess(path.display().to_string()),
             _ => self,
         }
@@ -119,6 +122,7 @@ mod tests {
     #[test]
     fn a_read_failure_says_missing_or_no_access() {
         assert!(at(ErrorKind::NotFound).starts_with("Cannot find /x/y"));
+        assert!(at(ErrorKind::NotADirectory).starts_with("Cannot find /x/y"));
         assert_eq!(at(ErrorKind::PermissionDenied), "No access to /x/y");
         assert_eq!(at(ErrorKind::Other), "I/O error: os words");
     }
