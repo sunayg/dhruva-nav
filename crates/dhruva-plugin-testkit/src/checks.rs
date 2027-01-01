@@ -159,7 +159,9 @@ pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
 ///   `now` = `yes` or `no` and `until` = UTC milliseconds; with `now`,
 ///   `first` = `HH:MM`;
 /// - on a choice: `look` = `chips`;
-/// - on a panel's root only: `on-chart` = `while-open`.
+/// - on a panel's root only: `on-chart` = `while-open`, `time-at` = a
+///   layer's id, and `time-from` with `time-to` = UTC milliseconds from 1970
+///   to 9999, the second after the first.
 pub fn unknown_hints(panel: &str, root: &UiNode) -> Vec<String> {
     unknown_hints_in(panel, root, true)
 }
@@ -171,10 +173,8 @@ pub(crate) fn unknown_hints_in(panel: &str, root: &UiNode, is_root: bool) -> Vec
     let mut todo = vec![root];
     while let Some(n) = todo.pop() {
         for (name, value) in &n.hints {
-            // Says something about the whole plugin, on a root only.
-            let goes = name == "on-chart" && value == "while-open";
             let at_root = is_root && std::ptr::eq(n, root);
-            if !(known_hint(n, name, value) || goes && at_root) {
+            if !(known_hint(n, name, value) || at_root && known_root_hint(n, name, value)) {
                 out.push(format!(
                     "panel {panel:?}: hint {name:?} on node {:?} is not known",
                     n.id
@@ -184,6 +184,31 @@ pub(crate) fn unknown_hints_in(panel: &str, root: &UiNode, is_root: bool) -> Vec
         todo.extend(n.children.iter().rev());
     }
     out
+}
+
+/// The hints that say something about the whole panel or plugin.
+fn known_root_hint(n: &UiNode, name: &str, value: &str) -> bool {
+    match (name, value) {
+        ("on-chart", "while-open") => true,
+        ("time-at", layer) => !layer.is_empty(),
+        // One is nothing without the other.
+        ("time-from" | "time-to", _) => is_time_span(n),
+        _ => false,
+    }
+}
+
+/// `time-from` and `time-to` are both there and in order.
+fn is_time_span(n: &UiNode) -> bool {
+    /// The last millisecond of the year 9999.
+    const LAST_MS: i64 = 253_402_300_799_999;
+    let ms = |name: &str| {
+        let (_, value) = n.hints.iter().find(|(k, _)| k == name)?;
+        value
+            .parse::<i64>()
+            .ok()
+            .filter(|v| (0..=LAST_MS).contains(v))
+    };
+    matches!((ms("time-from"), ms("time-to")), (Some(a), Some(b)) if a < b)
 }
 
 fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
@@ -472,6 +497,50 @@ mod tests {
         assert_eq!(
             unknown_hints_in("main", &goes("while-open"), false).len(),
             1
+        );
+    }
+
+    #[test]
+    fn the_time_a_panel_is_about_is_known_on_its_root_only() {
+        let panel = |hints: &[(&str, &str)]| {
+            let mut n = UiNode::new("n", UiKind::Column, vec![]);
+            n.hints = hints
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            n
+        };
+        let warned = |hints: &[(&str, &str)]| unknown_hints("main", &panel(hints)).len();
+        let (from, to) = (("time-from", "1000"), ("time-to", "5000"));
+        let at = ("time-at", "track");
+        assert_eq!(warned(&[from, to, at]), 0);
+        // The layer needs no times, nor the times a layer.
+        assert_eq!(warned(&[from, to]), 0);
+        assert_eq!(warned(&[at]), 0);
+        assert_eq!(warned(&[("time-at", "")]), 1);
+        // Both, or neither.
+        assert_eq!(warned(&[from]), 1);
+        assert_eq!(warned(&[to]), 1);
+        // Numbers from 1970 to 9999, the second after the first.
+        for (a, b) in [
+            ("soon", "5000"),
+            ("-1", "5000"),
+            ("5000", "1000"),
+            ("5000", "5000"),
+            ("1000", "253402300800000"),
+        ] {
+            assert_eq!(warned(&[("time-from", a), ("time-to", b)]), 2, "{a} {b}");
+        }
+        assert_eq!(
+            warned(&[("time-from", "0"), ("time-to", "253402300799999")]),
+            0
+        );
+        let root = UiNode::new("root", UiKind::Column, vec![panel(&[from, to, at])]);
+        assert_eq!(unknown_hints("main", &root).len(), 3);
+        // A node sent on its own that is not the root.
+        assert_eq!(
+            unknown_hints_in("main", &panel(&[from, to, at]), false).len(),
+            3
         );
     }
 
