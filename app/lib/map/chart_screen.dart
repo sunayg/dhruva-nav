@@ -70,6 +70,7 @@ import '../plugins/notice_sound.dart';
 import '../plugins/area_pick.dart';
 import '../plugins/panel_units.dart';
 import '../plugins/panel_fit.dart';
+import '../plugins/panel_time.dart';
 import '../plugins/panel_view.dart';
 import '../plugins/plugin_icon.dart';
 import '../plugins/view_area.dart';
@@ -271,6 +272,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// follow it.
   late final ChartTimeController _chartTime = ChartTimeController(
     api: widget.api,
+    units: () => PanelUnits.fromPrefs(_tidePrefs.value),
     place: () {
       final at = _mapReady ? _map.camera.center : _startCentre;
       return LatLonDto(lat: at.latitude, lon: at.longitude);
@@ -2055,9 +2057,71 @@ class _ChartScreenState extends State<ChartScreen> {
     fit: _fitFound,
   );
 
+  /// The open plugin panel, over the chart or beside it.
+  ({String plugin, String panel})? get _openPanel =>
+      _panelPlugin ?? _pluginSide;
+
+  /// The panel whose time range the bar was last given.
+  ({String plugin, String panel})? _spanOf;
+
+  /// Reads the range after this frame, if another panel is open by then.
+  void _readSpanSoon() {
+    if (_openPanel == _spanOf) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) => _readSpan());
+  }
+
+  /// Gives the time bar the open panel's range, or none. Never called while
+  /// the page is built.
+  void _readSpan() {
+    if (!mounted) return;
+    final open = _openPanel;
+    // Away while a box is drawn for it: it comes back.
+    if (open == null && _areaPlugin != null) return;
+    TimeSpanDto? span;
+    try {
+      if (open != null) {
+        span = widget.api.pluginTimeSpan(open.plugin, open.panel);
+      }
+    } catch (e) {
+      debugPrint('Could not read the panel\'s time: $e');
+      return;
+    }
+    _spanOf = open;
+    _chartTime.setSpan(
+      span == null ? null : (from: span.fromMs, to: span.toMs),
+      mayMove: !_viewAreaBlocked,
+    );
+  }
+
+  /// A tap picked a row: the time there, once it is drawn.
+  final _panelTime = PanelTime();
+
+  /// When the boat is at [at], as the open panel has it; null if that is no
+  /// place on its route.
+  Future<int?> _askTime(
+    ({String plugin, String panel}) open,
+    LatLng at,
+    double zoom,
+    double radiusPx,
+  ) async {
+    try {
+      return await widget.api.pluginTimeNear(
+        open.plugin,
+        open.panel,
+        LatLonDto(lat: at.latitude, lon: at.longitude),
+        zoom,
+        radiusPx,
+      );
+    } catch (e) {
+      // Plugins are an extra: the tap goes on as the chart's.
+      debugPrint('Could not ask the plugin for the time there: $e');
+      return null;
+    }
+  }
+
   /// Looks at what the open panel shows, over the chart or beside it.
   void _lookForFit() {
-    final open = _panelPlugin ?? _pluginSide;
+    final open = _openPanel;
     if (open == null || !mounted) return;
     try {
       final tree = widget.api.pluginPanel(open.plugin, open.panel);
@@ -2618,6 +2682,7 @@ class _ChartScreenState extends State<ChartScreen> {
     _ownBearings.dispose();
     _credit.dispose();
     _fit.dispose();
+    _panelTime.cancel();
     unawaited(_userMoved.close());
     _menuTick.dispose();
     _recordingState.dispose();
@@ -2805,11 +2870,21 @@ class _ChartScreenState extends State<ChartScreen> {
           :final layer?,
         )) {
           _fit.layerWritten(plugin, layer);
+          _panelTime.layerWritten(plugin);
         }
+        if (e.plugin case PluginEventDto(
+          kind: PluginEventKind.panelChanged,
+          :final plugin?,
+          :final panel?,
+        )) {
+          _panelTime.panelChanged(plugin, panel);
+        }
+        if (k == PluginEventKind.hostRestarted) _panelTime.cancel();
         if (k == PluginEventKind.panelChanged ||
             k == PluginEventKind.stateChanged ||
             k == PluginEventKind.hostRestarted) {
           _lookForFit();
+          _readSpan();
         }
         if (k == PluginEventKind.openPanel) {
           if (e.plugin case PluginEventDto(:final plugin?, :final panel?)) {
@@ -2925,6 +3000,7 @@ class _ChartScreenState extends State<ChartScreen> {
 
   void _pressed(String plugin) {
     _fit.pressed();
+    _panelTime.cancel();
     _lastPress[plugin] = _filePress[plugin] = LiveValues.clock();
     _closedByPerson.remove(plugin);
   }
@@ -4845,6 +4921,7 @@ class _ChartScreenState extends State<ChartScreen> {
   /// A tap on the chart: a point while editing a route, else a plugin's line
   /// there, else the objects of the vector chart under it.
   void _onMapTap(LatLng at) {
+    _panelTime.cancel();
     if (_downClosedMenu) return;
     // While placing, a tap puts the cross there.
     if (_placing) {
@@ -4873,19 +4950,53 @@ class _ChartScreenState extends State<ChartScreen> {
     unawaited(_pickAt(at));
   }
 
-  /// The row of a plugin's list drawn where the person tapped is picked, and
-  /// its panel opens if it is closed. With none there, the tap is the chart's.
+  /// A tap on the open panel's route moves the chart time to when the boat
+  /// is there. Else the row of a plugin's list drawn there is picked, and
+  /// its panel opens if it is closed. With none, the tap is the chart's.
   Future<void> _pickAt(LatLng at) async {
     final seq = ++_pickSeq;
-    final pick = await _askPlugins(at);
     // Tapped again, or a mode took the chart meanwhile.
-    if (!mounted || seq != _pickSeq || _edit != null) return;
-    if (_areaEdit != null || _placePick != null) return;
+    bool dropped() =>
+        !mounted ||
+        seq != _pickSeq ||
+        _edit != null ||
+        _areaEdit != null ||
+        _placePick != null ||
+        _viewArea != null;
+    // The place and the zoom as tapped: a pick may move the chart.
+    final zoom = _map.camera.zoom;
+    final radius = DhruvaSizes.of(context).pickRadius;
+    final moves = _chartTime.handMoves;
+    if (_openPanel case final open?) {
+      final time = await _askTime(open, at, zoom, radius);
+      if (dropped()) return;
+      if (time != null && open == _openPanel && !_viewAreaBlocked) {
+        _chartTime.seek(time);
+        return;
+      }
+    }
+    final pick = await _askPlugins(at);
+    if (dropped()) return;
     if (pick == null || _viewAreaBlocked) {
       await _showObjectsAt(at);
       return;
     }
-    await _sendPick(pick);
+    await _sendPick(
+      pick,
+      then: (wanted) async {
+        final panel = (plugin: pick.plugin, panel: pick.panel);
+        // Still that panel, and nothing since has had the chart or the time.
+        bool still() =>
+            wanted() &&
+            !dropped() &&
+            !_viewAreaBlocked &&
+            panel == _openPanel &&
+            moves == _chartTime.handMoves;
+        if (!still()) return;
+        final time = await _askTime(panel, at, zoom, radius);
+        if (time != null && still()) _chartTime.seek(time);
+      },
+    );
   }
 
   /// The row of a plugin's list drawn at [at], if any.
@@ -4903,8 +5014,13 @@ class _ChartScreenState extends State<ChartScreen> {
     }
   }
 
-  Future<void> _sendPick(PanelPickDto pick) async {
+  Future<void> _sendPick(
+    PanelPickDto pick, {
+    required void Function(bool Function() wanted) then,
+  }) async {
     _pressed(pick.plugin);
+    // Before it is sent: the redraw may come before the answer.
+    _panelTime.wait(pick.plugin, pick.panel, then);
     try {
       await widget.api.pluginUi(
         pick.plugin,
@@ -4913,6 +5029,7 @@ class _ChartScreenState extends State<ChartScreen> {
         UiActionDto(kind: UiActionKind.pickRow, text: pick.row),
       );
     } on BridgeError catch (e) {
+      _panelTime.cancel();
       if (mounted) _say(errorText(e));
       return;
     }
@@ -5886,6 +6003,11 @@ class _ChartScreenState extends State<ChartScreen> {
     if (!mounted) return;
     _checkPlaceMenu();
     if (_viewArea != null && _viewAreaBlocked) _closeViewArea();
+    // An alarm or MOB: a range still open moves the time no more.
+    if (_viewAreaBlocked) {
+      _panelTime.cancel();
+      _readSpan();
+    }
   }
 
   /// The panel changed height, or the chart under it changed size (the
@@ -6817,6 +6939,7 @@ class _ChartScreenState extends State<ChartScreen> {
     }
     _tellStrips();
     _checkOpenPluginSoon();
+    _readSpanSoon();
     // Drawing a route or an area, or placing a mark, takes the panel away.
     final mode =
         _edit != null || _areaEdit != null || widget.mob.placingId != null;

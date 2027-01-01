@@ -20,7 +20,9 @@ import 'package:dhruva/theme.dart';
 import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:dhruva/widgets/instrument_strip.dart';
 import 'package:dhruva/plugins/panel_view.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -1735,4 +1737,525 @@ void main() {
       expect(line, findsNothing);
     });
   });
+
+  group('the chart with a route open', () {
+    const route = (ringsId, 'main');
+    const other = 'org.example.other';
+    const hit = PanelPickDto(
+      plugin: ringsId,
+      panel: 'main',
+      node: 'list',
+      row: 'b',
+    );
+    // The picked route, the one tapped, and a time on each.
+    final trip = (from: w.nowMs + 24 * w.hourMs, to: w.nowMs + 48 * w.hourMs);
+    final later = (from: w.nowMs + 50 * w.hourMs, to: w.nowMs + 60 * w.hourMs);
+    final onTrip = w.nowMs + 30 * w.hourMs;
+    final onLater = w.nowMs + 55 * w.hourMs;
+
+    UiNodeDto tree(({int from, int to})? span, {bool area = false}) =>
+        UiNodeDto(
+          id: 'root',
+          kind: UiKindDto.column,
+          children: [if (area) _leaf('a', UiKindDto.area, 'Routing area')],
+          facts: const [],
+          columns: const [],
+          rows: const [],
+          options: const [],
+          cells: const [],
+          hints: [
+            if (span != null) ...[
+              UiHintDto(name: 'time-from', value: '${span.from}'),
+              UiHintDto(name: 'time-to', value: '${span.to}'),
+            ],
+          ],
+          pickRows: const [],
+        );
+
+    setUp(() async {
+      await installInto(api, offerOf());
+      await installInto(
+        api,
+        offerOf(
+          token: 2,
+          manifest: manifestOf(id: other, name: 'Other'),
+        ),
+      );
+      api.pluginPanelList = const [
+        PluginPanelInfoDto(
+          menu: true,
+          plugin: ringsId,
+          panel: 'main',
+          title: 'Trips',
+        ),
+        PluginPanelInfoDto(
+          menu: true,
+          plugin: other,
+          panel: 'main',
+          title: 'Else',
+        ),
+      ];
+      api.panels[route] = tree(trip);
+      api.panels[(other, 'main')] = tree(null);
+    });
+
+    const phoneSize = Size(500, 900);
+    const laptopSize = Size(1400, 800);
+
+    Future<void> settle(WidgetTester tester) async {
+      // Not pumpAndSettle: the alarm and MOB screens keep moving.
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    Future<void> start(WidgetTester tester, Variant v, Size size) async {
+      // The bar's own controller is not used here.
+      controller.dispose();
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        DhruvaApp(
+          api: api,
+          alarmService: FakeAlarmService(),
+          alarmPlayer: FakeAlarmPlayer(),
+          initialSize: v.density == UiDensity.compact
+              ? UiSize.compact
+              : UiSize.comfortable,
+        ),
+      );
+      await settle(tester);
+    }
+
+    /// The plugin opens its own panel in the place of the open one.
+    Future<void> swapTo(WidgetTester tester, String plugin) async {
+      api.emitPluginEvent(
+        PluginEventDto(
+          kind: PluginEventKind.openPanel,
+          plugin: plugin,
+          panel: 'main',
+          extensions: const [],
+          names: const [],
+        ),
+      );
+      await settle(tester);
+    }
+
+    Future<void> open(WidgetTester tester, [String plugin = ringsId]) async {
+      final button = find.byKey(const Key('menuButton')).hitTestable();
+      if (button.evaluate().isNotEmpty) {
+        await tester.tap(button);
+        await settle(tester);
+      }
+      final row = find.byKey(Key('menuExtra_$plugin/main'));
+      await tester.ensureVisible(row);
+      await settle(tester);
+      await tester.tap(row);
+      await settle(tester);
+    }
+
+    Future<void> close(WidgetTester tester) async {
+      await tester.tap(find.byKey(const Key('pluginPanelClose')));
+      await settle(tester);
+    }
+
+    Future<void> press(WidgetTester tester, String key) async {
+      await tester.tap(find.byKey(Key(key)));
+      await settle(tester);
+    }
+
+    MapCamera camera(WidgetTester tester) => tester
+        .widget<FlutterMap>(find.byType(FlutterMap))
+        .mapController!
+        .camera;
+
+    /// A tap on the chart, clear of a panel over its lower half.
+    Future<void> tap(WidgetTester tester) async {
+      final map = tester.getRect(find.byType(FlutterMap));
+      await tester.tapAt(Offset(map.center.dx, map.top + 200));
+      await settle(tester);
+    }
+
+    /// The chart's own tap, for when a screen covers it.
+    Future<void> tapUnder(WidgetTester tester) async {
+      tester.widget<FlutterMap>(find.byType(FlutterMap)).options.onTap!(
+        const TapPosition(Offset.zero, Offset.zero),
+        camera(tester).center,
+      );
+      await settle(tester);
+    }
+
+    void layer() => api.emitPluginEvent(
+      const PluginEventDto(
+        kind: PluginEventKind.layerChanged,
+        plugin: ringsId,
+        layer: 'routes',
+        extensions: [],
+        names: [],
+      ),
+    );
+
+    void panel(({int from, int to})? span, {bool area = false}) {
+      api.panels[route] = tree(span, area: area);
+      api.emitPluginEvent(
+        const PluginEventDto(
+          kind: PluginEventKind.panelChanged,
+          plugin: ringsId,
+          panel: 'main',
+          extensions: [],
+          names: [],
+        ),
+      );
+    }
+
+    Future<void> wait(WidgetTester tester, [int ms = 1500]) async {
+      for (var t = 0; t < ms; t += 100) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    String barText(WidgetTester tester) =>
+        tester.widget<Text>(find.byKey(const Key('timeBarText'))).data!;
+
+    for (final v in const [
+      Variant(UiDensity.compact, true, ColourModeDto.day),
+      Variant(UiDensity.comfortable, false, ColourModeDto.day),
+    ]) {
+      for (final size in [phoneSize, laptopSize]) {
+        final where = size == phoneSize ? 'phone' : 'laptop';
+        void both(String name, Future<void> Function(WidgetTester) body) {
+          testWidgets('$name [${v.name}_$where]', (tester) async {
+            if (v.linux) {
+              debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+            }
+            try {
+              await body(tester);
+            } finally {
+              debugDefaultTargetPlatformOverride = null;
+            }
+          });
+        }
+
+        both('opening goes to its start, closing back to now', (tester) async {
+          await start(tester, v, size);
+          expect(api.chartTimeMs, isNull);
+          await open(tester);
+          expect(api.chartTimeMs, trip.from);
+          expect(barText(tester), endsWith(', not now'));
+          await close(tester);
+          expect(api.chartTimeMs, isNull);
+          expect(barText(tester), endsWith('now'));
+          expect(barText(tester), isNot(contains('not now')));
+        });
+
+        both('a time the person chose stays on closing', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          await press(tester, 'timeBarNext');
+          final chosen = api.chartTimeMs!;
+          expect(chosen, greaterThan(trip.from));
+          await close(tester);
+          expect(api.chartTimeMs, chosen);
+        });
+
+        both('another plugin\'s panel has the whole forecast', (tester) async {
+          await start(tester, v, size);
+          await open(tester, other);
+          expect(api.chartTimeMs, isNull);
+          await swapTo(tester, ringsId);
+          expect(find.text('Trips'), findsOneWidget);
+          expect(api.chartTimeMs, trip.from);
+          await swapTo(tester, other);
+          expect(find.text('Else'), findsOneWidget);
+          expect(api.chartTimeMs, isNull);
+        });
+
+        both('another picked route moves to its start', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          panel(later);
+          await settle(tester);
+          expect(api.chartTimeMs, later.from);
+        });
+
+        both('the plugin stopping ends the range', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          // As the engine: a stopped plugin's panel has no time.
+          api.panels.remove(route);
+          api.setPluginState(ringsId, PluginStateDto.stopped);
+          await settle(tester);
+          expect(api.chartTimeMs, isNull);
+        });
+
+        both('a tap on the picked route moves the time', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          api.timeNear = onTrip;
+          api.panelPick = hit;
+          await tap(tester);
+          expect(api.chartTimeMs, onTrip);
+          final (plugin, name, _, zoom, radius) = api.timeNearAsks.single;
+          expect((plugin, name), route);
+          expect(zoom, camera(tester).zoom);
+          expect(
+            radius,
+            DhruvaSizes.of(tester.element(find.byType(FlutterMap))).pickRadius,
+          );
+          // That was the whole tap.
+          expect(api.panelPickTaps, isEmpty);
+          expect(api.uiActions, isEmpty);
+          // A time the person chose.
+          await close(tester);
+          expect(api.chartTimeMs, onTrip);
+        });
+
+        both('a tap away from any route moves nothing', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          await tap(tester);
+          await wait(tester, 4000);
+          expect(api.chartTimeMs, trip.from);
+          expect(api.timeNearAsks, hasLength(1));
+          expect(api.panelPickTaps, hasLength(1));
+        });
+
+        both('a tap on another route picks it, then moves the time', (
+          tester,
+        ) async {
+          await start(tester, v, size);
+          await open(tester);
+          api.panelPick = hit;
+          await tap(tester);
+          expect(api.uiActions.single.action.kind, UiActionKind.pickRow);
+          final first = api.timeNearAsks.single;
+          panel(later);
+          await settle(tester);
+          expect(api.chartTimeMs, later.from);
+          // The layer is held back: nothing to ask yet.
+          await wait(tester, 700);
+          expect(api.timeNearAsks, hasLength(1));
+          api.timeNear = onLater;
+          layer();
+          await wait(tester);
+          expect(api.timeNearAsks, hasLength(2));
+          // The same place, at the zoom it was tapped at.
+          expect(api.timeNearAsks.last.$3, first.$3);
+          expect(api.timeNearAsks.last.$4, first.$4);
+          expect(api.chartTimeMs, onLater);
+          // Only once.
+          layer();
+          await wait(tester);
+          expect(api.timeNearAsks, hasLength(2));
+        });
+
+        both('a pick that redraws nothing is given up', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          api.panelPick = hit;
+          await tap(tester);
+          api.timeNear = onTrip;
+          await wait(tester, 4000);
+          layer();
+          panel(trip);
+          await wait(tester);
+          expect(api.timeNearAsks, hasLength(1));
+          expect(api.chartTimeMs, trip.from);
+        });
+
+        both('a tap that opens the panel moves the time too', (tester) async {
+          await start(tester, v, size);
+          api.panelPick = hit;
+          await tap(tester);
+          expect(api.timeNearAsks, isEmpty);
+          expect(find.text('Trips'), findsOneWidget);
+          api.timeNear = onTrip;
+          layer();
+          panel(trip);
+          await wait(tester);
+          expect(api.chartTimeMs, onTrip);
+        });
+
+        both('a time moved while waiting calls the tap off', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          api.panelPick = hit;
+          await tap(tester);
+          await press(tester, 'timeBarNow');
+          api.timeNear = onTrip;
+          layer();
+          panel(trip);
+          await wait(tester);
+          expect(api.timeNearAsks, hasLength(1));
+          expect(api.chartTimeMs, isNull);
+        });
+
+        both('another tap calls the first off', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          api.panelPick = hit;
+          await tap(tester);
+          api.panelPick = null;
+          await tap(tester);
+          api.timeNear = onTrip;
+          layer();
+          panel(trip);
+          await wait(tester);
+          expect(api.timeNearAsks, hasLength(2));
+          expect(api.chartTimeMs, trip.from);
+        });
+
+        both('closing the panel calls the tap off', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          api.panelPick = hit;
+          await tap(tester);
+          await close(tester);
+          api.timeNear = onTrip;
+          layer();
+          panel(trip);
+          await wait(tester);
+          expect(api.timeNearAsks, hasLength(1));
+          expect(api.chartTimeMs, isNull);
+        });
+
+        both('a tap during man overboard moves nothing', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          api.timeNear = onTrip;
+          api.markMob();
+          await settle(tester);
+          await tapUnder(tester);
+          expect(api.timeNearAsks, isEmpty);
+          expect(api.chartTimeMs, trip.from);
+        });
+
+        both('during an anchor alarm nothing moves the time', (tester) async {
+          api.boat = true;
+          api.config = const AnchorConfigDto(
+            anchor: LatLonDto(lat: 15.4, lon: 73.8),
+            radiusM: 40,
+          );
+          await start(tester, v, size);
+          await open(tester);
+          api.timeNear = onTrip;
+          api.emitAnchor(
+            const AnchorStateDto(
+              kind: AnchorStateKind.dragging,
+              isAlarm: true,
+              distanceM: 87,
+            ),
+          );
+          await settle(tester);
+          await tapUnder(tester);
+          panel(later);
+          await settle(tester);
+          expect(api.timeNearAsks, isEmpty);
+          expect(api.chartTimeMs, trip.from);
+        });
+
+        both('a failed question leaves the tap to the rest', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          api.timeNearError = StateError('no answer');
+          api.panelPick = hit;
+          await tap(tester);
+          expect(api.uiActions.single.action.kind, UiActionKind.pickRow);
+          expect(api.chartTimeMs, trip.from);
+          expect(tester.takeException(), isNull);
+        });
+
+        both('man overboard never moves the time itself', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          api.markMob();
+          await settle(tester);
+          // The phone's panel has closed; the laptop's stays.
+          expect(api.chartTimeMs, trip.from);
+          panel(later);
+          await settle(tester);
+          expect(api.chartTimeMs, trip.from);
+        });
+
+        both('man overboard drops a move that was still to come', (
+          tester,
+        ) async {
+          // Nothing moves with time yet: the range waits for its move.
+          api.fieldLayerList = [w.windLayer(on: false)];
+          await start(tester, v, size);
+          await open(tester);
+          expect(api.chartTimeMs, isNull);
+          api.markMob();
+          await settle(tester);
+          api.fieldLayerList = [w.windLayer()];
+          api.emitFieldsChanged();
+          await settle(tester);
+          expect(find.byKey(const Key('timeBar')), findsOneWidget);
+          expect(api.chartTimeMs, isNull);
+        });
+
+        both('man overboard while waiting calls the tap off', (tester) async {
+          await start(tester, v, size);
+          await open(tester);
+          api.panelPick = hit;
+          await tap(tester);
+          api.markMob();
+          await settle(tester);
+          api.timeNear = onTrip;
+          layer();
+          panel(trip);
+          await wait(tester);
+          expect(api.timeNearAsks, hasLength(1));
+          expect(api.chartTimeMs, trip.from);
+        });
+
+        both('a box drawn for the panel keeps the time', (tester) async {
+          api.panels[route] = tree(trip, area: true);
+          await start(tester, v, size);
+          await open(tester);
+          // Back at now: a range read as new would move it again.
+          await press(tester, 'timeBarNow');
+          api.chartTimeSets.clear();
+          await press(tester, 'areaDraw_a');
+          await press(tester, 'areaDoneButton');
+          expect(api.chartTimeSets, isEmpty);
+          expect(api.chartTimeMs, isNull);
+        });
+      }
+
+      testWidgets('a window turned narrow or wide keeps the time '
+          '[${v.name}]', (tester) async {
+        if (v.linux) debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+        try {
+          await start(tester, v, laptopSize);
+          await open(tester);
+          api.chartTimeSets.clear();
+          for (final size in [phoneSize, laptopSize]) {
+            tester.view.physicalSize = size;
+            await settle(tester);
+            expect(find.text('Trips'), findsOneWidget);
+            expect(api.chartTimeSets, isEmpty);
+            expect(api.chartTimeMs, trip.from);
+          }
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      });
+    }
+  });
 }
+
+UiNodeDto _leaf(String id, UiKindDto kind, String label) => UiNodeDto(
+  id: id,
+  kind: kind,
+  children: const [],
+  label: label,
+  facts: const [],
+  columns: const [],
+  rows: const [],
+  options: const [],
+  cells: const [],
+  hints: const [],
+  pickRows: const [],
+);

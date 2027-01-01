@@ -3056,8 +3056,9 @@ class FakeEngineApi extends EngineApi {
     return TimeSpanDto(fromMs: from, toMs: to);
   }
 
-  /// What [pluginTimeNear] answers, and what it was asked.
+  /// What [pluginTimeNear] answers, or throws, and what it was asked.
   int? timeNear;
+  Object? timeNearError;
   final List<(String, String, LatLonDto, double, double)> timeNearAsks = [];
 
   @override
@@ -3069,6 +3070,7 @@ class FakeEngineApi extends EngineApi {
     double radiusPx,
   ) async {
     timeNearAsks.add((plugin, panel, at, zoom, radiusPx));
+    if (timeNearError case final e?) throw e;
     return timeNear;
   }
 

@@ -194,8 +194,13 @@ class ChartTimeController extends ChangeNotifier {
     _reread();
   }
 
+  /// Goes up each time the person moves the time.
+  int get handMoves => _handMoves;
+  int _handMoves = 0;
+
   /// The time is being moved by hand.
   void _byHand() {
+    _handMoves++;
     _byApp = false;
     _owed = false;
   }
