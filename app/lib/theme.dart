@@ -452,7 +452,7 @@ class DhruvaSizes extends ThemeExtension<DhruvaSizes> {
     sidebarShortBelow: 360,
     instrumentFloor: 80,
     followLineWidth: 360,
-    followColumnWidth: 330,
+    followColumnWidth: 358,
     panelWidth: 420,
     messageMaxWidth: 560,
     jobChipWidth: 340,

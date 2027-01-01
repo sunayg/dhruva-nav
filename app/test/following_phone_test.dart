@@ -155,6 +155,7 @@ void main() {
     bool forecast = true,
     bool folded = false,
     EdgeInsets safe = const EdgeInsets.only(top: 24, bottom: 24),
+    BearingMode bearings = BearingMode.trueOnly,
   }) async {
     if (linux) {
       debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -191,6 +192,7 @@ void main() {
         mapController: map,
         initialChartView: testView,
         initialSize: size,
+        initialBearings: bearings,
         initialHoldHintSeen: true,
         initialInstrumentsFolded: folded,
         gpsOff: gps,
@@ -268,7 +270,9 @@ void main() {
         expect(_column, findsOneWidget);
         final column = rect(tester, _column);
         final chart = rect(tester, _map);
-        expect(share(tester), greaterThanOrEqualTo(0.55));
+        // 52.3 % in Comfortable, whose column is wide enough for three
+        // figures across; 58 % in Compact.
+        expect(share(tester), greaterThanOrEqualTo(0.52));
         expect(column.right, _side.width);
         expect(column.top, 0);
         expect(column.bottom, _side.height);
@@ -290,6 +294,61 @@ void main() {
         mobWhole(tester);
         expect(tester.takeException(), isNull);
         done();
+      });
+    }
+
+    for (final bearings in [BearingMode.trueOnly, BearingMode.magnetic]) {
+      testWidgets('on_its_side_all_six_figures_in_view_${bearings.name}_$n', (
+        tester,
+      ) async {
+        // A phone's cut-out on the left, as measured on a real one.
+        const safe = EdgeInsets.only(left: 49, top: 24, bottom: 24);
+        await start(tester, size, view: _side, safe: safe, bearings: bearings);
+        expect(_bar, findsOneWidget);
+        expect(find.byKey(const Key('followLine')), findsOneWidget);
+        expect(find.textContaining('More below'), findsNothing);
+        final labels = ['SOG kn', 'COG', 'XTE nm', 'DTW nm', 'BTW', 'POS'];
+        final cells = [
+          for (final label in labels)
+            find.descendant(
+              of: _figures,
+              matching: find.textContaining(RegExp('^$label')),
+            ),
+        ];
+        for (final cell in cells) {
+          expect(cell, findsOneWidget);
+        }
+        final at = [for (final cell in cells) rect(tester, cell)];
+        // Two rows of three. Compact stays narrower, in two columns: its
+        // figures are all in view without the width.
+        if (size == UiSize.comfortable) {
+          for (var i = 0; i < 3; i++) {
+            expect(at[i].top, closeTo(at[0].top, 0.5), reason: labels[i]);
+            expect(
+              at[i + 3].top,
+              closeTo(at[3].top, 0.5),
+              reason: labels[i + 3],
+            );
+            expect(at[i + 3].left, closeTo(at[i].left, 0.5));
+          }
+        }
+        final column = rect(tester, _column);
+        final pos = find.byKey(const Key('positionCell'));
+        for (final f in [
+          ...cells,
+          _sog,
+          find.byKey(const Key('btwValue')),
+          pos,
+          find.descendant(of: pos, matching: find.byType(Text)).last,
+        ]) {
+          final r = rect(tester, f);
+          expect(f.hitTestable(), findsOneWidget);
+          expect(r.left, greaterThanOrEqualTo(column.left));
+          expect(r.right, lessThanOrEqualTo(column.right + 0.5));
+          expect(r.bottom, lessThanOrEqualTo(_side.height - 24 + 0.5));
+        }
+        mobWhole(tester);
+        expect(tester.takeException(), isNull);
       });
     }
 

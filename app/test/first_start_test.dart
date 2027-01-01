@@ -263,6 +263,28 @@ void main() {
       expectAt(const LatLng(54.4, 10.3), 5);
     });
 
+    testWidgets('on its side the card leaves the boat clear (${ui.name})', (
+      tester,
+    ) async {
+      // A phone's cut-out on the left, as measured on a real one.
+      tester.view.padding = const FakeViewPadding(
+        left: 49,
+        top: 24,
+        bottom: 24,
+      );
+      const side = Size(914, 411);
+      await pump(tester, size: side, ui: ui, on: true);
+      await emitFix(tester);
+      final card = tester.getRect(_card);
+      final boat = tester.getRect(find.byKey(const Key('boat')));
+      expect(card.overlaps(boat), isFalse, reason: '$card $boat');
+      expect(card.left, greaterThanOrEqualTo(49));
+      expectInReach(tester, _download, side);
+      expect(card.contains(tester.getRect(_download).topLeft), isTrue);
+      expect(card.contains(tester.getRect(_download).bottomRight), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('a hand move before the first position stands (${ui.name})', (
       tester,
     ) async {

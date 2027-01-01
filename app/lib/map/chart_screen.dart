@@ -1438,7 +1438,11 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// The first start's card, once there is something to ask or offer.
-  Widget _firstCard(AreaOfferController offer, double maxHeight) {
+  Widget _firstCard(
+    AreaOfferController offer,
+    double maxHeight,
+    double pageWidth,
+  ) {
     final state = offer.state;
     final waits =
         offer.place == null &&
@@ -1452,8 +1456,22 @@ class _ChartScreenState extends State<ChartScreen> {
       _first.cardUp = true;
       WidgetsBinding.instance.addPostFrameCallback((_) => _placeAtBoat());
     }
-    return Padding(
-      padding: EdgeInsets.only(bottom: DhruvaSizes.of(context).gapSmall),
+    // A phone on its side: the card stays left of the boat's mark, which
+    // stands in the middle of the chart.
+    final sizes = DhruvaSizes.of(context);
+    final widest = isOnItsSide(context)
+        ? math.max(
+            sizes.chartCardMinWidth,
+            pageWidth / 2 -
+                MediaQuery.paddingOf(context).left -
+                sizes.gap -
+                BoatLayer.size / 2 -
+                sizes.gapSmall,
+          )
+        : double.infinity;
+    return Container(
+      constraints: BoxConstraints(maxWidth: widest),
+      padding: EdgeInsets.only(bottom: sizes.gapSmall),
       child: FirstChartsCard(
         state: state,
         maxHeight: maxHeight,
@@ -1649,7 +1667,7 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// The card at the top of the chart, in a chart [height] high.
-  Widget _noChartCard(double height) => ListenableBuilder(
+  Widget _noChartCard(double height, double pageWidth) => ListenableBuilder(
     listenable: Listenable.merge([
       widget.mob,
       widget.watch,
@@ -1680,6 +1698,7 @@ class _ChartScreenState extends State<ChartScreen> {
           return _firstCard(
             offer,
             height - 2 * sizes.gap - _bottomLeftHeight.value,
+            pageWidth,
           );
         }
       }
@@ -2192,21 +2211,25 @@ class _ChartScreenState extends State<ChartScreen> {
   }
 
   /// The column at the right of a phone on its side: the time, the route
-  /// and the figures, in one scroll, clear of the system's bar.
+  /// and the figures, in one scroll, clear of the system's bar. A cut-out
+  /// at the left is the chart's side, so it takes nothing from the column.
   Widget _followColumn() {
     final theme = Theme.of(context);
-    return Material(
-      key: const Key('followColumn'),
-      color: theme.extension<DhruvaColors>()!.panel,
-      child: SafeArea(
-        left: false,
-        child: _FollowColumn(
-          time: ListenableBuilder(
-            listenable: Listenable.merge([_tidePrefs, _chartTime]),
-            builder: (context, _) =>
-                _timeBar(part: TimeBarPart.line) ?? const SizedBox.shrink(),
+    return MediaQuery.removePadding(
+      context: context,
+      removeLeft: true,
+      child: Material(
+        key: const Key('followColumn'),
+        color: theme.extension<DhruvaColors>()!.panel,
+        child: SafeArea(
+          child: _FollowColumn(
+            time: ListenableBuilder(
+              listenable: Listenable.merge([_tidePrefs, _chartTime]),
+              builder: (context, _) =>
+                  _timeBar(part: TimeBarPart.line) ?? const SizedBox.shrink(),
+            ),
+            figures: _instruments(lineAbove: true),
           ),
-          figures: _instruments(lineAbove: true),
         ),
       ),
     );
@@ -6491,68 +6514,72 @@ class _ChartScreenState extends State<ChartScreen> {
   /// buttons. The job chips are away while the chart's taps are for
   /// something else.
   Widget _topLeft(bool wide) => Positioned.fill(
-    child: _clearOfPanel(
-      (context, _) => SafeArea(
-        child: LayoutBuilder(
-          builder: (context, box) {
-            final sizes = DhruvaSizes.of(context);
-            final inset = MapButtons.inset(context);
-            final buttons = wide
-                ? 0.0
-                : inset +
-                      MapButtons.widthFor(
-                        sizes,
-                        box.maxHeight - inset,
-                        box.maxWidth - inset,
-                      );
-            return Padding(
-              padding: EdgeInsets.only(
-                left: sizes.gap,
-                top: sizes.gap,
-                right: buttons + sizes.gap,
-              ),
-              child: Align(
-                alignment: Alignment.topLeft,
-                // The recording's chip has a row of its own, above the jobs'.
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _noChartCard(box.maxHeight),
-                    _recordingChip(box.maxHeight),
-                    Flexible(
-                      child: ListenableBuilder(
-                        listenable: widget.mob,
-                        builder: (context, _) => JobChips(
-                          jobs:
-                              _viewArea != null ||
-                                  _edit != null ||
-                                  _areaEdit != null ||
-                                  _placePick != null ||
-                                  widget.mob.placingId != null
-                              ? const []
-                              : _jobs,
-                          names: _pluginNames,
-                          openPanel: _jobPanelPlugin,
-                          canOpen: (j) => _jobPanel(j) != null,
-                          onOpen: _openJobPanel,
-                          onCancel: (j) => _try(
-                            () => widget.api.pluginCancelJob(j.plugin, j.job),
-                          ),
-                          onDismiss: (j) => _try(
-                            () => widget.api.pluginDismissJob(j.plugin, j.job),
-                          ),
-                          // No range and bearing from where the boat was.
-                          below: _fix == null || _old ? null : _readout(),
+    child: LayoutBuilder(
+      builder: (context, page) => _topLeftIn(wide, page.maxWidth),
+    ),
+  );
+
+  Widget _topLeftIn(bool wide, double pageWidth) => _clearOfPanel(
+    (context, _) => SafeArea(
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final sizes = DhruvaSizes.of(context);
+          final inset = MapButtons.inset(context);
+          final buttons = wide
+              ? 0.0
+              : inset +
+                    MapButtons.widthFor(
+                      sizes,
+                      box.maxHeight - inset,
+                      box.maxWidth - inset,
+                    );
+          return Padding(
+            padding: EdgeInsets.only(
+              left: sizes.gap,
+              top: sizes.gap,
+              right: buttons + sizes.gap,
+            ),
+            child: Align(
+              alignment: Alignment.topLeft,
+              // The recording's chip has a row of its own, above the jobs'.
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  _noChartCard(box.maxHeight, pageWidth),
+                  _recordingChip(box.maxHeight),
+                  Flexible(
+                    child: ListenableBuilder(
+                      listenable: widget.mob,
+                      builder: (context, _) => JobChips(
+                        jobs:
+                            _viewArea != null ||
+                                _edit != null ||
+                                _areaEdit != null ||
+                                _placePick != null ||
+                                widget.mob.placingId != null
+                            ? const []
+                            : _jobs,
+                        names: _pluginNames,
+                        openPanel: _jobPanelPlugin,
+                        canOpen: (j) => _jobPanel(j) != null,
+                        onOpen: _openJobPanel,
+                        onCancel: (j) => _try(
+                          () => widget.api.pluginCancelJob(j.plugin, j.job),
                         ),
+                        onDismiss: (j) => _try(
+                          () => widget.api.pluginDismissJob(j.plugin, j.job),
+                        ),
+                        // No range and bearing from where the boat was.
+                        below: _fix == null || _old ? null : _readout(),
                       ),
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-            );
-          },
-        ),
+            ),
+          );
+        },
       ),
     ),
   );
