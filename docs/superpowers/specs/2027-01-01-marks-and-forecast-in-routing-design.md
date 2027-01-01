@@ -1,6 +1,6 @@
 # Marks and forecast in Routing: design
 
-Status: **waiting for Sunay's yes** (card of 2027-01-01). Nothing is built.
+Status: **approved by Sunay 2027-01-01** ("Yes, build both").
 Prototype: https://claude.ai/artifact/BdSvkKv6jmA3CsUAyPJzN4
 
 ## 1. What and why
@@ -99,7 +99,8 @@ interface forecast-guest {                  // optional export
     offers(offers-info),                    // to the asker
     progress(tuple<option<f32>, string>),
     done,
-    failed(why),  // offline, timed-out, no-room, busy, not-allowed, stopped, other
+    stopped,                                // a person cancelled it
+    failed(string),                         // one plain line, to show, never to match on
   }
   on-forecast-event: func(e: forecast-event);
 }
@@ -116,7 +117,10 @@ Names may change while it is built; the rules may not:
   argument checks, one job per plugin (`busy`), same chip and Cancel. The
   supplier uses its own network permission and hosts. No press, no download.
 - `cancel` stops only a job that this ask started.
-- The supplier stopping, crashing or being switched off is `failed(stopped)`.
+- The supplier stopping, crashing or being switched off is `failed("Stopped")`.
+- A supplier's job that returns an error is `failed` with its text, cleaned
+  and cut like a job chip's. So a supplier's job must return an error, not a
+  result, when it did not get the forecast.
 - The field store carries the data, as today. `done` carries none.
 - Every list, text and number is bounded and checked like the rest.
 - Nothing here touches alarms, the chart or route following. With no

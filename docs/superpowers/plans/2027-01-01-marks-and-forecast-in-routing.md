@@ -1,7 +1,7 @@
 # Marks and forecast in Routing: plan
 
 Design: `../specs/2027-01-01-marks-and-forecast-in-routing-design.md`.
-**Starts only after Sunay's yes.** Failing test first in each task. Sonnet
+Approved by Sunay 2027-01-01. Failing test first in each task. Sonnet
 writes the code; Opus reviews each task.
 
 ## Part M: marks (dhruva-nav, no API change)
@@ -31,11 +31,11 @@ writes the code; Opus reviews each task.
   Tests: model choice, length, size, a trip too big or too far, no network.
 - **F4 Routing** (dhruva-routing, from PR 21's branch or main after it
   merges): what is missing, the ask, the block, the offers page, the Wind
-  page's button. Tests: every row of §3.1, each `failed` reason, motor boat,
+  page's button. Tests: every row of §3.1, `failed` and `stopped`, motor boat,
   wind by hand, old answers ignored after a place changes.
 
-Order: M1 to M3 are one PR. F1 and F2 are a second. F3 and F4 pin it, and
-merge after it.
+Order: M1 to M3 and F1 to F2 are one app PR (built side by side in two
+worktrees). F3 and F4 pin it, and merge after it.
 
 ## Checks before merging
 
