@@ -235,16 +235,18 @@ class _MarksScreenState extends State<MarksScreen> {
                   ? 'Right click the boat or the chart to add one.'
                   : 'Hold the boat or the chart to add one.',
               key: const Key('marksHow'),
-              style: text.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurface
-                    .withValues(alpha: 0.7),
-              ),
+              style: sizes
+                  .rowDetail(text)
+                  ?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurface
+                        .withValues(alpha: 0.7),
+                  ),
             ),
           ),
         if (_error != null && !_down)
           Padding(
             padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
-            child: Text(_error!, style: text.titleMedium),
+            child: Text(_error!, style: sizes.rowDetail(text)),
           ),
         if (!_down)
           Padding(
@@ -267,7 +269,7 @@ class _MarksScreenState extends State<MarksScreen> {
                       ? '${groupThousands(_total)} marks'
                       : '${groupThousands(_total)} found',
                   key: const Key('marksTotal'),
-                  style: text.titleMedium,
+                  style: sizes.rowDetail(text),
                 ),
               ],
             ),
@@ -295,17 +297,17 @@ class _MarksScreenState extends State<MarksScreen> {
         empty: _down || _query.isNotEmpty
             ? Text(
                 _down ? notAvailable : 'No marks found',
-                style: text.titleLarge,
+                style: sizes.rowTitle(text),
               )
             // Scrolls, for large text on a short screen.
             : SingleChildScrollView(
                 padding: EdgeInsets.all(sizes.pagePad),
-                child: Text('No marks yet', style: text.titleLarge),
+                child: Text('No marks yet', style: sizes.rowTitle(text)),
               ),
         controller: _scroll,
-        padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
+        padding: QuietRow.listPadding(sizes),
         itemCount: _down ? 0 : _marks.length,
-        separatorBuilder: (_, _) => const Divider(),
+        separatorBuilder: (_, _) => QuietRow.separator(sizes),
         itemBuilder: (context, i) {
           final m = _marks[i];
           final wide = _inSidebar(context);
@@ -327,7 +329,7 @@ class _MarksScreenState extends State<MarksScreen> {
               color: Theme.of(context).colorScheme.primary,
             ),
             title: m.name,
-            detail: '${formatLat(m.pos.lat)} ${formatLon(m.pos.lon)}',
+            detail: positionText(m.pos.lat, m.pos.lon),
             open: _openId == m.id,
             onTap: () => _tap(m),
             actions: wide

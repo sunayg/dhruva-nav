@@ -22,27 +22,52 @@ are **Auto**, **Day**, **Dusk** and **Night**, for the colours (see
 [Display](display.md#auto-day-dusk-and-night)).
 
 With no charts yet you see the built-in world base map: land outlines,
-enough to find your way round the globe but not for navigation. A card at
-the top of the chart says `No charts yet`. **Get charts** opens the chart
-downloads (see [Charts](charts.md)).
+enough to find your way round the globe but not for navigation. Dhruva
+then asks one thing at a time, until you have charts.
+
+1. **GPS.** On Android, a strip says `GPS is off. It shows where you
+   are.` Tap **Turn on** and allow it, or **Not now**. The card about
+   charts waits for your answer.
+2. **Looking.** With GPS on, a strip says `Looking for GPS. The first
+   position can take a minute.` After 20 seconds the card `Where do you
+   sail?` comes too.
+3. **Found.** At the first position the chart goes to the boat, unless you
+   have moved the chart yourself or picked a place. The card says `No
+   charts yet` and offers the charts for where you are, with who makes
+   them and their size. **Download** gets them; **All areas** opens the
+   whole list (see [Charts](charts.md#get-charts)).
+4. **No GPS.** After **Not now** or a refusal, the card says `Where do you
+   sail?`. Tap `Town, sea or country` and pick a place. The chart goes
+   there and the card offers its charts. The GPS strip stays, so you can
+   still turn GPS on.
+5. **Download** shows a bar in the card, with **Cancel**. When it is done,
+   the chart zooms to the new charts. With no internet the card says so
+   and has **Try again** and **Add files**. On mobile data, or with too
+   little space, **Download** opens the download page, which asks first.
+
+Where there is nothing to download for the place, the card says `No charts
+to download here.`, with **Add files** and **All areas**. Nothing goes over
+the internet before you tap **Download**.
 
 Later the card may say `No chart here`: you have charts, but none covers
 the middle of the screen. It shows only when you are zoomed in far enough
 to expect one (zoom level 10, where a phone shows some 20 to 35 nautical miles
 across, or closer).
 
-Close the card with **×** and it stays away until you start Dhruva again.
+Close either card with **×** and it stays away until you start Dhruva
+again. A download you started goes on; see it in **Get charts**.
 It also gets out of the way while you draw a route, pick an area or a
 place, have a man overboard up, or an alarm shows.
 
 **On Android** Dhruva does not ask for your location at launch. A strip
 says `GPS is off`: tap **Turn on** and allow it, or the boat position and
-MOB get nothing from the device GPS. (A phone or tablet does not run the
+MOB get nothing from the device GPS. **Not now** is there only while you
+have no charts and have not answered yet. (A phone or tablet does not run the
 anchor watch: see [Anchor watch](anchor-watch.md#where-it-runs).) Dhruva
 also asks to show notifications the first time a MOB starts; allow that
 too, so the alarm can show on the lock screen.
 
-The strip has one button:
+Besides that, the strip has one button:
 
 - **Turn on** asks for the permission. If location is off on the device, it
   opens Android's location settings instead.
@@ -55,7 +80,8 @@ given the permission, it starts by itself at every launch.
 **On Linux** the position comes from the system location service
 (GeoClue). Many laptops have no GPS; they may show no position or only a
 rough one from the network. If the strip says `No GPS found`, **Set up**
-opens **Settings → GPS**. Use the simulator to try things out.
+opens **Settings → GPS**. With no charts yet, the order above is the same,
+with **Set up** as the strip's button. Use the simulator to try things out.
 
 **Settings → GPS** starts with the state: `GPS is working`, `Looking for
 GPS`, or `GPS is off` (on Linux `No GPS found`). On Android the
@@ -66,10 +92,30 @@ Until there is a position, **Start track** on the Tracks page is off, and
 the centre button reads `No position`.
 
 Until the first position arrives, the chart opens where you last left it.
-The very first time, it shows the whole world.
+The very first time, it shows the whole world, and goes to the boat at the
+first position (see above).
 Once a position comes in, the centre button keeps the boat in the middle
 of the chart. Pan the chart by hand and it stops following; tap the
 centre button to follow again.
+
+## Panels on a phone
+
+On a narrow window, what you open on the chart (a mark, **Info**,
+**Charts on screen**, a tide station, a plugin's page and so on) is a panel
+over a live chart. Drag the chart to move it behind the panel, pinch to
+zoom, and tap or hold as usual. A tap on the chart does not close the panel;
+**×** does.
+
+The panel has three heights: low (the title and main button, with your
+instruments in view under it), half and full. Drag its handle or title, or
+tap either of them for the next height. With the phone upright, the time bar,
+when it shows, sits on top of a panel at half or full. With the phone on its
+side the panel is on the right and is either low or open; open, the
+instruments are beside it (on a very small phone with a wide panel, partly
+under it). Turn the phone back and the panel has its height again.
+
+**Back** goes back a page in the panel, then closes it. On the bare chart it
+says `Press again to leave`.
 
 ## When the position is old
 

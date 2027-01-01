@@ -11,6 +11,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
 import '../theme.dart';
+import '../widgets/quiet_row.dart';
 import 'area_pick.dart' show wrapLon;
 
 /// The place a person picked. [name] is the mark's, when they tapped one.
@@ -99,14 +100,59 @@ Future<WaypointDto?> markAtTap(
 
 /// The bar at the bottom while a place is picked.
 class PlacePickBar extends StatelessWidget {
-  const PlacePickBar({super.key, required this.onCancel});
+  const PlacePickBar({
+    super.key,
+    required this.onCancel,
+    this.label = '',
+    this.click = false,
+    this.onMarks,
+  });
 
   final VoidCallback onCancel;
+
+  /// The field's own label, so the bar says which place is picked.
+  final String label;
+
+  /// Opens the list of saved marks; null: no button.
+  final VoidCallback? onMarks;
+
+  /// "click" (with a pointer) rather than "tap".
+  final bool click;
+
+  String get _words {
+    final how = click ? 'click' : 'tap';
+    return label.isEmpty
+        ? '${how[0].toUpperCase()}${how.substring(1)} the chart or a mark'
+        : '$label: $how the chart or a mark';
+  }
 
   @override
   Widget build(BuildContext context) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
+    final size = Size(sizes.buttonMinWidth, sizes.button);
+    final cancel = OutlinedButton(
+      key: const Key('placePickCancel'),
+      style: OutlinedButton.styleFrom(minimumSize: size),
+      onPressed: onCancel,
+      child: const Text('Cancel'),
+    );
+    final marks = onMarks == null
+        ? null
+        : MainButton(
+            key: const Key('placePickMarks'),
+            minimumSize: size,
+            onPressed: onMarks,
+            label: const Text('Marks'),
+          );
+    final words = Padding(
+      padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
+      child: Text(
+        _words,
+        textAlign: TextAlign.center,
+        style: theme.textTheme.titleMedium,
+      ),
+    );
     return Material(
       key: const Key('placePickBar'),
       color: theme.scaffoldBackgroundColor,
@@ -114,27 +160,41 @@ class PlacePickBar extends StatelessWidget {
         top: false,
         child: Padding(
           padding: EdgeInsets.all(sizes.gap),
-          child: Row(
-            children: [
-              OutlinedButton(
-                key: const Key('placePickCancel'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: Size(sizes.buttonMinWidth, sizes.button),
-                ),
-                onPressed: onCancel,
-                child: const Text('Cancel'),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: sizes.gapSmall),
-                  child: Text(
-                    'Tap a place or a mark',
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.titleMedium,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              // No room for the words between two buttons, or beside one
+              // when the text is large: over them.
+              final scaler = MediaQuery.textScalerOf(context);
+              final stacked =
+                  box.maxWidth < scaler.scale(sizes.panelWidth) &&
+                  (marks != null || scaler.scale(1) > largeTextScale);
+              if (!stacked) {
+                return Row(
+                  children: [
+                    cancel,
+                    Expanded(child: words),
+                    ?marks,
+                  ],
+                );
+              }
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  words,
+                  SizedBox(height: sizes.gapSmall),
+                  Row(
+                    children: [
+                      cancel,
+                      if (marks != null) ...[
+                        SizedBox(width: sizes.gap),
+                        Expanded(child: marks),
+                      ],
+                    ],
                   ),
-                ),
-              ),
-            ],
+                ],
+              );
+            },
           ),
         ),
       ),

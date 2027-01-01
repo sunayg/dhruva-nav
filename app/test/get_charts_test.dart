@@ -1727,10 +1727,18 @@ void main() {
             scrollable: find.byType(Scrollable).last,
           );
           expect(tester.takeException(), isNull, reason: 'no overflow');
+          // Wholly in view: a tall row can be half past the edge.
+          await tester.ensureVisible(find.byKey(const Key('place_2')));
           await tester.pump();
           await tester.tap(find.byKey(const Key('place_2')));
           await tester.pump();
           await tester.pump();
+          // The list builds what is near: the line is under the heading.
+          await tester.scrollUntilVisible(
+            find.byKey(const Key('noPacksForPlace')),
+            100,
+            scrollable: find.byType(Scrollable).last,
+          );
           expect(find.byKey(const Key('noPacksForPlace')), findsOneWidget);
           expect(tester.takeException(), isNull, reason: 'no overflow');
         });

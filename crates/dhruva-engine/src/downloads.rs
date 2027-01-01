@@ -28,6 +28,7 @@ use dhruva_download::range_reader::RangeReader;
 use dhruva_download::sources::{self, ArchiveKind, ListError, Pack, Source, SourceList};
 use serde::{Deserialize, Serialize};
 
+use crate::chart_problem::{ChartProblem, chart_problem};
 use crate::engine::{Engine, EngineEvent, Inner, InstallPause, OpenHooks, lock};
 use crate::error::EngineError;
 use crate::import::{self, Record, margin_bytes};
@@ -224,6 +225,9 @@ pub struct DoneCounts {
     pub added: u64,
     /// Files in the archive that are not chart files (not kept).
     pub skipped: u64,
+    /// The names of the cells their producer has cancelled: left out, and
+    /// not counted as added or unreadable.
+    pub cancelled: Vec<String>,
     /// Files in the pack's folder the scan could not read.
     pub unreadable: u64,
     /// The first of those, as "<file below the folder>: <why>".
@@ -491,7 +495,7 @@ pub(crate) struct Downloads {
     /// Test hook: `OpenHooks::download_commit_step`.
     commit_step: Option<CommitHook>,
     /// The app says the network is metered (mobile data).
-    metered: AtomicBool,
+    metered: Arc<AtomicBool>,
     /// Work folders recovery at open left for the first scan thread to
     /// delete: each group in order, stopping at a folder that stays.
     later: Mutex<Vec<Vec<PathBuf>>>,
@@ -509,6 +513,11 @@ pub(crate) struct Downloads {
 }
 
 impl Downloads {
+    /// Whether the network is metered now, to read without this service.
+    pub(crate) fn metered_flag(&self) -> Arc<AtomicBool> {
+        self.metered.clone()
+    }
+
     /// Read the paused jobs in the library folders. Runs in `open`, before
     /// the first scan: one `read_dir` per folder, one small file per job,
     /// and renames only. A staging folder that must stay is taken out of
@@ -548,7 +557,7 @@ impl Downloads {
             panic_next: AtomicBool::new(false),
             before_commit: hooks.before_download_commit.clone(),
             commit_step: hooks.download_commit_step.clone(),
-            metered: AtomicBool::new(false),
+            metered: Arc::default(),
             later: Mutex::new(later),
             before_discard: hooks.before_download_discard.clone(),
             import_wait: hooks.download_import_wait.unwrap_or(IMPORT_WAIT),
@@ -2475,7 +2484,18 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
     // The catalog moves to the new files before the old ones are deleted.
     inner.rescan_library();
     // `charts` is taken and let go before `state`: never both at once.
-    let (added, errors) = inner.charts_below(&dest);
+    let (added, mut errors) = inner.charts_below(&dest);
+    let mut cancelled = Vec::new();
+    errors.retain(|(p, why)| {
+        let gone = chart_problem(why) == ChartProblem::Cancelled;
+        if gone {
+            // The update file's stem is the cell's name.
+            cancelled.extend(p.file_stem().map(|n| n.to_string_lossy().into_owned()));
+        }
+        !gone
+    });
+    cancelled.sort();
+    cancelled.dedup();
     // The pack is in place: the old edition, then the job folder and the
     // archive go. If the old edition cannot be deleted, the job folder
     // stays, and the next start tries again.
@@ -2493,6 +2513,7 @@ fn step_commit(d: &Downloads, inner: &Inner, id: &str, run: &Run) -> std::result
             j.counts = Some(DoneCounts {
                 added,
                 skipped,
+                cancelled,
                 unreadable: errors.len() as u64,
                 unreadable_files: errors
                     .iter()

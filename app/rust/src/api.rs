@@ -6,7 +6,7 @@
 //! plus optional fields so the Dart side needs no code generator of its own.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -22,10 +22,10 @@ use dhruva_engine::{
     ChartObject, ChartProblem, Cm93AreaInfo, ColoursAsk, ColoursNow, DataStoreCause,
     DataStoreError, DoneCounts, DownloadJob, Engine, EngineConfig, EngineError, EngineEvent,
     FixSource, FollowStatus, GroupNotice, HandColour, ImportState, InstalledPack, JobPhase,
-    MarkItem, MarkView, MobCause, MobClearReport, MobClearTrack, MobMark, MobState, ModelInfo,
-    ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy, PlaceFrom,
-    PositionFix, Prim, Route, RouteSummary, SimConfig, SunEvent, Track, TrackPoint, TrackSummary,
-    Variation, VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
+    MarkItem, MarkOrder, MarkView, MobCause, MobClearReport, MobClearTrack, MobMark, MobState,
+    ModelInfo, ModelSource, NO_ACCESS_PREFIX, ObjectAttribute, ObjectsAt, PackCheck, PauseWhy,
+    PlaceFrom, PositionFix, Prim, Route, RouteSummary, SimConfig, SunEvent, Track, TrackPoint,
+    TrackSummary, Variation, VariationSource, ViewArea, ViewCoverage, Waypoint, chart_problem,
 };
 use dhruva_plugin_protocol as proto;
 use dhruva_s52::{DisplayCategory, S52Settings};
@@ -1576,7 +1576,8 @@ impl From<MobClearReport> for MobClearReportDto {
 pub enum EngineEventKind {
     Fix,
     Anchor,
-    /// The displayed position is old; read `last_fix` again.
+    /// The position is old, or missing; read `last_fix`, `position_is_old`
+    /// and `position_missing` again.
     PositionOld,
     /// `follow` is `None` when no route is followed (or no usable fix yet).
     Follow,
@@ -2222,6 +2223,18 @@ impl From<SourceEntry> for SourceEntryDto {
     }
 }
 
+/// What an import gave, for its end page (see `Engine::import_report`).
+pub struct ImportReportDto {
+    /// Charts this import added or changed.
+    pub charts: u32,
+    /// Imported files that can't be read.
+    pub unreadable: u32,
+    /// The file name of the first of them.
+    pub first_unreadable: Option<String>,
+    /// Imported charts their maker has withdrawn.
+    pub cancelled: u32,
+}
+
 /// What an import will do; nothing is written yet.
 #[derive(Debug, Clone)]
 pub struct ImportPlanDto {
@@ -2639,6 +2652,9 @@ pub struct DoneCountsDto {
     pub added: u64,
     /// Files in the archive that are not chart files.
     pub skipped: u64,
+    /// The names of the cells their producer has cancelled: left out, and
+    /// in neither count above.
+    pub cancelled: Vec<String>,
     /// Files the scan could not read.
     pub unreadable: u64,
     /// The first of those, as `file: why`.
@@ -2652,6 +2668,7 @@ impl From<DoneCounts> for DoneCountsDto {
         DoneCountsDto {
             added: c.added,
             skipped: c.skipped,
+            cancelled: c.cancelled,
             unreadable: c.unreadable,
             unreadable_files: c.unreadable_files,
             bytes: c.bytes,
@@ -3260,6 +3277,16 @@ impl DhruvaEngine {
             .collect()
     }
 
+    /// The place of each chart of `folder` that has one, by the chart's
+    /// path. Not sync: looking places up takes a moment.
+    pub fn chart_places(&self, folder: String) -> HashMap<String, String> {
+        self.engine
+            .chart_places(Path::new(&folder))
+            .into_iter()
+            .map(|(p, place)| (p.to_string_lossy().into_owned(), place))
+            .collect()
+    }
+
     /// The charts drawn but seen nowhere in the view, each with the folder
     /// that covers most of it. Not sync: it may decode tiles.
     #[allow(clippy::too_many_arguments)]
@@ -3404,6 +3431,13 @@ impl DhruvaEngine {
     #[frb(sync)]
     pub fn position_is_old(&self) -> bool {
         self.engine.position_is_old()
+    }
+
+    /// There is no `last_fix` at all though a route is followed or a MOB is
+    /// on, for as long as makes a position old.
+    #[frb(sync)]
+    pub fn position_missing(&self) -> bool {
+        self.engine.position_missing()
     }
 
     /// Which colours to show now. Keeps no state: the app keeps the hand
@@ -3612,17 +3646,28 @@ impl DhruvaEngine {
         })
     }
 
-    /// One page of marks sorted by name, and how many marks match `query`
-    /// (a case-insensitive name search) in all. Async.
+    /// One page of marks, and how many marks match `query` (a
+    /// case-insensitive name search) in all. The newest first; with `near`
+    /// the nearest first, else with `by_name` by name. Async.
     pub fn list_marks_page(
         &self,
         offset: u32,
         limit: u32,
         query: Option<String>,
+        near: Option<LatLonDto>,
+        by_name: bool,
     ) -> Result<MarkListDto, BridgeError> {
-        let (marks, total) =
-            self.engine
-                .list_marks_page(offset as usize, limit as usize, query.as_deref())?;
+        let order = match near {
+            Some(p) => MarkOrder::Near(p.into()),
+            None if by_name => MarkOrder::Name,
+            None => MarkOrder::Newest,
+        };
+        let (marks, total) = self.engine.list_marks_page(
+            offset as usize,
+            limit as usize,
+            query.as_deref(),
+            order,
+        )?;
         Ok(MarkListDto::new(marks, total))
     }
 
@@ -3723,6 +3768,19 @@ impl DhruvaEngine {
             .engine
             .import_files_plan(&PathBuf::from(root), entries)?
             .into())
+    }
+
+    /// What import `id` gave; `None` unless it is the latest import that
+    /// was moved into place.
+    #[frb(sync)]
+    pub fn import_report(&self, id: String) -> Option<ImportReportDto> {
+        let n = |v: u64| u32::try_from(v).unwrap_or(u32::MAX);
+        self.engine.import_report(&id).map(|r| ImportReportDto {
+            charts: n(r.charts),
+            unreadable: n(r.unreadable),
+            first_unreadable: r.first_unreadable,
+            cancelled: n(r.cancelled),
+        })
     }
 
     /// Start the copy of the open plan `id` as a job that outlives the
@@ -5776,6 +5834,13 @@ pub struct PanelPickDto {
     pub row: String,
 }
 
+/// The times a plugin's panel is about, UTC milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TimeSpanDto {
+    pub from_ms: i64,
+    pub to_ms: i64,
+}
+
 /// A place of a plugin's panel that can be dragged on the chart.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginPlaceDto {
@@ -6809,6 +6874,16 @@ impl DhruvaEngine {
             .plugin_press_place(&plugin, &command, at.into(), name)?)
     }
 
+    /// The box round what `plugin` has drawn in `layer`; `west > east`
+    /// crosses 180 degrees. None for a layer that is empty, unknown,
+    /// switched off or not drawn.
+    #[frb(sync)]
+    pub fn plugin_layer_bounds(&self, plugin: String, layer: String) -> Option<BoundsDto> {
+        self.engine
+            .plugin_layer_bounds(&plugin, &layer)
+            .map(Into::into)
+    }
+
     /// The row of a plugin's list that a tap at `at` means: the nearest
     /// feature of the layer the list names, within `radius_px` at `zoom`.
     pub fn plugin_pick_at(&self, at: LatLonDto, zoom: f64, radius_px: f64) -> Option<PanelPickDto> {
@@ -6820,6 +6895,31 @@ impl DhruvaEngine {
                 node: p.node,
                 row: p.row,
             })
+    }
+
+    /// The times a panel is about, by which the time bar runs while it is
+    /// open. In memory, so it is sync.
+    #[frb(sync)]
+    pub fn plugin_time_span(&self, plugin: String, panel: String) -> Option<TimeSpanDto> {
+        self.engine
+            .plugin_time_span(&plugin, &panel)
+            .map(|(from_ms, to_ms)| TimeSpanDto { from_ms, to_ms })
+    }
+
+    /// The chart time that a tap at `at` means: when the point of the
+    /// panel's timed layer near it, within `radius_px` at `zoom`, is shown.
+    /// The way between two points whose ranges follow on counts as the
+    /// nearer one's.
+    pub fn plugin_time_near(
+        &self,
+        plugin: String,
+        panel: String,
+        at: LatLonDto,
+        zoom: f64,
+        radius_px: f64,
+    ) -> Option<i64> {
+        self.engine
+            .plugin_time_near(&plugin, &panel, at.into(), zoom, radius_px)
     }
 
     /// The places of plugin panels that can be dragged on the chart: those
@@ -7771,6 +7871,7 @@ mod tests {
         call!("set_simulator", e.set_simulator(None));
         call!("last_fix", e.last_fix());
         call!("position_is_old", e.position_is_old());
+        call!("position_missing", e.position_missing());
         call!("boat_gps", e.boat_gps());
         call!("set_boat_gps", e.set_boat_gps(true));
         call!("variation_at", e.variation_at(10.0, 20.0));
@@ -9385,6 +9486,7 @@ mod tests {
         done.counts = Some(dhruva_engine::DoneCounts {
             added: 300,
             skipped: 2,
+            cancelled: vec!["US2EC03M".into()],
             unreadable: 1,
             unreadable_files: vec!["L16-8-16_16.kap: bad header".into()],
             bytes: 1_600_000_000,
@@ -9393,6 +9495,7 @@ mod tests {
         assert_eq!((c.added, c.skipped, c.unreadable), (300, 2, 1));
         assert_eq!(c.unreadable_files, ["L16-8-16_16.kap: bad header"]);
         assert_eq!(c.bytes, 1_600_000_000);
+        assert_eq!(c.cancelled, ["US2EC03M"]);
 
         for (p, want) in [
             (JobPhase::Queued, JobPhaseDto::Queued),

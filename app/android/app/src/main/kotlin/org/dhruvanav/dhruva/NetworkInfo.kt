@@ -19,23 +19,29 @@ class NetworkInfo(context: Context) {
         context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val main = Handler(Looper.getMainLooper())
     private var callback: ConnectivityManager.NetworkCallback? = null
-    private var last: Boolean? = null
+    private val flag = MeteredFlag()
 
-    /** True on mobile data or another metered network. */
-    fun isMetered(): Boolean = cm.isActiveNetworkMetered
+    /** True on mobile data or another metered network; false with none. */
+    fun isMetered(): Boolean = current() ?: false
+
+    private fun current(): Boolean? =
+        MeteredFlag.of(cm.activeNetwork != null, cm.isActiveNetworkMetered)
 
     /** Call [onChange] with the new flag each time it changes. */
     fun start(onChange: (Boolean) -> Unit) {
         stop()
-        last = isMetered()
+        flag.reset(current())
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                 main.post {
-                    if (callback == null || last == metered) return@post
-                    last = metered
+                    if (callback == null || !flag.changed(metered)) return@post
                     onChange(metered)
                 }
+            }
+
+            override fun onLost(network: Network) {
+                main.post { flag.lost() }
             }
         }
         callback = cb

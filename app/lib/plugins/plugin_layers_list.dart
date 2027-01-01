@@ -141,6 +141,8 @@ class _PluginChartControlsState extends State<PluginChartControls> {
         if (_error != null)
           plainNotice(context, _error!, key: const Key('pluginShownError')),
         if (shown && _layers.isNotEmpty) ...[
+          // They come last then, after the plugin's own rows.
+          if (goes) const Divider(height: 1),
           ListTile(
             key: const Key('pluginLayers'),
             contentPadding: EdgeInsets.zero,

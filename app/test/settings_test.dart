@@ -5,7 +5,6 @@ import 'package:dhruva/alarm/alarm_hub.dart';
 import 'package:dhruva/anchor/anchor_watch.dart';
 import 'package:dhruva/downloads/pack_credit.dart';
 import 'package:dhruva/engine/engine_api.dart';
-import 'package:dhruva/settings/settings_platform.dart';
 import 'package:dhruva/settings/settings_screen.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
@@ -139,7 +138,7 @@ void main() {
       chart('one', ChartKindDto.bsb),
       chart('two', ChartKindDto.mbTiles),
     ];
-    platform.picked = '/home/a/More';
+    platform.pickedFolders = ['/home/a/More'];
     await pumpSettings(tester);
     expect(find.text('More'), findsNothing);
     api.setChartDirsCalls.clear();
@@ -154,7 +153,7 @@ void main() {
   });
 
   testWidgets('cancelled_picker_changes_nothing', (tester) async {
-    platform.picked = null;
+    platform.pickedFolders = null;
     await pumpSettings(tester);
     await tapAddFolder(tester);
     await tester.pump(const Duration(milliseconds: 100));
@@ -189,7 +188,7 @@ void main() {
       kind: BridgeErrorKind.chart,
       message: 'cannot read folder',
     );
-    platform.picked = '/x';
+    platform.pickedFolders = ['/x'];
     await pumpSettings(tester);
     await tapAddFolder(tester);
     await tester.pump(const Duration(milliseconds: 100));
@@ -619,7 +618,7 @@ void main() {
 
   testWidgets('duplicate_folder_is_not_added_or_rescanned', (tester) async {
     api.dirs = ['/a'];
-    platform.picked = '/a';
+    platform.pickedFolders = ['/a'];
     await pumpSettings(tester);
     // The scan on opening.
     api.setChartDirsCalls.clear();
@@ -640,14 +639,5 @@ void main() {
     await pumpSettings(tester, page: 'gps');
     expect(find.text('7.5'), findsOneWidget);
     expect(find.text('250'), findsOneWidget);
-  });
-
-  test('picker_failure_of_any_kind_becomes_picker_unavailable', () async {
-    final p = DefaultSettingsPlatform(
-      picker: () async => throw StateError('D-Bus: no portal'),
-    );
-    await expectLater(p.pickDirectory(), throwsA(isA<PickerUnavailable>()));
-    final q = DefaultSettingsPlatform(picker: () => throw 'plain string');
-    await expectLater(q.pickDirectory(), throwsA(isA<PickerUnavailable>()));
   });
 }

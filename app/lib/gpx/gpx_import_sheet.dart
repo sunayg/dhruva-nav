@@ -186,7 +186,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
             child: Text(
               _error!,
               key: const Key('importError'),
-              style: text.titleMedium?.copyWith(color: warning),
+              style: sizes.rowDetail(text)?.copyWith(color: warning),
             ),
           ),
           buttons([close('Close')]),
@@ -203,7 +203,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
           children: [
             Text(
               _importing ? 'Importing…' : 'Reading the file…',
-              style: text.titleMedium,
+              style: sizes.rowDetail(text),
             ),
             SizedBox(height: sizes.gap),
             LinearProgressIndicator(
@@ -220,11 +220,14 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
         children: [
           Padding(
             padding: pad,
-            child: Text(p.fileName, style: text.headlineSmall),
+            child: Text(p.fileName, style: sizes.sectionTitle(text)),
           ),
           Padding(
             padding: pad,
-            child: Text('${_counts(p)} in this file', style: text.titleMedium),
+            child: Text(
+              '${_counts(p)} in this file',
+              style: sizes.rowDetail(text),
+            ),
           ),
           if (p.truncated != null)
             Padding(
@@ -232,7 +235,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
               child: Text(
                 p.truncated!,
                 key: const Key('truncatedNote'),
-                style: text.titleMedium?.copyWith(color: warning),
+                style: sizes.rowDetail(text)?.copyWith(color: warning),
               ),
             ),
           Flexible(
@@ -284,7 +287,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
     if (row.text != null) {
       return Padding(
         padding: pad.copyWith(top: sizes.gap, bottom: sizes.gapSmall),
-        child: Text(row.text!, style: text.titleMedium),
+        child: Text(row.text!, style: sizes.sectionTitle(text)),
       );
     }
     if (row.problem != null) {
@@ -292,7 +295,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
         padding: pad.copyWith(bottom: sizes.gapSmall),
         child: Text(
           row.problem!,
-          style: text.bodyLarge?.copyWith(color: warning),
+          style: sizes.rowDetail(text)?.copyWith(color: warning),
         ),
       );
     }
@@ -320,29 +323,34 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
               ),
               SizedBox(width: sizes.gapSmall),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.name,
-                      style: sizes
-                          .rowTitle(text)
-                          ?.copyWith(color: skip == null ? null : faint),
-                    ),
-                    if (kind != 'waypoint')
+                // Air above and below, so that rows whose words wrap are
+                // as far apart as rows of one line.
+                child: Padding(
+                  padding: EdgeInsets.symmetric(vertical: sizes.gap),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        '${groupThousands(item.points)} '
-                        '${item.points == 1 ? 'point' : 'points'}',
+                        item.name,
                         style: sizes
-                            .rowDetail(text)
+                            .rowTitle(text)
                             ?.copyWith(color: skip == null ? null : faint),
                       ),
-                    if (skip != null)
-                      Text(
-                        skip,
-                        style: sizes.rowDetail(text)?.copyWith(color: faint),
-                      ),
-                  ],
+                      if (kind != 'waypoint')
+                        Text(
+                          '${groupThousands(item.points)} '
+                          '${item.points == 1 ? 'point' : 'points'}',
+                          style: sizes
+                              .rowDetail(text)
+                              ?.copyWith(color: skip == null ? null : faint),
+                        ),
+                      if (skip != null)
+                        Text(
+                          skip,
+                          style: sizes.rowDetail(text)?.copyWith(color: faint),
+                        ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -364,7 +372,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
     final text = Theme.of(context).textTheme;
     final summary = Text(
       gpxSummaryText(r, expanded: _showSkipped),
-      style: text.titleLarge,
+      style: sizes.sectionTitle(text),
     );
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -396,7 +404,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
             child: Text(
               r.truncated!,
               key: const Key('truncatedNote'),
-              style: text.titleMedium?.copyWith(color: warning),
+              style: sizes.rowDetail(text)?.copyWith(color: warning),
             ),
           ),
         if (_showSkipped)
@@ -408,7 +416,7 @@ class _GpxImportSheetState extends State<GpxImportSheet> {
                 for (final line in r.skipped)
                   Padding(
                     padding: EdgeInsets.only(bottom: sizes.gapSmall),
-                    child: Text(line, style: text.bodyLarge),
+                    child: Text(line, style: sizes.rowDetail(text)),
                   ),
               ],
             ),

@@ -242,7 +242,7 @@ void main() {
 
   testWidgets('a field\'s text is drawn over its outline', (tester) async {
     await tester.runAsync(() async {
-      Future<Set<int>> colours(int? outline) async {
+      Future<(Set<int>, int)> drawn(int? outline, {bool plates = false}) async {
         final rgba = Uint8List(72);
         // Id 0 is black, id 1 is pure red.
         rgba.setAll(0, [0, 0, 0, 255, 255, 0, 0, 255]);
@@ -270,19 +270,28 @@ void main() {
             rgba: rgba,
             symbols: const [],
             textOutline: outline,
+            textPlates: plates,
           ),
         ).paint(Canvas(recorder), const Size(200, 200));
         final image = await recorder.endRecording().toImage(200, 200);
         final data = (await image.toByteData())!;
         image.dispose();
-        return {
+        final solid = [
           for (var i = 0; i < 200 * 200; i++)
             if (data.getUint8(i * 4 + 3) == 255) data.getUint32(i * 4),
-        };
+        ];
+        return (solid.toSet(), solid.length);
       }
 
-      expect(await colours(null), isNot(contains(0xFF0000FF)));
-      expect(await colours(1), containsAll([0xFF0000FF, 0x000000FF]));
+      final (bare, _) = await drawn(null);
+      expect(bare, isNot(contains(0xFF0000FF)));
+      final (outlined, thin) = await drawn(1);
+      expect(outlined, containsAll([0xFF0000FF, 0x000000FF]));
+      // On a label: solid all around the larger words.
+      final (onPlate, solid) = await drawn(1, plates: true);
+      expect(onPlate, containsAll([0xFF0000FF, 0x000000FF]));
+      expect(solid, greaterThan(28 * 28 * 4));
+      expect(solid, greaterThan(thin));
     });
   });
 

@@ -15,6 +15,7 @@ import '../layout/places.dart';
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_import_controller.dart';
+import 'old_charts.dart';
 import 'settings_widgets.dart';
 
 const _nothingAdded = 'Nothing from this import was added.';
@@ -27,11 +28,15 @@ class ChartImportCheckScreen extends StatefulWidget {
     required this.api,
     required this.controller,
     required this.request,
+    this.onProblemFiles,
   });
 
   final EngineApi api;
   final ChartImportController controller;
   final ChartImportRequest request;
+
+  /// Opens Problem files; passed on to screen C.
+  final VoidCallback? onProblemFiles;
 
   @override
   State<ChartImportCheckScreen> createState() => _ChartImportCheckScreenState();
@@ -64,7 +69,11 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
           Navigator.of(context).pushReplacement(
             nextStepRoute<void>(
               context,
-              (_) => ChartImportProgressScreen(api: widget.api, controller: _c),
+              (_) => ChartImportProgressScreen(
+                api: widget.api,
+                controller: _c,
+                onProblemFiles: widget.onProblemFiles,
+              ),
             ),
           ),
         );
@@ -96,7 +105,11 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
       Navigator.of(context).pushReplacement(
         nextStepRoute<void>(
           context,
-          (_) => ChartImportProgressScreen(api: widget.api, controller: _c),
+          (_) => ChartImportProgressScreen(
+            api: widget.api,
+            controller: _c,
+            onProblemFiles: widget.onProblemFiles,
+          ),
         ),
       ),
     );
@@ -121,7 +134,7 @@ class _ChartImportCheckScreenState extends State<ChartImportCheckScreen> {
           child: Text(
             _c.result?.message ?? 'The import could not start.',
             key: const Key('importError'),
-            style: text.titleMedium,
+            style: DhruvaSizes.of(context).rowDetail(text),
           ),
         );
       }
@@ -185,7 +198,7 @@ class _CheckBody extends StatelessWidget {
           Text(
             'Your original files stay where they are.',
             key: const Key('importOriginals'),
-            style: text.bodyLarge,
+            style: sizes.rowDetail(text),
           ),
           SizedBox(height: sizes.sectionGap),
           FilledButton(
@@ -214,10 +227,15 @@ class ChartImportProgressScreen extends StatefulWidget {
     super.key,
     required this.api,
     required this.controller,
+    this.onProblemFiles,
   });
 
   final EngineApi api;
   final ChartImportController controller;
+
+  /// Opens Problem files from a result with files that can't be read. No
+  /// button without it.
+  final VoidCallback? onProblemFiles;
 
   @override
   State<ChartImportProgressScreen> createState() =>
@@ -345,7 +363,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
             children: [
               Text(
                 _c.finishing ? 'Moving charts into place…' : 'Copying charts…',
-                style: text.headlineSmall,
+                style: sizes.sectionTitle(text),
               ),
               SizedBox(height: sizes.gap),
               LinearProgressIndicator(
@@ -356,7 +374,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
               SizedBox(height: sizes.gap),
               Text(
                 '${formatBytes(_c.bytesDone)} of ${formatBytes(_c.bytesTotal)}',
-                style: text.bodyLarge,
+                style: sizes.rowDetail(text),
               ),
               SizedBox(height: sizes.gapSmall),
               if (_c.currentFile.isNotEmpty)
@@ -365,13 +383,13 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
                   key: const Key('importFile'),
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
-                  style: text.bodyLarge,
+                  style: sizes.rowDetail(text),
                 ),
               if (left != null)
                 Text(
                   formatTimeLeft(left),
                   key: const Key('importTimeLeft'),
-                  style: text.bodyLarge,
+                  style: sizes.rowDetail(text),
                 ),
               SizedBox(height: sizes.sectionGap),
               OutlinedButton(
@@ -386,26 +404,71 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
               SizedBox(height: sizes.gap),
               Text(
                 'Goes on if you leave Dhruva or lock the phone.',
-                style: text.bodyMedium,
+                style: sizes.rowDetail(text),
               ),
             ],
           ),
         );
       case ChartImportState.done:
         final files = result?.files ?? 0;
+        final charts = result?.charts;
+        final unreadable = result?.unreadable ?? 0;
+        final old = result?.cancelled ?? 0;
+        // Without a report the files are all there is to count.
+        final added = switch (charts) {
+          null => files == 1 ? '1 file' : '$files files',
+          0 => null,
+          1 => '1 chart',
+          _ => '$charts charts',
+        };
+        final lines = [
+          if (added != null)
+            ('importResult', '$added, ${formatBytes(result?.bytes ?? 0)} added')
+          else if (unreadable == 0 && old == 0)
+            (
+              'importNoCharts',
+              files == 1
+                  ? 'There is no chart in this file.'
+                  : 'There are no charts in these files.',
+            ),
+          if (unreadable > 0)
+            (
+              'importUnreadable',
+              switch (result?.firstUnreadable) {
+                final name? when unreadable == 1 => '$name can’t be read.',
+                _ when unreadable == 1 => '1 file can’t be read.',
+                _ => '$unreadable files can’t be read.',
+              },
+            ),
+          if (old > 0) ('oldCharts', oldChartsLine(old)),
+        ];
+        final problems = widget.onProblemFiles;
         return _Padded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Import done', style: text.headlineSmall),
-              SizedBox(height: sizes.gap),
               Text(
-                '${files == 1 ? '1 file' : '$files files'}, '
-                '${formatBytes(result?.bytes ?? 0)} added',
-                key: const Key('importResult'),
-                style: text.titleMedium,
+                added == null ? 'No charts added' : 'Import done',
+                style: sizes.sectionTitle(text),
               ),
+              SizedBox(height: sizes.gap),
+              for (final (i, (key, line)) in lines.indexed) ...[
+                if (i > 0) SizedBox(height: sizes.gapSmall),
+                Text(line, key: Key(key), style: sizes.rowDetail(text)),
+              ],
               SizedBox(height: sizes.sectionGap),
+              if (unreadable > 0 && problems != null) ...[
+                OutlinedButton(
+                  key: const Key('importProblemsButton'),
+                  style: OutlinedButton.styleFrom(
+                    minimumSize: Size(sizes.buttonMinWidth, sizes.bigButton),
+                    textStyle: text.titleLarge,
+                  ),
+                  onPressed: problems,
+                  child: const Text('Problem files'),
+                ),
+                SizedBox(height: sizes.gap),
+              ],
               closeButton('Done'),
             ],
           ),
@@ -416,17 +479,21 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Import stopped', style: text.headlineSmall),
+              Text('Import stopped', style: sizes.sectionTitle(text)),
               SizedBox(height: sizes.gap),
               Text(
                 '${formatBytes(_c.stoppedBytesDone)} of '
                 '${formatBytes(_c.stoppedBytesTotal)} copied.',
                 key: const Key('importStoppedLine'),
-                style: text.titleMedium,
+                style: sizes.rowDetail(text),
               ),
               if (why != null) ...[
                 SizedBox(height: sizes.gapSmall),
-                Text(why, key: const Key('importError'), style: text.bodyLarge),
+                Text(
+                  why,
+                  key: const Key('importError'),
+                  style: sizes.rowDetail(text),
+                ),
               ],
               SizedBox(height: sizes.sectionGap),
               FilledButton(
@@ -448,7 +515,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
               SizedBox(height: sizes.gap),
               Text(
                 'Your original files stay where they are.',
-                style: text.bodyLarge,
+                style: sizes.rowDetail(text),
               ),
             ],
           ),
@@ -462,7 +529,7 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
             children: [
               Text(
                 failed ? 'Import stopped' : 'Import cancelled',
-                style: text.headlineSmall,
+                style: sizes.sectionTitle(text),
               ),
               SizedBox(height: sizes.gap),
               if (failed)
@@ -470,10 +537,10 @@ class _ChartImportProgressScreenState extends State<ChartImportProgressScreen> {
                   Text(
                     m,
                     key: const Key('importError'),
-                    style: text.titleMedium,
+                    style: sizes.rowDetail(text),
                   ),
               for (final f in result?.failedFiles ?? const <String>[])
-                Text('Could not copy: $f', style: text.bodyLarge),
+                Text('Could not copy: $f', style: sizes.rowDetail(text)),
               SizedBox(height: sizes.gap),
               const Text(_nothingAdded, key: Key('importNothingAdded')),
               SizedBox(height: sizes.sectionGap),
@@ -509,13 +576,17 @@ class _Row extends StatelessWidget {
       padding: EdgeInsets.symmetric(vertical: DhruvaSizes.of(context).rowPadV),
       child: Row(
         children: [
-          Expanded(child: Text(label, style: text.bodyLarge)),
+          Expanded(
+            child: Text(label, style: DhruvaSizes.of(context).rowDetail(text)),
+          ),
           Flexible(
             child: Text(
               value,
               key: valueKey,
               textAlign: TextAlign.end,
-              style: text.titleMedium,
+              style: DhruvaSizes.of(context)
+                  .rowDetail(text)
+                  ?.copyWith(fontWeight: FontWeight.w600),
             ),
           ),
         ],

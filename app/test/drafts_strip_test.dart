@@ -313,7 +313,7 @@ void main() {
       expect(find.text('Start'), findsOneWidget);
       expect(find.text('End'), findsOneWidget);
       // Position in the app's format, not raw decimals.
-      expect(find.text('15°24.00′ N 073°48.00′ E'), findsOneWidget);
+      expect(find.text('15°24.00′\u00a0N 073°48.00′\u00a0E'), findsOneWidget);
       // On the chart at the size of the theme, not a fixed one.
       final sizes = DhruvaSizes.of(
         tester.element(find.byKey(const Key('draftSheet'))),

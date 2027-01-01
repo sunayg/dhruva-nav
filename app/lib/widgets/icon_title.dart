@@ -17,6 +17,7 @@ class IconTitle extends StatelessWidget {
     this.style,
     this.semanticsLabel,
     this.maxLines,
+    this.mayWrap = false,
   });
 
   /// Null: the title alone.
@@ -26,6 +27,10 @@ class IconTitle extends StatelessWidget {
   final TextStyle? style;
   final String? semanticsLabel;
   final int? maxLines;
+
+  /// The icon stays though the title takes another line for it; a word is
+  /// still never broken.
+  final bool mayWrap;
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +81,7 @@ class IconTitle extends StatelessWidget {
 
     final fits = maxLines == 1
         ? line <= room
-        : word <= room && lines(room) == lines(full);
+        : word <= room && (mayWrap || lines(room) == lines(full));
     painter.dispose();
     return fits;
   }

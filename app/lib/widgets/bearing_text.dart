@@ -87,6 +87,6 @@ String? magneticNote(VariationDto v, {ModelInfoDto? model}) {
     return 'Device date looks wrong — magnetic values may be off';
   }
   if (v.manual) return 'Manual variation';
-  if (v.zone == MagZoneDto.caution) return '⚠ Compass may be unreliable here';
+  if (v.zone == MagZoneDto.caution) return 'Compass may be unreliable here';
   return null;
 }

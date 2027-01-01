@@ -238,7 +238,7 @@ class _UpdatesSectionState extends State<UpdatesSection> {
     final pending = found == null ? const <PackUpdateDto>[] : _pending;
     final total = pending.fold(0, (n, u) => n + u.length.toInt());
     return Padding(
-      padding: EdgeInsets.symmetric(horizontal: sizes.pagePad + 8),
+      padding: EdgeInsets.symmetric(horizontal: sizes.pagePad),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -248,10 +248,7 @@ class _UpdatesSectionState extends State<UpdatesSection> {
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: sizes.gap,
             children: [
-              Text(
-                'On this device',
-                style: text.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-              ),
+              Text('On this device', style: sizes.sectionTitle(text)),
               if (_packs && pending.isEmpty)
                 TextButton(
                   key: const Key('checkUpdatesButton'),
@@ -300,18 +297,18 @@ class _UpdatesSectionState extends State<UpdatesSection> {
               Text(
                 updatesWaitLine,
                 key: const Key('wifiOnlyNotice'),
-                style: text.bodyLarge?.copyWith(color: warning),
+                style: sizes.rowDetail(text)?.copyWith(color: warning),
               ),
           ],
           if (found != null && found.every((u) => !u.newer && u.error == null))
-            Text('Everything is up to date.', style: text.bodyLarge),
+            Text('Everything is up to date.', style: sizes.rowDetail(text)),
           for (final u in found ?? const <PackUpdateDto>[])
             if (u.error != null)
               Text(
                 'Could not check ${_api.chartFolderName(u.pack.folder)}. '
                 '${u.error}',
                 key: Key('updateFailed_${u.pack.packId}'),
-                style: text.bodyLarge?.copyWith(color: warning),
+                style: sizes.rowDetail(text)?.copyWith(color: warning),
               ),
           if (_error != null)
             settingsNotice(theme, _error!, key: const Key('updatesError')),

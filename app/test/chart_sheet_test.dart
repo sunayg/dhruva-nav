@@ -362,9 +362,7 @@ void main() {
     expect(find.textContaining('Under'), findsNothing);
   });
 
-  testWidgets('single charts: place and scale, twins by file, CM93', (
-    tester,
-  ) async {
+  testWidgets('single charts: code, place and scale, CM93', (tester) async {
     api.base = [
       here('/c/x/a.kap', name: 'Solent', place: 'Cowes', scale: 8530),
       here('/c/x/b.kap', name: 'Ocean', place: 'Ryde', scale: 10000000),
@@ -374,13 +372,36 @@ void main() {
     await pumpPanel(tester);
     await tester.tap(row('/c/x'));
     await tester.pumpAndSettle();
-    expect(find.text('Cowes · 1:8,530'), findsOneWidget);
-    expect(find.text('b.kap · 1:10,000,000'), findsOneWidget);
-    expect(find.text('c.kap · 1:50,000'), findsOneWidget);
+    expect(find.text('a · Cowes · 1:8,530'), findsOneWidget);
+    expect(find.text('b · Ryde · 1:10,000,000'), findsOneWidget);
+    expect(find.text('c · Ryde · 1:50,000'), findsOneWidget);
     expect(find.text('CM93 (not official)'), findsOneWidget);
     await tester.tap(find.byKey(const Key('chartSwitch_/c/x/a.kap')));
     await tester.pumpAndSettle();
     expect(api.onCalls, [('/c/x/a.kap', false)]);
+  });
+
+  testWidgets('a chart known by its code is titled by its place', (
+    tester,
+  ) async {
+    api.base = [
+      here('/c/x/US5PVDCB.000', name: 'US5PVDCB', place: 'Wakefield'),
+      here(
+        '/c/x/US5PVDBB.000',
+        name: 'US5PVDBB',
+        state: ChartHereStateDto.zoomIn,
+      ),
+    ];
+    await pumpPanel(tester);
+    await tester.tap(row('/c/x'));
+    await tester.pumpAndSettle();
+    final a = find.byKey(const Key('chartRow_/c/x/US5PVDCB.000'));
+    expect(says(a, 'Wakefield'), findsOneWidget);
+    expect(says(a, 'US5PVDCB · 1:50,000'), findsOneWidget);
+    // No place near: the code is the title, and is not said twice.
+    final b = find.byKey(const Key('chartRow_/c/x/US5PVDBB.000'));
+    expect(says(b, 'US5PVDBB'), findsOneWidget);
+    expect(says(b, '1:50,000 · Zoom in to see'), findsOneWidget);
   });
 
   testWidgets('world maps are never listed', (tester) async {
@@ -541,7 +562,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(card, findsNothing);
       expect(find.text('All charts here are hidden'), findsOneWidget);
-      await tester.tapAt(const Offset(5, 5));
+      await tester.tap(find.byKey(const Key('chartPanelClose')));
       await tester.pumpAndSettle();
       expect(card, findsOneWidget);
       final show = find.byKey(const Key('hiddenChartsShow'));
@@ -566,6 +587,19 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Charts on screen'), findsOneWidget);
       expect(card, findsNothing);
+      // The rows keep the margin of every other page, on both sides.
+      final page = tester.getRect(find.byKey(const Key('sidebar')));
+      final pad = DhruvaSizes.of(tester.element(row('/c/harbour'))).pagePad;
+      final words = find.descendant(
+        of: row('/c/harbour'),
+        matching: find.byType(Text),
+      );
+      expect(tester.getRect(words.first).left - page.left, closeTo(pad, 1.5));
+      final toggle = find.descendant(
+        of: row('/c/harbour'),
+        matching: find.byType(Switch),
+      );
+      expect(page.right - tester.getRect(toggle).right, closeTo(pad, 1.5));
     });
 
     testWidgets('the two notices show once; Charts opens ${ui.name}', (

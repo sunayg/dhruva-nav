@@ -8,11 +8,14 @@ import '../downloads/downloads_controller.dart' show chartsBox;
 import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../theme.dart';
+import '../widgets/chart_names.dart';
 import '../widgets/dhruva_page.dart';
 import 'chart_dirs.dart';
 import 'chart_import_controller.dart';
 import 'chart_import_screen.dart';
 import 'chart_set.dart';
+import 'old_charts.dart';
+import 'problem_files_page.dart';
 import 'rename_dialog.dart';
 import 'settings_deps.dart';
 import 'settings_widgets.dart';
@@ -43,8 +46,12 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
   ChartSet? _set;
   bool _twin = false;
   String _query = '';
+
+  /// The charts' places by path; null until the engine has answered.
+  Map<String, String>? _places;
   String? _error;
   bool _removing = false;
+  bool _oldDetails = false;
   bool _closed = false;
 
   /// Bumped by every [_load]; a load that finishes late is dropped.
@@ -87,11 +94,30 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
       _library = library;
       _sources = sources;
       _read();
+      unawaited(_loadPlaces(gen));
     } catch (e) {
       if (mounted && gen == _gen) {
         setState(() => _error = failedText('Could not read the charts', e));
       }
     }
+  }
+
+  /// Apart from [_load]: the page does not wait for places.
+  Future<void> _loadPlaces(int gen) async {
+    var places = const <String, String>{};
+    try {
+      places = await _api.chartPlaces(_path);
+    } on BridgeError catch (e) {
+      debugPrint('Could not find the charts\' places: $e');
+    }
+    if (mounted && gen == _gen) setState(() => _places = places);
+  }
+
+  /// The row of [c]. Until the places are known the code stands for one, so
+  /// the line under it, and so the row's height, is already as it will be.
+  ({String title, String? code}) _title(ChartInfoDto c) {
+    final places = _places;
+    return chartTitle(c, places == null ? chartCode(c) : places[c.path]);
   }
 
   void _read() {
@@ -190,6 +216,9 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
         api: _api,
         controller: _deps.chartImport!,
         request: UpdateSet(set),
+        onProblemFiles: () => unawaited(
+          openPlace<void>(context, (_) => ProblemFilesPage(deps: _deps)),
+        ),
       ),
     );
     if (mounted) await _load();
@@ -238,9 +267,12 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
         ? set.charts
         : [
             for (final c in set.charts)
-              if (c.name.toLowerCase().contains(query)) c,
+              if ('${c.name}\n${chartCode(c)}\n${_places?[c.path] ?? ''}'
+                  .toLowerCase()
+                  .contains(query))
+                c,
           ];
-    final side = EdgeInsets.symmetric(horizontal: sizes.pagePad + 8);
+    final side = EdgeInsets.symmetric(horizontal: sizes.pagePad);
     final n = set.charts.length;
     return CustomScrollView(
       slivers: [
@@ -254,20 +286,21 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                     ? set.from
                     : '${set.from} · ${formatBytes(set.bytes!.toInt())}',
                 key: const Key('folderSource'),
-                style: text.bodyLarge,
+                style: sizes.rowDetail(text),
               ),
               if (_twin)
                 Text(
                   set.path,
                   key: const Key('folderPath'),
-                  style: text.bodyMedium,
+                  style: sizes.rowDetail(text),
                 ),
+              if (set.cancelled.isNotEmpty) ..._oldCharts(context, set),
               SizedBox(height: sizes.gap),
               _actions(context, set),
               SizedBox(height: sizes.sectionGap),
               Text(
                 n == 1 ? '1 chart' : '$n charts',
-                style: text.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+                style: sizes.sectionTitle(text),
               ),
               if (many)
                 Padding(
@@ -275,7 +308,7 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
                   child: TextField(
                     key: const Key('chartSearch'),
                     decoration: const InputDecoration(
-                      labelText: 'Search by name',
+                      labelText: 'Search by name or code',
                       prefixIcon: Icon(Icons.search),
                       border: OutlineInputBorder(),
                     ),
@@ -285,7 +318,10 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
               if (query.isNotEmpty && shown.isEmpty)
                 Padding(
                   padding: EdgeInsets.only(top: sizes.gap),
-                  child: Text('No chart by that name.', style: text.bodyLarge),
+                  child: Text(
+                    'No chart by that name.',
+                    style: sizes.rowDetail(text),
+                  ),
                 ),
             ],
           ),
@@ -296,17 +332,49 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
             itemCount: shown.length,
             itemBuilder: (context, i) {
               final c = shown[i];
+              final (:title, :code) = _title(c);
               return ListTile(
                 key: Key('chart_${c.path}'),
                 contentPadding: EdgeInsets.zero,
-                title: Text(c.name, style: sizes.rowTitle(text)),
-                subtitle: Text(_line(c), style: sizes.rowDetail(text)),
+                title: Text(title, style: sizes.rowTitle(text)),
+                subtitle: Text(_detail(c, code), style: sizes.rowDetail(text)),
               );
             },
           ),
         ),
       ],
     );
+  }
+
+  /// The cancelled cells left out, their names behind Details.
+  List<Widget> _oldCharts(BuildContext context, ChartSet set) {
+    final sizes = DhruvaSizes.of(context);
+    final text = Theme.of(context).textTheme;
+    return [
+      SizedBox(height: sizes.gapSmall),
+      Text(
+        oldChartsLine(set.cancelled.length),
+        key: const Key('oldCharts'),
+        style: sizes.rowDetail(text),
+      ),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          key: const Key('oldChartsDetails'),
+          style: TextButton.styleFrom(
+            // Level with the lines above and below.
+            padding: EdgeInsets.zero,
+            minimumSize: Size(sizes.button, sizes.button),
+          ),
+          onPressed: () => setState(() => _oldDetails = !_oldDetails),
+          icon: Icon(_oldDetails ? Icons.expand_less : Icons.expand_more),
+          iconAlignment: IconAlignment.end,
+          label: const Text('Details'),
+        ),
+      ),
+      if (_oldDetails)
+        Text(set.cancelled.join(', '), style: sizes.rowDetail(text)),
+    ];
   }
 
   Widget _actions(BuildContext context, ChartSet set) {
@@ -359,6 +427,11 @@ class _ChartFolderPageState extends State<ChartFolderPage> {
     );
   }
 }
+
+/// The small line under a chart: its code first, when the title is not the
+/// code, then [_line], which keeps together when the line wraps.
+String _detail(ChartInfoDto c, String? code) =>
+    code == null ? _line(c) : '$code · ${_line(c).replaceAll(' ', '\u00a0')}';
 
 /// The line under a chart's name: what kind of chart and its scale.
 String _line(ChartInfoDto c) {

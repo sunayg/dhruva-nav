@@ -3,13 +3,19 @@
 // The sets of charts on the device and the page of one folder: switches,
 // search, Show, Import again, Rename, Remove, and closing when it is gone.
 
+import 'dart:async';
+import 'dart:typed_data';
+
 import 'package:dhruva/downloads/downloads_controller.dart' show sourceLine;
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/settings/chart_folder_page.dart';
 import 'package:dhruva/settings/chart_import_controller.dart';
+import 'package:dhruva/settings/chart_import_platform.dart';
 import 'package:dhruva/settings/chart_import_screen.dart';
 import 'package:dhruva/settings/chart_set.dart';
+import 'package:dhruva/settings/problem_files_page.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
+import 'package:dhruva/theme.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -84,6 +90,127 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  ChartErrorDto cancelled(String path) => ChartErrorDto(
+    path: path,
+    message: 'chart cancelled: edition 0',
+    noAccess: false,
+    kind: ChartProblemDto.cancelled,
+  );
+
+  for (final density in UiDensity.values) {
+    testWidgets('old charts are counted, their names under Details '
+        '${density.name}', (tester) async {
+      harbour();
+      f.api.chartErrorList = [
+        cancelled('$lib/Harbour/US3NY01M/US3NY01M.001'),
+        cancelled('$lib/Harbour/US2EC03M/US2EC03M.006'),
+        cancelled('$lib/Other/US4CN22M/US4CN22M.002'),
+      ];
+      await open(tester, density: density);
+      expect(find.text('2 old charts left out'), findsOneWidget);
+      expect(find.textContaining('US2EC03M'), findsNothing);
+      await tapKey(tester, 'oldChartsDetails');
+      expect(find.text('US2EC03M, US3NY01M'), findsOneWidget);
+      final floor = DhruvaSizes.forDensity(density).tapFloor;
+      expect(
+        tester.getSize(key('oldChartsDetails')).height,
+        greaterThanOrEqualTo(floor),
+      );
+    });
+  }
+
+  testWidgets('no old charts, no line', (tester) async {
+    harbour();
+    await open(tester);
+    expect(key('oldCharts'), findsNothing);
+    expect(key('oldChartsDetails'), findsNothing);
+  });
+
+  /// "code · Harbour · 1:12,000": what follows the code keeps together.
+  String coded(String code) => '$code · Harbour\u00a0·\u00a01:12,000';
+  const bare = 'Harbour · 1:12,000';
+
+  Finder chartRow(String code, String text) => find.descendant(
+    of: key('chart_$lib/Harbour/$code.000'),
+    matching: find.text(text),
+  );
+
+  testWidgets('charts are titled by their place, the code below', (
+    tester,
+  ) async {
+    f.api.sets = [aSet('Harbour')];
+    f.api.chartList = [
+      aChart('$lib/Harbour/US5PVDBB.000'),
+      aChart('$lib/Harbour/US5PVDCB.000'),
+    ];
+    f.api.chartList = [
+      for (final c in f.api.chartList)
+        ChartInfoDto(
+          path: c.path,
+          // An ENC is named by its code.
+          name: c.name.replaceAll('.000', ''),
+          kind: c.kind,
+          south: c.south,
+          west: c.west,
+          north: c.north,
+          east: c.east,
+          scale: c.scale,
+          adjustedAreas: 0,
+        ),
+    ];
+    final answer = Completer<void>();
+    f.api.chartPlacesHold = answer.future;
+    f.api.chartPlacesMap = {'$lib/Harbour/US5PVDCB.000': 'Wakefield'};
+    await open(tester);
+    // Codes until the places are known, in rows as tall as after.
+    expect(chartRow('US5PVDCB', 'US5PVDCB'), findsOneWidget);
+    expect(chartRow('US5PVDCB', coded('US5PVDCB')), findsOneWidget);
+    final row = key('chart_$lib/Harbour/US5PVDCB.000');
+    final height = tester.getSize(row).height;
+    answer.complete();
+    await tester.pumpAndSettle();
+    expect(chartRow('US5PVDCB', 'Wakefield'), findsOneWidget);
+    expect(chartRow('US5PVDCB', coded('US5PVDCB')), findsOneWidget);
+    expect(tester.getSize(row).height, height);
+    // No place near: the code is the title and is not said twice.
+    expect(chartRow('US5PVDBB', 'US5PVDBB'), findsOneWidget);
+    expect(chartRow('US5PVDBB', bare), findsOneWidget);
+  });
+
+  testWidgets('a chart with a title keeps it, and search matches places', (
+    tester,
+  ) async {
+    harbour(n: 13);
+    f.api.chartList = [
+      const ChartInfoDto(
+        path: '$lib/Harbour/K1.kap',
+        name: 'The Solent',
+        kind: ChartKindDto.bsb,
+        south: 1,
+        west: 1,
+        north: 2,
+        east: 2,
+        scale: 12000,
+        adjustedAreas: 0,
+      ),
+      ...f.api.chartList,
+    ];
+    f.api.chartPlacesMap = {
+      '$lib/Harbour/K1.kap': 'Cowes',
+      '$lib/Harbour/C0003': 'Ryde',
+    };
+    await open(tester, view: const Size(400, 3000));
+    expect(find.text('The Solent'), findsOneWidget);
+    expect(find.text(coded('K1')), findsOneWidget);
+    await tester.enterText(key('chartSearch'), 'ryd');
+    await tester.pumpAndSettle();
+    expect(find.text('Ryde'), findsOneWidget);
+    expect(find.text('The Solent'), findsNothing);
+    await tester.enterText(key('chartSearch'), 'cowes');
+    await tester.pumpAndSettle();
+    expect(find.text('The Solent'), findsOneWidget);
+  });
+
   group('chartSetsOf', () {
     test('a chart counts in the deepest folder that holds it', () {
       f.api.sets = [aSet('Harbour')];
@@ -117,6 +244,17 @@ void main() {
       expect(sets.first.bytes, BigInt.from(48000000));
       expect(sets[1].isLibrary, isFalse);
       expect(sets[1].bytes, isNull);
+    });
+
+    test('a listed chart file is one set holding its one chart', () {
+      f.api.dirs = ['/home/x/Downloads/a.mbtiles'];
+      f.api.chartList = [aChart('/home/x/Downloads/a.mbtiles')];
+      final sets = chartSetsOf(f.api, sets: const [], sources: const []);
+      expect(sets.map((s) => s.path), ['/home/x/Downloads/a.mbtiles']);
+      expect(sets.single.charts.map((c) => c.path), [
+        '/home/x/Downloads/a.mbtiles',
+      ]);
+      expect(sets.single.isLibrary, isFalse);
     });
 
     test('says where a set is from', () {
@@ -195,6 +333,56 @@ void main() {
     expect(find.text('CM93 (not official) · 1 area adjusted'), findsOneWidget);
     expect(key('chartSearch'), findsNothing);
     expect(key('folderPath'), findsNothing);
+  });
+
+  testWidgets('a chart with a title shows it, its code under it', (
+    tester,
+  ) async {
+    harbour();
+    ChartInfoDto kap(String file, String name) => ChartInfoDto(
+      path: '$lib/Harbour/$file',
+      name: name,
+      kind: ChartKindDto.bsb,
+      south: 0,
+      west: 0,
+      north: 1,
+      east: 1,
+      scale: 45000,
+    );
+    f.api.chartList = [
+      kap('11001_1.kap', 'Approaches to the Sound'),
+      kap('US4AA1AA.000', 'US4AA1AA'),
+    ];
+    await open(tester);
+    expect(find.text('Approaches to the Sound'), findsOneWidget);
+    expect(
+      find.text('11001_1 · Approach\u00a0·\u00a01:45,000'),
+      findsOneWidget,
+    );
+    expect(find.text('US4AA1AA'), findsOneWidget);
+    expect(find.text('Approach · 1:45,000'), findsOneWidget);
+  });
+
+  testWidgets('a chart with a title is found by its code too', (tester) async {
+    harbour(n: 13);
+    f.api.chartList = [
+      ...f.api.chartList,
+      const ChartInfoDto(
+        path: '$lib/Harbour/11001_1.kap',
+        name: 'Approaches',
+        kind: ChartKindDto.bsb,
+        south: 0,
+        west: 0,
+        north: 1,
+        east: 1,
+        scale: 45000,
+      ),
+    ];
+    await open(tester);
+    await tester.enterText(key('chartSearch'), '11001');
+    await tester.pumpAndSettle();
+    expect(find.byType(ListTile), findsOneWidget);
+    expect(find.text('Approaches'), findsOneWidget);
   });
 
   testWidgets('two folders of one name show the path', (tester) async {
@@ -398,6 +586,106 @@ void main() {
       find.byType(ChartImportCheckScreen),
     );
     expect((check.request as UpdateSet).set.path, '$lib/Harbour');
+  });
+
+  testWidgets('the end of Import again opens Problem files', (tester) async {
+    harbour(source: 'content://tree/maps');
+    f.importPlatform.listing = const [
+      PickedFile(
+        relPath: 'broken.kap',
+        docUri: 'doc://b',
+        size: 1,
+        modifiedMs: 1,
+      ),
+    ];
+    f.api.nextPlan = ImportPlanDto(
+      id: 'imp1',
+      dest: '/data/Charts/Harbour',
+      files: [
+        SourceEntryDto(
+          relPath: 'broken.kap',
+          size: 1,
+          modifiedMs: 1,
+          docUri: 'doc://b',
+        ),
+      ],
+      sources: Uint32List.fromList([0]),
+      skipped: 0,
+      bytes: BigInt.one,
+      totalBytes: BigInt.one,
+      doneFiles: 0,
+      freeBytes: BigInt.from(1000000000),
+      needsBytes: BigInt.zero,
+      fits: true,
+      update: false,
+    );
+    f.api.report = const ImportReportDto(
+      charts: 0,
+      unreadable: 1,
+      firstUnreadable: 'broken.kap',
+      cancelled: 0,
+    );
+    await open(tester, android: true);
+    await tapKey(tester, 'importAgain');
+    await tapKey(tester, 'importButton');
+    f.api.emitImportEnded('imp1', done: true);
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'importProblemsButton');
+    expect(find.byType(ProblemFilesPage), findsOneWidget);
+    await tester.tap(key('backButton').last);
+    await tester.pumpAndSettle();
+    expect(find.byType(ProblemFilesPage), findsNothing);
+    expect(find.text('broken.kap can’t be read.'), findsOneWidget);
+  });
+
+  testWidgets('the end of Import again opens Problem files', (tester) async {
+    harbour(source: 'content://tree/maps');
+    f.importPlatform.listing = const [
+      PickedFile(
+        relPath: 'broken.kap',
+        docUri: 'doc://b',
+        size: 1,
+        modifiedMs: 1,
+      ),
+    ];
+    f.api.nextPlan = ImportPlanDto(
+      id: 'imp1',
+      dest: '/data/Charts/Harbour',
+      files: const [
+        SourceEntryDto(
+          relPath: 'broken.kap',
+          size: 1,
+          modifiedMs: 1,
+          docUri: 'doc://b',
+        ),
+      ],
+      sources: Uint32List.fromList([0]),
+      skipped: 0,
+      bytes: BigInt.one,
+      totalBytes: BigInt.one,
+      doneFiles: 0,
+      freeBytes: BigInt.from(1000000000),
+      needsBytes: BigInt.zero,
+      fits: true,
+      update: true,
+    );
+    f.api.report = const ImportReportDto(
+      charts: 0,
+      unreadable: 1,
+      firstUnreadable: 'broken.kap',
+      cancelled: 0,
+    );
+    await open(tester, android: true);
+    await tapKey(tester, 'importAgain');
+    await tapKey(tester, 'importButton');
+    f.api.emitImportEnded('imp1', done: true);
+    await tester.pumpAndSettle();
+    await tapKey(tester, 'importProblemsButton');
+    expect(find.byType(ProblemFilesPage), findsOneWidget);
+    await tester.tap(key('backButton').last);
+    await tester.pumpAndSettle();
+    expect(find.byType(ProblemFilesPage), findsNothing);
+    expect(find.text('broken.kap can’t be read.'), findsOneWidget);
   });
 
   for (final (name, android, source) in [

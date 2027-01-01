@@ -28,6 +28,8 @@ CM93 sets are not official charts; Dhruva says so wherever it names them.
 **Get charts** downloads charts into Dhruva's own **Charts** folder.
 Open it from **Menu → Settings → My charts → Get charts**, or from the
 **Get charts** button in **Charts on screen** when there is no chart here.
+With no charts at all, the card on the chart offers the charts for where
+you are (see [First start](first-start.md)).
 
 Dhruva uses the internet for charts only when you tap: **Refresh** (at
 the foot of the list), opening a pack's page (to check its size),
@@ -128,11 +130,14 @@ folder, and only drops a folder you added from the list.
 ## Adding a chart folder (Linux)
 
 1. Open **Menu → Settings → My charts**.
-2. Tap **Add files**, then **Folder**. If the picker can't reach it (for
-   example an SD card or USB drive), tap **Type path** instead, type the
-   path and tap **Add**.
-3. Dhruva reads the folder and every folder inside it. It shows
+2. Tap **Add files**, then **Folders**, and pick one or more. If your system
+   has no file picker, Dhruva asks for the path: type it and tap **Add**.
+3. Dhruva reads each folder and every folder inside it. It shows
    `Reading charts…` while it does.
+
+To add single chart files, tap **Add files**, then **Files**, and pick one
+or more. A file that is not a chart Dhruva can read is listed under problem
+files.
 
 Dhruva reads the files where they are. Unzipped NOAA ENC downloads work as
 they are; there is no need to move the cells out of their folders.
@@ -194,8 +199,9 @@ Tap it for **Problem files**, which says what is wrong and what to do;
 ## Charts on screen
 
 Tap the **Charts** button on the chart (the layers icon), or **Charts** in
-the sidebar. **Charts on screen** opens: a sheet on a phone, the sidebar on
-a wide window. You can still use the map, and the list follows it.
+the sidebar. **Charts on screen** opens: a
+[panel over the chart](first-start.md#panels-on-a-phone) on a phone, the
+sidebar on a wide window. You can still use the map, and the list follows it.
 
 There is one row for each folder with a chart on the screen, the top one
 drawn first. World maps are not listed.

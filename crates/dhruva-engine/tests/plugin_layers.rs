@@ -2432,3 +2432,423 @@ fn the_open_panel_can_be_told_with_no_plugins() {
     assert!(r.engine.plugin_on_chart(A));
     assert!(!r.engine.plugin_goes_with_panel(A));
 }
+
+// ---------------------------------------------------------------- bounds
+
+/// South, west, north and east of a layer of `A`.
+fn bounds(r: &Rig, layer: &str) -> Option<[f64; 4]> {
+    r.engine
+        .plugin_layer_bounds(A, layer)
+        .map(|b| [b.south, b.west, b.north, b.east])
+}
+
+#[track_caller]
+fn close(got: Option<[f64; 4]>, want: [f64; 4]) {
+    let got = got.expect("bounds");
+    assert!(
+        got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-9),
+        "{got:?} is not {want:?}"
+    );
+}
+
+/// The bounds of a layer of these features.
+fn bounds_of(features: Vec<Feature>) -> Option<[f64; 4]> {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    r.set_layer(&h, A, RING, features).unwrap();
+    bounds(&r, RING)
+}
+
+#[test]
+fn bounds_hold_lines_points_and_areas() {
+    close(
+        bounds_of(vec![
+            line(vec![pt(50.0, -5.0), pt(52.0, -3.0)], 1.0),
+            dot(48.0, -4.0),
+            area(51.0, 1.0, 0.5, 100),
+        ]),
+        [48.0, -5.0, 52.0, 1.5],
+    );
+    close(bounds_of(vec![dot(10.0, 20.0)]), [10.0, 20.0, 10.0, 20.0]);
+}
+
+#[test]
+fn bounds_across_the_date_line_take_the_narrow_way() {
+    // Points on both sides.
+    close(
+        bounds_of(vec![dot(1.0, 179.0), dot(2.0, -178.0)]),
+        [1.0, 179.0, 2.0, -178.0],
+    );
+    // A line that crosses, and a point west of it.
+    close(
+        bounds_of(vec![
+            line(vec![pt(0.0, 170.0), pt(1.0, -170.0)], 1.0),
+            dot(0.0, 160.0),
+        ]),
+        [0.0, 160.0, 1.0, -170.0],
+    );
+    // Either edge of the world is the same place.
+    close(
+        bounds_of(vec![dot(0.0, 180.0), dot(1.0, 170.0)]),
+        [0.0, 170.0, 1.0, 180.0],
+    );
+}
+
+#[test]
+fn bounds_go_the_way_a_long_line_goes() {
+    // Its two legs cover 200 degrees: the widest gap between the points
+    // themselves would not tell which way round they go.
+    close(
+        bounds_of(vec![line(
+            vec![pt(0.0, -100.0), pt(0.0, 0.0), pt(0.0, 100.0)],
+            1.0,
+        )]),
+        [0.0, -100.0, 0.0, 100.0],
+    );
+}
+
+#[test]
+fn no_bounds_for_an_empty_unknown_or_hidden_layer() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    assert_eq!(bounds(&r, RING), None, "nothing sent yet");
+    r.set_layer(&h, A, RING, vec![]).unwrap();
+    assert_eq!(bounds(&r, RING), None, "empty");
+    r.advance_ms(1000);
+    r.set_layer(&h, A, RING, vec![dot(10.0, 10.0)]).unwrap();
+    assert!(bounds(&r, RING).is_some());
+    assert_eq!(bounds(&r, "nope"), None);
+    assert_eq!(r.engine.plugin_layer_bounds("org.nobody", RING), None);
+    r.engine.set_plugin_layer(A, RING, false, 1.0).unwrap();
+    assert_eq!(bounds(&r, RING), None, "switched off");
+    r.engine.set_plugin_layer(A, RING, true, 1.0).unwrap();
+    r.engine.set_plugin_shown(A, false).unwrap();
+    assert_eq!(bounds(&r, RING), None, "the plugin is switched off");
+}
+
+#[test]
+fn bounds_leave_out_a_position_that_is_not_a_number() {
+    close(
+        bounds_of(vec![
+            dot(10.0, 20.0),
+            dot(f64::NAN, 30.0),
+            dot(12.0, 22.0),
+            line(vec![pt(0.0, 0.0), pt(1.0, f64::INFINITY)], 1.0),
+            dot(11.0, 21.0),
+        ]),
+        [10.0, 20.0, 12.0, 22.0],
+    );
+}
+
+// ---------------------------------------------------------------- the time a panel is about
+
+/// A panel `main` of A whose root has these hints.
+fn set_hints(r: &Rig, h: &FakeHost, hints: &[(&str, &str)]) {
+    let mut tree = UiNode::new("root", UiKind::Column, vec![]);
+    tree.hints = owned(hints);
+    set_tree(r, h, tree);
+}
+
+fn owned(hints: &[(&str, &str)]) -> Vec<(String, String)> {
+    hints
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn set_tree(r: &Rig, h: &FakeHost, tree: UiNode) {
+    r.ask(
+        h,
+        A,
+        Request::SetPanel {
+            panel: "main".into(),
+            tree,
+        },
+    )
+    .unwrap();
+}
+
+fn span(r: &Rig) -> Option<(i64, i64)> {
+    r.engine.plugin_time_span(A, "main")
+}
+
+fn near(r: &Rig, lat: f64, lon: f64) -> Option<i64> {
+    r.engine
+        .plugin_time_near(A, "main", GeoLatLon { lat, lon }, ZOOM, RADIUS)
+}
+
+/// A dot that is shown for one hour from `from`.
+fn hour(lat: f64, lon: f64, from: i64) -> (Feature, i64, i64) {
+    (dot(lat, lon), from, from + HOUR_MS - 1)
+}
+
+/// A rig whose panel names the timed layer `lines`.
+fn timing(points: Vec<(Feature, i64, i64)>) -> (Rig, FakeHost) {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    r.set_timed_layer(&h, A, LINES, points).unwrap();
+    set_hints(&r, &h, &[("time-at", LINES)]);
+    (r, h)
+}
+
+fn stop(r: &Rig, h: &FakeHost) {
+    h.send(&FromHost::Fault {
+        plugin: PluginId(A.into()),
+        kind: FaultKind::Trap,
+        text: "boom".into(),
+    });
+    wait_until("stopped", || {
+        matches!(r.state(A), Some(PluginState::Stopped { .. }))
+    });
+}
+
+#[test]
+fn a_panels_root_gives_the_time_span() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    // No panel yet.
+    assert_eq!(span(&r), None);
+    set_hints(&r, &h, &[("time-from", "1000"), ("time-to", "5000")]);
+    assert_eq!(span(&r), Some((1000, 5000)));
+    // The first and the last moment taken.
+    set_hints(
+        &r,
+        &h,
+        &[("time-from", "0"), ("time-to", "253402300799999")],
+    );
+    assert_eq!(span(&r), Some((0, 253_402_300_799_999)));
+    // Another panel or plugin has none.
+    assert_eq!(r.engine.plugin_time_span(A, "other"), None);
+    assert_eq!(r.engine.plugin_time_span("org.nobody", "main"), None);
+    stop(&r, &h);
+    assert_eq!(span(&r), None);
+}
+
+#[test]
+fn a_time_span_that_is_not_one_is_ignored() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = up_pick(&r);
+    let bad: [&[(&str, &str)]; 9] = [
+        &[("time-from", "1000")],
+        &[("time-to", "5000")],
+        &[("time-from", "soon"), ("time-to", "5000")],
+        &[("time-from", "1000"), ("time-to", "5e3")],
+        &[("time-from", "5000"), ("time-to", "1000")],
+        &[("time-from", "5000"), ("time-to", "5000")],
+        &[("time-from", "-1"), ("time-to", "5000")],
+        &[("time-from", "1000"), ("time-to", "253402300800000")],
+        &[],
+    ];
+    for hints in bad {
+        set_hints(&r, &h, hints);
+        assert_eq!(span(&r), None, "{hints:?}");
+    }
+    // Only the root says it.
+    let mut below = UiNode::new("below", UiKind::Column, vec![]);
+    below.hints = owned(&[("time-from", "1000"), ("time-to", "5000")]);
+    set_tree(&r, &h, UiNode::new("root", UiKind::Column, vec![below]));
+    assert_eq!(span(&r), None);
+}
+
+#[test]
+fn a_tap_near_a_timed_point_gives_its_time_at_any_chart_time() {
+    let (r, h) = timing(vec![]);
+    let from = r.now_ms() + 48 * HOUR_MS;
+    r.advance_ms(1_100);
+    r.set_timed_layer(&h, A, LINES, vec![hour(10.0, 20.5, from)])
+        .unwrap();
+    assert_eq!(near(&r, 10.0, 20.51), Some(from));
+    r.engine.set_chart_time(Some(from + 100 * HOUR_MS));
+    assert_eq!(near(&r, 10.0, 20.51), Some(from));
+    // Farther than the radius.
+    assert_eq!(near(&r, 10.0, 20.6), None);
+}
+
+#[test]
+fn lines_areas_texts_and_points_of_a_plain_layer_give_no_time() {
+    let at = 1_000_000;
+    let text = Feature {
+        geometry: Geometry::Text {
+            at: pt(10.0, 20.5),
+            text: "06".into(),
+        },
+        ..dot(10.0, 20.5)
+    };
+    let all = |f: Feature| (f, at, at + HOUR_MS);
+    let (r, h) = timing(vec![
+        all(track("low", &[(10.0, 20.0), (10.0, 21.0)])),
+        all(area(10.0, 20.5, 0.5, 100)),
+        all(text),
+    ]);
+    assert_eq!(near(&r, 10.0, 20.5), None);
+    // A layer with no times.
+    r.advance_ms(1_100);
+    r.set_layer(&h, A, LINES, vec![dot(10.0, 20.5)]).unwrap();
+    r.advance_ms(1_100);
+    assert_eq!(r.features(A, LINES), Some(1));
+    assert_eq!(near(&r, 10.0, 20.5), None);
+}
+
+#[test]
+fn only_a_named_layer_that_is_drawn_gives_a_time() {
+    let (r, h) = timing(vec![hour(10.0, 20.5, 1_000_000)]);
+    let hit = |r: &Rig| near(r, 10.0, 20.5);
+    assert_eq!(hit(&r), Some(1_000_000));
+
+    r.engine.set_plugin_layer(A, LINES, false, 1.0).unwrap();
+    assert_eq!(hit(&r), None);
+    r.engine.set_plugin_layer(A, LINES, true, 1.0).unwrap();
+
+    r.engine.set_plugin_shown(A, false).unwrap();
+    assert_eq!(hit(&r), None);
+    r.engine.set_plugin_shown(A, true).unwrap();
+
+    for hints in [&[][..], &[("time-at", "other")]] {
+        set_hints(&r, &h, hints);
+        assert_eq!(hit(&r), None, "{hints:?}");
+    }
+    set_hints(&r, &h, &[("time-at", LINES)]);
+    assert!(hit(&r).is_some());
+
+    stop(&r, &h);
+    assert_eq!(r.features(A, LINES), Some(1));
+    assert_eq!(hit(&r), None);
+}
+
+#[test]
+fn a_time_is_found_across_180_degrees() {
+    let (r, _h) = timing(vec![hour(0.0, 179.999, 1_000_000)]);
+    for lon in [179.999, -179.999, 180.0, -180.0] {
+        assert_eq!(near(&r, 0.0, lon), Some(1_000_000), "{lon}");
+    }
+    // Not the long way round.
+    assert_eq!(near(&r, 0.0, 0.0), None);
+}
+
+#[test]
+fn a_route_out_and_back_stays_on_the_leg_shown() {
+    let out = 10 * HOUR_MS;
+    let back = 30 * HOUR_MS;
+    // At zoom 10, 0.001 degrees of longitude is about 0.7 px: the point of
+    // the way back is 3 px from the one out, the last one 7 px.
+    let (r, _h) = timing(vec![
+        hour(10.0, 20.5, out),
+        hour(10.0, 20.5041, back),
+        hour(10.0, 20.51, 50 * HOUR_MS),
+    ]);
+    for (chart, want) in [(0, out), (29, back), (100, back)] {
+        r.engine.set_chart_time(Some(chart * HOUR_MS));
+        assert_eq!(near(&r, 10.0, 20.5), Some(want), "{chart}");
+    }
+}
+
+#[test]
+fn the_time_found_is_kept_inside_the_panels_span() {
+    let (r, h) = timing(vec![hour(10.0, 20.5, 1000), hour(12.0, 20.5, 9000)]);
+    set_hints(
+        &r,
+        &h,
+        &[
+            ("time-from", "2000"),
+            ("time-to", "8000"),
+            ("time-at", LINES),
+        ],
+    );
+    assert_eq!(near(&r, 10.0, 20.5), Some(2000));
+    assert_eq!(near(&r, 12.0, 20.5), Some(8000));
+}
+
+#[test]
+fn a_tap_with_numbers_that_are_none_gives_no_time() {
+    let (r, _h) = timing(vec![hour(10.0, 20.5, 1_000_000)]);
+    for (lat, lon, zoom, radius) in [
+        (f64::NAN, 20.5, ZOOM, RADIUS),
+        (10.0, f64::INFINITY, ZOOM, RADIUS),
+        (10.0, 20.5, f64::NAN, RADIUS),
+        (10.0, 20.5, ZOOM, f64::NAN),
+        (10.0, 20.5, ZOOM, -1.0),
+    ] {
+        let at = GeoLatLon { lat, lon };
+        assert_eq!(r.engine.plugin_time_near(A, "main", at, zoom, radius), None);
+    }
+}
+
+/// As Routing times its boat's places: each up to the moment before the next.
+fn places(at: &[(f64, f64)], from: i64) -> Vec<(Feature, i64, i64)> {
+    let n = at.len();
+    let mut out = Vec::new();
+    for (i, &(lat, lon)) in at.iter().enumerate() {
+        let start = from + i as i64 * 1000;
+        let end = start + 999 + i64::from(i + 1 == n);
+        out.push((dot(lat, lon), start, end));
+    }
+    out
+}
+
+fn near_close(r: &Rig, lat: f64, lon: f64) -> Option<i64> {
+    let at = GeoLatLon { lat, lon };
+    r.engine.plugin_time_near(A, "main", at, 16.0, RADIUS)
+}
+
+#[test]
+fn between_places_that_follow_on_a_tap_gives_the_nearer_ones_time() {
+    // 0.15 nm apart at 50° N: 180 px at zoom 16, and a radius is far less.
+    let (a, b) = ((50.0, 5.0), (50.0025, 5.0));
+    // The next one starts as this one ends, or 1 ms after, as Routing's do.
+    for end in [1999, 2000] {
+        let (r, _h) = timing(vec![
+            (dot(a.0, a.1), 1000, end),
+            (dot(b.0, b.1), 2000, 3000),
+        ]);
+        assert_eq!(near_close(&r, 50.0011, 5.0), Some(1000), "{end}");
+        assert_eq!(near_close(&r, 50.0014, 5.0), Some(2000), "{end}");
+        // Far off the way.
+        assert_eq!(near_close(&r, 50.00125, 5.002), None);
+        // Past its end is not the way.
+        assert_eq!(near_close(&r, 50.005, 5.0), None);
+    }
+}
+
+#[test]
+fn the_way_between_places_crosses_180_degrees() {
+    let (r, _h) = timing(places(&[(0.0, 179.9985), (0.0, -179.9985)], 1000));
+    assert_eq!(near_close(&r, 0.0, 179.9999), Some(1000));
+    assert_eq!(near_close(&r, 0.0, -179.9999), Some(2000));
+    // Not the long way round.
+    assert_eq!(near_close(&r, 0.0, 0.0), None);
+}
+
+#[test]
+fn a_gap_in_time_is_not_bridged() {
+    let (r, _h) = timing(vec![
+        (dot(50.0, 5.0), 1000, 1998),
+        (dot(50.0025, 5.0), 2000, 3000),
+    ]);
+    assert_eq!(near_close(&r, 50.0011, 5.0), None);
+    // Each still takes a tap of its own.
+    assert_eq!(near_close(&r, 50.0, 5.0), Some(1000));
+    assert_eq!(near_close(&r, 50.0025, 5.0), Some(2000));
+}
+
+#[test]
+fn boats_with_the_same_times_are_not_joined() {
+    let mut all = places(&[(50.0, 5.0), (50.0025, 5.0)], 1000);
+    all.extend(places(&[(50.0, 5.01), (50.0025, 5.01)], 1000));
+    let (r, _h) = timing(all);
+    for lon in [5.0, 5.005, 5.01] {
+        assert_eq!(near_close(&r, 50.00125, lon), None, "{lon}");
+    }
+}
+
+#[test]
+fn a_way_out_and_back_gives_the_leg_shown() {
+    let line = [(50.0, 5.0), (50.0025, 5.0)];
+    let back = 30 * HOUR_MS;
+    let mut all = places(&line, 1000);
+    all.extend(places(&[line[1], line[0]], back));
+    let (r, _h) = timing(all);
+    for (chart, want) in [(0, 1000), (40 * HOUR_MS, back + 1000)] {
+        r.engine.set_chart_time(Some(chart));
+        assert_eq!(near_close(&r, 50.0011, 5.0), Some(want), "{chart}");
+    }
+}

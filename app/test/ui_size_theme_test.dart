@@ -164,6 +164,10 @@ void main() {
     expect(k.mobArrowSounding, 96);
     expect(c.mobFigure, 48);
     expect(k.mobFigure, 40);
+    expect(c.mobDrawingFloor, 64);
+    expect(k.mobDrawingFloor, 56);
+    expect(c.mobFiguresWidth, 300);
+    expect(k.mobFiguresWidth, 260);
     expect(c.mobFigure, greaterThanOrEqualTo(40));
     expect(k.mobFigure, greaterThanOrEqualTo(40));
   });

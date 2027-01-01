@@ -77,7 +77,9 @@ class _HoldDetectorState extends State<HoldDetector>
   }
 
   void _release(int pointer) {
-    if (pointer != _pointer) return;
+    // The control can go mid-hold (an alarm takes its place); the finger
+    // still lifts afterwards.
+    if (!mounted || pointer != _pointer) return;
     _pointer = null;
     _hold?.cancel();
     _hold = null;

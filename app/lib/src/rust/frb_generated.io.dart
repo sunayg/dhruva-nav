@@ -160,6 +160,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ImportProgressDto dco_decode_box_autoadd_import_progress_dto(dynamic raw);
 
   @protected
+  ImportReportDto dco_decode_box_autoadd_import_report_dto(dynamic raw);
+
+  @protected
   ImportStateDto dco_decode_box_autoadd_import_state_dto(dynamic raw);
 
   @protected
@@ -230,6 +233,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TileDto dco_decode_box_autoadd_tile_dto(dynamic raw);
+
+  @protected
+  TimeSpanDto dco_decode_box_autoadd_time_span_dto(dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
@@ -443,6 +449,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ImportProgressDto dco_decode_import_progress_dto(dynamic raw);
+
+  @protected
+  ImportReportDto dco_decode_import_report_dto(dynamic raw);
 
   @protected
   ImportStateDto dco_decode_import_state_dto(dynamic raw);
@@ -791,6 +800,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ImportReportDto? dco_decode_opt_box_autoadd_import_report_dto(dynamic raw);
+
+  @protected
   ImportStateDto? dco_decode_opt_box_autoadd_import_state_dto(dynamic raw);
 
   @protected
@@ -858,6 +870,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TileDto? dco_decode_opt_box_autoadd_tile_dto(dynamic raw);
+
+  @protected
+  TimeSpanDto? dco_decode_opt_box_autoadd_time_span_dto(dynamic raw);
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
@@ -1041,6 +1056,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TileDto dco_decode_tile_dto(dynamic raw);
+
+  @protected
+  TimeSpanDto dco_decode_time_span_dto(dynamic raw);
 
   @protected
   TrackDto dco_decode_track_dto(dynamic raw);
@@ -1309,6 +1327,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ImportReportDto sse_decode_box_autoadd_import_report_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ImportStateDto sse_decode_box_autoadd_import_state_dto(
     SseDeserializer deserializer,
   );
@@ -1413,6 +1436,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TileDto sse_decode_box_autoadd_tile_dto(SseDeserializer deserializer);
+
+  @protected
+  TimeSpanDto sse_decode_box_autoadd_time_span_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
@@ -1650,6 +1678,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ImportProgressDto sse_decode_import_progress_dto(
     SseDeserializer deserializer,
   );
+
+  @protected
+  ImportReportDto sse_decode_import_report_dto(SseDeserializer deserializer);
 
   @protected
   ImportStateDto sse_decode_import_state_dto(SseDeserializer deserializer);
@@ -2118,6 +2149,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  ImportReportDto? sse_decode_opt_box_autoadd_import_report_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   ImportStateDto? sse_decode_opt_box_autoadd_import_state_dto(
     SseDeserializer deserializer,
   );
@@ -2227,6 +2263,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TileDto? sse_decode_opt_box_autoadd_tile_dto(SseDeserializer deserializer);
+
+  @protected
+  TimeSpanDto? sse_decode_opt_box_autoadd_time_span_dto(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
@@ -2440,6 +2481,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   TileDto sse_decode_tile_dto(SseDeserializer deserializer);
+
+  @protected
+  TimeSpanDto sse_decode_time_span_dto(SseDeserializer deserializer);
 
   @protected
   TrackDto sse_decode_track_dto(SseDeserializer deserializer);
@@ -2757,6 +2801,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_import_report_dto(
+    ImportReportDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_import_state_dto(
     ImportStateDto self,
     SseSerializer serializer,
@@ -2896,6 +2946,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_tile_dto(TileDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_time_span_dto(
+    TimeSpanDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
@@ -3212,6 +3268,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_import_progress_dto(
     ImportProgressDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_import_report_dto(
+    ImportReportDto self,
     SseSerializer serializer,
   );
 
@@ -3831,6 +3893,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_import_report_dto(
+    ImportReportDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_import_state_dto(
     ImportStateDto? self,
     SseSerializer serializer,
@@ -3965,6 +4033,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_tile_dto(
     TileDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_time_span_dto(
+    TimeSpanDto? self,
     SseSerializer serializer,
   );
 
@@ -4249,6 +4323,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_tile_dto(TileDto self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_time_span_dto(TimeSpanDto self, SseSerializer serializer);
 
   @protected
   void sse_encode_track_dto(TrackDto self, SseSerializer serializer);

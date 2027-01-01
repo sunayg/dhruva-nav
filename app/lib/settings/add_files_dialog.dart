@@ -9,13 +9,14 @@ import '../theme.dart';
 import '../widgets/clear_dialog.dart';
 
 /// What the person chose to add.
-enum AddFiles { folder, files, typePath }
+enum AddFiles { folder, files }
 
 const uninstallLine =
     'Uninstalling Dhruva deletes its copies. Keep your originals.';
 
 /// Asks what to add. Android copies a folder or files in, and also takes a
-/// USB copy into [chartsDir]; Linux reads a folder where it is.
+/// USB copy into [chartsDir]; Linux reads a folder or chart files where they
+/// are.
 Future<AddFiles?> askAddFiles(
   BuildContext context, {
   required bool android,
@@ -25,7 +26,7 @@ Future<AddFiles?> askAddFiles(
   builder: (dialog) {
     final sizes = DhruvaSizes.of(dialog);
     final text = Theme.of(dialog).textTheme;
-    Widget row(String key, String title, String? line, AddFiles value) =>
+    Widget row(String key, String title, String line, AddFiles value) =>
         InkWell(
           key: Key(key),
           onTap: () => Navigator.of(dialog).pop(value),
@@ -40,8 +41,7 @@ Future<AddFiles?> askAddFiles(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(title, style: sizes.rowTitle(text)),
-                        if (line != null)
-                          Text(line, style: sizes.rowDetail(text)),
+                        Text(line, style: sizes.rowDetail(text)),
                       ],
                     ),
                   ),
@@ -61,17 +61,17 @@ Future<AddFiles?> askAddFiles(
         children: [
           row(
             android ? 'importFolderButton' : 'chooseFolderButton',
-            'Folder',
-            'All charts in one folder',
+            android ? 'Folder' : 'Folders',
+            android ? 'All charts in one folder' : 'Pick one or more',
             AddFiles.folder,
           ),
+          row(
+            android ? 'importFilesButton' : 'chooseFilesButton',
+            'Files',
+            'Pick one or more',
+            AddFiles.files,
+          ),
           if (android) ...[
-            row(
-              'importFilesButton',
-              'Files',
-              'Pick one or more',
-              AddFiles.files,
-            ),
             const Divider(),
             Text(
               'By USB: copy charts into '
@@ -85,8 +85,7 @@ Future<AddFiles?> askAddFiles(
               key: const Key('uninstallLine'),
               style: text.bodyMedium,
             ),
-          ] else
-            row('typePathButton', 'Type path', null, AddFiles.typePath),
+          ],
         ],
       ),
       actions: [
@@ -101,20 +100,15 @@ Future<AddFiles?> askAddFiles(
   },
 );
 
-/// A typed folder path, or null on Cancel. With [pickerMissing] it says the
-/// system folder picker could not be opened.
-Future<String?> askFolderPath(
-  BuildContext context, {
-  required bool pickerMissing,
-}) => showClearDialog<String>(
+/// For when the system picker can't be opened: says so and asks for a typed
+/// path. Null on Cancel.
+Future<String?> askFolderPath(BuildContext context) => showClearDialog<String>(
   context: context,
-  builder: (_) => _TypePathDialog(pickerMissing: pickerMissing),
+  builder: (_) => const _TypePathDialog(),
 );
 
 class _TypePathDialog extends StatefulWidget {
-  const _TypePathDialog({required this.pickerMissing});
-
-  final bool pickerMissing;
+  const _TypePathDialog();
 
   @override
   State<_TypePathDialog> createState() => _TypePathDialogState();
@@ -145,13 +139,11 @@ class _TypePathDialogState extends State<_TypePathDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (widget.pickerMissing) ...[
-            Text(
-              'No folder picker here. Type the path.',
-              style: theme.textTheme.bodyLarge,
-            ),
-            const SizedBox(height: 16),
-          ],
+          Text(
+            'No folder picker here. Type the path.',
+            style: theme.textTheme.bodyLarge,
+          ),
+          const SizedBox(height: 16),
           TextField(
             key: const Key('folderPathField'),
             controller: _controller,

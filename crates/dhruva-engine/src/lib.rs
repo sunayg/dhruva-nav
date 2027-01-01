@@ -16,6 +16,7 @@ pub mod gps_rate;
 pub mod gpx;
 pub mod import;
 pub mod import_job;
+mod import_report;
 pub mod mob;
 mod mob_sidecar;
 pub mod model;
@@ -58,10 +59,11 @@ pub use error::EngineError;
 pub use follow::{FollowStatus, RouteFollower};
 pub use gps_rate::{FixIntervalMeter, GpsRequest};
 pub use gpx::{ExportSelection, GpxImportReport, GpxPreview, GpxSelection, PreviewItem};
+pub use import_report::ImportReport;
 pub use mob::{CauseState, Guidance, MarkOrigin, MobActive, MobCause, MobMark, MobState, SavedMob};
 pub use model::{
-    MAX_EXACT_MARKS, MarkItem, MarkView, MarksInView, Route, RouteSummary, Track, TrackPoint,
-    TrackSummary, Waypoint,
+    MAX_EXACT_MARKS, MarkItem, MarkOrder, MarkView, MarksInView, Route, RouteSummary, Track,
+    TrackPoint, TrackSummary, Waypoint,
 };
 pub use plugins::{
     HostKind, InstallOffer, InstallSource, InstalledPlugin, LayerPref, PluginInfo, PluginStore,

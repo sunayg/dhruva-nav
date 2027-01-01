@@ -34,6 +34,9 @@ any large change. Later designs and plans sit next to it in
   feature, which the engine and the app never do.
 - `plugins/`: sample and test plugins (from stage 4 Task 4), own Cargo
   workspace, `Apache-2.0 OR MIT`.
+- `libs/`: libraries that plugins build in, each its own Cargo workspace,
+  GPL-3.0-or-later. `dhruva-grib` reads GRIB files. The app and the engine
+  never link them.
 - `app/`: Flutter app. `app/rust/` is the `flutter_rust_bridge` crate;
   its API is `app/rust/src/api.rs`, generated Dart goes to
   `app/lib/src/rust/` (`flutter_rust_bridge_codegen generate` in `app/`).

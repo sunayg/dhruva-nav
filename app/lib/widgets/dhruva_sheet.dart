@@ -8,7 +8,8 @@ import '../mob/mob_scope.dart';
 import '../theme.dart';
 import 'side_strips.dart';
 
-/// A modal bottom sheet with the MOB hold button in its header, so man
+/// A sheet (in the sidebar, or the panel over the chart) or else a modal
+/// bottom sheet, with the MOB hold button in its header, so man
 /// overboard is never out of reach. Every sheet in the app goes through here.
 /// The [title] shares that row, and stays there while the body scrolls.
 /// A body that does not scroll gets a scroll view (see [bodyScrolls]).
@@ -26,8 +27,15 @@ Future<T?> showDhruvaSheet<T>({
   /// False holds the sheet open against a drag (no drag handle then).
   bool enableDrag = true,
 
+  /// Little height: no drag handle (a drag still closes it) and no space
+  /// round the header.
+  bool tight = false,
+
   /// Over what is behind the sheet; null dims it as usual.
   Color? barrierColor,
+
+  /// A modal sheet also on the chart, never the panel over it.
+  bool modal = false,
 }) {
   // Wide window: the sheet's content opens in the sidebar, under a ‹.
   final inSidebar = openSheetInSidebar<T>(
@@ -37,6 +45,16 @@ Future<T?> showDhruvaSheet<T>({
     bodyScrolls: bodyScrolls,
   );
   if (inSidebar != null) return inSidebar;
+  // Narrow window, from the chart: over the live chart, not dimmed.
+  final inPanel = modal
+      ? null
+      : openSheetInChartPanel<T>(
+          context,
+          builder,
+          title: title,
+          bodyScrolls: bodyScrolls,
+        );
+  if (inPanel != null) return inPanel;
   return _showSheet<T>(
     context: context,
     builder: builder,
@@ -45,6 +63,7 @@ Future<T?> showDhruvaSheet<T>({
     constraints: constraints,
     bodyScrolls: bodyScrolls,
     enableDrag: enableDrag,
+    tight: tight,
     barrierColor: barrierColor,
   );
 }
@@ -57,11 +76,12 @@ Future<T?> _showSheet<T>({
   required BoxConstraints? constraints,
   required bool bodyScrolls,
   required bool enableDrag,
+  required bool tight,
   required Color? barrierColor,
 }) => showBesideStrips<T>(
   context: context,
   barrierColor: barrierColor,
-  showDragHandle: enableDrag,
+  showDragHandle: enableDrag && !tight,
   enableDrag: enableDrag,
   isScrollControlled: isScrollControlled,
   constraints: constraints,
@@ -69,7 +89,7 @@ Future<T?> _showSheet<T>({
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      _SheetHeader(title: title),
+      _SheetHeader(title: title, tight: tight),
       Flexible(
         child: bodyScrolls
             ? builder(sheet)
@@ -83,9 +103,10 @@ Future<T?> _showSheet<T>({
 /// has its own. The MOB button stays at the top of the row, whatever the
 /// title's length.
 class _SheetHeader extends StatelessWidget {
-  const _SheetHeader({required this.title});
+  const _SheetHeader({required this.title, required this.tight});
 
   final String? title;
+  final bool tight;
 
   @override
   Widget build(BuildContext context) {
@@ -99,7 +120,8 @@ class _SheetHeader extends StatelessWidget {
       padding: EdgeInsets.only(
         left: sizes.gapLarge * 1.5,
         right: mob ? sizes.gap : sizes.gapLarge * 1.5,
-        bottom: sizes.gapSmall,
+        top: tight ? sizes.shortGap : 0,
+        bottom: tight ? sizes.shortGap : sizes.gapSmall,
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.end,
@@ -133,9 +155,12 @@ class _SheetHeader extends StatelessWidget {
 /// sideways). Very large text stops growing here. Both leave the sheet's
 /// content some room under the title.
 class SheetTitle extends StatelessWidget {
-  const SheetTitle(this.text, {super.key});
+  const SheetTitle(this.text, {super.key, this.lines});
 
   final String text;
+
+  /// The most lines; null: one on a short screen, else two.
+  final int? lines;
 
   @override
   Widget build(BuildContext context) => MediaQuery.withClampedTextScaling(
@@ -144,10 +169,11 @@ class SheetTitle extends StatelessWidget {
       text,
       key: const Key('sheetTitle'),
       maxLines:
-          MediaQuery.sizeOf(context).height <
-              DhruvaSizes.of(context).shortScreen
-          ? 1
-          : 2,
+          lines ??
+          (MediaQuery.sizeOf(context).height <
+                  DhruvaSizes.of(context).shortScreen
+              ? 1
+              : 2),
       overflow: TextOverflow.ellipsis,
       style: Theme.of(context).textTheme.headlineSmall,
     ),
@@ -220,7 +246,8 @@ Future<T?> showBesideStrips<T>({
   /// keeps the sheet open. With it the chart behind is not dimmed.
   Future<bool> Function(Offset at)? takeTap,
 }) {
-  final inset = SideStripsScope.maybeOf(context)?.value ?? 0;
+  final strips = SideStripsScope.maybeOf(context);
+  final inset = strips?.value ?? 0;
   // The app draws edge to edge: every sheet keeps its last row above the
   // phone's gesture bar.
   final body = builder;
@@ -290,8 +317,14 @@ Future<T?> showBesideStrips<T>({
     backgroundColor: const Color(0x00000000),
     elevation: 0,
     constraints: c.copyWith(maxWidth: double.infinity),
-    builder: (sheet) => Padding(
-      padding: EdgeInsets.only(left: inset),
+    // The strips can move while the sheet is up: with it over a panel at the
+    // side, the MOB strip goes back to its own column.
+    builder: (sheet) => ValueListenableBuilder<double>(
+      valueListenable: strips!.shown,
+      builder: (_, inset, child) => Padding(
+        padding: EdgeInsets.only(left: inset),
+        child: child,
+      ),
       child: Material(
         key: const Key('sheetBesideStrips'),
         color: colour,

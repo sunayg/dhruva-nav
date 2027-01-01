@@ -148,16 +148,20 @@ pub fn check_chart_buttons(buttons: &[ChartButton]) -> Result<(), HostError> {
 /// often a misspelt one. It knows:
 /// - on any node: `pin` = `bottom`;
 /// - on an area: `area` = `view`;
+/// - on a button: `nav` = `back` and `look` = `done`;
 /// - on a normal button: `look` = `quiet`;
-/// - on rows: `opens` = `more`, `look` = `big`, `columns` = `1` to `3`,
+/// - on rows: `opens` = `more`, `look` = `big` or `facts`, `columns` = `1` to `3`,
 ///   `heads` (only with `columns`) and `chart` = a layer's id;
+/// - on rows with `look` = `big` or `board`: `fit` = a layer's id;
 /// - on a position: `chart` = a layer's id;
 /// - on a position or a date and time: `look` = `row`;
 /// - on a date and time: `look` = `time` or `when`; with `look` = `when`,
 ///   `now` = `yes` or `no` and `until` = UTC milliseconds; with `now`,
 ///   `first` = `HH:MM`;
 /// - on a choice: `look` = `chips`;
-/// - on a panel's root only: `on-chart` = `while-open`.
+/// - on a panel's root only: `on-chart` = `while-open`, `time-at` = a
+///   layer's id, and `time-from` with `time-to` = UTC milliseconds from 1970
+///   to 9999, the second after the first.
 pub fn unknown_hints(panel: &str, root: &UiNode) -> Vec<String> {
     unknown_hints_in(panel, root, true)
 }
@@ -169,10 +173,8 @@ pub(crate) fn unknown_hints_in(panel: &str, root: &UiNode, is_root: bool) -> Vec
     let mut todo = vec![root];
     while let Some(n) = todo.pop() {
         for (name, value) in &n.hints {
-            // Says something about the whole plugin, on a root only.
-            let goes = name == "on-chart" && value == "while-open";
             let at_root = is_root && std::ptr::eq(n, root);
-            if !(known_hint(n, name, value) || goes && at_root) {
+            if !(known_hint(n, name, value) || at_root && known_root_hint(n, name, value)) {
                 out.push(format!(
                     "panel {panel:?}: hint {name:?} on node {:?} is not known",
                     n.id
@@ -182,6 +184,31 @@ pub(crate) fn unknown_hints_in(panel: &str, root: &UiNode, is_root: bool) -> Vec
         todo.extend(n.children.iter().rev());
     }
     out
+}
+
+/// The hints that say something about the whole panel or plugin.
+fn known_root_hint(n: &UiNode, name: &str, value: &str) -> bool {
+    match (name, value) {
+        ("on-chart", "while-open") => true,
+        ("time-at", layer) => !layer.is_empty(),
+        // One is nothing without the other.
+        ("time-from" | "time-to", _) => is_time_span(n),
+        _ => false,
+    }
+}
+
+/// `time-from` and `time-to` are both there and in order.
+fn is_time_span(n: &UiNode) -> bool {
+    /// The last millisecond of the year 9999.
+    const LAST_MS: i64 = 253_402_300_799_999;
+    let ms = |name: &str| {
+        let (_, value) = n.hints.iter().find(|(k, _)| k == name)?;
+        value
+            .parse::<i64>()
+            .ok()
+            .filter(|v| (0..=LAST_MS).contains(v))
+    };
+    matches!((ms("time-from"), ms("time-to")), (Some(a), Some(b)) if a < b)
 }
 
 fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
@@ -199,6 +226,14 @@ fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
     match (name, value) {
         ("area", "view") => matches!(n.kind, UiKind::Area { .. }),
         ("pin", "bottom") => true,
+        ("nav", "back") | ("look", "done") | ("closes", "job") => {
+            matches!(n.kind, UiKind::Button { .. })
+        }
+        ("nav", "more") => matches!(n.kind, UiKind::Button { .. } | UiKind::Toggle { .. }),
+        ("look", "facts" | "field") => rows,
+        // Figures to compare, so in columns.
+        ("look", "board") => rows && n.hints.iter().any(|(k, _)| k == "columns"),
+        ("look", "add") => matches!(n.kind, UiKind::Position { .. }),
         // Only a button that says Save is honoured (writing-a-plugin.md).
         ("saves", "route") => matches!(
             &n.kind,
@@ -214,8 +249,18 @@ fn known_hint(n: &UiNode, name: &str, value: &str) -> bool {
         ("opens", "more") | ("look", "big") | ("columns", "1" | "2" | "3") => rows,
         // Headings need columns to stand over.
         ("heads", words) => rows && !words.is_empty() && with("columns"),
+        ("words", words) => {
+            rows && !words.is_empty() && n.hints.iter().any(|(k, v)| k == "look" && v == "board")
+        }
         ("chart", layer) => {
             (rows || matches!(n.kind, UiKind::Position { .. })) && !layer.is_empty()
+        }
+        ("fit", layer) => {
+            // Figures, big or in columns.
+            rows && !layer.is_empty()
+                && n.hints.iter().any(|(k, v)| {
+                    k == "look" && (v == "big" || v == "board" && known_hint(n, k, v))
+                })
         }
         ("look", "row") => matches!(n.kind, UiKind::Position { .. } | UiKind::DateTime { .. }),
         ("look", "time") => matches!(n.kind, UiKind::DateTime { .. }),
@@ -332,6 +377,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_way_back_a_done_button_and_facts_are_known() {
+        let count = |kind: UiKind, name: &str, value: &str| {
+            let mut n = UiNode::new("a", kind, vec![]);
+            n.hints = vec![(name.into(), value.into())];
+            unknown_hints("main", &n).len()
+        };
+        let button = || UiKind::Button {
+            label: "Saved".into(),
+            style: ButtonStyle::Normal,
+        };
+        let rows = || UiKind::Rows {
+            label: String::new(),
+            rows: vec![],
+            selected: None,
+        };
+        assert_eq!(count(button(), "nav", "back"), 0);
+        assert_eq!(count(button(), "look", "done"), 0);
+        assert_eq!(count(rows(), "look", "facts"), 0);
+        assert_eq!(count(rows(), "nav", "back"), 1);
+        assert_eq!(count(button(), "look", "facts"), 1);
+        assert_eq!(count(button(), "nav", "more"), 0);
+        assert_eq!(count(rows(), "nav", "more"), 1);
+        assert_eq!(count(rows(), "look", "field"), 0);
+        assert_eq!(count(button(), "look", "field"), 1);
+        assert_eq!(count(button(), "look", "add"), 1);
+    }
+
+    #[test]
+    fn a_board_has_columns_and_may_have_words() {
+        let warned = |hints: &[(&str, &str)]| {
+            let kind = UiKind::Rows {
+                label: String::new(),
+                rows: vec![],
+                selected: None,
+            };
+            let mut n = UiNode::new("a", kind, vec![]);
+            n.hints = hints
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            unknown_hints("main", &n).len()
+        };
+        let (board, columns) = (("look", "board"), ("columns", "3"));
+        assert_eq!(warned(&[board, columns, ("words", "Out|In")]), 0);
+        assert_eq!(warned(&[board]), 1);
+        assert_eq!(warned(&[columns, ("words", "Out|In")]), 1);
+    }
+
+    #[test]
     fn the_hints_the_app_knows_are_not_named() {
         let area = |value: &str| {
             let kind = UiKind::Area {
@@ -375,6 +469,8 @@ mod tests {
         assert_eq!(warned(&save, "saves", "route"), 0);
         assert_eq!(warned(&normal, "saves", "route"), 1);
         assert_eq!(warned(&rows, "saves", "route"), 1);
+        assert_eq!(warned(&normal, "closes", "job"), 0);
+        assert_eq!(warned(&rows, "closes", "job"), 1);
     }
 
     fn warned(kind: &UiKind, hints: &[(&str, &str)]) -> usize {
@@ -401,6 +497,50 @@ mod tests {
         assert_eq!(
             unknown_hints_in("main", &goes("while-open"), false).len(),
             1
+        );
+    }
+
+    #[test]
+    fn the_time_a_panel_is_about_is_known_on_its_root_only() {
+        let panel = |hints: &[(&str, &str)]| {
+            let mut n = UiNode::new("n", UiKind::Column, vec![]);
+            n.hints = hints
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
+            n
+        };
+        let warned = |hints: &[(&str, &str)]| unknown_hints("main", &panel(hints)).len();
+        let (from, to) = (("time-from", "1000"), ("time-to", "5000"));
+        let at = ("time-at", "track");
+        assert_eq!(warned(&[from, to, at]), 0);
+        // The layer needs no times, nor the times a layer.
+        assert_eq!(warned(&[from, to]), 0);
+        assert_eq!(warned(&[at]), 0);
+        assert_eq!(warned(&[("time-at", "")]), 1);
+        // Both, or neither.
+        assert_eq!(warned(&[from]), 1);
+        assert_eq!(warned(&[to]), 1);
+        // Numbers from 1970 to 9999, the second after the first.
+        for (a, b) in [
+            ("soon", "5000"),
+            ("-1", "5000"),
+            ("5000", "1000"),
+            ("5000", "5000"),
+            ("1000", "253402300800000"),
+        ] {
+            assert_eq!(warned(&[("time-from", a), ("time-to", b)]), 2, "{a} {b}");
+        }
+        assert_eq!(
+            warned(&[("time-from", "0"), ("time-to", "253402300799999")]),
+            0
+        );
+        let root = UiNode::new("root", UiKind::Column, vec![panel(&[from, to, at])]);
+        assert_eq!(unknown_hints("main", &root).len(), 3);
+        // A node sent on its own that is not the root.
+        assert_eq!(
+            unknown_hints_in("main", &panel(&[from, to, at]), false).len(),
+            3
         );
     }
 
@@ -465,6 +605,33 @@ mod tests {
         assert_eq!(warned(&rows, &[("chart", "")]), 1);
         assert_eq!(warned(&position, &[("chart", "")]), 1);
         assert_eq!(warned(&choice, &[("look", "wide")]), 1);
+    }
+
+    #[test]
+    fn fit_goes_on_big_rows_with_a_layer() {
+        let rows = UiKind::Rows {
+            label: String::new(),
+            rows: vec![],
+            selected: None,
+        };
+        let position = UiKind::Position {
+            label: "From".into(),
+            at: None,
+            name: None,
+        };
+        let big = ("look", "big");
+        assert_eq!(warned(&rows, &[big, ("fit", "route")]), 0);
+        assert_eq!(warned(&rows, &[("fit", "route"), big]), 0);
+        assert_eq!(warned(&rows, &[("fit", "route")]), 1);
+        assert_eq!(warned(&rows, &[("look", "facts"), ("fit", "route")]), 1);
+        assert_eq!(warned(&rows, &[big, ("fit", "")]), 1);
+        // A board of figures to compare fits too.
+        let board = [("look", "board"), ("columns", "3"), ("fit", "route")];
+        assert_eq!(warned(&rows, &board), 0);
+        // Without columns it is no board, and nothing to fit for.
+        assert_eq!(warned(&rows, &[("look", "board"), ("fit", "route")]), 2);
+        // Not a Rows: neither hint is known.
+        assert_eq!(warned(&position, &[big, ("fit", "route")]), 2);
     }
 
     #[test]

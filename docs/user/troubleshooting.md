@@ -18,6 +18,9 @@ The GPS gave no reason but has sent nothing for 15 seconds, for example
 with no view of the sky. Move the device where it can see the sky. See
 [When the position is old](first-start.md#when-the-position-is-old).
 
+`NO GPS POSITION` with no time means the same, but no position has come at
+all, while you follow a route or a MOB is on.
+
 ### `GPS is off` or `No GPS found`
 
 This device's GPS gives Dhruva nothing. The strip and its button say what

@@ -22,9 +22,7 @@ class DisplaySettingsPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final sizes = DhruvaSizes.of(context);
-    final heading = theme.textTheme.headlineSmall?.copyWith(
-      fontWeight: FontWeight.w800,
-    );
+    final heading = sizes.sectionTitle(theme.textTheme);
     return DhruvaPage(
       key: const Key('displaySettingsPage'),
       api: deps.api,
@@ -85,7 +83,7 @@ class DisplaySettingsPage extends StatelessWidget {
           SizedBox(height: DhruvaSizes.of(context).gapSmall),
           Text(
             'Auto is $here on this device.',
-            style: theme.textTheme.bodyLarge,
+            style: DhruvaSizes.of(context).rowDetail(theme.textTheme),
           ),
         ],
       );

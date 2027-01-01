@@ -20,6 +20,7 @@ import 'package:material_ui/material_ui.dart';
 import '../engine/engine_api.dart';
 import '../layout/places.dart';
 import '../layout/sidebar.dart';
+import '../layout/wide.dart';
 import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
 import '../widgets/dhruva_page.dart';
@@ -29,6 +30,7 @@ import 'downloads_controller.dart';
 import 'downloads_list.dart';
 import 'network_state.dart';
 import 'pack_map.dart';
+import 'place_search.dart';
 
 /// More small areas in view than this are listed nearest first.
 const _manyAreas = 12;
@@ -133,6 +135,7 @@ Future<void> openGetCharts(
   required NetworkState network,
   ValueListenable<ColourModeDto>? mode,
   LatLng? centre,
+  bool allAreas = false,
   void Function(PackBoxDto area, String? folder)? onShowOnChart,
   ChartLink? chart,
 }) => openPlace<void>(
@@ -145,6 +148,7 @@ Future<void> openGetCharts(
       network: network,
       mode: mode,
       centre: centre,
+      allAreas: allAreas,
       onShowOnChart: onShowOnChart,
       view: chart?.view,
       onOutlines: chart?.onOutlines,
@@ -194,6 +198,7 @@ class GetChartsScreen extends StatefulWidget {
     required this.network,
     this.mode,
     this.centre,
+    this.allAreas = false,
     this.onShowOnChart,
     this.view,
     this.onOutlines,
@@ -210,6 +215,9 @@ class GetChartsScreen extends StatefulWidget {
   /// The chart's centre, where the map opens when there is no usable
   /// [view]; the Atlantic when null.
   final LatLng? centre;
+
+  /// Open at "All areas".
+  final bool allAreas;
 
   /// Move the chart to a pack's area ("Show on chart" of a finished
   /// download). The chart screen closes the pages above it.
@@ -250,15 +258,15 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   final _installed = <String>{};
   final _search = TextEditingController();
   final _scroll = ScrollController();
+  final _searchFocus = FocusNode();
 
-  /// The text the places were last asked for.
-  String _asked = '';
+  /// The search field moves between the page and its low-screen layout: the
+  /// same element, so its text, cursor and keyboard stay.
+  final _searchKey = GlobalKey();
 
-  /// The places of [_answered]: kept until the answer for a newer text.
-  List<PlaceDto> _places = const [];
-  String? _answered;
+  late final _places = PlaceSearch(widget.api);
 
-  /// The place shown, by its index in [_places].
+  /// The place shown, by its index in the places found.
   int _chosen = 0;
 
   /// The chart's view when the page opened.
@@ -268,7 +276,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   LatLngBounds? _mapView;
 
   /// "All areas" instead of the area in view.
-  bool _all = false;
+  late bool _all = widget.allAreas;
   bool _offline = false;
   bool _refreshing = false;
   String? _refreshNote;
@@ -281,6 +289,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     super.initState();
     _openedOn; // Read now, before the chart moves on.
     widget.controller.addListener(_changed);
+    _searchFocus.addListener(_focusMoved);
     widget.view?.addListener(_viewMoved);
     unawaited(widget.controller.load());
     unawaited(_loadLocal());
@@ -324,6 +333,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     _ownMode?.dispose();
     _search.dispose();
     _scroll.dispose();
+    _searchFocus.dispose();
     if (_counted) {
       _live--;
       final report = widget.onOutlines;
@@ -335,6 +345,10 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       }
     }
     super.dispose();
+  }
+
+  void _focusMoved() {
+    if (mounted) setState(() {});
   }
 
   void _viewMoved() {
@@ -426,31 +440,10 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     if (mounted) await _loadLocal();
   }
 
-  /// Ask the engine for the places of the search text. The newest text
-  /// wins; an engine error means no places.
   Future<void> _askPlaces() async {
-    final query = _search.text.trim();
-    if (query == _asked) return;
-    _asked = query;
-    if (query.isEmpty) {
-      _places = const [];
-      _answered = null;
-      _chosen = 0;
-      return;
+    if (await _places.ask(_search.text) && mounted) {
+      setState(() => _chosen = 0);
     }
-    var places = const <PlaceDto>[];
-    try {
-      places = await widget.api.searchPlaces(query);
-    } catch (e) {
-      // The packs by name still show.
-      debugPrint('Could not search the places: $e');
-    }
-    if (!mounted || query != _asked) return;
-    setState(() {
-      _places = places;
-      _answered = query;
-      _chosen = 0;
-    });
   }
 
   /// Another place is the one shown: the list goes back to its top, where
@@ -458,12 +451,12 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   void _choose(int i) {
     setState(() => _chosen = i);
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    if (_side) widget.onFit?.call(_fitBox(_places[i].area));
+    if (_side) widget.onFit?.call(_fitBox(_places.places[i].area));
   }
 
   _Found _find(String query) {
     final byName = searchRegions(_regions, query);
-    final place = _places.elementAtOrNull(_chosen);
+    final place = _places.places.elementAtOrNull(_chosen);
     final covering = place == null
         ? const <ChartRegion>[]
         : regionsFor(_regions, place.area);
@@ -531,9 +524,14 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
       MediaQuery.sizeOf(context).height * 0.3,
     ].reduce((a, b) => a < b ? a : b);
 
+    // Typing with little room above the keyboard: the field, Back and MOB
+    // share a row and the results start right under it.
+    final low = !_side && _searchFocus.hasFocus && isLowFree(context);
+
     return DhruvaPage(
       api: widget.api,
       title: 'Get charts',
+      bare: low,
       // The width of the map, so the first frame lists what it will show.
       child: LayoutBuilder(
         builder: (context, constraints) {
@@ -550,7 +548,13 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
               Size(constraints.maxWidth, mapHeight),
             );
           }
-          return _body(context, view, found, mapHeight);
+          return _body(
+            context,
+            view,
+            found,
+            mapHeight,
+            low ? constraints.maxHeight : null,
+          );
         },
       ),
     );
@@ -561,6 +565,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     LatLngBounds view,
     _Found? found,
     double mapHeight,
+    double? lowRoom,
   ) {
     final sizes = DhruvaSizes.of(context);
     final theme = Theme.of(context);
@@ -575,18 +580,17 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
         horizontal: sizes.pagePad,
         vertical: sizes.gap,
       ),
-      child: Text(text, key: key, style: theme.textTheme.bodyLarge),
+      child: Text(text, key: key, style: sizes.rowDetail(theme.textTheme)),
     );
-    final bold = theme.textTheme.titleSmall?.copyWith(
-      fontWeight: FontWeight.w800,
-    );
+    final bold = sizes.sectionTitle(theme.textTheme);
     Widget heading(String text) => Padding(
       padding: EdgeInsets.fromLTRB(sizes.pagePad, sizes.gap, sizes.pagePad, 0),
       child: Text(text, style: bold),
     );
-    Widget row(ChartRegion r) {
+    Widget row(ChartRegion r, {bool tight = false}) {
       final job = _activeOf(r);
       return _RegionTile(
+        tight: tight,
         key: Key('region_${r.key}'),
         region: r,
         onDevice: _onDevice(r),
@@ -601,30 +605,35 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
     ];
 
     /// The title of the mode, a quiet line under it and the other mode.
-    Widget header(
-      String title,
-      Key? lineKey,
-      String? line,
-      Widget other,
-    ) => Padding(
-      padding: EdgeInsets.fromLTRB(sizes.pagePad, sizes.gap, sizes.pagePad, 0),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: bold),
-                if (line != null)
-                  Text(line, key: lineKey, style: theme.textTheme.bodyMedium),
-              ],
-            ),
+    Widget header(String title, Key? lineKey, String? line, Widget other) =>
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+            sizes.pagePad,
+            sizes.gap,
+            sizes.pagePad,
+            0,
           ),
-          SizedBox(width: sizes.gapSmall),
-          other,
-        ],
-      ),
-    );
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(title, style: bold),
+                    if (line != null)
+                      Text(
+                        line,
+                        key: lineKey,
+                        style: sizes.rowDetail(theme.textTheme),
+                      ),
+                  ],
+                ),
+              ),
+              SizedBox(width: sizes.gapSmall),
+              other,
+            ],
+          ),
+        );
     Widget modeButton(Key key, String text, {required bool all}) => TextButton(
       key: key,
       style: TextButton.styleFrom(
@@ -660,26 +669,21 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
             ),
           ]);
         }
-        if (_places.length > 1) {
+        if (_places.places.length > 1) {
           listed.addAll([
             heading('Other places'),
-            for (var i = 0; i < _places.length; i++)
+            for (var i = 0; i < _places.places.length; i++)
               if (i != _chosen)
-                _PlaceRow(
+                PlaceRow(
                   key: Key('place_$i'),
-                  place: _places[i],
+                  place: _places.places[i],
                   onTap: () => _choose(i),
                 ),
           ]);
         }
-      } else if (byName.isEmpty && _answered == query) {
+      } else if (byName.isEmpty && _places.answered == query) {
         // Never before the answer for this text is in.
-        listed.add(
-          words(
-            const Key('nothingFound'),
-            'Nothing found. Try a town, a sea or a country.',
-          ),
-        );
+        listed.add(words(const Key('nothingFound'), nothingFoundLine));
       }
     } else if (_all) {
       rows = _regions;
@@ -789,10 +793,35 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
           child: Text(
             _refreshNote!,
             key: const Key('refreshNote'),
-            style: theme.textTheme.bodyMedium,
+            style: sizes.rowDetail(theme.textTheme),
           ),
         ),
     ];
+
+    final field = KeyedSubtree(
+      key: _searchKey,
+      child: PlaceField(
+        key: const Key('searchPlace'),
+        focusNode: _searchFocus,
+        controller: _search,
+        hint: 'Search a place',
+        dense: lowRoom != null,
+        onChanged: (_) {
+          unawaited(_askPlaces());
+          setState(() {});
+        },
+      ),
+    );
+    if (lowRoom != null) {
+      return LowSearchBody(
+        room: lowRoom,
+        field: field,
+        results: [
+          for (final r in rows) row(r, tight: true),
+          if (rows.isEmpty) ...listed,
+        ],
+      );
+    }
 
     final top = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -804,23 +833,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
             sizes.pagePad,
             sizes.gapSmall,
           ),
-          child: TextField(
-            key: const Key('searchPlace'),
-            controller: _search,
-            onChanged: (_) {
-              unawaited(_askPlaces());
-              setState(() {});
-            },
-            textInputAction: TextInputAction.search,
-            decoration: InputDecoration(
-              hintText: 'Search a place',
-              prefixIcon: const Icon(Icons.search),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(sizes.noticeRadius),
-              ),
-              constraints: BoxConstraints(minHeight: sizes.button),
-            ),
-          ),
+          child: field,
         ),
         // A search is over all places, so the map would only be in the way.
         if (!_side && found == null)
@@ -869,7 +882,7 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
                 : Text(
                     'Updated ${formatEdition(date)}',
                     key: const Key('listDate'),
-                    style: theme.textTheme.bodyMedium,
+                    style: sizes.rowDetail(theme.textTheme),
                   ),
           ),
           TextButton(
@@ -886,49 +899,6 @@ class _GetChartsScreenState extends State<GetChartsScreen> {
   }
 }
 
-/// One other place a search found: a tap shows it.
-class _PlaceRow extends StatelessWidget {
-  const _PlaceRow({super.key, required this.place, required this.onTap});
-
-  final PlaceDto place;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final sizes = DhruvaSizes.of(context);
-    final theme = Theme.of(context);
-    return InkWell(
-      onTap: onTap,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: sizes.tile),
-        child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: sizes.pagePad,
-            vertical: sizes.rowPadV,
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(place.name, style: theme.textTheme.titleMedium),
-                    if (place.within.isNotEmpty)
-                      Text(place.within, style: theme.textTheme.bodyMedium),
-                  ],
-                ),
-              ),
-              SizedBox(width: sizes.gap),
-              Icon(Icons.chevron_right, size: sizes.icon),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// One pack of the list: its name and who makes it, then its size, that it
 /// is on the device, or what its download is doing. A tap opens its page.
 class _RegionTile extends StatelessWidget {
@@ -939,7 +909,11 @@ class _RegionTile extends StatelessWidget {
     required this.job,
     required this.metered,
     required this.onTap,
+    this.tight = false,
   });
+
+  /// One line, for the little room above a keyboard.
+  final bool tight;
 
   final ChartRegion region;
   final bool onDevice;
@@ -955,7 +929,6 @@ class _RegionTile extends StatelessWidget {
     final theme = Theme.of(context);
     final warning =
         theme.extension<DhruvaColors>()?.warning ?? theme.colorScheme.error;
-    final source = region.source;
     final j = job;
     final status = j != null
         ? _short(j)
@@ -966,60 +939,91 @@ class _RegionTile extends StatelessWidget {
       key: Key('rowName_${region.key}'),
       onTap: onTap,
       child: ConstrainedBox(
-        constraints: BoxConstraints(minHeight: sizes.tile),
+        constraints: BoxConstraints(
+          minHeight: tight ? sizes.tapFloor : sizes.tile,
+        ),
         child: Padding(
           padding: EdgeInsets.symmetric(
             horizontal: sizes.pagePad,
-            vertical: sizes.rowPadV,
+            vertical: tight ? 0 : sizes.rowPadV,
           ),
           child: LayoutBuilder(
-            builder: (context, room) => Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(region.title, style: theme.textTheme.titleMedium),
-                      Text(
-                        source.planningOnly
-                            ? 'Planning only'
-                            : sourceLine(source),
-                        style: theme.textTheme.bodyMedium,
+            builder: (context, room) {
+              // A tight narrow column has room for the name only.
+              final nameOnly = tight && room.maxWidth < sizes.chartCardRowWidth;
+              return Row(
+                children: [
+                  Expanded(child: _names(context, nameOnly: nameOnly)),
+                  SizedBox(width: sizes.gap),
+                  if (!nameOnly)
+                    ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxWidth: room.maxWidth * 0.4,
                       ),
-                    ],
-                  ),
-                ),
-                SizedBox(width: sizes.gap),
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: room.maxWidth * 0.4),
-                  child: status == null
-                      ? Text(
-                          formatBytes(region.bytes.toInt()),
-                          textAlign: TextAlign.end,
-                          style: theme.textTheme.bodyMedium,
-                        )
-                      : Text(
-                          status,
-                          key: Key('rowStatus_${region.key}'),
-                          textAlign: TextAlign.end,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: j != null && jobInTrouble(j)
-                                ? warning
-                                : null,
-                          ),
-                        ),
-                ),
-                if (j == null && onDevice)
-                  Icon(Icons.check, size: sizes.icon)
-                else
-                  Icon(Icons.chevron_right, size: sizes.icon),
-              ],
-            ),
+                      child: status == null
+                          ? Text(
+                              formatBytes(region.bytes.toInt()),
+                              textAlign: TextAlign.end,
+                              style: sizes.rowDetail(theme.textTheme),
+                            )
+                          : Text(
+                              status,
+                              key: Key('rowStatus_${region.key}'),
+                              textAlign: TextAlign.end,
+                              style: sizes
+                                  .rowDetail(theme.textTheme)
+                                  ?.copyWith(
+                                    color: j != null && jobInTrouble(j)
+                                        ? warning
+                                        : null,
+                                  ),
+                            ),
+                    ),
+                  if (j == null && onDevice)
+                    Icon(Icons.check, size: sizes.icon)
+                  else
+                    Icon(Icons.chevron_right, size: sizes.icon),
+                ],
+              );
+            },
           ),
         ),
       ),
     );
+  }
+
+  /// The pack's name and who makes it: two lines, or one when [tight].
+  Widget _names(BuildContext context, {required bool nameOnly}) {
+    final sizes = DhruvaSizes.of(context);
+    final text = Theme.of(context).textTheme;
+    final maxLines = tight ? 1 : null;
+    final overflow = tight ? TextOverflow.ellipsis : null;
+    final title = Text(
+      region.title,
+      maxLines: maxLines,
+      overflow: overflow,
+      style: tight ? text.titleMedium : sizes.rowTitle(text),
+    );
+    if (nameOnly) return title;
+    final by = Text(
+      region.source.planningOnly ? 'Planning only' : sourceLine(region.source),
+      maxLines: maxLines,
+      overflow: overflow,
+      style: sizes.rowDetail(text),
+    );
+    return tight
+        ? Row(
+            children: [
+              Flexible(child: title),
+              SizedBox(width: sizes.gap),
+              Flexible(child: by),
+            ],
+          )
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [title, by],
+          );
   }
 
   /// The job in a few words.

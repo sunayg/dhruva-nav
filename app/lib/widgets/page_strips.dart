@@ -25,6 +25,18 @@ class ChartStripsLink extends ChangeNotifier {
   /// The chart's strips now, in their order; none without a chart.
   List<Widget> strips() => _build?.call() ?? const [];
 
+  /// The app's own strips (MOB), which the chart page shows over the chart
+  /// while a panel is open at its side (see [overChart]).
+  List<Widget> Function(BuildContext context)? mobStrips;
+
+  /// Whether the strips now go over what a panel at the side leaves of the
+  /// chart (set by the app, which leaves out its own column then).
+  bool Function(BuildContext context)? overChart;
+
+  /// Whether the chart page now has the figures in a column at its right,
+  /// with the strips across the chart beside it (set by the chart).
+  bool Function(BuildContext context)? figuresAtSide;
+
   /// The full page on top of the chart now (set by the app), if any.
   Route<dynamic>? top;
 

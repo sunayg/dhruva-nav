@@ -44,6 +44,7 @@ jobs:
               - 'tools/rust-licences/**'
               - '.github/workflows/rust.yml'
               - 'plugins/**'
+              - 'libs/**'
               - 'scripts/build-plugins.sh'
               - 'scripts/*plugin*'
               - 'scripts/check-test-hooks-absent.sh'
@@ -158,11 +159,38 @@ jobs:
       - run: cargo test --manifest-path crates/dhruva-plugin-testkit/Cargo.toml
         if: matrix.part == 'other crates'
 
+  # Libraries built into plugins, each its own workspace.
+  libs:
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: libs/dhruva-grib
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: libs/dhruva-grib
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --target wasm32-wasip2
+      # cargo-fuzz needs a nightly compiler. Seeded with the files in testdata/.
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo install cargo-fuzz --locked
+      - run: cargo +nightly fuzz run read_file "$PWD/testdata" -- -max_total_time=60 -max_len=200000
+
   check:
     # The one status to wait for. Keep this name; it is what the merge
     # waits on.
     if: ${{ always() }}
-    needs: [changes, lint, test]
+    needs: [changes, lint, test, libs]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -173,4 +201,5 @@ jobs:
           test "${{ needs.changes.result }}" = success || { echo "::error::changes: ${{ needs.changes.result }}"; fail=1; }
           ok lint "${{ needs.lint.result }}" || fail=1
           ok test "${{ needs.test.result }}" || fail=1
+          ok libs "${{ needs.libs.result }}" || fail=1
           exit $fail

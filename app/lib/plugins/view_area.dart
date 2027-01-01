@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// An area item with the hint `area` = `view`: the panel is a sheet that is
-/// not modal, the chart above it stays live, and the box under the dashed
-/// frame goes to the plugin when the chart comes to rest and before anything
+/// An area item with the hint `area` = `view`: the chart beside or above the
+/// panel stays live, and the box under the dashed frame goes to the plugin when the chart comes to rest and before anything
 /// else done in the panel.
 library;
 
@@ -50,20 +49,20 @@ LatLng _centreFor(Crs crs, LatLng target, double zoom, Offset fromTarget) {
 }
 
 /// The frame on screen and the camera that shows [before] inside it. The
-/// frame has the shape of [chart] and sits above [coveredBottom].
+/// frame has the shape of [chart] and sits in [free], the part of the chart
+/// the panel leaves.
 ({Rect frame, double zoom, LatLng centre}) frameView({
   required Size chart,
-  required double coveredBottom,
+  required Rect free,
   required MapCamera before,
   required double margin,
 }) {
-  final free = Size(
-    math.max(1, chart.width - 2 * margin),
-    math.max(1, chart.height - coveredBottom - 2 * margin),
+  final scale = math.min(
+    math.max(1, free.width - 2 * margin) / chart.width,
+    math.max(1, free.height - 2 * margin) / chart.height,
   );
-  final scale = math.min(free.width / chart.width, free.height / chart.height);
   final frame = Rect.fromCenter(
-    center: Offset(chart.width / 2, (chart.height - coveredBottom) / 2),
+    center: free.center,
     width: chart.width * scale,
     height: chart.height * scale,
   );
@@ -249,37 +248,48 @@ class ViewAreaController {
 
 /// The dashed line round the area, over the chart. Takes no touches.
 class ViewAreaFrame extends StatelessWidget {
-  const ViewAreaFrame({super.key, required this.frame});
+  const ViewAreaFrame({super.key, this.frame});
 
-  final Rect frame;
+  /// Where it is on the chart; without one, round all of the chart.
+  final Rect? frame;
 
   @override
-  Widget build(BuildContext context) => Positioned.fromRect(
-    key: const Key('viewAreaFrame'),
-    rect: frame,
-    child: IgnorePointer(
+  Widget build(BuildContext context) {
+    final line = IgnorePointer(
       child: CustomPaint(
         painter: _Dashes(
           Theme.of(context).colorScheme.primary,
+          Theme.of(context).colorScheme.surface,
           DhruvaSizes.of(context).outlineWidth,
         ),
       ),
-    ),
-  );
+    );
+    const key = Key('viewAreaFrame');
+    return switch (frame) {
+      final rect? => Positioned.fromRect(key: key, rect: rect, child: line),
+      null => Positioned.fill(key: key, child: line),
+    };
+  }
 }
 
+/// Dashes on a wider plain line, so that they stand out on any chart.
 class _Dashes extends CustomPainter {
-  const _Dashes(this.colour, this.width);
+  const _Dashes(this.colour, this.under, this.width);
 
   final Color colour;
+  final Color under;
   final double width;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final path = Path()..addRect((Offset.zero & size).deflate(width / 2));
+    final path = Path()..addRect((Offset.zero & size).deflate(width));
     final paint = Paint()
-      ..color = colour
+      ..color = under
       ..style = PaintingStyle.stroke
+      ..strokeWidth = width * 2;
+    canvas.drawPath(path, paint);
+    paint
+      ..color = colour
       ..strokeWidth = width;
     for (final m in path.computeMetrics()) {
       for (var at = 0.0; at < m.length; at += width * 7) {
@@ -289,5 +299,6 @@ class _Dashes extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_Dashes old) => old.colour != colour || old.width != width;
+  bool shouldRepaint(_Dashes old) =>
+      old.colour != colour || old.under != under || old.width != width;
 }

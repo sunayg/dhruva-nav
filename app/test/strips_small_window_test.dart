@@ -441,9 +441,8 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
           final beside = view.width > view.height;
-          final port = tester.getRect(
-            find.byKey(Key(beside ? 'sideStrips' : 'topStrips')),
-          );
+          // Following on its side, the strips are across the chart's part.
+          final port = tester.getRect(find.byKey(const Key('topStrips')));
           var tallest = 0.0;
           for (final f in [
             find.byKey(const Key('gpsOffBanner')),

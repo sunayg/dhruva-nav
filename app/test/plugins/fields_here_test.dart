@@ -241,7 +241,7 @@ void main() {
       expect(find.text('Buoys'), findsOneWidget);
       expect(find.text('18 kn from 240°'), findsOneWidget);
       expect(find.text('1009 hPa'), findsOneWidget);
-      expect(find.text('GFS 0.25°, run 18Z, +8 h · Wed 02:00'), findsOneWidget);
+      expect(find.text('GFS 0.25° · Wed 02:00'), findsOneWidget);
       final weather = tester.getRect(
         find.byKey(const Key('fieldsHere_org.example.buoys')),
       );
@@ -249,9 +249,11 @@ void main() {
       expect(title.bottom, lessThanOrEqualTo(weather.top));
       final details = tester.getRect(find.text('Details'));
       expect(weather.bottom, lessThanOrEqualTo(details.top));
-      final footer = tester.getRect(find.byKey(const Key('fieldsFooter')));
+      final source = tester.getRect(find.byKey(const Key('fieldsSource')));
       final lastLine = tester.getRect(find.byKey(const Key('fieldValue_Rain')));
-      expect(footer.top, greaterThanOrEqualTo(lastLine.bottom));
+      expect(source.top, greaterThanOrEqualTo(lastLine.bottom));
+      // The run and the offset are under Details.
+      expect(find.byKey(const Key('fieldsFooter')), findsNothing);
     });
 
     eachVariant('Night: no white', (tester, v) async {
@@ -280,7 +282,8 @@ void main() {
         weather: _sailing,
       );
       expect(find.text('Buoys'), findsOneWidget);
-      expect(find.text('Details'), findsNothing);
+      // Details holds the run and the offset.
+      expect(find.text('Details'), findsOneWidget);
     });
   });
 
@@ -561,7 +564,7 @@ void main() {
     testWidgets('a closed sheet reads no more', (tester) async {
       await open(tester, view: const Size(800, 1200));
       await tapChart(tester);
-      await tester.tapAt(const Offset(5, 100));
+      await tester.tap(find.byKey(const Key('chartPanelClose')));
       await tester.pump(const Duration(seconds: 1));
       expect(find.byType(ChartObjectsSheet), findsNothing);
       final asked = api.fieldsAsked.length;

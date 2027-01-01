@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import 'dart:math' as math;
+
 import 'package:flutter/widgets.dart';
+
+import '../theme.dart';
 
 /// A window this wide (logical px) or wider gets the sidebar layout.
 const wideFromWidth = 900.0;
@@ -56,3 +60,44 @@ class _WideInherited extends InheritedWidget {
 /// True when the window is wide. False without a [WideScope].
 bool isWide(BuildContext context) =>
     context.dependOnInheritedWidgetOfExactType<_WideInherited>()?.wide ?? false;
+
+/// Little height is left above the keyboard, and the window is not wide: a
+/// phone on its side. Ask above any Scaffold, which takes the keyboard out
+/// of its body's insets.
+bool isLowFree(BuildContext context) =>
+    !isWide(context) &&
+    MediaQuery.sizeOf(context).height -
+            MediaQuery.viewInsetsOf(context).bottom <
+        DhruvaSizes.of(context).lowFreeHeight;
+
+/// A phone on its side: a low screen that is not a wide window.
+bool isOnItsSide(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return !isWide(context) &&
+      size.width > size.height &&
+      size.height < DhruvaSizes.of(context).shortScreen;
+}
+
+/// Whether a panel over the chart goes at the right of the window, with the
+/// safety strips over the chart at its left instead of in a column: a phone
+/// on its side.
+bool panelTakesSide(BuildContext context) {
+  final size = MediaQuery.sizeOf(context);
+  return !isWide(context) && stripsBeside(context) && size.width > size.height;
+}
+
+/// A wide window with height to spare: a laptop or a large screen.
+bool isLargeWindow(BuildContext context) =>
+    isWide(context) && MediaQuery.sizeOf(context).height >= mobLargeMinHeight;
+
+/// How much the alarm and MOB screens' drawing and figures grow in this
+/// window: never under 1, and less at large text, which has grown already.
+double alarmScale(BuildContext context) {
+  if (!isLargeWindow(context)) return 1;
+  final size = MediaQuery.sizeOf(context);
+  final byWindow = math.min(
+    math.min(size.width / alarmScaleWidth, size.height / alarmScaleHeight),
+    alarmScaleMost,
+  );
+  return math.max(1, byWindow / MediaQuery.textScalerOf(context).scale(1));
+}

@@ -6,9 +6,10 @@
 
 import 'dart:async';
 
-import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
+import 'package:dhruva/layout/wide.dart';
+import 'package:dhruva/map/chart_objects_sheet.dart';
 import 'package:dhruva/map/cm93_offset_sheet.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
@@ -68,6 +69,19 @@ class _HeldApi extends FakeEngineApi {
     if (h != null) return h.future;
     return super.cm93AreaOutline(key, eastM, northM);
   }
+}
+
+/// A half panel may not have built the list that far yet.
+Future<void> reach(WidgetTester tester, Finder f) async {
+  if (f.evaluate().isNotEmpty) return;
+  await tester.scrollUntilVisible(
+    f,
+    100,
+    scrollable: find.descendant(
+      of: find.byType(ChartObjectsSheet),
+      matching: find.byType(Scrollable),
+    ),
+  );
 }
 
 void main() {
@@ -504,11 +518,13 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 500));
           await tester.pump(const Duration(milliseconds: 500));
+          await reach(tester, find.text('Details'));
           await tester.ensureVisible(find.text('Details'));
           await tester.pump();
           await tester.tap(find.text('Details'));
           await tester.pump(const Duration(milliseconds: 500));
           final adjust = find.text('Adjust position');
+          await reach(tester, adjust);
           await tester.ensureVisible(adjust);
           await tester.pump();
           await tester.tap(adjust);
@@ -542,7 +558,9 @@ void main() {
           expect(find.byType(PolylineLayer), findsNothing);
           expect(calls, isNot(contains('SystemNavigator.pop')));
           expect(api.cm93OffsetCalls, isEmpty);
-          // A second Back, with nothing open, leaves the app as before.
+          // With nothing open, two more Backs leave the app.
+          await tester.binding.handlePopRoute();
+          await tester.pump();
           await tester.binding.handlePopRoute();
           await tester.pump();
           expect(calls, contains('SystemNavigator.pop'));
@@ -558,7 +576,12 @@ void main() {
           await tester.tap(find.byKey(_eastField));
           await tester.pump(const Duration(milliseconds: 600));
           final banner = tester.getRect(find.byType(SimulatorBanner));
-          final sheet = tester.getRect(find.byKey(const ValueKey('cm93Sheet')));
+          // On a narrow window the sheet is the panel over the chart.
+          final sheet = tester.getRect(
+            view.width < wideFromWidth
+                ? find.byKey(const Key('chartPanel'))
+                : find.byKey(const ValueKey('cm93Sheet')),
+          );
           expect(banner.bottom, greaterThan(0));
           expect(
             sheet.top,
@@ -602,11 +625,13 @@ void main() {
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 500));
           await tester.pump(const Duration(milliseconds: 500));
+          await reach(tester, find.text('Details'));
           await tester.ensureVisible(find.text('Details'));
           await tester.pump();
           await tester.tap(find.text('Details'));
           await tester.pump(const Duration(milliseconds: 500));
           final adjust = find.text('Adjust position');
+          await reach(tester, adjust);
           await tester.ensureVisible(adjust);
           await tester.pump();
           await tester.tap(adjust);

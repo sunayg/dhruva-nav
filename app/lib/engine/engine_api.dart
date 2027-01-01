@@ -72,6 +72,10 @@ abstract class EngineApi {
   /// Forget a plan that was never started. Never touches a running or a
   /// stopped import.
   Future<void> importAbort(String id);
+
+  /// What import [id] gave; null unless it is the latest import that was
+  /// moved into place.
+  ImportReportDto? importReport(String id);
   Future<List<LibrarySetDto>> librarySets();
   Future<int> removeLibrarySet(String path);
 
@@ -332,6 +336,9 @@ abstract class EngineApi {
     int z,
   );
 
+  /// The place of each chart of [folder] that has one, by the chart's path.
+  Future<Map<String, String>> chartPlaces(String folder);
+
   /// Whether any `type=overlay` pack is selected.
   bool overlayPacksOn();
 
@@ -380,6 +387,10 @@ abstract class EngineApi {
 
   /// Whether [lastFix] is too old to be where the boat is now.
   bool positionIsOld();
+
+  /// There is no [lastFix] at all though a route is followed or a MOB is on,
+  /// for as long as makes a position old.
+  bool positionMissing();
 
   /// Which colours to show now. The engine keeps no state for this: keep the
   /// `hand` choice and `savePlace` of the answer, and ask again after
@@ -457,9 +468,16 @@ abstract class EngineApi {
     double cellPx,
   );
 
-  /// One page of marks by name (case-insensitive), with how many marks
-  /// match [query] (a name search) in all.
-  Future<MarkListDto> listMarksPage(int offset, int limit, {String? query});
+  /// One page of marks, with how many marks match [query] (a
+  /// case-insensitive name search) in all. The newest first; with [near]
+  /// the nearest first, else with [byName] by name.
+  Future<MarkListDto> listMarksPage(
+    int offset,
+    int limit, {
+    String? query,
+    LatLonDto? near,
+    bool byName = false,
+  });
   Future<void> deleteWaypoint(String id);
   Future<void> saveRoute(RouteDto r);
 
@@ -805,9 +823,31 @@ abstract class EngineApi {
     String? name,
   );
 
+  /// The box round what [plugin] has drawn in [layer]; `west > east`
+  /// crosses 180 degrees. Null for a layer that is empty, unknown, switched
+  /// off or not drawn.
+  BoundsDto? pluginLayerBounds(String plugin, String layer);
+
   /// The row of a plugin's list that a tap at [at] means: the nearest
   /// feature of the layer the list names, within [radiusPx] at [zoom].
   Future<PanelPickDto?> pluginPickAt(
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  );
+
+  /// The times a panel is about (hints `time-from` and `time-to` on its
+  /// root): while it is open the time bar runs between them. Null for a
+  /// panel that says none, or a plugin that does not run.
+  TimeSpanDto? pluginTimeSpan(String plugin, String panel);
+
+  /// The chart time that a tap at [at] means: when the point of the panel's
+  /// timed layer (hint `time-at`) within [radiusPx] at [zoom] is shown. The
+  /// way between two points whose ranges follow on counts as the nearer
+  /// one's.
+  Future<int?> pluginTimeNear(
+    String plugin,
+    String panel,
     LatLonDto at,
     double zoom,
     double radiusPx,
@@ -1017,6 +1057,8 @@ class BridgeEngineApi extends EngineApi {
       (await _engine.importDiscard(id: id)).toInt();
   @override
   Future<void> importAbort(String id) => _engine.importAbort(id: id);
+  @override
+  ImportReportDto? importReport(String id) => _engine.importReport(id: id);
   @override
   Future<List<LibrarySetDto>> librarySets() => _engine.librarySets();
   @override
@@ -1287,6 +1329,9 @@ class BridgeEngineApi extends EngineApi {
     z: z,
   );
   @override
+  Future<Map<String, String>> chartPlaces(String folder) =>
+      _engine.chartPlaces(folder: folder);
+  @override
   bool overlayPacksOn() => _engine.overlayPacksOn();
   @override
   Future<TileDto?> renderOverlayTile(int z, int x, int y, ColourModeDto mode) =>
@@ -1358,6 +1403,9 @@ class BridgeEngineApi extends EngineApi {
 
   @override
   bool positionIsOld() => _engine.positionIsOld();
+
+  @override
+  bool positionMissing() => _engine.positionMissing();
 
   @override
   ColoursNowDto coloursNow(ColoursAskDto ask) => _engine.coloursNow(ask: ask);
@@ -1434,8 +1482,19 @@ class BridgeEngineApi extends EngineApi {
     cellPx: cellPx,
   );
   @override
-  Future<MarkListDto> listMarksPage(int offset, int limit, {String? query}) =>
-      _engine.listMarksPage(offset: offset, limit: limit, query: query);
+  Future<MarkListDto> listMarksPage(
+    int offset,
+    int limit, {
+    String? query,
+    LatLonDto? near,
+    bool byName = false,
+  }) => _engine.listMarksPage(
+    offset: offset,
+    limit: limit,
+    query: query,
+    near: near,
+    byName: byName,
+  );
   @override
   Future<void> deleteWaypoint(String id) => _engine.deleteWaypoint(id: id);
   @override
@@ -1813,11 +1872,34 @@ class BridgeEngineApi extends EngineApi {
   );
 
   @override
+  BoundsDto? pluginLayerBounds(String plugin, String layer) =>
+      _engine.pluginLayerBounds(plugin: plugin, layer: layer);
+
+  @override
   Future<PanelPickDto?> pluginPickAt(
     LatLonDto at,
     double zoom,
     double radiusPx,
   ) => _engine.pluginPickAt(at: at, zoom: zoom, radiusPx: radiusPx);
+
+  @override
+  TimeSpanDto? pluginTimeSpan(String plugin, String panel) =>
+      _engine.pluginTimeSpan(plugin: plugin, panel: panel);
+
+  @override
+  Future<int?> pluginTimeNear(
+    String plugin,
+    String panel,
+    LatLonDto at,
+    double zoom,
+    double radiusPx,
+  ) => _engine.pluginTimeNear(
+    plugin: plugin,
+    panel: panel,
+    at: at,
+    zoom: zoom,
+    radiusPx: radiusPx,
+  );
 
   @override
   Future<List<PluginPlaceDto>> pluginPlaces() => _engine.pluginPlaces();

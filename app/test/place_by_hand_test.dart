@@ -551,7 +551,7 @@ void main() {
           final map = tester.widget<FlutterMap>(find.byType(FlutterMap));
           map.mapController!.move(LatLng(_spot.lat, _spot.lon), 14);
           await _settle(tester);
-          expect(find.text('MOB 1 09:12Z'), findsOneWidget);
+          expect(find.textContaining('09:12Z'), findsOneWidget);
           final glyph = find.descendant(
             of: find.byKey(const Key('mark_old')),
             matching: find.byType(Icon),
@@ -567,14 +567,14 @@ void main() {
           await start(tester);
           map.mapController!.move(LatLng(_spot.lat, _spot.lon), 14);
           await _settle(tester);
-          expect(find.text('MOB 1 09:12Z'), findsNothing);
+          expect(find.textContaining('09:12Z'), findsNothing);
           expect(find.byKey(const Key('mark_old')), findsOneWidget);
           // The box is shorter without the name; the pin is where it was.
           expect((pin() - before).distance, lessThan(0.5));
           expect(find.text('Fuel berth'), findsOneWidget);
           await tester.tap(_cancel);
           await _settle(tester);
-          expect(find.text('MOB 1 09:12Z'), findsOneWidget);
+          expect(find.textContaining('09:12Z'), findsOneWidget);
           debugDefaultTargetPlatformOverride = null;
         });
 

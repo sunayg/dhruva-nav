@@ -10,7 +10,9 @@ import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/plugins/place_pick.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva_fakes/fake_engine_api.dart';
+import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:material_ui/material_ui.dart';
@@ -56,6 +58,12 @@ UiNodeDto _root({String? off, bool field = true, bool area = false}) => _node(
   ],
 );
 
+/// The panel over the chart, with a plugin's panel in it.
+final _pluginPanel = find.ancestor(
+  of: find.byType(PluginPanelView),
+  matching: find.byKey(const Key('chartPanel')),
+);
+
 void main() {
   late FakeEngineApi api;
 
@@ -75,6 +83,12 @@ void main() {
   tearDown(() => api.close());
 
   Future<void> tapInMenu(WidgetTester tester, Key key) async {
+    // A plugin's panel beside the chart folds the sidebar.
+    final folded = find.byKey(const Key('sidebarOpen')).hitTestable();
+    if (folded.evaluate().isNotEmpty) {
+      await tester.tap(folded);
+      await tester.pumpAndSettle();
+    }
     final menu = find.byKey(const Key('menuButton')).hitTestable();
     if (menu.evaluate().isNotEmpty) {
       await tester.tap(menu);
@@ -147,9 +161,18 @@ void main() {
       (tester) async {
         await startPick(tester, size: size);
         if (size == _narrow) {
-          expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+          // Low: its title, none of its fields.
+          expect(_pluginPanel, findsOneWidget);
+          expect(find.byKey(_pick), findsNothing);
         }
-        expect(find.text('Tap a place or a mark'), findsOneWidget);
+        expect(
+          find.text(
+            size == _wide
+                ? 'To: click the chart or a mark'
+                : 'To: tap the chart or a mark',
+          ),
+          findsOneWidget,
+        );
         final at = middle(tester) + const Offset(40, -60);
         final want = placeAt(tester, at);
         await tapChart(tester, at);
@@ -161,15 +184,39 @@ void main() {
         expect(sent.action.at!.lon, closeTo(want.longitude, 1e-6));
         expect(sent.action.name, isNull);
         expect(
-          find.byKey(
-            Key(size == _wide ? 'pluginSidePanel' : 'pluginPanelSheet'),
-          ),
+          size == _wide
+              ? find.byKey(const Key('pluginSidePanel'))
+              : _pluginPanel,
           findsOneWidget,
           reason: 'the panel is back',
         );
       },
     );
   }
+
+  testWidgets('beside the chart the bar lies over it, and the row is marked', (
+    tester,
+  ) async {
+    await pumpChart(tester, _wide);
+    await tapInMenu(tester, _row);
+    final chart = tester.getRect(find.byType(FlutterMap));
+    await tester.tap(find.byKey(_pick));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.byType(FlutterMap)), chart);
+    expect(tester.getRect(find.byKey(_bar)).bottom, closeTo(chart.bottom, 1));
+    bool marked() => tester
+        .widgetList<Semantics>(
+          find.ancestor(
+            of: find.byKey(_pick),
+            matching: find.byType(Semantics),
+          ),
+        )
+        .any((s) => s.properties.selected == true);
+    expect(marked(), isTrue);
+    await tester.tap(find.byKey(const Key('placePickCancel')));
+    await tester.pumpAndSettle();
+    expect(marked(), isFalse);
+  });
 
   testWidgets('a tap near two marks takes the nearer, with its own position', (
     tester,
@@ -269,23 +316,25 @@ void main() {
   });
 
   for (final size in [_wide, _narrow]) {
-    for (final back in [false, true]) {
-      testWidgets(
-        '${back ? 'Back' : 'Cancel'} sends nothing and the panel is back, ${size.width}',
-        (tester) async {
-          await startPick(tester, size: size);
-          if (back) {
+    for (final way in ['Cancel', 'Back', 'Escape']) {
+      testWidgets('$way sends nothing and the panel is back, ${size.width}', (
+        tester,
+      ) async {
+        await startPick(tester, size: size);
+        switch (way) {
+          case 'Back':
             await tester.binding.handlePopRoute();
-          } else {
+          case 'Escape':
+            await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          default:
             await tester.tap(find.byKey(const Key('placePickCancel')));
-          }
-          await tester.pumpAndSettle();
-          expect(find.byKey(_bar), findsNothing);
-          expect(api.uiActions, isEmpty);
-          expect(find.byKey(_pick), findsOneWidget);
-          expect(find.text('Not set'), findsOneWidget);
-        },
-      );
+        }
+        await tester.pumpAndSettle();
+        expect(find.byKey(_bar), findsNothing);
+        expect(api.uiActions, isEmpty);
+        expect(find.byKey(_pick), findsOneWidget);
+        expect(find.text('Not set'), findsOneWidget);
+      });
     }
   }
 
@@ -389,7 +438,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byKey(_bar), findsNothing);
     expect(api.uiActions, isEmpty);
-    expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
   });
 
   testWidgets('an anchor alarm ends the pick, and no panel comes back', (
@@ -408,7 +457,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
     expect(find.byKey(_bar), findsNothing);
     expect(api.uiActions, isEmpty);
-    expect(find.byKey(const Key('pluginPanelSheet')), findsNothing);
+    expect(_pluginPanel, findsNothing);
   });
 
   testWidgets('a slow mark lookup after Cancel sends nothing', (tester) async {

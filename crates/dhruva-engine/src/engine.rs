@@ -186,6 +186,7 @@ use crate::follow::{DEFAULT_ARRIVAL_RADIUS_NM, FollowStatus, RouteFollower};
 use crate::gps_rate::{FixIntervalMeter, GpsRequest, gps_request};
 use crate::import::{self, ImportPlan, SourceEntry, StoppedImport};
 use crate::import_job::{self, JobEnd, JobObserver, JobSnapshot};
+use crate::import_report::ImportReport;
 use crate::mob::{
     LastKnown, MOB_FIX_MAX_AGE, MobMark, MobState, MobWatch, PressContext, SavedMob, merge_marks,
 };
@@ -356,6 +357,11 @@ const PREPARED_DIR: &str = "prepared";
 const CHART_LIST_FILE: &str = "charts.list";
 /// Highest zoom a tile is drawn at (as the raster renderer).
 const MAX_ZOOM: u8 = 22;
+/// "Show" of a pack passes over a chart whose bounds are more than this many
+/// times the pack's area (twice as far each way): a general chart shipped
+/// with it, not what was asked to be seen. A pack's own coastal chart is
+/// about the size of its area.
+const OVERVIEW_TIMES: f64 = 4.0;
 const KEY_CHART_DIRS: &str = "chart_dirs";
 /// The Charts folders the platform gave, with when each was last given
 /// (JSON list of `KnownLibrary`). One it no longer gives (an SD card that
@@ -523,9 +529,12 @@ pub enum EngineEvent {
         shown: Motion,
     },
     Anchor(AnchorState),
-    /// The displayed position is old: no fix for [`POSITION_OLD_AFTER`], or
-    /// stopping the simulator took its fix away. Sent once per loss; the
-    /// next `Fix` ends it. The screen reads `last_fix` again.
+    /// The position is not current. Either the displayed one is old (no fix
+    /// for [`POSITION_OLD_AFTER`], or stopping the simulator took its fix
+    /// away), or there is none at all while a route is followed or a MOB is
+    /// on ([`Engine::position_missing`]). Sent once per loss; the next `Fix`
+    /// ends it. The screen reads `last_fix`, `position_is_old` and
+    /// `position_missing` again.
     PositionOld,
     Follow(Option<FollowStatus>),
     /// The man-overboard state: on every change and once a second while
@@ -727,6 +736,11 @@ struct Core {
     last_recordable_at: Option<DateTime<Utc>>,
     /// `PositionOld` went out for this loss.
     position_old_sent: bool,
+    /// Since when a position has been needed (a route followed, a MOB on)
+    /// with none to show. Kept by [`Inner::note_missing`].
+    missing_since: Option<DateTime<Utc>>,
+    /// `PositionOld` went out for the missing position.
+    missing_sent: bool,
     /// The latest fix from a device (not the simulator) and when it was
     /// received (the engine's clock, as the watches use): its `time` is the
     /// GPS date used when the clock is wrong. The receive time, never the
@@ -822,6 +836,7 @@ impl Core {
             }
             self.last_fix_at = self.last_fix_at.map(|t| t - step);
             self.last_recordable_at = self.last_recordable_at.map(|t| t - step);
+            self.missing_since = self.missing_since.map(|t| t - step);
             self.mob_next_save_retry = self.mob_next_save_retry.map(|t| t - step);
             self.follow_next_retry = self.follow_next_retry.map(|t| t - step);
         }
@@ -832,6 +847,14 @@ impl Core {
     fn position_is_old(&mut self, now: DateTime<Utc>) -> bool {
         self.rebase(now);
         self.last_fix_at
+            .is_some_and(|t| now - t >= POSITION_OLD_AFTER)
+    }
+
+    /// There has been no position at all for [`POSITION_OLD_AFTER`] while
+    /// one was needed.
+    fn position_is_missing(&mut self, now: DateTime<Utc>) -> bool {
+        self.rebase(now);
+        self.missing_since
             .is_some_and(|t| now - t >= POSITION_OLD_AFTER)
     }
 }
@@ -1935,6 +1958,9 @@ struct Here {
     /// Index into [`StackedHere::folders`].
     folder: usize,
     overlay: bool,
+    /// For an older copy of an ENC cell: the copy used instead, and its
+    /// folder.
+    replaced_by: Option<(PathBuf, PathBuf)>,
 }
 
 /// What [`Engine::stacked_here`] finds.
@@ -2118,6 +2144,9 @@ pub(crate) struct Inner {
     /// starts, the process-wide job (`crate::import_job`) owns it. Held only
     /// for a moment.
     import: Mutex<Option<OpenImport>>,
+    /// The latest import moved into place, by id (see
+    /// `Engine::import_report`). A leaf lock.
+    import_report: Mutex<Option<(String, ImportReport)>>,
     /// Deletes of aborted new imports (see `Inner::delete_aborted`).
     import_deletes: Arc<ImportDeletes>,
     /// Held for a whole load or remove of the magnetic model file, so the
@@ -2974,6 +3003,8 @@ impl Engine {
                 last_fix_at: None,
                 last_recordable_at: None,
                 position_old_sent: false,
+                missing_since: None,
+                missing_sent: false,
                 last_device_fix: None,
                 clock_seen: opened_at,
                 variation_source,
@@ -3081,6 +3112,7 @@ impl Engine {
             downloads,
             stale_staging: Mutex::new(stale_staging),
             import: Mutex::new(None),
+            import_report: Mutex::new(None),
             import_deletes: Arc::new(ImportDeletes::default()),
             model_files: Mutex::new(()),
             subscribers: Mutex::new(Vec::new()),
@@ -3101,6 +3133,8 @@ impl Engine {
         // main, before any thread runs.
         {
             let mut core = lock_core(&inner.core);
+            // Following or a MOB that came back waits from this start.
+            inner.note_missing(&mut core);
             if core.mob.is_active() {
                 inner.take_up_mob_track(&mut core, stored_track.clone(), now);
                 if core.mob_track == stored_track {
@@ -3235,6 +3269,7 @@ impl Engine {
                 nav_pub: inner.nav_pub.clone(),
                 drafts: inner.drafts.clone(),
                 charts: Some(Arc::new(EngineCharts::new(Arc::downgrade(&inner)))),
+                metered: inner.downloads.metered_flag(),
             });
             let _ = inner.plugins.set(manager);
         }
@@ -4251,6 +4286,15 @@ impl Engine {
         Ok(self.inner.job(id)?.finish())
     }
 
+    /// What import `id` gave. Kept for the latest import that was moved into
+    /// place only; `None` for any other id.
+    pub fn import_report(&self, id: &str) -> Option<ImportReport> {
+        let last = lock(&self.inner.import_report);
+        last.as_ref()
+            .filter(|(of, _)| of == id)
+            .map(|(_, report)| report.clone())
+    }
+
     /// Ask job `id` to stop, keeping what is copied. Workers end at their
     /// next chunk; `import_finish` then gives `Stopped(None)`.
     pub fn import_stop(&self, id: &str) -> Result<()> {
@@ -4892,11 +4936,13 @@ impl Engine {
         Ok(())
     }
 
-    /// Where to look instead when none of the charts in `folder` would
-    /// draw in `area` at zoom `z`: the lowest zoom at which one does, and a
-    /// place for it (the middle of `area`, else the middle of the chart
-    /// nearest to that). `None` to stay: one draws at `z` or closer out, or
-    /// none that is on lies in `area`. Base maps do not count.
+    /// Where to look so that a chart of `folder` is drawn in the middle of
+    /// the view after `area` was fitted at zoom `z`: the lowest zoom from
+    /// `z` at which one is, at the middle of `area`; if no chart is there,
+    /// at the middle of the drawn chart nearest to it. `None` to stay: one
+    /// is drawn there already, or none that is on lies in `area`. A chart
+    /// reaching far beyond `area` ([`OVERVIEW_TIMES`]) counts only when
+    /// there is no other. Base maps do not count.
     pub fn pack_view(
         &self,
         folder: &Path,
@@ -4913,7 +4959,7 @@ impl Engine {
         };
         // Each chart's first drawing zoom; off and hidden charts are in
         // neither quilt.
-        let charts: Vec<(u8, dhruva_core::Bounds)> = catalog
+        let mut charts: Vec<(u8, dhruva_core::Bounds)> = catalog
             .sources()
             .iter()
             .filter_map(|c| {
@@ -4930,23 +4976,33 @@ impl Engine {
                 Some((first, i.bounds))
             })
             .collect();
-        let lowest = charts.iter().map(|c| c.0).min()?;
-        if lowest <= z {
-            return None;
+        // Degrees squared will do: only the ratio is used.
+        let size = |b: &dhruva_core::Bounds| (b.north - b.south) * b.lon_span_deg();
+        let near_size = |b: &dhruva_core::Bounds| size(b) <= OVERVIEW_TIMES * size(&area);
+        if charts.iter().any(|c| near_size(&c.1)) {
+            charts.retain(|c| near_size(&c.1));
         }
         let middle = |b: &dhruva_core::Bounds| LatLon {
             lat: (b.south + b.north) / 2.0,
             lon: norm_lon(b.west + b.lon_span_deg() / 2.0),
         };
         let centre = middle(&area);
-        let at_lowest = || charts.iter().filter(|c| c.0 == lowest).map(|c| c.1);
-        if at_lowest().any(|b| b.contains(centre)) {
-            return Some((centre, lowest));
+        let in_middle = charts
+            .iter()
+            .filter(|c| c.1.contains(centre))
+            .map(|c| c.0)
+            .min();
+        if let Some(first) = in_middle {
+            return (first > z).then_some((centre, first));
         }
-        let near = at_lowest()
-            .map(|b| middle(&b))
+        // Never out again from the fitted zoom.
+        let zoom = charts.iter().map(|c| c.0).min()?.max(z);
+        let near = charts
+            .iter()
+            .filter(|c| c.0 <= zoom)
+            .map(|c| middle(&c.1))
             .min_by(|a, b| distance_nm(centre, *a).total_cmp(&distance_nm(centre, *b)))?;
-        Some((near, lowest))
+        Some((near, zoom))
     }
 
     /// Why the map may show no chart in `view` (at its centre and zoom),
@@ -4965,6 +5021,8 @@ impl Engine {
         let (catalog, quilts, on_here, off_here, off_folders, on_charts, names, chart_folders) = {
             let c = lock(&self.inner.charts);
             let hidden = c.effective_hidden();
+            // Older copies of a cell are as if not there.
+            let quilt = c.renderer.chart_quilt();
             let mut on_here = false;
             let mut off_here = false;
             let mut on_in_view = false;
@@ -4973,6 +5031,7 @@ impl Engine {
             let mut on_charts: Vec<(PathBuf, dhruva_core::Bounds)> = Vec::new();
             for i in c.catalog.charts() {
                 if i.kind == ChartKind::Basemap
+                    || quilt.replaced_by(&i.path).is_some()
                     || !c
                         .group
                         .as_ref()
@@ -5105,8 +5164,13 @@ impl Engine {
         if charts.peek().is_none() {
             return Some(ChartCard::NoCharts);
         }
+        let quilt = c.renderer.chart_quilt();
         if z < CHART_EXPECTED_ZOOM
-            || charts.any(|i| i.bounds.contains(at) && !c.failed_cells.contains(&i.path))
+            || charts.any(|i| {
+                i.bounds.contains(at)
+                    && !c.failed_cells.contains(&i.path)
+                    && quilt.replaced_by(&i.path).is_none()
+            })
         {
             return None;
         }
@@ -5298,23 +5362,55 @@ impl Engine {
             .collect()
     }
 
+    /// The place of each chart under `folder` that has one (see
+    /// [`ChartHere::place`]), in path order. The first look up of a place
+    /// takes a moment: not for the UI thread.
+    pub fn chart_places(&self, folder: &Path) -> Vec<(PathBuf, String)> {
+        let folder = normalise(folder);
+        let catalog = lock(&self.inner.charts).catalog.clone();
+        let mut out: Vec<(PathBuf, String)> = catalog
+            .charts()
+            .into_iter()
+            .filter(|i| i.kind != ChartKind::Basemap && i.path.starts_with(&folder))
+            // The lock is let go between charts: `charts_here` runs on the
+            // UI thread and takes it too.
+            .filter_map(|i| {
+                let place = chart_place(&mut lock(&self.inner.places), i)?;
+                Some((i.path.clone(), place))
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
     /// The charts that are drawn and yet seen nowhere in `view`, each with
     /// the folder that covers most of it (which may be its own). Sampled;
-    /// empty when it cannot be told cheaply. It may decode tiles: keep it
+    /// empty when it cannot be told cheaply. An older copy of an ENC cell
+    /// that is on is always listed, with the newer copy's folder. It may decode tiles: keep it
     /// off the UI thread.
     pub fn charts_under(&self, view: ViewArea) -> HashMap<PathBuf, PathBuf> {
         let StackedHere {
             charts, folders, ..
         } = self.stacked_here(view);
-        let drawn: Vec<&Here> = charts
+        // Older copies are not drawn: they cover nothing, and lie under
+        // the copy used instead.
+        let older: HashMap<PathBuf, PathBuf> = charts
             .iter()
             .filter(|h| h.state == ChartHereState::On)
+            .filter_map(|h| {
+                let (_, folder) = h.replaced_by.as_ref()?;
+                Some((h.source.info().path.clone(), folder.clone()))
+            })
+            .collect();
+        let drawn: Vec<&Here> = charts
+            .iter()
+            .filter(|h| h.state == ChartHereState::On && h.replaced_by.is_none())
             .collect();
         let sources: Vec<Arc<dyn ChartSource>> = drawn.iter().map(|h| h.source.clone()).collect();
         let Some(hidden) =
             dhruva_charts::under::hidden_under(&sources, &sample_points(view), view.z.min(22))
         else {
-            return HashMap::new();
+            return older;
         };
         hidden
             .into_iter()
@@ -5326,6 +5422,7 @@ impl Engine {
                 let (folder, _) = count.into_iter().max_by_key(|&(_, n)| n)?;
                 Some((sources[chart].info().path.clone(), folder.to_path_buf()))
             })
+            .chain(older)
             .collect()
     }
 
@@ -5372,9 +5469,15 @@ impl Engine {
             })
             .map(|source| {
                 let p = &source.info().path;
+                // An older copy of a cell has the state of the newer one.
+                let newer = quilts[0].replaced_by(p);
                 let state = if hidden.contains(p) || off.contains(p) {
                     ChartHereState::Off
-                } else if quilts[usize::from(source.is_overlay_pack())].draws(source.as_ref(), z) {
+                } else if newer.map_or_else(
+                    || quilts[usize::from(source.is_overlay_pack())].draws(source.as_ref(), z),
+                    // An ENC draws from its first zoom in.
+                    |n| quilts[0].first_zoom(n).is_some_and(|first| z >= first),
+                ) {
                     ChartHereState::On
                 } else {
                     ChartHereState::ZoomIn
@@ -5398,6 +5501,8 @@ impl Engine {
                     }
                 };
                 let overlay = source.is_overlay_pack();
+                let replaced_by =
+                    newer.map(|n| (n.to_path_buf(), holding_folder(&known, n).to_path_buf()));
                 let key = (
                     Reverse(place.get(&found[folder]).copied().unwrap_or(u32::MAX)),
                     stack_key(source.info(), overlay, z),
@@ -5407,6 +5512,7 @@ impl Engine {
                     state,
                     folder,
                     overlay,
+                    replaced_by,
                 };
                 (key, h)
             })
@@ -5416,8 +5522,33 @@ impl Engine {
             b.0.cmp(&a.0)
                 .then_with(|| b.1.source.info().path.cmp(&a.1.source.info().path))
         });
+        // Each older copy goes directly beneath the copy used instead, if
+        // that one is in view.
+        let in_view: HashSet<PathBuf> = here
+            .iter()
+            .map(|(_, h)| h.source.info().path.clone())
+            .collect();
+        let mut beneath: HashMap<PathBuf, Vec<Here>> = HashMap::new();
+        let mut charts = Vec::with_capacity(here.len());
+        for (_, h) in here {
+            match &h.replaced_by {
+                Some((n, _)) if in_view.contains(n) => {
+                    beneath.entry(n.clone()).or_default().push(h)
+                }
+                _ => charts.push(h),
+            }
+        }
+        if !beneath.is_empty() {
+            charts = charts
+                .into_iter()
+                .flat_map(|h| {
+                    let older = beneath.remove(&h.source.info().path);
+                    std::iter::once(h).chain(older.into_iter().flatten())
+                })
+                .collect();
+        }
         StackedHere {
-            charts: here.into_iter().map(|(_, h)| h).collect(),
+            charts,
             folders: found,
             names,
         }
@@ -5487,6 +5618,8 @@ impl Engine {
             core.last_fix_at = None;
             core.last_recordable_at = None;
             core.position_old_sent = false;
+            // On a route, the wait for a position starts at this drop.
+            self.inner.note_missing(&mut core);
             // So the screen reads `last_fix` again and drops the boat.
             self.inner.emit(EngineEvent::PositionOld);
         }
@@ -5523,6 +5656,16 @@ impl Engine {
         // Read under the lock, so it is never behind `clock_seen`.
         let now = (self.inner.clock)();
         core.position_is_old(now)
+    }
+
+    /// There is no [`Engine::last_fix`] at all, a route is followed or a MOB
+    /// is on, and it has been so for as long as makes a position old,
+    /// counted from this start or from when following or the MOB began.
+    pub fn position_missing(&self) -> bool {
+        let mut core = lock_core(&self.inner.core);
+        // Read under the lock, so it is never behind `clock_seen`.
+        let now = (self.inner.clock)();
+        core.position_is_missing(now)
     }
 
     /// Which colours to show now (see `colours.rs`). Keeps no state.
@@ -5765,15 +5908,19 @@ impl Engine {
         self.inner.aux.get()?.marks_in_view(view)
     }
 
-    /// One page of marks by name, with a name search. Reads on the second
+    /// One page of marks in `order`, with a name search. Reads on the second
     /// connection.
     pub fn list_marks_page(
         &self,
         offset: usize,
         limit: usize,
         query: Option<&str>,
+        order: crate::model::MarkOrder,
     ) -> Result<(Vec<Waypoint>, usize)> {
-        self.inner.aux.get()?.list_marks_page(offset, limit, query)
+        self.inner
+            .aux
+            .get()?
+            .list_marks_page(offset, limit, query, order)
     }
 
     /// One page of route summaries. Reads on the second connection.
@@ -6818,6 +6965,23 @@ pub enum ImportState {
     Stopped(StoppedImport),
 }
 
+impl Inner {
+    /// Work out what the import of `plan` gave, after its rescan.
+    fn keep_import_report(&self, plan: &ImportPlan) {
+        let (catalog, errors) = {
+            let c = lock(&self.charts);
+            (c.catalog.clone(), c.errors.clone())
+        };
+        let report = crate::import_report::import_report(
+            &plan.dest,
+            plan.copy.iter().map(|e| e.rel_path.as_str()),
+            catalog.charts().into_iter().map(|c| c.path.as_path()),
+            &errors,
+        );
+        *lock(&self.import_report) = Some((plan.id.clone(), report));
+    }
+}
+
 impl JobObserver for Inner {
     fn progress(&self, id: &str, bytes_done: u64, bytes_total: u64) {
         self.emit(EngineEvent::ImportProgress {
@@ -6838,6 +7002,7 @@ impl JobObserver for Inner {
         };
         if res.is_ok() {
             self.rescan_library();
+            self.keep_import_report(plan);
         }
         res
     }
@@ -8711,6 +8876,27 @@ impl Inner {
             core.position_old_sent = true;
             self.emit(EngineEvent::PositionOld);
         }
+        self.note_missing(&mut core);
+        if core.position_is_missing(now) && !core.missing_sent {
+            core.missing_sent = true;
+            self.emit(EngineEvent::PositionOld);
+        }
+    }
+
+    /// Start or end the wait for a position that is needed and not there.
+    /// Called wherever following, the MOB or the displayed fix may have
+    /// changed (every such path sends the GPS request, bar the simulator's
+    /// stop and a fix).
+    fn note_missing(&self, core: &mut Core) {
+        let needed = core.follower.is_some() || core.mob.is_active();
+        if !needed || core.last_fix.is_some() {
+            core.missing_since = None;
+            core.missing_sent = false;
+        } else if core.missing_since.is_none() {
+            let now = (self.clock)();
+            core.rebase(now);
+            core.missing_since = Some(now);
+        }
     }
 
     fn handle_fix(
@@ -8781,6 +8967,7 @@ impl Inner {
         core.last_fix = Some(fix.clone());
         core.last_fix_at = Some(now);
         core.position_old_sent = false;
+        self.note_missing(core);
         self.emit(EngineEvent::Fix {
             fix: fix.clone(),
             var: var.clone(),
@@ -9296,6 +9483,7 @@ impl Inner {
 
     /// Send the GPS request if it differs from the last one sent.
     fn send_gps_request(&self, core: &mut Core) {
+        self.note_missing(core);
         let req = self.gps_request_of(core);
         if core.gps_sent != Some(req) {
             core.gps_sent = Some(req);
@@ -10382,7 +10570,8 @@ fn active_info(route: &Route) -> crate::plugins::services::ActiveInfo {
 
 /// The charts as `chart-query` reads them (plugin spec §7.5): every ENC and
 /// CM93 cell on the device and every base map, whatever the groups and the
-/// hidden list say (those are about what is drawn). Calls come from the
+/// hidden list say (those are about what is drawn). Of several copies of an
+/// ENC cell only the newest that can be read is used. Calls come from the
 /// plugin chart worker; the `charts` lock is held only to clone what is
 /// needed, never `core`.
 struct EngineCharts {
@@ -10398,7 +10587,8 @@ struct EngineCharts {
 struct ChartSnap {
     catalog: Arc<Catalog>,
     seq: u64,
-    enc: Vec<(Arc<dyn ChartSource>, dhruva_core::Bounds, u32)>,
+    /// The ENCs, the copies of one cell together, newest first.
+    enc: Vec<Vec<Arc<dyn ChartSource>>>,
     cm93: Vec<Arc<dyn ChartSource>>,
     basemaps: Vec<Arc<dyn ChartSource>>,
 }
@@ -10428,13 +10618,21 @@ impl EngineCharts {
         for src in catalog.sources() {
             let info = src.info();
             if src.as_vector().is_some() {
-                enc.push((src.clone(), info.bounds, info.scale));
+                enc.push(src.clone());
             } else if src.as_cm93().is_some() {
                 cm93.push(src.clone());
             } else if info.kind == dhruva_charts::ChartKind::Basemap {
                 basemaps.push(src.clone());
             }
         }
+        // Copies of one cell go together; every other cell alone.
+        let mut alone: Vec<Option<Arc<dyn ChartSource>>> = enc.iter().cloned().map(Some).collect();
+        let mut groups: Vec<Vec<Arc<dyn ChartSource>>> = dhruva_charts::copies::copies(&enc)
+            .into_iter()
+            .map(|g| g.into_iter().filter_map(|i| alone[i].take()).collect())
+            .collect();
+        groups.extend(alone.into_iter().flatten().map(|c| vec![c]));
+        let enc = groups;
         let s = Arc::new(ChartSnap {
             catalog,
             seq: self.seq.fetch_add(1, Ordering::Relaxed) + 1,
@@ -10465,25 +10663,33 @@ impl crate::plugins::chart_query::ChartData for EngineCharts {
             return Vec::new();
         };
         let mut out = Vec::new();
-        for (src, bounds, scale) in &s.enc {
-            if !bounds.intersects(b) {
+        for copies in &s.enc {
+            if !copies.iter().any(|c| c.info().bounds.intersects(b)) {
                 continue;
             }
-            // A cell that cannot be read is left out, so its area counts as
-            // not covered.
-            // A reader that panics on a bad file is a bad cell too.
-            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                src.as_vector().map(|e| e.prepared())
-            }));
-            let Ok(Some(Ok(cell))) = got else {
-                self.failures.fetch_add(1, Ordering::Relaxed);
-                continue;
-            };
-            out.push(crate::plugins::chart_query::CellRef {
-                name: src.info().name.clone(),
-                rank: crate::plugins::chart_query::enc_rank(*scale),
-                cell,
-            });
+            // The newest that can be read, even one that does not reach
+            // here: then nothing is read for this cell.
+            for src in copies {
+                // A cell that cannot be read is left out, so its area counts
+                // as not covered.
+                // A reader that panics on a bad file is a bad cell too.
+                let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    src.as_vector().map(|e| e.prepared())
+                }));
+                let Ok(Some(Ok(cell))) = got else {
+                    self.failures.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                };
+                let info = src.info();
+                if info.bounds.intersects(b) {
+                    out.push(crate::plugins::chart_query::CellRef {
+                        name: info.name.clone(),
+                        rank: crate::plugins::chart_query::enc_rank(info.scale),
+                        cell,
+                    });
+                }
+                break;
+            }
         }
         out
     }

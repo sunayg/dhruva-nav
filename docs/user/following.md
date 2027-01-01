@@ -43,6 +43,10 @@ Keep a watch on the numbers yourself.
 
 Only positions better than 100 m accuracy are used for following.
 
+If there is no position at all for 15 seconds while you follow a route,
+for example after a restart, a strip says `NO GPS POSITION` (or why the
+GPS is off).
+
 ## Restarts and MOB
 
 Following survives a restart: Dhruva says `Following … (restored)`. If the

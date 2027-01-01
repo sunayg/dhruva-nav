@@ -246,6 +246,27 @@ double tallestChild(RenderBox root) {
   return tallest;
 }
 
+/// The soft lower edge of a list that goes on. A tap goes through it.
+class MoreBelowFade extends StatelessWidget {
+  const MoreBelowFade({super.key, required this.background});
+
+  final Color background;
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(
+    child: DecoratedBox(
+      key: const Key('moreBelowFade'),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [background.withValues(alpha: 0), background],
+        ),
+      ),
+    ),
+  );
+}
+
 /// [child] in a scroll view that shows, while there is more below, a
 /// scroll bar and a "More below" cue at the bottom (a tap on it scrolls
 /// on). Only used where safety lines would otherwise not fit: nothing is
@@ -259,6 +280,7 @@ class ScrollWithCue extends StatefulWidget {
     this.foreground,
     this.shrinkWrap = false,
     this.showCue = true,
+    this.fade = false,
   });
 
   final Widget child;
@@ -270,6 +292,11 @@ class ScrollWithCue extends StatefulWidget {
   /// Show the "More below" bar. Off for the instrument strip, where the bar
   /// would cover the numbers it is squeezed to; the scroll bar still shows.
   final bool showCue;
+
+  /// Instead of the bar, fade the lower edge into [background] while there
+  /// is more: for the menu, whose rows the bar would cover. A tap goes
+  /// through it. Never for safety strips or alarms.
+  final bool fade;
 
   /// The cue's colours; the theme's primary and on-primary by default.
   final Color? background;
@@ -344,7 +371,15 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
                         child: widget.child,
                       ),
               ),
-              if (_more && widget.showCue)
+              if (_more && widget.fade)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  height: sizes.tapFloor,
+                  child: MoreBelowFade(background: bg),
+                ),
+              if (_more && widget.showCue && !widget.fade)
                 // Not a Positioned with the bar's own size: that would let a
                 // bar of the tap floor stand in a cut-down area and be
                 // clipped to a sliver. The bar is given the area's height
@@ -396,7 +431,24 @@ class _ScrollWithCueState extends State<ScrollWithCue> {
 /// sheet over the chart leaves the strips in view. Zero when the strips
 /// are across the top, or there are none.
 class SideStripsInset {
-  double value = 0;
+  double _value = 0;
+  bool _telling = false;
+
+  double get value => _value;
+
+  /// Set while the page is built and laid out; [shown] follows the frame.
+  set value(double v) {
+    _value = v;
+    if (_telling) return;
+    _telling = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _telling = false;
+      shown.value = _value;
+    });
+  }
+
+  /// [value] as last laid out, for a sheet that is up.
+  final shown = ValueNotifier<double>(0);
 }
 
 /// Gives the chart page, and the sheets opened from it, one

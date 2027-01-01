@@ -26,7 +26,7 @@ pub mod bindings {
 
 use bindings::dhruva::plugin::{
     chart_query, drafts, fields, files, jobs, layers, log, nav, net, notices, route_drafts, routes,
-    settings, storage, timed_layers, types as w, ui,
+    settings, storage, supply, timed_layers, types as w, ui,
 };
 
 /// The API version told to a plugin in `init-context`.
@@ -619,6 +619,34 @@ impl jobs::Host for PluginState {
 
     fn is_cancelled(&mut self, job: u64) -> wasmtime::Result<bool> {
         Ok(self.shared.is_cancelled(job))
+    }
+}
+
+impl supply::Host for PluginState {
+    fn ask(&mut self, want: supply::Want) -> Hosted<u64> {
+        // The offers would have nowhere to go.
+        if !self.shared.has_supply_guest() {
+            return Ok(Err(w::HostError::Unavailable(
+                "this plugin does not export supply-guest".into(),
+            )));
+        }
+        self.ask_with(p::Request::SupplyAsk(want.into()), |r| match r {
+            p::Reply::SupplyAsked { ask } => Some(ask),
+            _ => None,
+        })
+    }
+
+    fn answer(&mut self, ask: u64, offers: Vec<supply::Offer>) -> Hosted<()> {
+        let offers = offers.into_iter().map(Into::into).collect();
+        self.ask_done(p::Request::SupplyAnswer { ask, offers })
+    }
+
+    fn get(&mut self, ask: u64, offer: String) -> Hosted<()> {
+        self.ask_done(p::Request::SupplyGet { ask, offer })
+    }
+
+    fn cancel(&mut self, ask: u64) -> Hosted<()> {
+        self.ask_done(p::Request::SupplyCancel { ask })
     }
 }
 

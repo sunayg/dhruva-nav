@@ -513,20 +513,11 @@ impl Engine {
             return None;
         }
         let m = self.plugin_manager()?;
-        let offered = self.plugin_panel_list();
-        let states = super::lock(&m.shared.states).clone();
         let at_ms = self.chart_ms_or(None);
         let mut best: Option<(f64, super::PanelPick)> = None;
         for list in m.shared.panels.chart_lists() {
             let (plugin, panel) = (&list.plugin, &list.panel);
-            let heard = states.get(plugin) == Some(&PluginState::Running)
-                && offered.iter().any(|o| o.0 == *plugin && o.1 == *panel);
-            let drawn = m.fields().draws(plugin)
-                && m.store()
-                    .map(|s| s.layer_pref(plugin, &list.layer))
-                    .unwrap_or_default()
-                    .on;
-            if !heard || !drawn {
+            if !self.panel_heard(plugin, panel) || !self.layer_drawn(plugin, &list.layer) {
                 continue;
             }
             let ids = list.rows.iter().map(String::as_str).collect();
@@ -547,6 +538,80 @@ impl Engine {
             }
         }
         best.map(|(_, pick)| pick)
+    }
+
+    /// The times a panel is about (hints `time-from` and `time-to` on its
+    /// root): while it is open the time bar runs between them. `None`: the
+    /// plugin does not run, or the panel says no such thing.
+    pub fn plugin_time_span(&self, plugin: &str, panel: &str) -> Option<(i64, i64)> {
+        if !self.panel_heard(plugin, panel) {
+            return None;
+        }
+        self.plugin_manager()?
+            .shared
+            .panels
+            .time_span(plugin, panel)
+    }
+
+    /// The chart time that a tap at `at` means, if any: the root of the
+    /// panel names a timed layer (hint `time-at`), and one of its points, or
+    /// the way between two whose ranges follow on, is within `radius_px` at
+    /// `zoom`, at whatever time it is shown. Kept inside the panel's time
+    /// span if it has one. A layer that is not drawn never takes a tap.
+    pub fn plugin_time_near(
+        &self,
+        plugin: &str,
+        panel: &str,
+        at: dhruva_core::LatLon,
+        zoom: f64,
+        radius_px: f64,
+    ) -> Option<i64> {
+        let numbers = [at.lat, at.lon, zoom, radius_px];
+        if !numbers.iter().all(|v| v.is_finite()) || radius_px < 0.0 {
+            return None;
+        }
+        if !self.panel_heard(plugin, panel) {
+            return None;
+        }
+        let m = self.plugin_manager()?;
+        let layer = m.shared.panels.root_hint(plugin, panel, "time-at")?;
+        if !self.layer_drawn(plugin, &layer) {
+            return None;
+        }
+        let at_ms = self.chart_ms_or(None);
+        let found = m
+            .shared
+            .layers
+            .time_near(plugin, &layer, at, zoom, radius_px, at_ms)?;
+        Some(match m.shared.panels.time_span(plugin, panel) {
+            Some((from, to)) => found.clamp(from, to),
+            None => found,
+        })
+    }
+
+    /// Whether the plugin runs and offers this panel.
+    fn panel_heard(&self, plugin: &str, panel: &str) -> bool {
+        let Some(m) = self.plugin_manager() else {
+            return false;
+        };
+        let running = super::lock(&m.shared.states).get(plugin) == Some(&PluginState::Running);
+        running
+            && self
+                .plugin_panel_list()
+                .iter()
+                .any(|o| o.0 == plugin && o.1 == panel)
+    }
+
+    /// Whether the layer is on the chart: the plugin draws and the layer is
+    /// switched on.
+    fn layer_drawn(&self, plugin: &str, layer: &str) -> bool {
+        self.plugin_manager().is_some_and(|m| {
+            m.fields().draws(plugin)
+                && m.store()
+                    .map(|s| s.layer_pref(plugin, layer))
+                    .unwrap_or_default()
+                    .on
+        })
     }
 
     /// The places a person can drag on the chart: a place of a running
@@ -588,6 +653,22 @@ impl Engine {
                 },
             })
             .collect()
+    }
+
+    /// The box round what a plugin has drawn in one of its layers, whatever
+    /// the time; `west > east` crosses 180°. `None` for a layer that is
+    /// empty, unknown, switched off or not drawn.
+    pub fn plugin_layer_bounds(&self, plugin: &str, layer: &str) -> Option<dhruva_core::Bounds> {
+        let m = self.plugin_manager()?;
+        let drawn = m.fields().draws(plugin)
+            && m.store()
+                .map(|s| s.layer_pref(plugin, layer))
+                .unwrap_or_default()
+                .on;
+        if !drawn {
+            return None;
+        }
+        m.shared.layers.bounds(plugin, layer)
     }
 
     /// The person picked a file for a plugin that asked (`PluginEvent::
