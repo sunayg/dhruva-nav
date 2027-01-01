@@ -2123,6 +2123,80 @@ fn a_flag_by_a_tile_edge_is_drawn_in_both_tiles_and_named_once() {
     }
 }
 
+fn mark(symbol: PluginSymbol, (lat, lon): (f64, f64), rotation_deg: f32) -> Feature {
+    Feature {
+        geometry: Geometry::Point {
+            at: pt(lat, lon),
+            symbol: Symbol::Plugin(symbol),
+            rotation_deg,
+            label: None,
+        },
+        ..dot(lat, lon)
+    }
+}
+
+/// The boat of a timed layer, a few px inside a tile with its stern over the
+/// edge: each tile cuts what it draws at its edge, so both must draw it.
+#[test]
+fn a_moving_boat_by_a_tile_edge_is_drawn_in_both_tiles() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let z = 5;
+    let (tx, ty) = (17u32, 11u32);
+    let (left, top) = (f64::from(tx) * 256.0, f64::from(ty) * 256.0);
+    let now = r.now_ms();
+    // Heading east, then north: first over the left edge, then the bottom.
+    let places = [
+        (at_px(left + 3.0, top + 100.0, z), 90.0, (tx - 1, ty)),
+        (at_px(left + 100.0, top + 253.0, z), 0.0, (tx, ty + 1)),
+    ];
+    let boats = places.iter().zip(0..).map(|(&(at, turn, _), i)| {
+        let from = now + i * HOUR_MS;
+        let boat = mark(PluginSymbol::Boat, at, turn);
+        (boat, from, from + HOUR_MS - 1)
+    });
+    r.set_timed_layer(&h, A, RING, boats.collect()).unwrap();
+    for (i, (_, _, (ox, oy))) in (0..).zip(places) {
+        r.engine.set_chart_time(Some(now + i * HOUR_MS));
+        for (x, y) in [(tx, ty), (ox, oy)] {
+            let l = r.tile(A, RING, z, x, y);
+            assert!(l.is_some_and(|l| !lines(&l).is_empty()), "{i}: {x} {y}");
+        }
+    }
+}
+
+#[test]
+fn every_plugin_symbol_by_a_tile_edge_is_drawn_in_both_tiles() {
+    let r = Rig::new(vec![plug(A)]);
+    let h = r.up(&[A], &[(RING, "Ring")]);
+    let z = 5;
+    let (tx, ty) = (17u32, 11u32);
+    let (left, top) = (f64::from(tx) * 256.0, f64::from(ty) * 256.0);
+    for symbol in [
+        PluginSymbol::Dot,
+        PluginSymbol::Cross,
+        PluginSymbol::Arrow,
+        PluginSymbol::Barb,
+        PluginSymbol::Boat,
+    ] {
+        let at = at_px(left + 2.0, top + 100.0, z);
+        // The barb's feathers are on its east side: turned about for them.
+        r.set_layer(&h, A, RING, vec![mark(symbol, at, 270.0)])
+            .unwrap();
+        r.advance_ms(1100);
+        for x in [tx - 1, tx] {
+            assert!(r.tile(A, RING, z, x, ty).is_some(), "{symbol:?} {x}");
+        }
+        // Well inside a tile, it is drawn there only.
+        let at = at_px(left + 100.0, top + 100.0, z);
+        r.set_layer(&h, A, RING, vec![mark(symbol, at, 270.0)])
+            .unwrap();
+        r.advance_ms(1100);
+        assert!(r.tile(A, RING, z, tx, ty).is_some(), "{symbol:?}");
+        assert!(r.tile(A, RING, z, tx - 1, ty).is_none(), "{symbol:?}");
+    }
+}
+
 // ------------------------------------------------------- places to drag
 
 fn position(id: &str, at: Option<(f64, f64)>, hint: Option<&str>) -> UiNode {

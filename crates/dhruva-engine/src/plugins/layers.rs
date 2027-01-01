@@ -2245,12 +2245,13 @@ fn draw_feature(
             let w = project(std::slice::from_ref(at), z);
             for o in c.copies(&w) {
                 let u = c.unit(w[0], o);
-                // A flag reaches up from its place, so it is drawn in every
-                // tile it meets (each cuts it at its edge). A label is
-                // never cut, so one tile draws it.
+                // A plugin symbol is lines and filled shapes, which each
+                // tile cuts at its edge: drawn in every tile it meets. An
+                // S-52 symbol and a label are never cut, so one tile draws
+                // them.
                 let meets = match symbol {
-                    Symbol::Plugin(PluginSymbol::Flag) => flag_meets_tile(u, *rotation_deg, c),
-                    _ => in_tile(u),
+                    Symbol::Plugin(p) => symbol_meets_tile(*p, u, *rotation_deg, c),
+                    Symbol::S52(_) => in_tile(u),
                 };
                 if !meets {
                     continue;
@@ -2291,28 +2292,48 @@ fn label_item(text: &str, at: [f64; 2], colour: u16, offset_px: f64, vjust: u8) 
 
 // -------------------------------------------------------------- symbols
 
-/// Whether the box around a flag at `u` (tile units), turned `rot_deg`
+/// The points that bound a plugin symbol (units of [`SYMBOL_MM`], y down),
+/// its lines' width and outline aside.
+fn symbol_bounds(p: PluginSymbol) -> &'static [[f64; 2]] {
+    match p {
+        PluginSymbol::Dot => &[[-0.22, -0.22], [0.22, -0.22], [-0.22, 0.22], [0.22, 0.22]],
+        PluginSymbol::Cross => &[[-0.4, 0.0], [0.4, 0.0], [0.0, -0.4], [0.0, 0.4]],
+        PluginSymbol::Arrow => &[[0.0, 0.5], [0.0, -0.5], [-0.2, -0.12], [0.2, -0.12]],
+        PluginSymbol::Barb => &[[0.0, 0.5], [0.0, -0.5], [0.3, -0.35], [0.3, -0.15]],
+        PluginSymbol::Flag => &[
+            [-FLAG_DOT, -FLAG_DOT],
+            [FLAG_DOT, -FLAG_DOT],
+            [-FLAG_DOT, FLAG_DOT],
+            [FLAG_DOT, FLAG_DOT],
+            FLAG_TOP,
+            FLAG_TIP,
+        ],
+        PluginSymbol::Boat => &[
+            [0.0, -0.5],
+            [0.2, -0.1],
+            [0.2, 0.4],
+            [-0.2, 0.4],
+            [-0.2, -0.1],
+        ],
+    }
+}
+
+/// Whether the box around a symbol at `u` (tile units), turned `rot_deg`
 /// clockwise, overlaps the tile.
-fn flag_meets_tile(u: [f64; 2], rot_deg: f32, c: &Ctx) -> bool {
+fn symbol_meets_tile(sym: PluginSymbol, u: [f64; 2], rot_deg: f32, c: &Ctx) -> bool {
     let size = SYMBOL_MM * c.ppm * UNITS_PER_PX;
+    // Half a line, and the outline some symbols have under it.
+    let pad = (0.2 * c.ppm + f64::from(glyphs::OUTLINE_PX)) * UNITS_PER_PX;
     let (s, co) = f64::from(rot_deg).to_radians().sin_cos();
-    let corners = [
-        [-FLAG_DOT, -FLAG_DOT],
-        [FLAG_DOT, -FLAG_DOT],
-        [-FLAG_DOT, FLAG_DOT],
-        [FLAG_DOT, FLAG_DOT],
-        FLAG_TOP,
-        FLAG_TIP,
-    ];
     let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
-    for [x, y] in corners {
+    for &[x, y] in symbol_bounds(sym) {
         let p = [x * co - y * s, x * s + y * co];
         for k in 0..2 {
             lo[k] = lo[k].min(u[k] + p[k] * size);
             hi[k] = hi[k].max(u[k] + p[k] * size);
         }
     }
-    (0..2).all(|k| hi[k] > 0.0 && lo[k] < 4096.0)
+    (0..2).all(|k| hi[k] + pad > 0.0 && lo[k] - pad < 4096.0)
 }
 
 /// A symbol as draw-list items at `at` (tile units), turned `rot_deg`
