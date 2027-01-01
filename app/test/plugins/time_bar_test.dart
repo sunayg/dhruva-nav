@@ -5,15 +5,19 @@
 // covers a safety strip, and works in both UI sizes and in Night.
 
 import 'dart:async';
+import 'dart:ui' show Paragraph;
 
 import 'package:dhruva/gps/gps_off.dart';
 import 'package:dhruva/app.dart';
 import 'package:dhruva/engine/engine_api.dart';
 import 'package:dhruva/layout/wide.dart';
 import 'package:dhruva/map/chart_screen.dart' show AnchorStrip;
+import 'package:dhruva/plugins/field_format.dart';
+import 'package:dhruva/plugins/panel_units.dart';
 import 'package:dhruva/plugins/time_bar.dart';
 import 'package:dhruva/settings/ui_prefs.dart';
 import 'package:dhruva/theme.dart';
+import 'package:dhruva/tides/tide_prefs.dart';
 import 'package:dhruva/widgets/instrument_strip.dart';
 import 'package:dhruva/plugins/panel_view.dart';
 import 'package:flutter/rendering.dart';
@@ -32,6 +36,8 @@ final _pluginPanel = find.ancestor(
   of: find.byType(PluginPanelView),
   matching: find.byKey(const Key('chartPanel')),
 );
+
+Duration _india(DateTime _) => const Duration(hours: 5, minutes: 30);
 
 void main() {
   late FakeEngineApi api;
@@ -147,7 +153,7 @@ void main() {
       // Back into the data, and the thumb is there.
       await tester.tap(find.byKey(const Key('timeBarPrevious')));
       await tester.pump();
-      expect(find.text('Showing Mon 14:00, not now'), findsOneWidget);
+      expect(find.text('Showing Mon 28 Dec 14:00, not now'), findsOneWidget);
       expect(slider, paints..circle(radius: radius));
       // A forecast that starts later than now is the same.
       controller.now();
@@ -164,7 +170,7 @@ void main() {
       await tester.pump();
       final text = find.byKey(const Key('timeBarText'));
       expect(
-        find.text('Showing Wed 02:00, not now'),
+        find.text('Showing Wed 30 Dec 02:00, not now'),
         findsOneWidget,
         reason: 'the line says so',
       );
@@ -204,7 +210,7 @@ void main() {
         await tester.pump();
         expect(tester.takeException(), isNull);
         final text = find.byKey(const Key('timeBarText'));
-        expect(find.text('Showing Wed 02:00, not now'), findsOneWidget);
+        expect(find.text('Showing Wed 30 Dec 02:00, not now'), findsOneWidget);
         expect(
           tester.widget<Text>(text).overflow,
           isNot(TextOverflow.ellipsis),
@@ -304,16 +310,15 @@ void main() {
         api.chartTimeMs!,
         closeTo((steps.first + steps.last) / 2, 2 * w.hourMs),
       );
-      // A drag commits where the finger lets go, not on the way.
+      // The chart follows a drag, and the lift commits where it ends.
       final before = api.chartTimeSets.length;
       final g = await tester.startGesture(rect.center);
       await g.moveBy(Offset(rect.width / 8, 0));
       await g.moveBy(Offset(rect.width / 8, 0));
-      await tester.pump();
-      expect(api.chartTimeSets.length, before);
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.chartTimeSets.length, greaterThan(before));
       await g.up();
       await tester.pump();
-      expect(api.chartTimeSets.length, before + 1);
       expect(
         api.chartTimeMs!,
         closeTo(steps.first + (steps.last - steps.first) * 0.75, 2 * w.hourMs),
@@ -441,6 +446,679 @@ void main() {
       controller.seek(w.nowMs + 12 * w.hourMs);
       await tester.pump();
       await expectNoWhite(tester, v);
+    });
+  });
+
+  group('along a range', () {
+    int at(int day, [int hour = 0, int minute = 0]) =>
+        DateTime.utc(2026, 12, day, hour, minute).millisecondsSinceEpoch;
+
+    /// Wed 06:00 to Fri 06:00: two days, after now (Tue 14:00).
+    final trip = (from: at(30, 6), to: at(32, 6));
+
+    /// Holds now.
+    final today = (from: at(29, 12), to: at(29, 20));
+
+    ChartTimeController make({PanelUnits units = w.units}) {
+      controller.dispose();
+      controller = ChartTimeController(
+        api: api,
+        nowMs: () => w.nowMs,
+        units: () => units,
+      );
+      return controller;
+    }
+
+    Future<ChartTimeController> ready({PanelUnits units = w.units}) async {
+      final c = make(units: units);
+      addTearDown(c.dispose);
+      await c.refresh();
+      return c;
+    }
+
+    Future<void> settled() => Future<void>.delayed(Duration.zero);
+
+    test('the ends and the steps are the range\'s', () async {
+      final c = await ready();
+      final whole = c.steps;
+      c.setSpan(trip);
+      expect((c.first, c.last), (trip.from, trip.to));
+      expect(c.steps.length, 49);
+      expect(c.steps[1] - c.steps[0], w.hourMs);
+      c.setSpan(null);
+      expect(c.steps, whole);
+      expect((c.first, c.last), (whole.first, whole.last));
+    });
+
+    test('a time outside goes to its start, once', () async {
+      final c = await ready();
+      var told = 0;
+      c.addListener(() => told++);
+      c.setSpan(trip);
+      expect(c.chosen.value, trip.from);
+      expect(told, greaterThan(0));
+      c.now();
+      await settled();
+      expect(c.time.isNow, isTrue);
+      // Never again by itself: not the minute's read, not the same range.
+      await c.refresh();
+      c.setSpan((from: trip.from, to: trip.to));
+      await c.refresh();
+      expect(c.time.isNow, isTrue);
+      // Another route is another range.
+      c.setSpan((from: trip.from, to: trip.to + w.hourMs));
+      expect(c.chosen.value, trip.from);
+    });
+
+    testWidgets("the minute's refresh never moves the time again", (
+      tester,
+    ) async {
+      final c = make();
+      addTearDown(c.dispose);
+      await c.refresh();
+      c.setSpan(trip);
+      c.seek(trip.from + 3 * w.hourMs);
+      final sets = api.chartTimeSets.length;
+      await tester.pump(const Duration(minutes: 3));
+      expect(api.chartTimeSets.length, sets);
+      expect(c.chosen.value, trip.from + 3 * w.hourMs);
+    });
+
+    test('a time inside stays, now too', () async {
+      final c = await ready();
+      c.setSpan(today);
+      expect(c.time.isNow, isTrue);
+      expect(api.chartTimeSets, isEmpty);
+      c.setSpan(null);
+      expect(api.chartTimeSets, isEmpty);
+    });
+
+    test('closing goes back to now if only the app moved the time', () async {
+      final c = await ready();
+      c.setSpan(trip);
+      c.setSpan(null);
+      expect(c.time.isNow, isTrue);
+    });
+
+    test('a second range that moves it again keeps that', () async {
+      final c = await ready();
+      c.setSpan(trip);
+      c.setSpan((from: at(31), to: at(31, 12)));
+      expect(c.chosen.value, at(31));
+      c.setSpan(null);
+      expect(c.time.isNow, isTrue);
+    });
+
+    test('a time the person chose stays when it closes', () async {
+      final moves = <String, void Function(ChartTimeController)>{
+        'seek': (c) => c.seek(trip.from + w.hourMs),
+        'next': (c) => c.next(),
+        'previous': (c) {
+          c.seek(trip.to);
+          c.previous();
+        },
+        'play': (c) {
+          c.togglePlay();
+          c.stopPlay();
+        },
+        'drag': (c) {
+          c.drag(trip.from + w.hourMs);
+          c.seek(trip.from + w.hourMs);
+        },
+      };
+      for (final MapEntry(key: how, value: move) in moves.entries) {
+        api.setChartTime(null);
+        final c = make();
+        await c.refresh();
+        c.setSpan(trip);
+        move(c);
+        final chosen = c.chosen.value;
+        expect(chosen, isNotNull, reason: how);
+        c.setSpan(null);
+        expect(c.chosen.value, chosen, reason: how);
+      }
+      addTearDown(controller.dispose);
+    });
+
+    test('a time chosen before it opened stays when it closes', () async {
+      final c = await ready();
+      c.seek(w.nowMs + w.hourMs);
+      c.setSpan(trip);
+      expect(c.chosen.value, trip.from);
+      c.setSpan(null);
+      expect(c.chosen.value, trip.from);
+    });
+
+    test('Now clears it: a later time by hand stays', () async {
+      final c = await ready();
+      c.setSpan(trip);
+      c.now();
+      c.seek(trip.from + w.hourMs);
+      c.setSpan(null);
+      expect(c.chosen.value, trip.from + w.hourMs);
+    });
+
+    test('may not move: the range changes, the time does not', () async {
+      final c = await ready();
+      c.setSpan(trip, mayMove: false);
+      expect(c.first, trip.from);
+      expect(c.time.isNow, isTrue);
+      await c.refresh();
+      c.setSpan(trip);
+      await c.refresh();
+      expect(api.chartTimeSets, isEmpty);
+      // Closing during an alarm leaves a time the app had chosen.
+      final next = (from: at(31), to: at(31, 12));
+      c.setSpan(next);
+      c.setSpan(null, mayMove: false);
+      expect(c.chosen.value, next.from);
+    });
+
+    test('nothing on yet: it moves when the drawing arrives, once', () async {
+      api.fieldLayerList = [w.windLayer(on: false)];
+      final c = await ready();
+      c.setSpan(trip);
+      expect(api.chartTimeSets, isEmpty);
+      api.fieldLayerList = [w.windLayer()];
+      await c.refresh();
+      expect(c.chosen.value, trip.from);
+      c.now();
+      await settled();
+      await c.refresh();
+      expect(c.time.isNow, isTrue);
+      // And closing after a late move still goes back.
+      c.setSpan(null);
+      expect(c.time.isNow, isTrue);
+    });
+
+    test('nothing on yet, then an alarm: it never moves', () async {
+      api.fieldLayerList = [w.windLayer(on: false)];
+      final c = await ready();
+      c.setSpan(trip);
+      c.setSpan(trip, mayMove: false);
+      api.fieldLayerList = [w.windLayer()];
+      await c.refresh();
+      expect(api.chartTimeSets, isEmpty);
+    });
+
+    test('a range closed before anything was on is not owed', () async {
+      api.fieldLayerList = [w.windLayer(on: false)];
+      final c = await ready();
+      c.setSpan(trip);
+      c.setSpan(null);
+      api.fieldLayerList = [w.windLayer()];
+      await c.refresh();
+      expect(api.chartTimeSets, isEmpty);
+    });
+
+    test('steps: by the length, with both ends', () async {
+      final c = await ready();
+      // One hour: 5 minutes, and the ends off the clock's steps.
+      final hour = (from: at(30, 6, 2), to: at(30, 7, 2));
+      c.setSpan(hour);
+      expect(c.steps, [
+        hour.from,
+        for (var m = 5; m <= 60; m += 5) at(30, 6, m),
+        hour.to,
+      ]);
+      // Twenty days: 12 h.
+      final long = (from: at(30, 6), to: at(50, 6));
+      c.setSpan(long);
+      expect(c.steps.first, long.from);
+      expect(c.steps[1], at(30, 12));
+      expect(c.steps[2] - c.steps[1], 12 * w.hourMs);
+      expect(c.steps.last, long.to);
+      expect(c.steps.length, lessThanOrEqualTo(62));
+      // A range of years still has few steps.
+      c.setSpan((from: 0, to: DateTime.utc(9999).millisecondsSinceEpoch));
+      expect(c.steps.length, lessThanOrEqualTo(62));
+    });
+
+    test('Previous and Next go to the clock steps', () async {
+      final c = await ready();
+      c.setSpan((from: at(30, 6, 2), to: at(30, 7, 2)));
+      expect(c.previousStep, isNull);
+      c.next();
+      expect(c.chosen.value, at(30, 6, 5));
+      c.previous();
+      expect(c.chosen.value, at(30, 6, 2));
+      // From outside the range, into it.
+      c.now();
+      expect(c.previousStep, isNull);
+      expect(c.nextStep, at(30, 6, 2));
+    });
+
+    test('steps are whole in a zone of half hours', () async {
+      const units = PanelUnits(deviceOffset: _india);
+      final c = await ready(units: units);
+      c.setSpan(trip);
+      // Whole hours there are half hours here.
+      expect(c.steps[1], at(30, 6, 30));
+      expect(c.steps[2], at(30, 7, 30));
+      expect((c.steps.first, c.steps.last), (trip.from, trip.to));
+    });
+
+    test('steps stay whole across a change of the clocks', () async {
+      // +01:00 until Wed 01:00 UTC, then +00:00: an hour comes twice.
+      final units = PanelUnits(
+        deviceOffset: (t) => t.millisecondsSinceEpoch < at(30, 1)
+            ? const Duration(hours: 1)
+            : Duration.zero,
+      );
+      final c = await ready(units: units);
+      c.setSpan((from: at(29, 23), to: at(30, 3)));
+      expect(c.steps, [
+        for (var m = 0; m <= 240; m += 5) at(29, 23) + m * 60000,
+      ]);
+    });
+
+    testWidgets('Play goes a step every 0.3 s and ends at the end', (
+      tester,
+    ) async {
+      final c = make();
+      addTearDown(c.dispose);
+      await c.refresh();
+      final range = (from: at(30, 6), to: at(30, 7));
+      c.setSpan(range);
+      c.now();
+      // From outside: from the start.
+      c.togglePlay();
+      expect(c.chosen.value, range.from);
+      await tester.pump(const Duration(milliseconds: 299));
+      expect(c.chosen.value, range.from);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(c.chosen.value, at(30, 6, 5));
+      await tester.pump(const Duration(seconds: 5));
+      expect(c.playing, isFalse);
+      expect(c.chosen.value, range.to);
+      // From the end: from the start again.
+      c.togglePlay();
+      expect(c.chosen.value, range.from);
+      // The range changes: it stops.
+      c.setSpan(trip);
+      expect(c.playing, isFalse);
+      final sets = api.chartTimeSets.length;
+      await tester.pump(const Duration(seconds: 2));
+      expect(api.chartTimeSets.length, sets);
+    });
+
+    testWidgets('a drag sets the time at most every 100 ms, with no reread', (
+      tester,
+    ) async {
+      final c = make();
+      addTearDown(c.dispose);
+      await c.refresh();
+      c.setSpan(trip);
+      await tester.pump();
+      final reads = api.fieldLayersCalls;
+      final sets = api.chartTimeSets.length;
+      c.drag(at(30, 7));
+      expect(c.chosen.value, at(30, 7));
+      c.drag(at(30, 8));
+      c.drag(at(30, 9));
+      expect(api.chartTimeSets.length, sets + 1);
+      await tester.pump(const Duration(milliseconds: 100));
+      // Where the finger is now, also if it rests.
+      expect(api.chartTimeSets.length, sets + 2);
+      expect(c.chosen.value, at(30, 9));
+      await tester.pump(const Duration(seconds: 1));
+      expect(api.chartTimeSets.length, sets + 2);
+      expect(api.fieldLayersCalls, reads);
+      c.seek(at(30, 10));
+      await tester.pump();
+      expect(api.fieldLayersCalls, greaterThan(reads));
+    });
+
+    testWidgets('a cancelled drag puts the time back', (tester) async {
+      final c = make();
+      addTearDown(c.dispose);
+      await c.refresh();
+      c.setSpan(trip);
+      c.drag(at(30, 9));
+      c.drag(at(30, 10));
+      c.cancelDrag();
+      await tester.pump(const Duration(seconds: 1));
+      expect(c.chosen.value, trip.from);
+      // It was the app's time before, and still is.
+      c.setSpan(null);
+      expect(c.time.isNow, isTrue);
+      // From now, back to now.
+      c.drag(w.nowMs + w.hourMs);
+      c.cancelDrag();
+      expect(c.time.isNow, isTrue);
+    });
+
+    test('the data ends at the last step of the shown forecasts', () async {
+      api.fieldLayerList = [
+        w.windLayer(hours: 10),
+        w.windLayer(id: 'b', hours: 20),
+        w.windLayer(id: 'c', hours: 90, on: false),
+      ];
+      final c = await ready();
+      expect(c.dataEnd, w.runMs + 20 * w.hourMs);
+      api.fieldLayerList = [w.windLayer(on: false)];
+      await c.refresh();
+      expect(c.dataEnd, isNull);
+    });
+
+    test('a time not now has its date, in UTC too', () async {
+      const utc = PanelUnits(zone: TideTimeZone.utc);
+      expect(
+        chartTimeText(ChartTimeDto(utcMs: at(30, 2), isNow: false), w.units),
+        'Showing Wed 30 Dec 02:00, not now',
+      );
+      expect(
+        chartTimeText(ChartTimeDto(utcMs: at(30, 2), isNow: false), utc),
+        'Showing Wed 30 Dec 02:00 UTC, not now',
+      );
+      expect(
+        chartTimeText(ChartTimeDto(utcMs: w.nowMs, isNow: true), utc),
+        'Tue 14:00 UTC  now',
+      );
+    });
+
+    test('ticks: at most 12, on the clock', () {
+      List<String> names(int from, int to) => [
+        for (final (_, name, _) in rangeTicks(from, to, w.units)) name,
+      ];
+      expect(names(at(30, 6, 2), at(30, 7, 2)), [
+        '06:15',
+        '06:30',
+        '06:45',
+        '07:00',
+      ]);
+      expect(names(at(30, 22), at(31, 2)), [
+        '22:00',
+        '23:00',
+        'Thu',
+        '01:00',
+        '02:00',
+      ]);
+      // Two days: every 6 h.
+      expect(names(trip.from, trip.to), [
+        '06:00',
+        '12:00',
+        '18:00',
+        'Thu',
+        '06:00',
+        '12:00',
+        '18:00',
+        'Fri',
+        '06:00',
+      ]);
+      // Too long for 12 day ticks: day ticks as the whole forecast has.
+      expect([
+        for (final (ms, n, _) in rangeTicks(at(30), at(50), w.units)) (ms, n),
+      ], dayTicks(at(30), at(50), w.units));
+      expect(
+        rangeTicks(
+          trip.from,
+          trip.to,
+          const PanelUnits(deviceOffset: _india),
+        ).first.$1,
+        at(30, 6, 30),
+      );
+    });
+
+    final slider = find.descendant(
+      of: find.byKey(const Key('timeSlider')),
+      matching: find.byType(CustomPaint),
+    );
+
+    double knob(Variant v) =>
+        DhruvaSizes.forDensity(v.density).timeBarButton * 0.2;
+
+    Future<void> pumpRange(
+      WidgetTester tester,
+      Variant v, {
+      Size view = phone,
+    }) async {
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      await pumpPage(
+        tester,
+        v,
+        Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: TimeBar(controller: controller, units: w.units),
+          ),
+        ),
+        view: view,
+      );
+    }
+
+    eachVariant('says not now at the start; no knob once Now is pressed', (
+      tester,
+      v,
+    ) async {
+      await pumpRange(tester, v);
+      controller.setSpan(trip);
+      await tester.pump();
+      expect(find.text('Showing Wed 30 Dec 06:00, not now'), findsOneWidget);
+      expect(slider, paints..circle(x: 0, radius: knob(v)));
+      expectFloor(tester, v.floor, v.name);
+      await expectNoWhite(tester, v);
+      await tester.tap(find.byKey(const Key('timeBarNow')));
+      await tester.pump();
+      expect(find.text('Tue 14:00  now'), findsOneWidget);
+      expect(slider, isNot(paints..circle(radius: knob(v))));
+    });
+
+    eachVariant('the chart follows the knob', (tester, v) async {
+      await pumpRange(tester, v);
+      controller.setSpan(trip);
+      await tester.pump();
+      final rect = tester.getRect(find.byKey(const Key('timeSlider')));
+      final g = await tester.startGesture(rect.center);
+      await g.moveBy(Offset(rect.width / 8, 0));
+      await g.moveBy(Offset(rect.width / 8, 0));
+      await tester.pump(const Duration(milliseconds: 100));
+      // Three quarters along, and the finger is still down.
+      expect(
+        api.chartTimeMs!,
+        closeTo(trip.from + 36 * w.hourMs, w.hourMs / 2),
+      );
+      await g.moveBy(Offset(-rect.width, 0));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.chartTimeMs, trip.from);
+      await g.up();
+      await tester.pump();
+      expect(api.chartTimeMs, trip.from);
+    });
+
+    eachVariant('the left end has a knob, also off the whole minute', (
+      tester,
+      v,
+    ) async {
+      await pumpRange(tester, v);
+      final range = (from: trip.from + 30000, to: trip.to);
+      controller.setSpan(range);
+      await tester.pump();
+      final rect = tester.getRect(find.byKey(const Key('timeSlider')));
+      await tester.tapAt(rect.centerLeft);
+      await tester.pump();
+      expect(api.chartTimeMs, range.from);
+      expect(slider, paints..circle(x: 0, radius: knob(v)));
+    });
+
+    eachVariant('a cancelled drag on the slider changes nothing', (
+      tester,
+      v,
+    ) async {
+      await pumpRange(tester, v);
+      controller.setSpan(trip);
+      await tester.pump();
+      final rect = tester.getRect(find.byKey(const Key('timeSlider')));
+      final g = await tester.startGesture(rect.center);
+      await g.moveBy(Offset(rect.width / 8, 0));
+      await g.moveBy(Offset(rect.width / 8, 0));
+      await tester.pump();
+      await g.cancel();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(api.chartTimeMs, trip.from);
+      expect(slider, paints..circle(x: 0, radius: knob(v)));
+    });
+
+    eachVariant('the drag goes on when a line appears above the slider', (
+      tester,
+      v,
+    ) async {
+      api.fieldGapsAt = (t) => t > trip.from + 24 * w.hourMs
+          ? [
+              FieldGapDto(
+                plugin: 'org.example.buoys',
+                pluginName: 'Buoys',
+                quantities: const [],
+                before: false,
+                edgeMs: trip.from + 24 * w.hourMs,
+              ),
+            ]
+          : const [];
+      controller.dispose();
+      controller = ChartTimeController(
+        api: api,
+        nowMs: () => w.nowMs,
+        place: () => const LatLonDto(lat: 18.9, lon: 72.8),
+      );
+      await pumpRange(tester, v);
+      controller.setSpan(trip);
+      await tester.pump();
+      final rect = tester.getRect(find.byKey(const Key('timeSlider')));
+      final g = await tester.startGesture(rect.centerLeft);
+      await g.moveBy(Offset(rect.width / 2, 0));
+      await g.moveBy(Offset(rect.width / 4, 0));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(find.textContaining('data after Thu 31 Dec'), findsOneWidget);
+      await g.moveBy(Offset(-rect.width, 0));
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.chartTimeMs, trip.from);
+      await g.up();
+    });
+
+    eachVariant('a bar taken away mid-drag sets nothing more', (
+      tester,
+      v,
+    ) async {
+      await pumpRange(tester, v);
+      controller.setSpan(trip);
+      await tester.pump();
+      final rect = tester.getRect(find.byKey(const Key('timeSlider')));
+      final g = await tester.startGesture(rect.centerLeft);
+      await g.moveBy(Offset(rect.width / 2, 0));
+      await g.moveBy(Offset(rect.width / 4, 0));
+      final sets = api.chartTimeSets.length;
+      await pumpPage(tester, v, const Scaffold());
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(api.chartTimeSets.length, sets);
+      await g.up();
+    });
+
+    /// The dots of the slider's line.
+    final dots = paints..something((method, _) => method == #drawPoints);
+
+    eachVariant('the line is dotted after the shown forecast ends', (
+      tester,
+      v,
+    ) async {
+      // Ends Wed 06:00 + 24 h: half way along the range.
+      api.fieldLayerList = [w.windLayer(hours: 48)];
+      await pumpRange(tester, v);
+      controller.setSpan(trip);
+      await tester.pump();
+      final half = tester.getSize(slider).width / 2;
+      // Solid to the middle, dots only after it.
+      expect(
+        slider,
+        paints
+          ..something(
+            (method, args) =>
+                method == #drawLine &&
+                ((args[1] as Offset).dx - half).abs() < 1,
+          )
+          ..something(
+            (method, args) =>
+                method == #drawPoints &&
+                (args[1] as List<Offset>).every((o) => o.dx > half),
+          ),
+      );
+      // Data to the end: none.
+      api.fieldLayerList = [w.windLayer()];
+      await controller.refresh();
+      await tester.pump();
+      expect(slider, isNot(dots));
+    });
+
+    eachVariant('no dots where no forecast is shown', (tester, v) async {
+      api.fieldLayerList = [w.windLayer(on: false)];
+      api.pluginLayerList = [
+        const PluginLayerInfoDto(
+          plugin: 'org.example.buoys',
+          layer: 'l',
+          name: 'Buoys',
+          on_: true,
+          opacity: 1,
+          stopped: false,
+          timed: true,
+          timeState: 0,
+        ),
+      ];
+      api.pluginTimed[('org.example.buoys', 'l')] = [];
+      await pumpRange(tester, v);
+      controller.setSpan(trip);
+      await tester.pump();
+      expect(find.byKey(const Key('timeSlider')), findsOneWidget);
+      expect(slider, isNot(dots));
+    });
+
+    for (final width in [320.0, 411.0]) {
+      eachVariant('the names never touch at ${width.toInt()} wide', (
+        tester,
+        v,
+      ) async {
+        api.fieldLayerList = [w.windLayer(hours: 600)];
+        await pumpRange(tester, v, view: Size(width, 700));
+        for (final range in [
+          (from: at(30, 6, 2), to: at(30, 7, 2)),
+          (from: at(30, 20), to: at(31, 7)),
+          trip,
+          (from: at(30, 6), to: at(50, 6)),
+        ]) {
+          controller.setSpan(range);
+          await tester.pump();
+          final paint = tester.widget<CustomPaint>(slider);
+          final canvas = TestRecordingCanvas();
+          paint.painter!.paint(canvas, tester.getSize(slider));
+          final names = [
+            for (final call in canvas.invocations)
+              if (call.invocation.memberName == #drawParagraph)
+                (
+                  (call.invocation.positionalArguments[1] as Offset).dx,
+                  (call.invocation.positionalArguments[0] as Paragraph)
+                      .longestLine,
+                ),
+          ]..sort((a, b) => a.$1.compareTo(b.$1));
+          expect(names, isNotEmpty);
+          for (var i = 1; i < names.length; i++) {
+            expect(
+              names[i].$1,
+              greaterThan(names[i - 1].$1 + names[i - 1].$2),
+              reason: '$range $names',
+            );
+          }
+          expect(names.last.$1 + names.last.$2, lessThanOrEqualTo(width));
+        }
+      });
+    }
+
+    test('day names win over hour names', () {
+      // Midnight between two hours that would both touch it.
+      expect(labelsByRank([(0, 40), (30, 30), (55, 40)], [2, 0, 2], 4), [1]);
+      expect(labelsByRank([(0, 20), (30, 30), (70, 20)], [2, 0, 1], 4), [
+        0,
+        1,
+        2,
+      ]);
     });
   });
 
@@ -803,7 +1481,7 @@ void main() {
       await pumpFold(tester, v);
       controller.seek(later);
       await tester.pump();
-      expect(find.text('Showing Wed 02:00, not now'), findsOneWidget);
+      expect(find.text('Showing Wed 30 Dec 02:00, not now'), findsOneWidget);
       final theme = Theme.of(tester.element(text));
       expect(
         tester.widget<Text>(text).style!.color,
@@ -968,9 +1646,9 @@ void main() {
       api.fieldGapsAt = (_) => [gap()];
       await pumpChart(tester, v);
       expect(line, findsOneWidget);
-      expect(find.text('Buoys: no data after Fri 12:00'), findsOneWidget);
+      expect(find.text('Buoys: no data after Fri 1 Jan 12:00'), findsOneWidget);
       final text = tester.widget<Text>(
-        find.text('Buoys: no data after Fri 12:00'),
+        find.text('Buoys: no data after Fri 1 Jan 12:00'),
       );
       final theme = Theme.of(tester.element(line));
       expect(text.style!.color, theme.extension<DhruvaColors>()!.warning);
@@ -990,11 +1668,17 @@ void main() {
         gap(quantities: [FieldQuantityDto.wind]),
       ];
       await pumpChart(tester, v);
-      expect(find.text('Buoys: no wind data after Fri 12:00'), findsOneWidget);
+      expect(
+        find.text('Buoys: no wind data after Fri 1 Jan 12:00'),
+        findsOneWidget,
+      );
       api.fieldGapsAt = (_) => [gap(before: true)];
       api.emitFieldsChanged();
       await tester.pumpAndSettle();
-      expect(find.text('Buoys: no data before Fri 12:00'), findsOneWidget);
+      expect(
+        find.text('Buoys: no data before Fri 1 Jan 12:00'),
+        findsOneWidget,
+      );
     });
 
     eachVariant('the line comes by itself when the last step passes', (

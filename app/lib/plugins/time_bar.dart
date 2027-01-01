@@ -3,7 +3,8 @@
 /// The chart time and the bar that moves it (design
 /// §5.3). The time lives in the engine; [ChartTimeController] only asks for
 /// it and asks to change it. The bar shows while a field layer
-/// or a time-based plugin layer is on. The boat, track, route and alarms
+/// or a time-based plugin layer is on, and can be set to run along a range
+/// ([ChartTimeController.setSpan]). The boat, track, route and alarms
 /// always stay at now: what moves is the fields, the timed layers, the tides
 /// and what a tapped place says.
 ///
@@ -15,6 +16,7 @@ library;
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' show PointMode;
 
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
@@ -34,8 +36,10 @@ class ChartTimeController extends ChangeNotifier {
     required this.api,
     this.playStep = const Duration(hours: 1),
     this.playEvery = const Duration(milliseconds: 500),
+    this.spanPlayEvery = const Duration(milliseconds: 300),
     int Function()? nowMs,
     this.place,
+    this.units,
   }) : _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch) {
     _time = api.chartTime();
   }
@@ -45,7 +49,13 @@ class ChartTimeController extends ChangeNotifier {
   /// How much time one play tick moves (1 h, every 0.5 s).
   final Duration playStep;
   final Duration playEvery;
+
+  /// Along a range one play tick moves one step.
+  final Duration spanPlayEvery;
   final int Function() _nowMs;
+
+  /// The user's zone, for the steps of a range; the device's if not given.
+  final PanelUnits Function()? units;
 
   /// The field layers, as the engine had them at the last read.
   List<FieldLayerDto> fields = const [];
@@ -60,7 +70,41 @@ class ChartTimeController extends ChangeNotifier {
   bool timedPlugin = false;
 
   /// The steps of the layers that are on, sorted.
-  List<int> steps = const [];
+  List<int> _layerSteps = const [];
+
+  /// The range the bar runs along, if one is set.
+  ({int from, int to})? _span;
+
+  /// The app moved the chart off now for a range, and nobody moved it since.
+  bool _byApp = false;
+
+  /// The range has not had its move: nothing moving with time was on yet.
+  bool _owed = false;
+
+  /// The range's clock steps, for the zone they were made in.
+  (PanelUnits, List<int>)? _spanSteps;
+
+  /// The steps of the bar, sorted: the layers', or the range's.
+  List<int> get steps {
+    final span = _span;
+    if (span == null) return _layerSteps;
+    final zone = units?.call() ?? const PanelUnits();
+    var made = _spanSteps;
+    if (made == null || made.$1 != zone) {
+      made = _spanSteps = (zone, _clockSteps(span.from, span.to, zone));
+    }
+    return made.$2;
+  }
+
+  /// Where the shown forecasts end; null with none shown.
+  int? get dataEnd {
+    int? end;
+    for (final f in fields) {
+      final v = f.validTimes.inner;
+      if (f.on_ && v.isNotEmpty) end = math.max(end ?? v.last, v.last);
+    }
+    return end;
+  }
 
   /// The chart time as the engine has it.
   ChartTimeDto get time => _shown;
@@ -87,9 +131,9 @@ class ChartTimeController extends ChangeNotifier {
   /// The engine's clock, as far as the app can tell.
   int get nowMs => time.isNow ? time.utcMs : _nowMs();
 
-  /// The steps' first and last, if there are any.
-  int? get first => steps.isEmpty ? null : steps.first;
-  int? get last => steps.isEmpty ? null : steps.last;
+  /// The bar's ends: the range's, or the first and last step, if any.
+  int? get first => _span?.from ?? (steps.isEmpty ? null : steps.first);
+  int? get last => _span?.to ?? (steps.isEmpty ? null : steps.last);
 
   /// The step before the time shown, if there is one.
   int? get previousStep {
@@ -108,6 +152,54 @@ class ChartTimeController extends ChangeNotifier {
     return null;
   }
 
+  /// Run the bar along [span] (null: the whole forecast again). A new range
+  /// moves the chart to its start if the time shown is outside it; closing
+  /// goes back to now if only the app had moved the time. With [mayMove]
+  /// false (an alarm, a MOB) the time stays, also later for this range. The
+  /// same range again does nothing.
+  void setSpan(({int from, int to})? span, {bool mayMove = true}) {
+    if (span == _span) {
+      if (!mayMove) _owed = false;
+      return;
+    }
+    stopPlay();
+    _dropDrag();
+    _span = span;
+    _spanSteps = null;
+    _owed = false;
+    if (mayMove) {
+      if (span != null) {
+        _owed = true;
+        if (visible) _moveIntoSpan();
+      } else if (_byApp) {
+        _byApp = false;
+        _set(null);
+        _reread();
+        return;
+      }
+    }
+    notifyListeners();
+  }
+
+  /// The one move a new range gets.
+  void _moveIntoSpan() {
+    final span = _span;
+    _owed = false;
+    if (span == null) return;
+    final t = api.chartTime();
+    if (t.utcMs >= span.from && t.utcMs <= span.to) return;
+    // A time the person chose is theirs no more once it is moved.
+    final byApp = t.isNow || _byApp;
+    if (_set(span.from)) _byApp = byApp;
+    _reread();
+  }
+
+  /// The time is being moved by hand.
+  void _byHand() {
+    _byApp = false;
+    _owed = false;
+  }
+
   /// Read everything again. An older read that finishes late is dropped.
   Future<void> refresh() async {
     final gen = ++_gen;
@@ -120,12 +212,14 @@ class ChartTimeController extends ChangeNotifier {
       timedPlugin = p.any(
         (l) => l.on_ && l.timed && api.pluginOnChart(l.plugin),
       );
-      steps = s;
+      _layerSteps = s;
       var t = api.chartTime();
       if (!visible) {
         // Nothing moves with time any more: the chart goes back to now, so
         // no later time is left behind where no bar can bring it back.
         _stopPlaying();
+        _dropDrag();
+        _byApp = false;
         if (!t.isNow) {
           api.setChartTime(null);
           t = api.chartTime();
@@ -134,6 +228,7 @@ class ChartTimeController extends ChangeNotifier {
       _time = t;
       _syncMinute();
       _findGaps();
+      if (_owed && visible) _moveIntoSpan();
       notifyListeners();
     } catch (e) {
       debugPrint('Could not read the field layers: $e');
@@ -181,13 +276,64 @@ class ChartTimeController extends ChangeNotifier {
     return took;
   }
 
-  /// Move to [ms], kept within the steps.
+  /// Move to [ms], kept within the bar's ends.
   void seek(int ms) {
+    stopPlay();
+    _dropDrag();
+    final a = first, b = last;
+    if (a == null || b == null) return;
+    _byHand();
+    _set(ms.clamp(a, b));
+    _reread();
+  }
+
+  Timer? _dragPause;
+  int? _dragTo;
+
+  /// The time and its mark before the drag that is on.
+  ({int? ms, bool byApp})? _beforeDrag;
+
+  /// A finger is on the slider at [ms]: the chart follows it, at most every
+  /// 100 ms. Nothing else is read again; the lift calls [seek].
+  void drag(int ms) {
     stopPlay();
     final a = first, b = last;
     if (a == null || b == null) return;
-    _set(ms.clamp(a, b));
+    _beforeDrag ??= (ms: time.isNow ? null : time.utcMs, byApp: _byApp);
+    _byHand();
+    final to = ms.clamp(a, b);
+    if (_dragPause == null) {
+      _dragSet(to);
+    } else {
+      _dragTo = to;
+    }
+  }
+
+  void _dragSet(int ms) {
+    _set(ms);
+    _dragPause = Timer(const Duration(milliseconds: 100), () {
+      _dragPause = null;
+      final to = _dragTo;
+      _dragTo = null;
+      if (to != null) _dragSet(to);
+    });
+  }
+
+  /// The drag came to nothing: the time from before it.
+  void cancelDrag() {
+    final before = _beforeDrag;
+    _dropDrag();
+    if (before == null) return;
+    _byApp = before.byApp;
+    _set(before.ms);
     _reread();
+  }
+
+  void _dropDrag() {
+    _dragPause?.cancel();
+    _dragPause = null;
+    _dragTo = null;
+    _beforeDrag = null;
   }
 
   /// The rows again after a move by hand: at another time a layer may show
@@ -210,6 +356,8 @@ class ChartTimeController extends ChangeNotifier {
   /// Back to now.
   void now() {
     stopPlay();
+    _dropDrag();
+    _byHand();
     _set(null);
     _reread();
   }
@@ -219,17 +367,26 @@ class ChartTimeController extends ChangeNotifier {
   void _startPlay() {
     final a = first, b = last;
     if (a == null || b == null || a == b) return;
-    // From the end, play starts again from the beginning.
-    if (time.utcMs >= b && !_set(a)) return;
+    _dropDrag();
+    _byHand();
+    // From the end, play starts again from the beginning; along a range, from
+    // outside it too.
+    final restart = time.utcMs >= b || (_span != null && time.utcMs < a);
+    if (restart && !_set(a)) return;
     playing = true;
-    _play = Timer.periodic(playEvery, (_) => _tick());
+    _play = Timer.periodic(
+      _span == null ? playEvery : spanPlayEvery,
+      (_) => _tick(),
+    );
     notifyListeners();
   }
 
   void _tick() {
     final b = last;
     if (b == null) return stopPlay();
-    final want = time.utcMs + playStep.inMilliseconds;
+    final want = _span == null
+        ? time.utcMs + playStep.inMilliseconds
+        : nextStep ?? b;
     if (want >= b) {
       _set(b);
       return stopPlay();
@@ -255,15 +412,39 @@ class ChartTimeController extends ChangeNotifier {
     _disposed = true;
     _play?.cancel();
     _minute?.cancel();
+    _dropDrag();
     _chosen.dispose();
     super.dispose();
   }
 }
 
+/// The clock steps of a range, both ends among them: the smallest step that
+/// makes at most 60; whole days for a range longer than 60 days.
+List<int> _clockSteps(int from, int to, PanelUnits units) {
+  const minute = 60000, day = 1440 * minute;
+  var step = day * ((to - from) / (60 * day)).ceil();
+  for (final m in const [5, 10, 15, 30, 60, 120, 180, 360, 720, 1440]) {
+    if (to - from <= 60 * m * minute) {
+      step = m * minute;
+      break;
+    }
+  }
+  // More than a day apart: from the start, not on the clock.
+  final between = step <= day
+      ? clockTimes(from, to, step, units)
+      : [for (var t = from + step; t < to; t += step) t];
+  return [
+    from,
+    for (final t in between)
+      if (t > from && t < to) t,
+    to,
+  ];
+}
+
 /// What the bar says of the chart time.
 String chartTimeText(ChartTimeDto time, PanelUnits units) => time.isNow
     ? '${dayTime(time.utcMs, units)}  now'
-    : 'Showing ${dayTime(time.utcMs, units)}, not now';
+    : 'Showing ${dayDateTime(time.utcMs, units)}, not now';
 
 /// The words for data that has ended (for example, "Buoys: no wind data
 /// after Fri 12:00"), so that an empty chart is never read as calm.
@@ -274,7 +455,7 @@ String fieldGapText(FieldGapDto g, PanelUnits units) {
   };
   return '${g.pluginName}: no ${what.isEmpty ? '' : '${what.join(' or ')} '}'
       'data ${g.before ? 'before' : 'after'} '
-      '${dayTime(g.edgeMs.toInt(), units)}';
+      '${dayDateTime(g.edgeMs.toInt(), units)}';
 }
 
 /// Where the slider's line is, as a part of its height, with the day names
@@ -557,8 +738,9 @@ class _TimeBarBody extends StatelessWidget {
   }
 }
 
-/// The slider: the data's span, a thumb at the chart time if the span has it,
-/// a thin mark at now and a tick with its weekday at each midnight.
+/// The slider: the data's span or the range, a thumb at the chart time if it
+/// is in it, a thin mark at now and ticks with their names. The line is dotted
+/// where the shown forecasts have ended.
 class _TimeSlider extends StatefulWidget {
   const _TimeSlider({
     required this.controller,
@@ -579,15 +761,28 @@ class _TimeSlider extends StatefulWidget {
 }
 
 class _TimeSliderState extends State<_TimeSlider> {
-  /// While a finger is down: the time it points at (committed on lift).
+  /// While a finger is down: the time it points at. The chart follows it.
   int? _drag;
+
+  @override
+  void dispose() {
+    // Gone with the finger still down: no lift or cancel will come.
+    if (_drag != null) widget.controller._dropDrag();
+    super.dispose();
+  }
+
+  void _cancel() {
+    if (_drag == null) return;
+    setState(() => _drag = null);
+    widget.controller.cancelDrag();
+  }
 
   int? _at(double dx, double width, int a, int b) {
     if (width <= 0) return null;
     final f = (dx / width).clamp(0.0, 1.0);
     final ms = a + ((b - a) * f).round();
-    // Whole minutes.
-    return ms - ms % 60000;
+    // Whole minutes, and not before the start.
+    return math.max(a, ms - ms % 60000);
   }
 
   @override
@@ -601,62 +796,73 @@ class _TimeSliderState extends State<_TimeSlider> {
     }
     final shown = _drag ?? c.time.utcMs;
     final now = c.nowMs;
-    final ticks = dayTicks(a, b, widget.units);
+    final ticks = c._span == null
+        ? [for (final (ms, day) in dayTicks(a, b, widget.units)) (ms, day, 0)]
+        : rangeTicks(a, b, widget.units);
     return LayoutBuilder(
       builder: (context, box) {
         final w = box.maxWidth;
         return Semantics(
           slider: true,
           label: 'Chart time',
-          value: dayTime(shown, widget.units),
+          value: dayDateTime(shown, widget.units),
           increasedValue: c.nextStep == null
               ? null
-              : dayTime(c.nextStep!, widget.units),
+              : dayDateTime(c.nextStep!, widget.units),
           decreasedValue: c.previousStep == null
               ? null
-              : dayTime(c.previousStep!, widget.units),
+              : dayDateTime(c.previousStep!, widget.units),
           onIncrease: c.nextStep == null ? null : c.next,
           onDecrease: c.previousStep == null ? null : c.previous,
-          child: GestureDetector(
-            key: const Key('timeSlider'),
-            behavior: HitTestBehavior.opaque,
-            onTapUp: (d) {
-              final ms = _at(d.localPosition.dx, w, a, b);
-              if (ms != null) c.seek(ms);
-            },
-            onHorizontalDragUpdate: (d) {
-              final ms = _at(d.localPosition.dx, w, a, b);
-              if (ms != null) setState(() => _drag = ms);
-            },
-            onHorizontalDragEnd: (_) {
-              final ms = _drag;
-              setState(() => _drag = null);
-              if (ms != null) c.seek(ms);
-            },
-            onHorizontalDragCancel: () => setState(() => _drag = null),
-            child: CustomPaint(
-              size: Size(w, widget.height),
-              painter: _SliderPainter(
-                from: a,
-                to: b,
-                at: shown,
-                now: now >= a && now <= b ? now : null,
-                ticks: ticks,
-                track: theme.colorScheme.outlineVariant,
-                thumb: theme.colorScheme.primary,
-                tickColour: theme.colorScheme.onSurface,
-                nowColour:
-                    theme.extension<DhruvaColors>()?.warning ??
-                    theme.colorScheme.error,
-                labelStyle: (theme.textTheme.labelSmall ?? const TextStyle())
-                    .copyWith(color: theme.colorScheme.onSurface),
-                height: widget.height,
-                trackY: widget.trackY,
-                radius: sizes.timeBarButton * 0.2,
-                trackWidth: sizes.sliderTrackWidth,
-                nowWidth: sizes.sliderNowWidth,
-                tickWidth: sizes.sliderTickWidth,
-                labelInset: sizes.sliderLabelInset,
+          // A drag under way ends as a lift also when the system takes the
+          // pointer away, so that is watched for here.
+          child: Listener(
+            onPointerCancel: (_) => _cancel(),
+            child: GestureDetector(
+              key: const Key('timeSlider'),
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (d) {
+                final ms = _at(d.localPosition.dx, w, a, b);
+                if (ms != null) c.seek(ms);
+              },
+              onHorizontalDragUpdate: (d) {
+                final ms = _at(d.localPosition.dx, w, a, b);
+                if (ms == null) return;
+                setState(() => _drag = ms);
+                c.drag(ms);
+              },
+              onHorizontalDragEnd: (_) {
+                final ms = _drag;
+                setState(() => _drag = null);
+                if (ms != null) c.seek(ms);
+              },
+              onHorizontalDragCancel: _cancel,
+              child: CustomPaint(
+                size: Size(w, widget.height),
+                painter: _SliderPainter(
+                  from: a,
+                  to: b,
+                  at: shown,
+                  now: now >= a && now <= b ? now : null,
+                  ticks: ticks,
+                  dataEnd: c.dataEnd,
+                  dotGap: sizes.sliderDotGap,
+                  track: theme.colorScheme.outlineVariant,
+                  thumb: theme.colorScheme.primary,
+                  tickColour: theme.colorScheme.onSurface,
+                  nowColour:
+                      theme.extension<DhruvaColors>()?.warning ??
+                      theme.colorScheme.error,
+                  labelStyle: (theme.textTheme.labelSmall ?? const TextStyle())
+                      .copyWith(color: theme.colorScheme.onSurface),
+                  height: widget.height,
+                  trackY: widget.trackY,
+                  radius: sizes.timeBarButton * 0.2,
+                  trackWidth: sizes.sliderTrackWidth,
+                  nowWidth: sizes.sliderNowWidth,
+                  tickWidth: sizes.sliderTickWidth,
+                  labelInset: sizes.sliderLabelInset,
+                ),
               ),
             ),
           ),
@@ -673,6 +879,8 @@ class _SliderPainter extends CustomPainter {
     required this.at,
     required this.now,
     required this.ticks,
+    required this.dataEnd,
+    required this.dotGap,
     required this.track,
     required this.thumb,
     required this.tickColour,
@@ -691,7 +899,11 @@ class _SliderPainter extends CustomPainter {
   final int to;
   final int at;
   final int? now;
-  final List<(int, String)> ticks;
+
+  /// Moment, name and rank, as [rangeTicks] has them.
+  final List<(int, String, int)> ticks;
+  final int? dataEnd;
+  final double dotGap;
   final Color track;
   final Color thumb;
   final Color tickColour;
@@ -710,28 +922,38 @@ class _SliderPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final w = size.width;
-    canvas.drawLine(
-      Offset(0, trackY),
-      Offset(w, trackY),
-      Paint()
-        ..color = track
-        ..strokeWidth = trackWidth
-        ..strokeCap = StrokeCap.round,
-    );
+    final line = Paint()
+      ..color = track
+      ..strokeWidth = trackWidth
+      ..strokeCap = StrokeCap.round;
+    // Where the forecasts end along the line: the whole of it with none.
+    final end = dataEnd;
+    final solid = end == null ? w : math.min(w, _x(end, w));
+    if (solid >= 0) {
+      canvas.drawLine(Offset(0, trackY), Offset(solid, trackY), line);
+    }
+    if (solid < w) {
+      canvas.drawPoints(PointMode.points, [
+        for (var x = math.max(0.0, solid + dotGap); x <= w; x += dotGap)
+          Offset(x, trackY),
+      ], line..color = nowColour);
+    }
     final tickPaint = Paint()
       ..color = tickColour
       ..strokeWidth = tickWidth;
-    for (final (ms, _) in ticks) {
+    for (final (ms, _, rank) in ticks) {
       final x = _x(ms, w);
+      // Midnight's is the longer one.
+      final half = radius * (rank == 0 ? 0.6 : 0.3);
       canvas.drawLine(
-        Offset(x, trackY - radius * 0.6),
-        Offset(x, trackY + radius * 0.6),
+        Offset(x, trackY - half),
+        Offset(x, trackY + half),
         tickPaint,
       );
     }
-    // On a narrow bar some days have no name, so that no two touch.
+    // On a narrow bar some ticks have no name, so that no two touch.
     final names = [
-      for (final (_, name) in ticks)
+      for (final (_, name, _) in ticks)
         TextPainter(
           text: TextSpan(text: name, style: labelStyle),
           textDirection: TextDirection.ltr,
@@ -748,7 +970,11 @@ class _SliderPainter extends CustomPainter {
         ),
     ];
     final gap = names.isEmpty ? 0.0 : names.first.height / 4;
-    for (final i in labelsThatFit(places, gap)) {
+    final ranks = [for (final (_, _, rank) in ticks) rank];
+    for (final i
+        in ranks.every((r) => r == 0)
+            ? labelsThatFit(places, gap)
+            : labelsByRank(places, ranks, gap)) {
       final p = names[i];
       p.paint(canvas, Offset(places[i].$1, height - p.height - labelInset));
     }
@@ -781,6 +1007,9 @@ class _SliderPainter extends CustomPainter {
       o.at != at ||
       o.now != now ||
       !listEquals(o.ticks, ticks) ||
+      o.dataEnd != dataEnd ||
+      o.dotGap != dotGap ||
+      o.nowColour != nowColour ||
       o.track != track ||
       o.thumb != thumb ||
       o.labelStyle != labelStyle ||
@@ -790,4 +1019,29 @@ class _SliderPainter extends CustomPainter {
       o.nowWidth != nowWidth ||
       o.tickWidth != tickWidth ||
       o.labelInset != labelInset;
+}
+
+/// The labels to draw where some matter more: as indexes into [labels] (left
+/// edge and width), those of a lower rank first, each one only if it is [gap]
+/// clear of all before it.
+@visibleForTesting
+List<int> labelsByRank(
+  List<(double, double)> labels,
+  List<int> ranks,
+  double gap,
+) {
+  final kept = <int>[];
+  final order = [for (var i = 0; i < labels.length; i++) i]
+    ..sort((a, b) => ranks[a] != ranks[b] ? ranks[a] - ranks[b] : a - b);
+  for (final i in order) {
+    final (left, width) = labels[i];
+    if (kept.every(
+      (k) =>
+          left >= labels[k].$1 + labels[k].$2 + gap ||
+          left + width + gap <= labels[k].$1,
+    )) {
+      kept.add(i);
+    }
+  }
+  return kept..sort();
 }
