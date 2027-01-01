@@ -7,7 +7,9 @@ library;
 import 'package:material_ui/material_ui.dart';
 
 import '../engine/engine_api.dart';
+import '../settings/chart_import_controller.dart' show formatBytes;
 import '../theme.dart';
+import '../widgets/clear_dialog.dart';
 import '../widgets/dhruva_page.dart' show confirmDelete, errorText;
 
 /// What to say for an error [e] from the chart server [who]: what a person
@@ -118,6 +120,48 @@ class KvRow extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A question with a "no" and a "yes"; true only for yes.
+Future<bool> askYesNo(
+  BuildContext context,
+  String title,
+  String body,
+  (String, String) no,
+  (String, String) yes,
+) async {
+  final answer = await showClearDialog<bool>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      scrollable: true,
+      title: Text(title),
+      content: Text(body),
+      actions: [
+        for (final (value, (key, label)) in [(false, no), (true, yes)])
+          TextButton(
+            key: Key(key),
+            style: TextButton.styleFrom(
+              minimumSize: DhruvaSizes.of(dialog).dialogButton,
+            ),
+            onPressed: () => Navigator.of(dialog).pop(value),
+            child: Text(label),
+          ),
+      ],
+    ),
+  );
+  return answer ?? false;
+}
+
+/// Before Cancel or Discard of [j]: with data on disk, ask. True to go on.
+Future<bool> confirmDiscard(BuildContext context, DownloadJobDto j) async {
+  if (j.doneBytes <= BigInt.zero) return true;
+  return askYesNo(
+    context,
+    'Remove the download?',
+    '${formatBytes(j.doneBytes.toInt())} so far is deleted.',
+    ('keepButton', 'Keep'),
+    ('discardConfirmButton', 'Remove'),
+  );
 }
 
 /// A filled or outlined button at the theme's button height.

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/// The `fit` hint: when a panel's figures (`look` = `big`) come with a layer
-/// to fit and a new node id, that layer is brought into view, once.
+/// The `fit` hint: when a panel's figures (`look` = `big` or `board`) come
+/// with a layer to fit and a new node id, that layer is brought into view,
+/// once.
 library;
 
 import 'dart:async';
@@ -25,7 +26,9 @@ const _mostFrames = 30;
 
 ({String node, String layer})? _fitOf(UiNodeDto n) {
   if (n.kind == UiKindDto.rows &&
-      n.hints.any((h) => h.name == 'look' && h.value == 'big')) {
+      n.hints.any(
+        (h) => h.name == 'look' && (h.value == 'big' || h.value == 'board'),
+      )) {
     for (final h in n.hints) {
       if (h.name == 'fit') return (node: n.id, layer: h.value);
     }
@@ -49,8 +52,9 @@ class PanelFit {
   /// The panel's size as last reported.
   final Object? Function() panelSize;
 
-  /// The last answer seen in each panel.
-  final _seen = <_Key, String>{};
+  /// The last answers seen in each panel: going back to one is no news.
+  final _seen = <_Key, List<String>>{};
+  static const _mostSeen = 16;
 
   /// Layers written since the last press, and those written so lately that
   /// a write may still be held back.
@@ -93,8 +97,11 @@ class PanelFit {
   /// The panel shows [tree]. [may]: it is over a chart that may be moved.
   void see(String plugin, String panel, UiNodeDto tree, {required bool may}) {
     final found = _fitOf(tree);
-    if (found == null || _seen[(plugin, panel)] == found.node) return;
-    _seen[(plugin, panel)] = found.node;
+    if (found == null) return;
+    final seen = _seen.putIfAbsent((plugin, panel), () => []);
+    if (seen.contains(found.node)) return;
+    seen.add(found.node);
+    if (seen.length > _mostSeen) seen.removeAt(0);
     cancel();
     if (!may || _moved) return;
     final layer = (plugin, found.layer);

@@ -67,8 +67,9 @@ const osmWarning =
 
 /// The list as the app ships it, cut down: OpenSeaMap in two forms (Baltic,
 /// North Sea and Europa1 in both, Adria and Fiji in KAP only), NOAA and a
-/// source that needs a newer Dhruva.
-List<SourceDto> fixtureSources() => [
+/// source that needs a newer Dhruva. The shipped list does not mark
+/// OpenSeaMap planning only: [osmPlanningOnly] false for that.
+List<SourceDto> fixtureSources({bool osmPlanningOnly = true}) => [
   source(
     'osm-kap',
     'OpenSeaMap',
@@ -120,6 +121,7 @@ List<SourceDto> fixtureSources() => [
     ],
     warning: osmWarning,
     attribution: osmCredit,
+    planningOnly: osmPlanningOnly,
   ),
   source(
     'osm-mbtiles',
@@ -151,6 +153,7 @@ List<SourceDto> fixtureSources() => [
     ],
     warning: osmWarning,
     attribution: osmCredit,
+    planningOnly: osmPlanningOnly,
   ),
   source(
     'noaa-enc',

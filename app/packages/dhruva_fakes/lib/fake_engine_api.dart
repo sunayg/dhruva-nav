@@ -23,6 +23,15 @@ class FakeEngineApi extends EngineApi {
     emit(const EngineEventDto(kind: EngineEventKind.positionOld));
   }
 
+  /// What [positionMissing] returns while there is no [fix].
+  bool missing = false;
+
+  /// The engine's word that there is no position though one is needed.
+  void emitPositionMissing() {
+    missing = true;
+    emit(const EngineEventDto(kind: EngineEventKind.positionOld));
+  }
+
   AnchorStateDto anchor = const AnchorStateDto(
     kind: AnchorStateKind.disarmed,
     isAlarm: false,
@@ -1141,6 +1150,9 @@ class FakeEngineApi extends EngineApi {
 
   @override
   bool positionIsOld() => positionOld && fix != null;
+
+  @override
+  bool positionMissing() => missing && fix == null;
 
   /// Every question put to [coloursNow], in order.
   final coloursAsks = <ColoursAskDto>[];

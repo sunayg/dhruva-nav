@@ -529,9 +529,12 @@ pub enum EngineEvent {
         shown: Motion,
     },
     Anchor(AnchorState),
-    /// The displayed position is old: no fix for [`POSITION_OLD_AFTER`], or
-    /// stopping the simulator took its fix away. Sent once per loss; the
-    /// next `Fix` ends it. The screen reads `last_fix` again.
+    /// The position is not current. Either the displayed one is old (no fix
+    /// for [`POSITION_OLD_AFTER`], or stopping the simulator took its fix
+    /// away), or there is none at all while a route is followed or a MOB is
+    /// on ([`Engine::position_missing`]). Sent once per loss; the next `Fix`
+    /// ends it. The screen reads `last_fix`, `position_is_old` and
+    /// `position_missing` again.
     PositionOld,
     Follow(Option<FollowStatus>),
     /// The man-overboard state: on every change and once a second while
@@ -733,6 +736,11 @@ struct Core {
     last_recordable_at: Option<DateTime<Utc>>,
     /// `PositionOld` went out for this loss.
     position_old_sent: bool,
+    /// Since when a position has been needed (a route followed, a MOB on)
+    /// with none to show. Kept by [`Inner::note_missing`].
+    missing_since: Option<DateTime<Utc>>,
+    /// `PositionOld` went out for the missing position.
+    missing_sent: bool,
     /// The latest fix from a device (not the simulator) and when it was
     /// received (the engine's clock, as the watches use): its `time` is the
     /// GPS date used when the clock is wrong. The receive time, never the
@@ -828,6 +836,7 @@ impl Core {
             }
             self.last_fix_at = self.last_fix_at.map(|t| t - step);
             self.last_recordable_at = self.last_recordable_at.map(|t| t - step);
+            self.missing_since = self.missing_since.map(|t| t - step);
             self.mob_next_save_retry = self.mob_next_save_retry.map(|t| t - step);
             self.follow_next_retry = self.follow_next_retry.map(|t| t - step);
         }
@@ -838,6 +847,14 @@ impl Core {
     fn position_is_old(&mut self, now: DateTime<Utc>) -> bool {
         self.rebase(now);
         self.last_fix_at
+            .is_some_and(|t| now - t >= POSITION_OLD_AFTER)
+    }
+
+    /// There has been no position at all for [`POSITION_OLD_AFTER`] while
+    /// one was needed.
+    fn position_is_missing(&mut self, now: DateTime<Utc>) -> bool {
+        self.rebase(now);
+        self.missing_since
             .is_some_and(|t| now - t >= POSITION_OLD_AFTER)
     }
 }
@@ -2986,6 +3003,8 @@ impl Engine {
                 last_fix_at: None,
                 last_recordable_at: None,
                 position_old_sent: false,
+                missing_since: None,
+                missing_sent: false,
                 last_device_fix: None,
                 clock_seen: opened_at,
                 variation_source,
@@ -3114,6 +3133,8 @@ impl Engine {
         // main, before any thread runs.
         {
             let mut core = lock_core(&inner.core);
+            // Following or a MOB that came back waits from this start.
+            inner.note_missing(&mut core);
             if core.mob.is_active() {
                 inner.take_up_mob_track(&mut core, stored_track.clone(), now);
                 if core.mob_track == stored_track {
@@ -5596,6 +5617,8 @@ impl Engine {
             core.last_fix_at = None;
             core.last_recordable_at = None;
             core.position_old_sent = false;
+            // On a route, the wait for a position starts at this drop.
+            self.inner.note_missing(&mut core);
             // So the screen reads `last_fix` again and drops the boat.
             self.inner.emit(EngineEvent::PositionOld);
         }
@@ -5632,6 +5655,16 @@ impl Engine {
         // Read under the lock, so it is never behind `clock_seen`.
         let now = (self.inner.clock)();
         core.position_is_old(now)
+    }
+
+    /// There is no [`Engine::last_fix`] at all, a route is followed or a MOB
+    /// is on, and it has been so for as long as makes a position old,
+    /// counted from this start or from when following or the MOB began.
+    pub fn position_missing(&self) -> bool {
+        let mut core = lock_core(&self.inner.core);
+        // Read under the lock, so it is never behind `clock_seen`.
+        let now = (self.inner.clock)();
+        core.position_is_missing(now)
     }
 
     /// Which colours to show now (see `colours.rs`). Keeps no state.
@@ -8838,6 +8871,27 @@ impl Inner {
             core.position_old_sent = true;
             self.emit(EngineEvent::PositionOld);
         }
+        self.note_missing(&mut core);
+        if core.position_is_missing(now) && !core.missing_sent {
+            core.missing_sent = true;
+            self.emit(EngineEvent::PositionOld);
+        }
+    }
+
+    /// Start or end the wait for a position that is needed and not there.
+    /// Called wherever following, the MOB or the displayed fix may have
+    /// changed (every such path sends the GPS request, bar the simulator's
+    /// stop and a fix).
+    fn note_missing(&self, core: &mut Core) {
+        let needed = core.follower.is_some() || core.mob.is_active();
+        if !needed || core.last_fix.is_some() {
+            core.missing_since = None;
+            core.missing_sent = false;
+        } else if core.missing_since.is_none() {
+            let now = (self.clock)();
+            core.rebase(now);
+            core.missing_since = Some(now);
+        }
     }
 
     fn handle_fix(
@@ -8908,6 +8962,7 @@ impl Inner {
         core.last_fix = Some(fix.clone());
         core.last_fix_at = Some(now);
         core.position_old_sent = false;
+        self.note_missing(core);
         self.emit(EngineEvent::Fix {
             fix: fix.clone(),
             var: var.clone(),
@@ -9423,6 +9478,7 @@ impl Inner {
 
     /// Send the GPS request if it differs from the last one sent.
     fn send_gps_request(&self, core: &mut Core) {
+        self.note_missing(core);
         let req = self.gps_request_of(core);
         if core.gps_sent != Some(req) {
             core.gps_sent = Some(req);

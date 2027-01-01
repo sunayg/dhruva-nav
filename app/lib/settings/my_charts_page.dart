@@ -49,7 +49,10 @@ String? oldFolderPickerUri(String path) {
 /// wrong with it, and the chart credits. Opening it reads the chart folders
 /// once, so a file copied in by USB shows up.
 class MyChartsPage extends StatefulWidget {
-  const MyChartsPage({super.key, required this.deps});
+  const MyChartsPage({super.key, required this.deps, this.addFiles = false});
+
+  /// Open "Add files" as the page comes (from the chart's first start card).
+  final bool addFiles;
 
   final SettingsDeps deps;
 
@@ -123,11 +126,18 @@ class _MyChartsPageState extends State<MyChartsPage> {
     if (_android) {
       _lastImportState = _deps.chartImport!.state;
       _deps.chartImport!.addListener(_importChanged);
-      unawaited(_loadLibraryDir());
     }
-    WidgetsBinding.instance.addPostFrameCallback(
-      (_) => unawaited(_scanOnOpening()),
-    );
+    final dir = _android ? _loadLibraryDir() : null;
+    final ask = widget.addFiles;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_scanOnOpening());
+      if (!ask) return;
+      // The dialog names the Charts folder.
+      unawaited(() async {
+        await dir;
+        if (mounted) await _addFiles();
+      }());
+    });
   }
 
   @override

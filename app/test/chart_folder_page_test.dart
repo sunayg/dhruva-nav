@@ -246,6 +246,17 @@ void main() {
       expect(sets[1].bytes, isNull);
     });
 
+    test('a listed chart file is one set holding its one chart', () {
+      f.api.dirs = ['/home/x/Downloads/a.mbtiles'];
+      f.api.chartList = [aChart('/home/x/Downloads/a.mbtiles')];
+      final sets = chartSetsOf(f.api, sets: const [], sources: const []);
+      expect(sets.map((s) => s.path), ['/home/x/Downloads/a.mbtiles']);
+      expect(sets.single.charts.map((c) => c.path), [
+        '/home/x/Downloads/a.mbtiles',
+      ]);
+      expect(sets.single.isLibrary, isFalse);
+    });
+
     test('says where a set is from', () {
       f.api.sets = [
         aSet('a', source: 'download:noaa-enc/state-ri'),

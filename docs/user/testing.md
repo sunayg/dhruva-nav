@@ -29,7 +29,10 @@ Dhruva, so keep your originals.
 Dhruva opens on the chart. There is no menu bar; the buttons are on the
 right. See [First start and the simulator](first-start.md).
 
-- Allow **location** when asked. Without it Dhruva has no boat position.
+- Tap **Turn on** and allow **location**. Without it Dhruva has no boat
+  position.
+- Tap **Download** on the card to get the charts for where you are, or for
+  a place you pick.
 - Allow **notifications** when asked, so the man overboard alarm can show.
 - No boat handy? Use the simulator: **Menu → Settings → GPS → Simulator**.
 

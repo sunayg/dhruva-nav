@@ -302,7 +302,7 @@ sent. The app knows these:
 | `look` = `add` | a `Position` with no place yet | A button with a + and the label, for one more place |
 | `chart` = a layer's id | a `Rows` | A tap on a feature of that layer with a row's id picks the row, and opens the panel if it is closed |
 | `chart` = a layer's id | a `Position` | While that layer shows, the place can be dragged on the chart |
-| `fit` = a layer's id | a `Rows` with `look` = `big` | On a phone it moves the chart once so that all of that layer is in the part the panel leaves free, when a node with a new id first shows; not when the person has moved the chart since they pressed. Give each new result a new node id |
+| `fit` = a layer's id | a `Rows` with `look` = `big` or `board` | On a phone it moves the chart once so that all of that layer is in the part the panel leaves free, when a node with a new id first shows; not when the person has moved the chart since they pressed. Give each new result a new node id |
 | `look` = `row` | a `Position` or `DateTime` | Draws it as a list row, its label small and its value larger under it; the whole row picks |
 | `look` = `time` | a `DateTime` | Asks only the time; the day stays |
 | `look` = `when` | a `DateTime` | Draws the whole choice of a time: a day, a time, any date |
